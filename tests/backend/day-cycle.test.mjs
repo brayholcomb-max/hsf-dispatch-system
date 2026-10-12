@@ -143,14 +143,14 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   const pb = cyc(past({ money: pay }), BRAY, SUN);
   eq('PAY: PAY 2 DRIVERS · $171.67 [PAY CONRAD], tips not in it',
     [pb.stage, pb.concern.head, pb.action.label, pb.action.act, pb.action.id, /Tips not included/.test(pb.concern.says)],
-    ['DRIVERS_PAID', 'PAY 2 DRIVERS · $171.67', 'PAY CONRAD', 'pay-person', 'cmp_c', true]);
+    ['DRIVERS_PAID', 'PAY 2 DRIVERS · $171.67', 'PAY CONRAD', 'day-review', null, true]);
   eq('  Lyle waits on Bray for pay', [cyc(past({ money: pay }), LYLE, SUN).waiting_on], ['BRAY']);
   const hrs = cyc(past({ money: closeout({ drivers_paid: false, driver_pay: { unpaid_drivers: [{ first_name: 'Lowell', still_owed_cents: null }] } }) }), BRAY, SUN);
   eq('  unknown hours are named, never paid as $0', [hrs.concern.head, hrs.action.act], ['HOURS NEEDED FOR LOWELL', 'day-review']);
-  const cl = cyc(past({ money: closeout({ words: { close: 'Money back. Drivers paid. Closing with: ZZ Hazel Thornwell still owes $109.00.' } }) }), LYLE, SUN);
-  eq('CLOSE: money back and drivers paid: CLOSE THE DAY [CONFIRM] for Lyle, naming the balance',
-    [cl.stage, cl.action.label, cl.action.act, /Thornwell/.test(cl.concern.says)], ['DAY_CLOSED', 'CONFIRM', 'day-review', true]);
-  eq('  Bray waits on Lyle to close it', cyc(past({ money: closeout() }), BRAY, SUN).waiting_on, 'LYLE');
+  const cl = cyc(past({ money: closeout({ words: { close: 'Money back. Drivers paid. Closing with: ZZ Hazel Thornwell still owes $109.00.' } }) }), BRAY, SUN);
+  eq('CLOSE: money back and drivers paid: CLOSE THE DAY [CLOSE OUT DAY] for Bray (the close-out is his, owner 2026-10-12), naming the balance',
+    [cl.stage, cl.action.label, cl.action.act, /Thornwell/.test(cl.concern.says)], ['DAY_CLOSED', 'CLOSE OUT DAY', 'day-review', true]);
+  eq('  Lyle waits on Bray to close it', cyc(past({ money: closeout() }), LYLE, SUN).waiting_on, 'BRAY');
   const term = cyc(past({ money: closeout({ money_back: false, money_back_kinds: 3, drivers_paid: false }), settlement: { completed_at: '2031-05-18T13:00:00Z' } }), BRAY, addDays(T, 9));
   eq('DAY CLOSED is terminal: money still open, nine days later, and it stays closed',
     [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 13]);
@@ -454,7 +454,7 @@ async function partC() {
     ok('setup: pay released for both', sw.status === 200 && sw.data.released.length === 2, sw.data);
     bc = cardOf(await today(BRAY_T));
     ok('money back (Thornwell’s named balance and the undeposited cash do not hold it): DRIVER PAY is the stage for Bray',
-      bc.stage === 'DRIVERS_PAID' && /^PAY 2 DRIVERS · \$/.test(bc.concern.head) && bc.action.act === 'pay-person', bc);
+      bc.stage === 'DRIVERS_PAID' && /^PAY 2 DRIVERS · \$/.test(bc.concern.head) && bc.action.act === 'day-review', bc);
 
     /* ---- SUNDAY: the card still shows Saturday ---- */
     setClock(at(1, '09:00'));
@@ -463,16 +463,14 @@ async function partC() {
       [jc.date, jc.stage, jc.waiting_on], [D, 'DRIVERS_PAID', 'BRAY']);
     const dm = (await call(dayMoneyGet, BRAY_T, '/api/operator/day-money?date=' + D)).data;
     const arlo = dm.drivers.find((x) => x.driver_id === 'drv_arlo');
-    ok('Bray’s pay text: first name, hours at the rate read from the DB, total, tips named and not included, no em dash',
-      /^Hi Arlo,/.test(arlo.pay_text) && arlo.pay_text.includes('/hr') && arlo.pay_text.includes('$' + (RATE / 100).toFixed(2)) &&
-      /Tips you kept \(\$15\.00\)/.test(arlo.pay_text) && !/[\u2014\u2013]/.test(arlo.pay_text) && / Bray$/.test(arlo.pay_text), arlo.pay_text);
+    ok('the pay text is the close-out’s now: the money screen carries none', arlo.pay_text === undefined, Object.keys(arlo));
     for (const d of dm.drivers) {
       const p = await call(backOffice, BRAY_T, '/api/operator/back-office', { pay: { compensation_id: d.comp_id, method: 'VENMO' } });
       ok('setup: Bray records ' + d.first_name + ' paid (method and amount; nothing is sent)', p.status === 200 && p.data.paid === true, p.data);
     }
     j = await today(LYLE_T); b = await today(BRAY_T);
     jc = cardOf(j); bc = cardOf(b);
-    eq('drivers paid: CLOSE THE DAY is Lyle’s [CONFIRM]', [jc.stage, jc.action && jc.action.label, bc.waiting_on], ['DAY_CLOSED', 'CONFIRM', 'LYLE']);
+    eq('drivers paid: CLOSE THE DAY is Bray’s [CLOSE OUT DAY]', [bc.stage, bc.action && bc.action.label, jc.waiting_on], ['DAY_CLOSED', 'CLOSE OUT DAY', 'BRAY']);
     ok('  and it names the balance it will close with', /Thornwell still owes \$109\.00/.test(jc.concern.says), jc.concern.says);
     const closeR = await call(dayReviewPost, LYLE_T, '/api/operator/day-review', { date: D });
     ok('Lyle confirms: the day is closed, naming the balance', closeR.status === 200 && closeR.data.settled === true &&

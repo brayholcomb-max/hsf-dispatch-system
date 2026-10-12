@@ -152,8 +152,8 @@ console.log('\n== opening TODAY is what surfaces it — no push, no cron ==');
     (n) => n.obligation_type === 'DAY_REVIEW' && n.entity_id === PAST_A);
   ok('TODAY carries the review card', !!card, (today.data.needs_you || [])
     .filter((n) => n.obligation_type === 'DAY_REVIEW').map((n) => n.entity_id));
-  ok('  and it is the person who ran the day’s, not the back office’s',
-     !card || card.owner !== 'BRAY', card && { owner: card.owner, area: card.area });
+  ok('  and it is Bray’s: the day review became the close-out, his screen (owner 2026-10-12); Lyle keeps only the cash card',
+     !card || card.owner === 'BRAY', card && { owner: card.owner, area: card.area });
 }
 
 console.log('\n== confirming the settlement resolves it, and a refresh does not bring it back ==');

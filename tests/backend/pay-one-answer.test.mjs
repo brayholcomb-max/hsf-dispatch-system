@@ -12,7 +12,8 @@
  *   node tests/backend/pay-one-answer.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
-import { dayMoney, payText } from '../../functions/_lib/day-money.mjs';
+import * as dayMoneyModule from '../../functions/_lib/day-money.mjs';
+import { dayMoney } from '../../functions/_lib/day-money.mjs';
 import { dayReview } from '../../functions/_lib/day-review.mjs';
 import { peopleToPay, releasePayForRoute, routePayReadiness, owedFrom } from '../../functions/_lib/back-office.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
@@ -153,23 +154,11 @@ console.log('\n== the three places give one answer, per driver ==');
     screen.costs.driver_pay_unpaid_cents === arlo.owed_cents + quill.owed_cents + wren.owed_cents, screen.costs);
 }
 
-console.log('\n== the pay text Bray copies ==');
+console.log('\n== the pay text is not built from the pay line any more ==');
 {
   const { screen } = await threePlaces();
-  const arlo = screen.drivers.find((x) => x.driver_id === 'drv_arlo');
-  const t = arlo.pay_text;
-  ok('it greets the driver by first name', /^Hi Arlo,/.test(t), t);
-  ok('  names the day in words', /Saturday 5\/17/.test(t), t);
-  ok('  shows hours, rate and base', t.includes('5h 36m at $' + (RATE / 100).toFixed(2) + '/hr = $' + (arlo.base_cents / 100).toFixed(2)), t);
-  ok('  shows the bonus and the total', /Review bonus \(1\): \$5\.00/.test(t) && t.includes('Total: $' + (arlo.owed_cents / 100).toFixed(2)), t);
-  ok('  names the tips only to say they are his and not included', /Tips you kept \(\$20\.00\) are yours and are not included/.test(t), t);
-  ok('  has no em dash or en dash', !/[—–]/.test(t), t);
-  ok('  and is signed by the reader, never a hard-coded name', / Bray$/.test(t) &&
-    / Lyle$/.test(payText(arlo, { date: DAY, sender: 'OPERATOR' })), t);
-  const quill = screen.drivers.find((x) => x.driver_id === 'drv_quill');
-  ok('an adjustment is shown signed, with its reason', /Adjustment: -\$5\.00 \(started late\)/.test(quill.pay_text), quill.pay_text);
-  const birch = screen.drivers.find((x) => x.driver_id === 'drv_birch');
-  eq('no text when HSF cannot say what he is owed (a guessed total is worse than none)', birch.pay_text, null);
+  ok('payText and pay_text are gone: the finished text is the day close-out’s (day-closeout-1010.test.mjs)',
+    dayMoneyModule.payText === undefined && screen.drivers.every((x) => x.pay_text === undefined), Object.keys(screen.drivers[0] || {}));
 }
 
 console.log('\n== paying is recorded once, and all three places say PAID ==');
@@ -185,7 +174,7 @@ console.log('\n== paying is recorded once, and all three places say PAID ==');
       (await routePayReadiness(db, 'rte_drv_quill')).state],
     ['PAID', 'PAID', 'PAID', false, 'PAID']);
   eq('  and still owed nothing, at the amount the ledger owed', [s.still_owed_cents, s.paid_cents], [0, quillComp.owed_cents]);
-  ok('  the text says paid, by Venmo', /Paid by venmo\./.test(s.pay_text), s.pay_text);
+  eq('  and by Venmo', s.paid_method, 'VENMO');
   const again = await call(BRAY, { pay: { compensation_id: quillComp.id, method: 'VENMO' } });
   ok('  paying twice is refused as already paid', again.body.already === true, again.body);
 }

@@ -82,8 +82,11 @@ const AREA_BY_TYPE = {
    * the app for the day-after review, and the app had nothing to say about the day he had just
    * run. That review is operational: it closes out the day, and the person who ran it is the
    * person holding the facts. The money detail inside it is still Bray's to action, and ownership
-   * has never restricted reading anything. */
-  OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
+   * has never restricted reading anything.
+   *
+   * DAY CLOSE-OUT (owner 2026-10-12): the day review became the close-out, which is Bray's screen (the pay, the cash, the
+   * reviews, the expense line). Lyle keeps only the cash card (CASH_HANDOVER) from it. */
+  OBLIGATION_DAY_REVIEW: AREAS.FINANCIAL_BACK_OFFICE,
   /* DAY-AFTER TEXTS ARE BRAY'S (owner, day-after-1, 2026-10-11). The check-in, the review request and the
      thank-you are one job, with one owner: Bray. It is quality-and-reconciliation work, sent a day later,
      and the thing it produces is a complaint to act on rather than a decision about a delivery in flight.
@@ -215,6 +218,9 @@ const AREA_BY_TYPE = {
   /* data-repair-1: a corrected tip left a balance between HSF and a driver. */
   TIP_BALANCE_OPEN: AREAS.FINANCIAL_BACK_OFFICE,
   CASH_WITH_DRIVER: AREAS.FINANCIAL_BACK_OFFICE,
+  /* "SILAS IS BACK: CASH HE HANDED YOU?" (day close-out, owner 2026-10-12): the one card Lyle gets from the money side. He is the
+     one who took the cash; Bray can enter the same number on the close-out. */
+  CASH_HANDOVER: AREAS.OPERATIONS,
   EXPENSE_NEEDS_DETAIL: AREAS.FINANCIAL_BACK_OFFICE,
   MANUAL_RECORD_INCOMPLETE: AREAS.FINANCIAL_BACK_OFFICE,
   POSSIBLE_DUPLICATE_WORK: AREAS.FINANCIAL_BACK_OFFICE,

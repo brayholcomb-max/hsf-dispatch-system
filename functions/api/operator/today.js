@@ -1361,6 +1361,8 @@ export const onRequestGet = handler(async (context) => {
   const NEVER_CUT = new Set([
     'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN',
     'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
+    /* Lyle's one money card: a driver is back and his cash is not confirmed. Bounded: six at most (back-office.mjs). */
+    'CASH_HANDOVER',
     'SERVICE_RECOVERY_DUE',
     /* A customer's promise at risk on the day itself is bounded by the day's stops and is the
        one thing TODAY exists to show early (OCP1). */

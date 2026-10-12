@@ -599,7 +599,7 @@ async function main() {
 
   /* ================================================================== 10. MONEY BACK */
   console.log('\n==== 10. MONEY BACK ====');
-  s = await stage('MONEY BACK', { stage: 'MONEY_BACK', head: 'MONEY 2 THINGS TO CLOSE', owner: BRAY, action: { label: 'REVIEW', act: 'day-review' } });
+  s = await stage('MONEY BACK', { stage: 'MONEY_BACK', head: 'MONEY 2 THINGS TO CLOSE', owner: BRAY, action: { label: 'CLOSE OUT', act: 'day-review' } });
   ok('  cash with a driver and the unchecked Venmo, said as kinds', /cash still with a driver/.test(s.b.concern.says) && /not checked/.test(s.b.concern.says), s.b.concern.says);
   ok('  and Lyle reads "Waiting on Bray"', /^Waiting on Bray: /.test(s.j.concern.says), s.j.concern.says);
   setClock(at(0, '15:00'));
@@ -612,13 +612,12 @@ async function main() {
 
   /* ================================================================== 11. DRIVERS PAID */
   console.log('\n==== 11. DRIVERS PAID ====');
-  s = await stage('DRIVERS PAID', { stage: 'DRIVERS_PAID', head: /^PAY 1 DRIVER · \$\d+\.\d{2}$/, owner: BRAY, action: { label: 'PAY ' + Y.first.toUpperCase(), act: 'pay-person' } });
+  s = await stage('DRIVERS PAID', { stage: 'DRIVERS_PAID', head: /^PAY 1 DRIVER · \$\d+\.\d{2}$/, owner: BRAY, action: { label: 'PAY ' + Y.first.toUpperCase(), act: 'day-review' } });
   ok('  tips are not in it', /Tips not included/.test(s.b.concern.says), s.b.concern.says);
   setClock(at(0, '18:00'));
   const dm = (await call('/api/operator/day-money?date=' + D, { token: BRAY_T })).data;
   const yLine = dm.drivers.find((x) => x.driver_id === Y.id);
-  ok('Bray’s pay text: first name, tips named and kept out, not yet paid', !!yLine && new RegExp('^Hi ' + Y.first + ',').test(yLine.pay_text) &&
-    /Tips you kept \(\$15\.00\)/.test(yLine.pay_text) && !/Paid by/.test(yLine.pay_text), yLine && yLine.pay_text);
+  ok('the pay text is the close-out’s now: the money screen carries none', !!yLine && yLine.pay_text === undefined, yLine && Object.keys(yLine));
   const COMP = yLine && yLine.comp_id;
   r = await call('/api/operator/back-office', { token: BRAY_T, body: { pay: { compensation_id: COMP, method: 'VENMO' } } });
   ok('setup: Bray records ' + Y.first + ' paid', r.status === 200 && r.data.paid === true, r.data);
@@ -627,7 +626,7 @@ async function main() {
 
   /* ================================================================== 12. DAY CLOSED */
   console.log('\n==== 12. DAY CLOSED (Saturday evening) ====');
-  s = await stage('DAY CLOSED, to confirm', { stage: 'DAY_CLOSED', head: 'CLOSE THE DAY', owner: LYLE, action: { label: 'CONFIRM', act: 'day-review' } });
+  s = await stage('DAY CLOSED, to confirm', { stage: 'DAY_CLOSED', head: 'CLOSE THE DAY', owner: BRAY, action: { label: 'CLOSE OUT DAY', act: 'day-review' } });
   ok('  naming the balance it closes with', /Thornwell still owes \$\d+\.\d{2}/.test(s.j.concern.says), s.j.concern.says);
   setClock(at(0, '20:00'));
   r = await call('/api/operator/day-review', { body: { date: D } });
@@ -745,8 +744,8 @@ async function main() {
     const yl = m.drivers.find((x) => x.driver_id === Y.id);
     if (m.drivers.length !== 1 || !yl || yl.pay_state !== 'PAID' || comps.length !== 1 || comps[0].payment_status !== 'PAID' || comps[0].paid_cents !== comps[0].owed_cents ||
         comps[0].paid_at !== paidRow.paid_at || comps[0].owed_cents !== paidRow.owed_cents || owedCard ||
-        !/Paid by venmo/.test(yl.pay_text || '') || !(m.closeout && m.closeout.drivers_paid === true)) {
-      bad.R2.push({ k, drivers: m.drivers.map((x) => [x.first_name, x.pay_state]), comps, owedCard, text: yl && yl.pay_text });
+        yl.paid_method !== 'VENMO' || !(m.closeout && m.closeout.drivers_paid === true)) {
+      bad.R2.push({ k, drivers: m.drivers.map((x) => [x.first_name, x.pay_state]), comps, owedCard, method: yl && yl.paid_method });
     }
     /* R3 */
     const rc = await recoveryCards(jt, bt);

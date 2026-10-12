@@ -52,7 +52,10 @@ import { deliveredBy, BASIS } from './delivered-by.mjs';
 export const TIER = { CONFIDENT: 'CONFIDENT', POSSIBLE: 'POSSIBLE', UNMATCHED: 'UNMATCHED' };
 
 /* Something other than a name agrees that this review belongs to this delivery. */
-const CONFIDENT_CONFIDENCE = new Set(['OPERATOR_CONFIRMED', 'RELATED_CUSTOMER', 'PHONE_EXACT']);
+/* NAME_AND_DELIVERY_WINDOW (day close-out, owner 2026-10-12): a pasted Google review whose reviewer name is the full name of
+   exactly one customer HSF delivered to in the weeks before the review. Google gives a display name and nothing else, so the
+   name alone is only POSSIBLE; the name AND a delivery in the review's window, unique, is the second thing that agrees. */
+const CONFIDENT_CONFIDENCE = new Set(['OPERATOR_CONFIRMED', 'RELATED_CUSTOMER', 'PHONE_EXACT', 'NAME_AND_DELIVERY_WINDOW']);
 /* The names line up and nothing else does. */
 const POSSIBLE_CONFIDENCE = new Set(['EXACT_UNIQUE', 'HOUSEHOLD_AND_NAME']);
 

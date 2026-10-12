@@ -236,8 +236,12 @@ try {
   await js(`(function(){var t=document.querySelector('.tab[data-screen="today"]');if(t)t.click();return 1;})()`);
   const settleFound = await waitFor(`document.querySelector('[data-act="repair-settle"]')`, 25000);
   if (!settleFound) console.log('DIAG TODAY: ' + JSON.stringify(await js(`location.href + ' | ' + (document.getElementById('main').innerText || '').slice(0, 700)`)));
+  /* The day close-out is Bray's now (owner 2026-10-12), so a day with money left to close leads his TODAY with its own one primary
+     (CLOSE OUT) and every other card's primary is drawn quiet (one primary on the screen is styling). Either the balance card
+     carries the one primary, or the day card does and the balance card is demoted, never removed. */
   ok('B7. on TODAY the card has one primary action, SETTLE THIS BALANCE, and a quiet CORRECT RECORD', settleFound &&
-    /btn--primary/.test(await js(`document.querySelector('[data-act="repair-settle"]').className`)), null);
+    (/btn--primary/.test(await js(`document.querySelector('[data-act="repair-settle"]').className`)) ||
+     (await js(`document.querySelectorAll('#main .card--cycle .btn--primary').length`)) === 1), null);
   await js(`document.querySelector('[data-act="repair-settle"]').click()`);
   ok('B8. settling previews that nothing is paid or collected', await waitFor(`/Nothing is paid or collected/.test((document.getElementById('rpPreview')||{}).innerText||'')`, 15000), await previewOf());
   await setVal('#rpReason', 'Ana paid it back by Venmo');

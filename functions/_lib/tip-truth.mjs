@@ -79,3 +79,23 @@ export async function tipsHeldByHsf(db, date) {
   ).bind(date).all().catch(() => ({ results: [] }));
   return new Map(results.map((r) => [r.driver_id, Number(r.held) || 0]));
 }
+
+/* The same tip money, per delivery (day close-out, 2026-10-12): the pay text names the customer a tip came with
+   ("$5 tip, the rest of the Mansworth tip, you kept $40 of the $45"). Map keyed 'stop:<route_stop_id>' or 'order:<order_id>'
+   (a line written without a stop is found by its order). Reads only; the per-driver total above is the sum of these. */
+export async function tipsHeldByDelivery(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT route_stop_id, order_id,
+            COALESCE(SUM(COALESCE(tip_cents, 0)), 0) +
+            COALESCE(SUM(CASE WHEN difference_class = 'DRIVER_TIP' AND difference_cents > 0 THEN difference_cents ELSE 0 END), 0) AS held
+       FROM revenue_entries
+      WHERE occurred_date = ? AND data_mode = 'PRODUCTION' AND status != 'VOID' AND driver_id IS NOT NULL
+      GROUP BY route_stop_id, order_id`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  const out = new Map();
+  for (const r of results) {
+    const key = r.route_stop_id ? 'stop:' + r.route_stop_id : (r.order_id ? 'order:' + r.order_id : null);
+    if (key) out.set(key, (out.get(key) || 0) + (Number(r.held) || 0));
+  }
+  return out;
+}

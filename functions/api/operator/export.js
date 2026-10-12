@@ -218,7 +218,12 @@ const ENTITIES = {
      rows say who used HSF's wheelbarrow or strap; driver_referral_bonuses is the once-per-order referral ledger. */
   day_packets: 'SELECT * FROM day_packets ORDER BY delivery_date, generated_at, id',
   day_packet_equipment: 'SELECT * FROM day_packet_equipment ORDER BY delivery_date, driver_id',
-  driver_referral_bonuses: 'SELECT * FROM driver_referral_bonuses ORDER BY created_at, id'
+  driver_referral_bonuses: 'SELECT * FROM driver_referral_bonuses ORDER BY created_at, id',
+  /* operator-release-b-3 (0099): the day close-out. Who handed Lyle what cash, the official end and told start Bray set, and
+     the day's closed-out expense line; a backup that lacked them would read a confident zero for a paid day. */
+  driver_cash_handovers: 'SELECT * FROM driver_cash_handovers ORDER BY delivery_date, created_at, id',
+  day_closeout_drivers: 'SELECT * FROM day_closeout_drivers ORDER BY delivery_date, driver_id',
+  day_closeouts: 'SELECT * FROM day_closeouts ORDER BY delivery_date'
 };
 
 function toCsv(rows) {

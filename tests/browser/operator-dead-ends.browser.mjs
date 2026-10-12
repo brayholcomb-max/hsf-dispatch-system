@@ -249,45 +249,47 @@ await tap('PROBLEM_DRIVER_ISSUE', 'order-edit');
 ok('a delivery problem opens that order', await waitFor(`document.getElementById('opSheet') && window.__zzLog.some(function(u){return u.indexOf('/api/operator/orders/${ORDER}')!==-1;})`, 20000));
 await back();
 
-console.log('\n== the day review’s "Needs a decision" lines get buttons where the screen exists ==');
+console.log('\n== the day close-out’s checks get buttons where the screen exists ==');
 {
-  /* The review sheet is drawn from the server's answer; the shim hands it one line of each kind. */
+  /* The close-out is drawn from the server's answer; the shim hands it one check of each kind. */
   await js(`(function(){ var f = window.fetch; window.fetch = function (u, o) {
-    if (/\\/api\\/operator\\/day-review\\?/.test(String(u))) {
-      return f.call(this, u, o).then(function (res) { return res.clone().json().then(function (j) {
-        j.review = j.review || { deliveries: { completed: 1, canceled: 0, unaccounted: 0, drivers_used: 1 }, drivers: [],
-          money: { headline: 'Fixture.', display: { business_expected: '$0', cash_counted_not_back: '$0', cash_unreported: '$0', non_cash: '$0', non_cash_awaiting: '$0' }, non_cash_awaiting_cents: 0, tips_note: '' } };
-        j.review.exceptions = [
-          { kind: 'CASH_NOT_BACK', driver_id: '${DRV}', what: 'ZZ cash', evidence: 'e', action: 'COUNT IT IN' },
-          { kind: 'CASH_AMOUNT_UNREPORTED', driver_id: '${DRV}', what: 'ZZ unreported', evidence: 'e', action: 'ASK WHAT WAS TAKEN' },
-          { kind: 'CUSTOMER_STILL_OWES', driver_id: '${DRV}', what: 'ZZ owes', evidence: 'e', action: 'OPEN THE MONEY SCREEN' },
-          { kind: 'HOURS_UNKNOWN', driver_id: '${DRV}', what: 'ZZ hours', evidence: 'e', action: 'RECORD THE HOURS' },
-          { kind: 'DELIVERY_UNACCOUNTED', order_id: '${ORDER}', what: 'ZZ unaccounted', evidence: 'e', action: 'SAY WHAT HAPPENED' },
-          { kind: 'CUSTOM_COUNT_DEVIATION', order_id: '${ORDER}', exception_id: 'exc_zz', what: 'ZZ count', evidence: 'e', action: 'REVIEW THE COUNT' },
-          { kind: 'SOMETHING_ELSE', what: 'ZZ other', evidence: 'e', action: 'DO A THING' }];
-        return new Response(JSON.stringify(j), { status: 200, headers: { 'Content-Type': 'application/json' } }); }); });
+    if (/\\/api\\/operator\\/day-closeout\\?date=/.test(String(u))) {
+      var body = { ok: true, closeout: { date: '${DAY}', short_date: '1/1', weekday: 'Saturday', rate_cents: 1600, closed: false, can_close: false, deliveries: 1,
+        customers: { rows: [], revenue_cents: 0, tips_cents: 0, cash_with_lyle_cents: 0, owing: [] }, cash: { drivers: [], with_lyle_cents: 0 }, drivers: [],
+        reviews: { for_day: [], open: [] }, expense_lines: [], summary: { revenue_cents: 0, tips_cents: 0, cash_with_lyle_cents: 0, labor_cents: 0, review_cents: 0, referral_cents: 0 },
+        checks: [
+          { kind: 'CASH_NOT_CONFIRMED', blocking: true, step: 'cash', driver_id: '${DRV}', text: 'ZZ cash' },
+          { kind: 'CASH_AMOUNT_NOT_RECORDED', blocking: true, step: 'cash', text: 'ZZ unreported' },
+          { kind: 'AMOUNT_NOT_RECORDED', blocking: true, step: 'customers', text: 'ZZ owes' },
+          { kind: 'HOURS_UNKNOWN', blocking: true, step: 'drivers', driver_id: '${DRV}', text: 'ZZ hours' },
+          { kind: 'DELIVERY_UNACCOUNTED', blocking: true, step: 'customers', order_id: '${ORDER}', text: 'ZZ unaccounted' },
+          { kind: 'CUSTOM_COUNT_DEVIATION', blocking: false, step: 'customers', order_id: '${ORDER}', text: 'ZZ count' },
+          { kind: 'SOMETHING_ELSE', blocking: true, text: 'ZZ other' }] } };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     }
     return f.call(this, u, o); }; return 1; })()`);
-  const drBtns = async () => js(`JSON.stringify(Array.from(document.querySelectorAll('#opSheet .note--warn')).map(function(n){ var b = n.querySelector('button[data-act]'); return { what: n.querySelector('strong').textContent, act: b && b.getAttribute('data-act'), d: b ? Object.assign({}, b.dataset) : null }; }))`).then(JSON.parse);
+  const drBtns = async () => js(`JSON.stringify(Array.from(document.querySelectorAll('#sheetBody [data-check]')).map(function(n){ var b = n.tagName === 'P' ? n.nextElementSibling && n.nextElementSibling.querySelector('button[data-act]') : n.querySelector('button[data-act]'); return { what: (n.querySelector('strong') || n).textContent, act: b && b.getAttribute('data-act'), d: b ? Object.assign({}, b.dataset) : null }; }))`).then(JSON.parse);
   const openReview = async () => { await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act','day-review'); b.setAttribute('data-date','${DAY}'); b.id='zzDr'; document.getElementById('main').appendChild(b); b.click(); b.remove(); return 1; })()`);
-    return waitFor(`document.getElementById('opSheet') && /ZZ cash/.test(document.getElementById('opSheet').innerText)`, 20000); };
-  ok('the review opens', await openReview());
+    const up = await waitFor(`document.getElementById('sheetBody') && document.querySelector('#sheetBody [data-act="co-step"][data-step="close"]')`, 20000);
+    await js(`document.querySelector('#sheetBody [data-act="co-step"][data-step="close"]').click()`);
+    return up && await waitFor(`/ZZ cash/.test(document.getElementById('sheetBody').innerText)`, 20000); };
+  ok('the close-out opens on its CLOSE step with the checks', await openReview());
   const rows = await drBtns();
   const by = (w) => rows.find((r) => r.what === w) || {};
-  ok('COUNT IT IN -> MONEY, cash, that day', by('ZZ cash').act === 'go-money' && by('ZZ cash').d.focus === 'cash' && by('ZZ cash').d.date === DAY, by('ZZ cash'));
-  ok('ASK WHAT WAS TAKEN -> MONEY, cash', by('ZZ unreported').act === 'go-money' && by('ZZ unreported').d.focus === 'cash', by('ZZ unreported'));
-  ok('OPEN THE MONEY SCREEN -> MONEY, that day', by('ZZ owes').act === 'go-money' && by('ZZ owes').d.date === DAY, by('ZZ owes'));
-  ok('RECORD THE HOURS -> the hours sheet for that driver and day', by('ZZ hours').act === 'dm-hours' && by('ZZ hours').d.driver === DRV && by('ZZ hours').d.date === DAY, by('ZZ hours'));
-  ok('SAY WHAT HAPPENED -> that order', by('ZZ unaccounted').act === 'order-edit' && by('ZZ unaccounted').d.id === ORDER, by('ZZ unaccounted'));
-  ok('REVIEW THE COUNT -> that order', by('ZZ count').act === 'order-edit' && by('ZZ count').d.id === ORDER, by('ZZ count'));
+  ok('a cash line -> the CASH step', by('ZZ cash').act === 'co-step' && by('ZZ cash').d.step === 'cash', by('ZZ cash'));
+  ok('an amount nobody recorded on a cash delivery -> MONEY, cash, that day', by('ZZ unreported').act === 'go-money' && by('ZZ unreported').d.focus === 'cash' && by('ZZ unreported').d.date === DAY, by('ZZ unreported'));
+  ok('a payment with no amount -> MONEY, that day', by('ZZ owes').act === 'go-money' && by('ZZ owes').d.date === DAY, by('ZZ owes'));
+  ok('hours HSF cannot work out -> the hours sheet for that driver and day', by('ZZ hours').act === 'dm-hours' && by('ZZ hours').d.driver === DRV && by('ZZ hours').d.date === DAY, by('ZZ hours'));
+  ok('a delivery nobody recorded -> that order', by('ZZ unaccounted').act === 'order-edit' && by('ZZ unaccounted').d.id === ORDER, by('ZZ unaccounted'));
+  ok('a count to review -> that order', by('ZZ count').act === 'order-edit' && by('ZZ count').d.id === ORDER, by('ZZ count'));
   ok('a kind with no screen keeps its words and gets no button', by('ZZ other').act === null || by('ZZ other').act === undefined, by('ZZ other'));
   /* tap two of them */
-  await js(`document.querySelector('#opSheet button[data-act="dm-hours"]').click()`);
-  ok('RECORD THE HOURS opens the hours sheet', await waitFor(`document.getElementById('opSheet') && /Hours worked/i.test(document.getElementById('opSheet').innerText)`, 15000));
+  await js(`document.querySelector('#sheetBody button[data-act="dm-hours"]').click()`);
+  ok('ENTER HOURS opens the hours sheet', await waitFor(`document.getElementById('opSheet') && /Hours worked/i.test(document.getElementById('opSheet').innerText)`, 15000));
   await closeSheet();
-  ok('the review opens again', await openReview());
-  await js(`document.querySelector('#opSheet button[data-act="go-money"][data-focus="cash"]').click()`);
-  ok('COUNT IT IN closes the review and opens MONEY at the cash', await waitFor(`!document.getElementById('opSheet') && document.getElementById('cashCard')`, 30000));
+  ok('the close-out opens again', await openReview());
+  await js(`document.querySelector('#sheetBody button[data-act="go-money"][data-focus="cash"]').click()`);
+  ok('OPEN MONEY AT THE CASH closes the close-out and opens MONEY at the cash', await waitFor(`!document.getElementById('opSheet') && document.getElementById('cashCard')`, 30000));
 }
 
 await chrome.close();

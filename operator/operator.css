@@ -1834,6 +1834,1239 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .cycle-more { margin-top: 0.75rem; }
 .cycle-more > summary { font-size: 0.9375rem; font-weight: 700; cursor: pointer; min-height: 2.75rem;
   display: flex; align-items: center; }
+/* THE DAY CLOSE-OUT (owner 2026-10-12): five steps, one thing at a time. rem only, so large text never clips it (hsf-operator-css-is-rem). */
+.co-track { display: flex; flex-wrap: wrap; gap: 0.375rem; margin: 0 0 0.75rem; }
+.co-dot { flex: 1 1 auto; min-height: 2.75rem; min-width: 0; padding: 0.25rem 0.5rem; border: 1px solid var(--line, #d5dae1); border-radius: 0.5rem;
+  background: var(--card, #fff); color: inherit; font: inherit; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.02em; overflow-wrap: anywhere; }
+.co-dot.is-now { background: #1f2933; color: #fff; border-color: #1f2933; }
+.co-dot.is-bad { border-color: #b3261e; }
+.co-bang { color: #b3261e; font-weight: 800; }
+.co-dot.is-now .co-bang { color: #ffd9d6; }
+.co-list { list-style: none; margin: 0 0 0.75rem; padding: 0; }
+.co-cust, .co-rev { padding: 0.625rem 0; border-bottom: 1px solid var(--line, #e3e7ec); overflow-wrap: anywhere; }
+.co-line { margin: 0.125rem 0; font-size: 0.9375rem; line-height: 1.4; overflow-wrap: anywhere; }
+.co-totals { display: grid; grid-template-columns: 1fr auto; gap: 0.25rem 0.75rem; margin: 0.75rem 0; font-size: 1rem; }
+.co-totals dt { margin: 0; overflow-wrap: anywhere; } .co-totals dd { margin: 0; text-align: right; font-weight: 700; }
+.co-card h3 { margin: 0 0 0.5rem; font-size: 1.125rem; }
+.co-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.625rem; padding: 0.375rem 0; font-size: 1rem; overflow-wrap: anywhere; }
+.co-row > span:first-child { min-width: 4.5rem; color: var(--muted, #5b6472); }
+.co-sub { margin: 0 0 0.375rem 1rem; padding: 0; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.co-also { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.375rem 0; font-size: 0.9375rem; line-height: 1.35; overflow-wrap: anywhere; }
+.co-also input { width: 1.5rem; height: 1.5rem; flex: 0 0 auto; }
+.co-total { margin: 0.75rem 0 0.375rem; font-size: 1.125rem; overflow-wrap: anywhere; } .co-total strong { font-size: 1.375rem; }
+.co-text { width: 100%; box-sizing: border-box; margin: 0.375rem 0 0.5rem; font: inherit; font-size: 0.9375rem; line-height: 1.45; padding: 0.5rem;
+  border: 1px solid var(--line, #d5dae1); border-radius: 0.5rem; background: #f6f8fa; color: inherit; user-select: text; -webkit-user-select: text; }
+.co-ok { margin: 0.25rem 0; color: #1b6e3c; font-weight: 700; }
+.co-edit { display: inline-block; margin: 0.25rem 0; } .co-edit[open] { display: block; flex-basis: 100%; }
+.co-edit > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; }
+.co-edit > summary::-webkit-details-marker { display: none; }
+.co-nav { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0 0; } .co-nav .btn--primary { flex: 1 1 10rem; }
+.co-expense { margin: 0.25rem 0; padding: 0.5rem; background: #f6f8fa; border-radius: 0.5rem; font-size: 0.9375rem; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
+/* FILL MY SPACE (0082): an explicit, tappable choice on the CUSTOM line. */
+.pkgline-fill { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin: 8px 0 2px; font-size: 1rem; line-height: 1.3; }
+.pkgline-fill input { width: 1.375rem; height: 1.375rem; flex: 0 0 auto; margin: 0; }
+.pkgline-err {
+  font-size: 0.8125rem; font-weight: 600; line-height: 1.35; color: #b00020; margin: 6px 2px 0;
+  background: #fdecef; border-left: 3px solid #b00020; padding: 6px 8px; border-radius: 0 6px 6px 0;
+}
+.pkgline-add { width: 100%; min-height: 48px; margin-top: 10px; letter-spacing: .06em; }
+.pkgtotals { margin-top: 12px; border-top: 2px solid var(--line); padding-top: 10px; }
+.pkgtotal-row {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px;
+  font-size: 0.875rem; font-weight: 500; line-height: 1.5; padding: 2px 2px;
+}
+.pkgtotal-row > * { min-width: 0; overflow-wrap: anywhere; }
+.pkgtotal-row > strong { margin-left: auto; }
+.pkgtotal-row--adj { color: var(--muted); }
+.pkgtotal-row--due {
+  font-size: 1.125rem; font-weight: 800; line-height: 1.4; border-top: 1px solid var(--line);
+  margin-top: 6px; padding-top: 8px;
+}
+
+/* ---------- ELIGIBILITY BOARD (5.0H.11) -----------------------------------
+   Every active order for the date, exactly once, in a named category, with the
+   one action that moves it forward. Day blockers sit above and are visually
+   distinct — they are facts about the DAY, not about any one order. */
+.blockers { margin-bottom: 16px; }
+.blocker {
+  border-left: 4px solid #b00020; background: #fdecef;
+  padding: 10px 12px; border-radius: 0 8px 8px 0; margin: 8px 0;
+}
+.blocker strong { display: block; font-size: 0.9375rem; }
+.eligsec { margin: 14px 0; }
+.eligsec h3 { font-size: 0.9375rem; margin: 0 0 2px; display: flex; align-items: center; gap: 8px; }
+.eligcount {
+  font: 700 12px/1 inherit; background: var(--line, #e6e6ea); color: var(--muted);
+  border-radius: 999px; padding: 4px 8px;
+}
+.eligsec--ok h3 { color: #0a6b2e; }
+.eligsec--warn h3 { color: #92400e; }
+.eligrow {
+  display: flex; gap: 10px; align-items: flex-start; justify-content: space-between;
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0;
+  background: #fff; flex-wrap: wrap;
+}
+.eligrow-main { flex: 1 1 220px; min-width: 0; }
+.eligrow-main strong { font-size: 1rem; }
+.eligrow-main .sub { margin: 2px 0 0; }
+.eligrow-blocker { color: #b00020; font: 600 13px/1.4 inherit; margin: 6px 0 0; }
+.eligrow-act { display: flex; gap: 8px; flex-wrap: wrap; flex: 0 0 auto; }
+.eligrow-act .btn { min-height: 44px; }
+@media (max-width: 400px) {
+  .eligrow-act { width: 100%; }
+  .eligrow-act .btn { flex: 1 1 auto; }
+}
+
+/* ---------- LOCKED STATE (5.0H.11, Gate 6) ---------------------------------
+   `hidden` could not win: .tabs is declared `display: flex` in two places, and
+   a display rule beats the user-agent's [hidden] rule, so the tab bar stayed
+   visible AND tappable on a locked device. This is an attribute on <body>, so
+   it outranks any component rule, and !important closes the last gap. A future
+   `.tabs { display: flex }` cannot reopen this hole. */
+body[data-locked="1"] .tabs,
+body[data-locked="1"] #lockBtn,
+body[data-locked="1"] #moreBtn { display: none !important; }
+body[data-locked="1"] #main { display: none !important; }
+body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
+/* The auth shell is never hidden by a locked state — it IS the locked state. */
+#authShell .card[hidden] { display: none; }
+
+/* ---------- LOAD SEGMENTS (5.0H.12) ---------------------------------------- */
+.notroadorder {
+  margin: 10px 0; padding: 10px 12px; border-radius: 8px;
+  background: #fff4e5; border: 1px solid #f0b47a; color: #7a3e00;
+  font: 800 12px/1.35 inherit; letter-spacing: .06em; text-align: center;
+}
+.loadseg { border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; overflow: hidden; }
+.loadseg--reload { border-color: #f0b47a; }
+.loadseg-head {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; background: #f4f4f7;
+  font: 600 13px/1.3 inherit;
+}
+.loadseg--reload .loadseg-head { background: #fff4e5; }
+.loadseg-head strong { font: 800 13px/1.3 inherit; letter-spacing: .05em; }
+.loadseg-from { color: var(--muted); font-size: 0.75rem; letter-spacing: .04em; }
+.loadseg-cap { margin-left: auto; font-size: 0.75rem; color: var(--muted); }
+.loadseg-cap--full { color: #92400e; font-weight: 700; }
+
+/* ---------- TWO-TAP ASSIGNMENT (5.0H.15) ---------------------------------- */
+.driverpick {
+  display: block; width: 100%; text-align: left;
+  min-height: 44px; padding: 12px; margin: 8px 0;
+  border: 1px solid var(--line); border-radius: 10px;
+  /* COLOUR STATED HERE, NOT INHERITED (5.0H.19).
+
+     These rows were rendered with .btn--ok to mark the recommended ones, which
+     sets `color: #fff` — white text on this white background. The driver's
+     NAME, the single most important word on the screen a person taps to pick
+     one, was invisible. Setting both here means no button modifier can wash
+     the row out again. */
+  background: #fff; color: var(--ink, #111);
+}
+/* The recommended rows are marked with a border and a tint, never by inverting
+   the text. */
+.driverpick--best { border-color: var(--ok, #1a7f37); border-width: 2px; }
+.driverpick-name { display: block; font: 800 16px/1.25 inherit; color: var(--ink, #111); }
+.driverpick-line { display: block; font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
+.driverpick-why { display: block; font-size: 0.75rem; color: var(--brand, #c8102e); margin-top: 4px; }
+.blockeddrivers { margin-top: 12px; }
+.blockeddrivers summary {
+  min-height: 44px; display: flex; align-items: center;
+  font: 700 13px/1.2 inherit; letter-spacing: .04em; cursor: pointer;
+}
+.blockeddrivers .driverpick { opacity: .78; border-style: dashed; }
+.blocker-line { color: #92400e; }
+.ordercard .btn--big { width: 100%; min-height: 48px; margin-top: 10px; }
+
+/* ===========================================================================
+   5.0H.36 — THE SIMPLIFICATION
+
+   Three tabs, one question per screen, and a delivery day that is one card
+   instead of a standing job. Everything below styles the pieces that carry
+   that: the caught-up state, the Saturday stage card, and the exception shape.
+   =========================================================================== */
+
+/* CAUGHT UP IS A STATE WORTH SEEING.
+
+   It used to be a grey line of small text under a heading — the same weight as
+   an error. Most Saturdays nothing needs Harlan, so the commonest state in the
+   whole product was the one that looked like nothing had loaded. */
+.card--clear {
+  border-left: 4px solid var(--ok);
+  background: color-mix(in srgb, var(--ok) 5%, var(--card, #fff));
+}
+.card--clear h2 { font-size: 1.5rem; line-height: 1.2; margin-bottom: 6px; }
+
+/* THE DAY, AS ONE CARD. */
+.card--stage { border-left: 4px solid var(--brand); }
+.stage-when {
+  font-size: 0.7812rem; font-weight: 700; letter-spacing: .07em;
+  color: var(--muted); margin: 0 0 10px;
+}
+.stage-state { font-size: 1.375rem; font-weight: 800; line-height: 1.25; margin: 12px 0 4px; }
+
+.satfigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.satfig-v { font-size: 1.625rem; font-weight: 700; line-height: 1.1; }
+.satfig-l { font-size: 0.7812rem; color: var(--muted); margin-top: 1px; }
+
+/* ONE EXCEPTION, ONE SHAPE.
+
+   Who, what happened, why it matters, one thing to do — always in that order,
+   always looking the same, so a person reading in a driveway at 7am does not
+   have to work out the shape of this one before reading it. */
+.exc { padding: 14px 0; border-top: 1px solid var(--line); }
+.exc:first-child { border-top: 0; padding-top: 2px; }
+.exc-who { font-size: 1.0625rem; font-weight: 700; line-height: 1.3; margin: 0 0 4px; }
+.exc-what { margin: 0 0 4px; line-height: 1.45; }
+.exc-why { margin: 0; color: var(--muted); font-size: 0.8438rem; line-height: 1.45; }
+.exc .rowcard-actions { margin-top: 10px; }
+
+/* Money, when the answer is a number. */
+.money-big { font-size: 2.125rem; font-weight: 700; line-height: 1.1; margin: 2px 0 6px; }
+.money-mid { font-size: 1.375rem; font-weight: 700; line-height: 1.15; margin: 0 0 2px; }
+
+/* Getting back to Today from the day view. */
+.backlink { margin: 0 0 10px; }
+
+/* TOUCH.
+
+   The stage card's button and every exception's primary action are the two
+   things tapped most in this app, and they are tapped one-handed. 48px, full
+   width on a phone, so the target is the row rather than the words. */
+.card--stage .btn--big,
+.exc .btn--primary { min-height: 48px; }
+@media (max-width: 560px) {
+  .card--stage .btn--big { width: 100%; }
+  .exc .rowcard-actions .btn { width: 100%; }
+  .exc .rowcard-actions .btn + .btn { margin-left: 0; margin-top: 8px; }
+  /* ONE RED THING PER EXCEPTION (design critique, 5.0H.49C). The secondary
+     action stays a full-height thumb target but stops competing with the
+     primary — a list of eight equal red buttons has no first thing in it. */
+  .exc .rowcard-actions .btn--quiet { width: auto; border-color: transparent; background: none;
+                                       padding: 8px 0; min-height: 44px; margin-top: 0; }
+}
+
+/* ---------------------------------------------------------------------------
+   SATURDAY IS OVER CAPACITY.
+
+   Deliberately looks like a decision rather than an error. It is not a failure
+   that HSF sold more wood than one Saturday holds — it is a good problem — and
+   a red alarm would make Harlan feel he had done something wrong. Warm, framed,
+   and quieter than the exception cards, which are for things that ARE wrong.
+   --------------------------------------------------------------------------- */
+.oc {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--warn, #b8860b);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 0 0 14px;
+  background: var(--surface-2, rgba(0, 0, 0, 0.02));
+}
+.oc-head { margin: 0 0 4px; font-size: 0.9375rem; letter-spacing: 0.01em; }
+.oc-lede { margin: 0 0 10px; font-size: 0.9375rem; font-weight: 600; }
+.oc-list { margin: 4px 0 10px; padding-left: 18px; }
+.oc-list li { margin: 2px 0; }
+.oc-alts { margin: 10px 0; padding: 8px 10px; border-radius: 8px;
+           background: var(--surface-3, rgba(0, 0, 0, 0.03)); }
+.oc-alts ul { margin: 4px 0 0; padding-left: 18px; }
+.oc-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.pill--warn { background: var(--warn, #b8860b); color: #fff; }
+
+/* THE ROUTE, AS A ROUTE (5.0H.48B, Part 12).
+
+   A barn reload used to be drawn in `.reread` — the red panel this app reserves
+   for "read this and fix it". A reload is not a fault. It is the ordinary
+   second trip that lets one driver serve ten customers, and dressing it as an
+   alarm taught the eye to skip real alarms.
+
+   A leg header is quiet furniture: it separates the route into the parts of the
+   day a person thinks in, and carries the times the scheduler already knew. */
+.leg {
+  margin: 12px 0 6px; padding: 5px 10px; border-radius: 8px;
+  background: var(--surface-3, rgba(0, 0, 0, 0.04));
+  font-size: 0.75rem; font-weight: 800; letter-spacing: .05em;
+  color: var(--muted, #6b7280);
+}
+.leg .sub { display: inline; font-weight: 600; letter-spacing: 0; }
+.leg--reload { background: var(--surface-3, rgba(0, 0, 0, 0.06)); }
+
+/* THE DAY ON A REAL MAP (5.0H.49B).
+
+   Restrained on purpose. This is a picture of a plan somebody has to act on, so
+   the street map is context and the coloured route is the subject. No gradients,
+   no shadows, no animation competing with the two marks that actually mean
+   something: an amber reload the owner is bringing, and a thicker ring on the
+   stop that is next.
+
+   The dashed "visit order" lines of 5.0H.49 are gone. They were a straight line
+   between two houses with a paragraph underneath explaining that they were not
+   roads — and a picture that needs an essay to say what it is not has already
+   failed. */
+.mp { width: 100%; height: 340px; border-radius: 12px; overflow: hidden;
+      background: var(--surface-2, #f6f7f9); margin: 6px 0 10px; }
+.mp-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+/* COMPACT, so ALL + two drivers fit one row on a phone (Part 13). Still a
+   thumb-sized target — the pill is short, not small. */
+.mp-key { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line, #d1d5db);
+          background: var(--surface, #fff); border-radius: 999px; padding: 9px 10px;
+          font: inherit; font-size: 0.75rem; font-weight: 700; cursor: pointer; color: inherit;
+          min-height: 40px; white-space: nowrap; }
+.mp-key .sub { font-size: 0.6875rem; font-weight: 600; }
+.mp-key--on { border-color: var(--lane, currentColor); box-shadow: inset 0 0 0 2px var(--lane, currentColor); }
+.mp-legend .mp-key:not(.mp-key--on) { opacity: .6; }
+.mp-key--all { font-weight: 800; letter-spacing: .06em; }
+.mp-dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.mp-detail { min-height: 46px; padding: 9px 11px; border-radius: 10px;
+             background: var(--surface-3, rgba(0, 0, 0, .035)); margin-bottom: 8px; }
+.mp-detail p { margin: 3px 0 0; }
+.mp-note { font-size: 0.7188rem; }
+
+/* A TASK THE OWNER TOOK ON, NOT A FAULT (5.0H.49C).
+
+   "You are bringing this load" was drawn in the red panel this app reserves
+   for "something is wrong and you must fix it". Nothing is wrong: Harlan chose
+   this, and the note is a reminder of what he chose. Red teaches the eye to
+   skip red. Amber is a job on the list. */
+.task-inline {
+  margin: 6px 0 10px; padding: 8px 10px; border-radius: 6px;
+  border-left: 4px solid #b45309; background: rgba(180, 83, 9, .08);
+  font-size: 0.8125rem; line-height: 1.4;
+}
+
+/* THE ROUTE AS A TIMELINE (5.0H.49C, Part 23).
+
+   One line per customer: number, name, the promise if there is one, then the
+   expected span, the wood and the money. The reload leg is the same height and
+   its CHANGE control sits on the right instead of wrapping into the times.
+   Editing controls are hidden until the row is tapped. */
+.leg { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.leg-main { min-width: 0; }
+.btn--xs { padding: 8px 12px; font-size: 0.6875rem; min-height: 44px; white-space: nowrap; flex: 0 0 auto; }
+.stoprow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 4px;
+           border-bottom: 1px solid var(--line, #e5e7eb); }
+.stoprow:last-child { border-bottom: 0; }
+.stoprow--editable { cursor: pointer; }
+.stoprow-seq { flex: 0 0 26px; height: 26px; border-radius: 50%; display: flex;
+               align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 800;
+               background: var(--surface-3, rgba(0, 0, 0, .06)); color: var(--muted, #6b7280); }
+.stoprow-main { flex: 1 1 auto; min-width: 0; }
+.stoprow-name { font-size: 0.9375rem; line-height: 1.3; }
+.stoprow-main .sub { margin: 2px 0 0; font-size: 0.8125rem; }
+.stoprow { flex-wrap: wrap; }
+.stoprow-actions { flex: 0 0 100%; display: flex; gap: 6px; padding: 6px 0 0 36px; }
+/* `hidden` has to beat display:flex, or every row shows its buttons and the
+   name column is crushed into a strip — which is exactly what happened. */
+.stoprow-actions[hidden] { display: none; }
+
+/* From the design critique (5.0H.49C, Part 26): the map's detail box is
+   invisible until it says something; the driver card's lead line outranks its
+   footnotes; the head keeps its pill beside the name. */
+.mp-detail--empty { background: transparent; min-height: 0; padding: 0 2px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.card-head h3 { margin: 0; }
+.sub--lead { color: var(--ink, #111827); font-size: 0.9062rem; }
+.sub--quiet { font-size: 0.75rem; opacity: .8; }
+
+/* THE MAP'S SYMBOL KEY (5.0H.50) — every shape on the map, named.
+   Small, quiet, and directly under the map so a reader never has to guess. */
+.mp-key-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0 2px;
+  font-size: 0.75rem; color: #4b5563; }
+.mp-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.mk { display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; font-size: 0.625rem; font-weight: 800;
+  border: 2px solid #1d4ed8; color: #1d4ed8; background: #fff; flex: 0 0 auto; }
+.mk--barn { background: #111827; border-color: #fff; color: #fff;
+  box-shadow: 0 0 0 1px #111827; }
+.mk--done { background: #1d4ed8; color: #fff; }
+/* THE STOP THAT IS HAPPENING NOW (5.0H.57). Heavier ring, dark outline: on a
+   map of a day in progress it is the one thing a person is looking for, and it
+   has to be findable without reading the numbers. */
+.mk--current { background: currentColor; color: #fff; box-shadow: 0 0 0 2px #111; }
+.mk--reload { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px; }
+.mk--owner { border-radius: 2px; transform: rotate(45deg); width: 14px; height: 14px;
+  background: #b45309; border-color: #b45309; }
+.mk--driver { width: auto; border-radius: 9px; padding: 0 7px; background: #1d4ed8;
+  color: #fff; border-color: #1d4ed8; height: 18px; }
+/* A driver who is actually sharing gets a ring on their filter pill, so the
+   selector says who is live without a second control. */
+.mp-dot--live { box-shadow: 0 0 0 3px rgba(4, 120, 87, .25); }
+
+/* THE DAY AS A ROW OF TARGETS (5.0H.50). A stop on a phone map is a 13px
+   circle in a cluster; these are 34px and in route order. */
+.mp-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+.mp-chip { min-width: 34px; height: 34px; border-radius: 17px; border: 2px solid #d1d5db;
+  background: #fff; color: #374151; font-weight: 800; font-size: 0.8125rem; padding: 0 8px;
+  cursor: pointer; }
+.mp-chip--done { background: #eef2ff; border-color: #c7d2fe; color: #4338ca; }
+.mp-chip--next { border-color: #1d4ed8; color: #1d4ed8; border-width: 3px; }
+.mp-chip--reload { border-radius: 8px; color: #1d4ed8; }
+.mp-chip--owner { color: #b45309; border-color: #b45309; }
+
+/* THE KEY FOLDS AWAY (5.0H.51). Six rows of permanent explanation above a
+   phone-sized map is more chrome than map. */
+.mp-keyfold { margin: 6px 0 2px; font-size: 0.75rem; }
+.mp-keyfold > summary { cursor: pointer; color: #4b5563; list-style: none;
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; }
+.mp-keyfold > summary::-webkit-details-marker { display: none; }
+.mp-keyfold > summary::after { content: '▾'; font-size: 0.625rem; }
+.mp-keyfold[open] > summary::after { content: '▴'; }
+.mp-keyfold .mp-key-row { margin-top: 6px; }
+
+/* CHANGING A DAY THAT HAS BEEN SENT (5.0H.51). Quiet when nothing has changed;
+   a card only when the world has actually moved. */
+.repaircard { margin: 12px 0 4px; padding: 12px 14px; border-left: 4px solid #b45309;
+  background: #fffbeb; border-radius: 6px; }
+.repaircard h3 { margin: 0 0 6px; font-size: 0.9375rem; }
+.repaircard ul.tight { margin: 0 0 8px; padding-left: 20px; }
+/* THE ANSWER, SET APART FROM WHAT PROMPTED IT (5.0H.57). The card says what
+   changed and then what to do about it; without a break between them the two
+   read as one paragraph and the recommendation is the part that gets skimmed. */
+.repaircard .repair-lead { margin: 10px 0 4px; }
+.repaircard li { margin-bottom: 6px; }
+.repaircard li:last-child { margin-bottom: 0; }
+.repaircard ul.tight li { margin: 2px 0; font-size: 0.875rem; }
+/* AN HSF CONTROL, NOT A BROWSER LINK (5.0H.70).
+   This was #1d4ed8 — the blue the MAP uses deliberately for markers, so they do
+   not read as alerts. Borrowed for a text button it made "Open this Saturday"
+   look like an unstyled anchor dropped into a screen where every other control
+   is brand red. Same weight and quietness, HSF's own colour. */
+.linkbtn { background: none; border: 0; padding: 0; color: var(--brand); font: inherit;
+  font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* A QUIET CONTROL IS STILL A CONTROL (5.0H.52, Part 40).
+ *
+ * The zero-order card's "Open this Saturday" was a bare link, 23px tall, on a
+ * screen whose rule is that every control a thumb aims at is at least 44. Quiet
+ * is about weight and colour, not about being hard to hit. */
+.linkbtn--tap {
+  min-height: 44px; padding: 10px 2px; display: inline-flex; align-items: center;
+}
+
+/* A SENT DAY IS NOT A RECOMMENDATION (5.0H.51). Calm rather than inviting: the
+   decision has been made and this is a record of it. */
+.planswitch--sent { border-left: 4px solid #047857; background: #f0fdf4; }
+
+/* THE ONE CALENDAR ITEM, on System health. Warm rather than alarming: an
+   expiring free trial is a thing to do in the next month, not a fault. */
+.card--warn {
+  border-left: 4px solid var(--warn, #b8860b);
+  background: color-mix(in srgb, var(--warn, #b8860b) 5%, var(--card, #fff));
+}
+
+/* A SATURDAY WITH NOTHING BOOKED IS NOT AN ALERT (5.0H.52, Part 40).
+ *
+ * The quiet card inherited `.card--stage`'s brand-red left bar, so the calmest
+ * state in the product was drawn in the same colour as the one that needs
+ * Harlan. Grey says "nothing here", which is the whole message. */
+.card--stage-quiet { border-left-color: var(--line, #e5e7eb); }
+.card--stage-quiet .stage-state { font-weight: 700; }
+
+/* ============================================================
+   THE MAP IS SOMETHING YOU USE, NOT SOMETHING YOU LOOK AT
+   (5.0H.54, Parts 28-33)
+   ============================================================ */
+
+/* Two controls and one short hint, under the map so they never sit on top of
+   a route or the customer a driver is approaching. */
+.mp-tools {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin: 8px 0 2px;
+}
+.mp-tools .btn { min-height: 36px; }
+.mp-hint { font-size: 0.75rem; color: var(--muted); }
+
+/* EXPANDED: the map takes the phone, without the browser's fullscreen — whose
+   behaviour differs across iOS versions and which hides HSF's own driver
+   selector and detail panel exactly when they are most useful. */
+.mp-card--expanded {
+  position: fixed; inset: 0; z-index: 900; margin: 0; border-radius: 0;
+  overflow-y: auto; background: var(--card, #fff);
+  padding: 10px 12px calc(12px + env(safe-area-inset-bottom));
+}
+.mp-card--expanded .mp { height: 62vh; }
+.mp-card--expanded .mp-detail { max-height: 22vh; overflow-y: auto; }
+body.mp-body-locked { overflow: hidden; }
+
+/* ============================================================
+   WHICH ORDER FIELDS HSF ACTUALLY NEEDS (5.0H.54, Parts 22-27)
+   ============================================================ */
+
+.fkey {
+  display: flex; flex-direction: column; gap: 4px;
+  background: var(--surface-2, #f6f7f9); border-radius: 10px;
+  padding: 10px 12px; margin-bottom: 14px; font-size: 0.7812rem;
+}
+.fkey span { display: flex; align-items: center; gap: 6px; }
+
+/* THE STARS. Red-brown for required, a genuine yellow for helpful — and the
+   word next to each says the same thing, because a form that distinguishes two
+   things only by colour is a form somebody cannot fill in. */
+.fmark { font-size: 0.8125rem; line-height: 1; margin-left: 5px; }
+.fmark--req  { color: var(--brand, #b3122b); }
+.fmark--help { color: #d9a400; }
+.fkey .fmark { margin-left: 0; }
+.fmark-t {
+  font-size: 0.6562rem; font-weight: 700; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--muted); margin-left: 4px;
+}
+.fkey .fmark-t { display: none; }
+
+.field--check { flex-direction: row; align-items: center; gap: 10px; }
+.field--check input { width: 20px; height: 20px; }
+.field--check span { font-weight: 600; }
+
+/* A manual day: three short answers per customer, side by side on a phone. */
+.mdrow { display: grid; grid-template-columns: auto 1fr 1fr; gap: 8px; align-items: end; }
+.mdrow .field { margin: 0; }
+.rowcard--done { opacity: .6; }
+
+/* WHICH MODE HSF CAN RUN IN (5.0H.54, Part 47). Two states, side by side, so a
+   failed enhancement never reads as a stopped business. */
+.modebar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.mode {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 0.75rem;
+  border-radius: 999px; padding: 7px 12px; border: 1px solid var(--line, #e5e7eb);
+}
+.mode--on  { background: #dcfce7; color: #14532d; border-color: #bbf7d0; }
+.mode--off { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+
+/* ============================================================
+   ONE MESSAGE, BESIDE THE FIELD IT IS ABOUT (5.0H.55, Parts 2-4)
+   ============================================================ */
+
+/* The field itself carries the state, so the explanation can be one short line
+   under the box rather than a paragraph at the bottom of a long form. */
+/* SCOPED TIGHT. `.field--bad > *` rather than a descendant selector, so a mark
+   can never bleed onto inputs inside a nested container. */
+.field--bad > input, .field--bad > select, .field--bad > textarea {
+  border-color: var(--brand, #b3122b);
+}
+/* The package editor wears the mark itself. */
+.pkglines.field--bad { border: 1px solid var(--brand, #b3122b); border-radius: 10px; }
+.fieldmsg {
+  margin: 4px 0 0; font-size: 0.7812rem; font-weight: 600;
+  color: var(--brand, #b3122b);
+}
+.sub--kept { color: var(--muted); }
+
+/* ============================================================
+   THE DECISION, FIRST (5.0H.55, Parts 6-8)
+   ============================================================ */
+
+.card--decide { border-left: 4px solid var(--brand, #b3122b); }
+.decide-h { font-size: 1.25rem; line-height: 1.2; margin-bottom: 10px; }
+
+.drow {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 9px 0; border-bottom: 1px solid var(--line, #eef0f3);
+}
+.drow:last-of-type { border-bottom: 0; }
+.drow-n { font-weight: 700; font-size: 0.9375rem; }
+.drow-tag {
+  display: block; font-size: 0.6875rem; font-weight: 600; color: var(--muted);
+  text-transform: none; letter-spacing: 0;
+}
+.drow-b { display: flex; gap: 8px; flex: 0 0 auto; }
+/* 44pt is the standard every other control on this app meets — a decision the
+   owner makes with a thumb, in a barn, deserves the same target as everything
+   else. 40 was not a rounding difference; it was below the line the mobile
+   geometry suite holds for the whole product. */
+.drow-b .btn { min-width: 60px; min-height: 44px; }
+.decide-n { margin-top: 10px; }
+
+/* WHICH TRUCK, FOR THE ONE DRIVER WHO HAS A CHOICE (5.0H.56 continuation).
+
+   It takes the full width under the driver's name rather than squeezing into
+   the YES/NO row, because a truck is named in words — "2018 Nissan Frontier",
+   "Dad's Silverado" — and two of those do not fit beside two buttons on a
+   375px phone. Wrapping the row instead keeps both truck names readable and
+   keeps every target at the same 44pt the rest of the app meets. */
+.drow { flex-wrap: wrap; }
+.trkpick {
+  flex: 1 0 100%;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 8px 0 2px; padding: 8px 10px;
+  background: var(--tint, #f6f7f9); border-radius: 10px;
+  border-left: 3px solid var(--brand, #b3122b);
+}
+/* Answered, so it stops asking. It stays on screen because "which truck is
+   Lowell bringing" is worth being able to read back, and worth being able to
+   change without hunting for the control that set it. */
+.trkpick--done { border-left-color: var(--ok, #1a7f37); background: transparent; padding-left: 10px; }
+.trkpick-q { font-size: 0.8125rem; font-weight: 700; color: var(--muted); flex: 0 0 auto; }
+.trkpick .btn { min-height: 44px; flex: 1 1 auto; }
+
+/* The date and the tools no longer compete with the decision above them. */
+.utilrow { align-items: flex-end; }
+
+/* The plan's decision, in one line, above the route (5.0H.55, Part 9). */
+.planline { font-size: 0.9062rem; line-height: 1.5; margin: 10px 0 6px; }
+.planline .ok-i   { color: #047857; font-weight: 700; }
+.planline .bad-i  { color: #b91c1c; font-weight: 700; }
+.planline .warn-i { color: #92400e; font-weight: 700; }
+.det--figs { margin-bottom: 10px; }
+.det--figs summary { font-size: 0.8125rem; color: var(--muted); cursor: pointer; }
+
+/* THE DELIVERY WINDOW, AS TWO REAL TIMES (5.0H.57A).
+
+   Two time inputs read as one question, so they are grouped and given the
+   question as a heading rather than left as two unrelated fields called "Not
+   before" and "Not after" floating in a form. */
+.twin { margin: 10px 0; padding: 10px 12px; border-radius: 10px;
+        background: var(--tint, #f6f7f9); }
+.twin-q { display: block; font-size: 0.8125rem; font-weight: 700; color: var(--muted);
+          margin-bottom: 6px; }
+.twin-row { gap: 10px; }
+.twin-row .field { flex: 1 1 0; min-width: 0; }
+.twin-row input[type="time"] { min-height: 44px; }
+/* What the customer said, when it is something these two boxes cannot hold.
+   Kept visible so nobody replaces "anytime except 11-1" by accident. */
+.twin-other { margin-top: 8px; border-left: 3px solid var(--brand, #b3122b);
+              padding-left: 8px; }
+
+/* THE ONE OBLIGATION, when a route change has not reached a driver (5.0H.57).
+
+   Louder than a note and quieter than an error, because it is neither: the
+   software has done its job and the answer is that a person has to make a
+   telephone call. It appears only after the silence has genuinely gone on too
+   long, so it must not look like the ambient warnings a person learns to skim
+   past. */
+.reread--act {
+  border-left: 4px solid var(--bad, #ba0c2f);
+  background: color-mix(in srgb, var(--bad, #ba0c2f) 7%, transparent);
+}
+
+/* THE DELIVERY-WINDOW SENTENCE (5.0H.58, Phase 2).
+   Under the two time boxes, saying back what was entered in the words a person
+   would use — so a mis-set AM/PM is caught before the save, not after it. It
+   wraps rather than truncates: this line is the whole point of the control, and
+   a promise cut off mid-sentence is worse than no promise. */
+.twin-preview {
+  margin: 8px 0 0; padding: 0;
+  font-size: 0.875rem; line-height: 1.45; font-weight: 600;
+  color: var(--ink, #14181f);
+  overflow-wrap: anywhere; word-break: break-word;
+}
+.twin-preview:empty { display: none; }
+.twin-preview--bad { color: var(--brand, #b3122b); font-weight: 700; }
+
+/* ===========================================================================
+   TODAY, PER LIFECYCLE (5.0H.58, Phase 4)
+
+   The screenshot that caused this pass opened with a status card, three metric
+   boxes, two paragraphs of estimate, a warning and a navigation badge — and
+   the route was below all of it. What follows is deliberately small: one lead
+   line, one action, a row per driver, and everything else behind SEE FULL DAY.
+
+   Every size here is in rem so it scales with the phone's own text setting,
+   and nothing has a fixed height. See Phase 5.
+   =========================================================================== */
+
+.daydetail { margin-top: 0.75rem; border-top: 1px solid var(--line, #e4e7ec); padding-top: 0.5rem; }
+.daydetail > summary {
+  cursor: pointer; list-style: none;
+  font-size: 0.8125rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--muted, #5b6472);
+  min-height: 44px; display: flex; align-items: center; gap: .4rem;
+}
+.daydetail > summary::-webkit-details-marker { display: none; }
+.daydetail > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.daydetail[open] > summary::before { transform: rotate(90deg); }
+
+/* ---- one row per driver ---- */
+.card--drivers { margin-top: 0.75rem; }
+.drow {
+  padding: 0.625rem 0; border-top: 1px solid var(--line, #e4e7ec);
+}
+.drow:first-of-type { border-top: 0; }
+.drow-top {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0.25rem 0.625rem;
+}
+.drow-who { font-size: 1.0625rem; font-weight: 800; overflow-wrap: anywhere; }
+.drow-state {
+  font-size: 0.8125rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted, #5b6472);
+}
+.drow--out .drow-state { color: var(--ok, #1c7c43); }
+.drow-sub {
+  display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem;
+  margin-top: 0.25rem; font-size: 0.875rem; color: var(--muted, #5b6472);
+  overflow-wrap: anywhere;
+}
+.drow-late { color: var(--brand, #b3122b); font-weight: 700; }
+.drow-call {
+  margin: 0.375rem 0 0; padding: 0.5rem 0.625rem;
+  background: var(--warnbg, #fff6e5); border-left: 3px solid var(--brand, #b3122b);
+  border-radius: 6px; font-size: 0.875rem; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ===========================================================================
+   HARLAN'S TEXT SIZE IS NOT NEGOTIABLE (5.0H.58, Phase 5)
+
+   THE ANSWER THIS REPLACES was "make your text smaller", which is not an
+   answer. The owner reads this screen on a Saturday morning at whatever size
+   his phone is set to, and the app has to work there.
+
+   WHY IT DID NOT. Every font size in this file was in px — a hundred and two
+   of them — so the phone's own text setting changed literally nothing, and
+   the only way to make anything bigger was the browser's page zoom, which
+   scales the LAYOUT too and therefore pushes the page sideways. They are now
+   in rem, so the root size is the one dial and the layout below reflows around
+   it instead of being dragged along by it.
+
+   The rules below fix what breaks once the text really can grow. Each one is
+   here because a control disappeared, a number was clipped, or the page
+   scrolled sideways at 200%.
+   =========================================================================== */
+
+/* ---- 1. NOTHING SCROLLS SIDEWAYS, EVER ----
+   A horizontal scrollbar on a phone hides a control, and a hidden control on
+   TODAY is a decision that does not get made. */
+html, body { max-width: 100%; overflow-x: hidden; }
+main { overflow-x: hidden; }
+
+/* ---- 2. THE BOTTOM TABS ----
+   `white-space: nowrap` on .tab meant the three labels could not wrap, so at
+   200% they overflowed 320px and .tabs (overflow-x: auto) scrolled — putting
+   MONEY off the side of the screen. */
+.tabs { overflow-x: hidden; }
+.tab { white-space: normal; }
+.tabs .tab { min-width: 0; font-size: 0.75rem; line-height: 1.1; }
+.tab-l { overflow-wrap: anywhere; }
+
+/* The bar's own height is measured at runtime and written back into
+   --nav-height (see measureChrome() in operator.js), because a constant 56px
+   stops being true the moment the labels wrap and the last card on the page
+   ends up underneath it. */
+
+/* ---- 3. NO FIXED-HEIGHT TEXT ----
+   Route sequence numbers, rank numbers and map chips carry decision-relevant
+   digits and were boxes of a fixed pixel height with text inside them. */
+.seq, .rank-num, .stoprow-seq, .mk, .mk--driver, .mp-chip {
+  height: auto; min-height: 1.75rem;
+  min-width: 1.75rem; width: auto;
+  padding: 0.125rem 0.375rem;
+  display: inline-flex; align-items: center; justify-content: center;
+  line-height: 1.2; box-sizing: border-box;
+}
+
+/* ---- 4. MULTI-COLUMN COLLAPSES BEFORE IT OVERLAPS ----
+   Three metric boxes across 320px leave 77px each; a bold dollar figure at
+   200% is wider than that and lands on its neighbour. */
+.satfigs, .figures, .mdrow { min-width: 0; }
+.satfigs > *, .figures > *, .mdrow > * { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .satfigs { grid-template-columns: 1fr 1fr; }
+  .figures { grid-template-columns: 1fr; }
+  .mdrow { grid-template-columns: 1fr; }
+}
+
+/* ---- 5. NOTHING DECISION-CRITICAL IS TRUNCATED ----
+   A driver's name, the identity in the header and a CHANGE control were all
+   `nowrap` or ellipsis. A name cut off mid-word is a name you cannot act on. */
+.bar-id span, .mp-key, .btn--xs, .pill, .badge {
+  white-space: normal; text-overflow: clip; overflow: visible;
+  overflow-wrap: anywhere;
+}
+.mp-key { min-height: 44px; }
+
+/* ---- 6. EVERY CONTROL IS A THUMB TARGET ---- */
+.btn, .tab, .linkbtn, select, input, textarea, summary { min-height: 44px; }
+.btn--sm, .btn--xs, .btn--quiet { min-height: 44px; }
+.mp-tools .btn, .mp-chip { min-height: 44px; }
+.field--check input[type="checkbox"] { width: 1.5rem; height: 1.5rem; min-height: 1.5rem; }
+.field--check { min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+
+/* ---- 7. IMPORTANT ACTIONS GO FULL WIDTH WHEN THEY HAVE TO ---- */
+.btn--big { width: 100%; box-sizing: border-box; }
+@media (max-width: 460px) {
+  .btn--primary, .btn--danger { width: 100%; box-sizing: border-box; }
+  .rowcard-actions, .sheet-actions, .btn-row { flex-wrap: wrap; }
+  .rowcard-actions > .btn, .sheet-actions > .btn, .btn-row > .btn { flex: 1 1 100%; }
+}
+
+/* ---- 8. TEXT WRAPS RATHER THAN OVERFLOWING ITS BOX ---- */
+h1, h2, h3, p, li, dd, dt, td, th, label, .stage-state, .drow-who, .kpi-value,
+.satfig-v, .exc h3, .rowcard, .note-inline, .fieldmsg {
+  overflow-wrap: anywhere; word-break: break-word; min-width: 0;
+}
+
+/* ---- 9. THE STICKY SAVE ROW NEVER COVERS THE FIELD BEING FILLED ----
+   The clearances were constants that assumed 44pt buttons. They now scale with
+   the text, so a focused field and its error message stay above the row when
+   the row itself has grown. */
+.sheet .field, .sheet .fieldmsg, .sheet .twin {
+  scroll-margin-bottom: calc(7rem + var(--safe-bottom, 0px));
+  scroll-margin-top: 5rem;
+}
+
+/* ---- 10. A SHEET ON A PHONE IS ONE SCROLLING COLUMN (FR1, 2026-09-25) ----
+   Field report: editing an order's packages on a phone moved sideways, would
+   not scroll cleanly to the ends, felt trapped, and the fixed buttons sat on
+   the fields. Measured at 320-430px and 200% text, the causes were:
+
+   - The page behind was never locked, so a drag that ended on the dimmed area
+     (or ran past the sheet's end) scrolled ORDERS underneath instead.
+   - The action bar was always sticky and, below 460px, stacked two full-width
+     buttons: 113px of a 568px screen at normal text, 160px at 200%, and more
+     than half of what the keyboard leaves. Worse, the scroll margins that were
+     meant to keep a field above it sat on the LABELS, while focus and
+     scrollIntoView scroll the INPUT, so a focused field came to rest under SAVE.
+   - The sheet scrolled in both axes, so one over-wide row (a total at 200%)
+     let the whole sheet pan sideways.
+
+   The fix: the sheet is the only scroller and only vertically; the page is
+   locked while it is open (html.sheet-lock, set by script); the bar is sticky
+   only when it is small next to the sheet, and otherwise flows after the last
+   field; the scroll container's own scroll-padding reserves the bar's real,
+   measured height so every scroll-to-field lands above it; the backdrop is
+   sized to the VISUAL viewport, so the iOS keyboard shrinks the sheet instead
+   of sliding it under the keys. Widths are fixed at the source (min-width: 0,
+   wrapping rows), not hidden: the suite checks no box crosses the sheet edge. */
+html.sheet-lock, html.sheet-lock body { overflow: hidden; }
+.sheet-backdrop { overscroll-behavior: contain; }
+.sheet {
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y pinch-zoom;
+  max-height: calc(var(--sheet-vvh, 100vh) - var(--safe-top) - var(--safe-bottom) - 24px);
+  scroll-padding-top: 0.75rem;
+  scroll-padding-bottom: calc(var(--sheet-bar-h, 0px) + 0.75rem);
+}
+@supports (height: 100dvh) {
+  .sheet { max-height: calc(var(--sheet-vvh, 100dvh) - var(--safe-top) - var(--safe-bottom) - 24px); }
+}
+.sheet .field, .sheet .fieldmsg, .sheet .twin, .sheet label, .sheet .pkgline {
+  scroll-margin-top: 0.5rem; scroll-margin-bottom: 0.5rem;
+}
+#sheetBody, #sheetBody > *, .sheet .row > .field, .sheet .twin-row > .field { min-width: 0; max-width: 100%; }
+.sheet .row > .field { flex: 1 1 10rem; }
+/* `.sheet .field` gives every label a bottom margin; inside a package line it
+   pushed the select and quantity up off the REMOVE button's baseline. */
+.sheet .pkgline-top > .field { margin: 0; }
+.sheet input, .sheet select, .sheet textarea { max-width: 100%; min-width: 0; }
+/* iOS draws date and time inputs at an intrinsic width that ignores width:100%
+   unless the native appearance is dropped; that alone can push a sheet sideways. */
+.sheet input[type="date"], .sheet input[type="time"] {
+  -webkit-appearance: none; appearance: none; display: block; text-align: left;
+}
+.sheet input::-webkit-date-and-time-value { text-align: left; }
+.sheet h2, .sheet .sub, .sheet .note-inline, .sheet strong { overflow-wrap: anywhere; }
+/* Side by side when both words fit, wrapped when they do not. SAVE takes more. */
+.sheet .sheet-actions { flex-wrap: wrap; }
+.sheet .sheet-actions > .btn { flex: 1 1 8rem; min-width: 0; margin: 0; }
+.sheet .sheet-actions > [data-sheet-ok] { flex-grow: 2; }
+/* Too tall to pin: the bar goes after the last field, reached by scrolling. */
+.sheet.sheet--flow .sheet-actions { position: static; box-shadow: none; border-top: 0; }
+
+/* The display-info block: a fixed-width read of numbers, which is the one
+   place monospace earns its keep. It wraps rather than scrolling sideways. */
+.displayinfo {
+  margin: 0.5rem 0 0.75rem; padding: 0.75rem;
+  background: var(--wash, #f6f7f9); border: 1px solid var(--line, #e4e7ec);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* ---- 10. THE HEADER, WHICH THE FIRST SCREENSHOT CAUGHT ----
+
+   At 320px and 200% text the identity ("Operator / Harlan Ashcroft") grew to
+   three lines and ran UNDERNEATH the More and Lock buttons, while those two
+   were squeezed to a single character wide and read as vertical stacks of
+   letters. The geometry checks did not see it because they only measured
+   inside #main — a lesson worth keeping: the header is part of the app.
+
+   The bar wraps now. The identity takes the first line and the two controls
+   take the next one when there is no room, which is the ordinary answer and
+   costs nothing at normal sizes. */
+.bar { flex-wrap: wrap; row-gap: 0.5rem; }
+.bar-id { flex: 1 1 60%; min-width: 8rem; }
+.bar #moreBtn, .bar #lockBtn {
+  flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap;
+  min-height: 44px;
+}
+@media (max-width: 460px) {
+  /* Once the identity needs the whole line, the two controls share the next
+     one rather than being crushed into the same row with it. */
+  .bar-id { flex: 1 1 100%; }
+  .bar #moreBtn, .bar #lockBtn { flex: 1 1 0; }
+}
+.bar-id strong, .bar-id span { overflow-wrap: anywhere; }
+
+/* The tab badge sits ON the label at large sizes. It moves inline instead. */
+.tabs .badge {
+  position: static; margin-left: 0.25rem;
+  min-width: 1.5rem; height: auto; padding: 0.0625rem 0.375rem;
+  line-height: 1.3;
+}
+.tabs .tab { flex-wrap: wrap; }
+
+/* The rest of the morning's work, behind one tap. Still one tap away, still
+   counted honestly in the heading above it. */
+.morework { margin-top: 0.75rem; border-top: 1px solid var(--line, #e4e7ec); padding-top: 0.5rem; }
+.morework > summary {
+  cursor: pointer; list-style: none;
+  font-size: 0.875rem; font-weight: 800; color: var(--brand, #b3122b);
+  min-height: 44px; display: flex; align-items: center; gap: .4rem;
+}
+.morework > summary::-webkit-details-marker { display: none; }
+.morework > summary::before { content: '\25B8'; transition: transform .15s ease; }
+.morework[open] > summary::before { transform: rotate(90deg); }
+
+/* The identity is a name, and a name cut off mid-word is a name you cannot
+   act on. The ellipsis rule this overrides was written when the bar could not
+   wrap; it can now. */
+.bar-id span {
+  overflow: visible; text-overflow: clip; white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The one timing pill (5.0H.59, Phase 1). A promise is loud, a preference is
+   ordinary, and no promise at all is quiet — three looks for three states, and
+   never two of them on one row. */
+.pill--quiet {
+  background: var(--wash, #f6f7f9); color: var(--muted, #5b6472);
+  border: 1px solid var(--line, #e4e7ec);
+}
+
+/* HOW LONG THE DAY IS (5.0H.73). The owner had to text and ask whether four
+   Saturday orders was about eight hours. It reads as a headline because that is
+   the question somebody asks before ringing a driver, not as a metric. */
+.dayshape {
+  margin: 0.35rem 0 0.15rem;
+  font-size: 1.0625rem;
+  line-height: 1.45;
+}
+.dayshape strong { font-weight: 700; }
+
+/* A MAKE-UP DELIVERY IS NOT AN ORDER (5.0H.73). It sits in the same list
+   because that is where the owner looks for work HSF owes, and it is marked
+   apart because it is a promise rather than a sale. */
+.rowcard--recovery { border-left: 4px solid currentColor; }
+
+/* THE ONE NEXT ACTION (5.0H.78). Deliberately not `card--stage`: several
+   readers take the first stage card on the screen, and this answers a
+   different question. */
+.card--preflight { margin-bottom: 0.5rem; }
+
+/* SATURDAY ON A PIECE OF PAPER (5.0H.78).
+
+   Sized in rem like everything else here, because a px font size re-breaks
+   large text — and this is the one screen somebody reads at arm's length in a
+   barn at seven in the morning. */
+.packet { line-height: 1.45; }
+.packet-title { margin: 0 0 0.25rem; }
+.packet-driver { margin-top: 1.25rem; padding-top: 0.75rem; border-top: 0.125rem solid currentColor; }
+.packet-driver h3 { margin: 0 0 0.25rem; font-size: 1.15rem; }
+.packet-stop { margin: 0.75rem 0; padding: 0.5rem 0 0.5rem 0.6rem; border-left: 0.1875rem solid currentColor; }
+.packet-stop p { margin: 0.15rem 0; }
+.packet-stop-head { font-size: 1.05rem; }
+/* NOT A COLOUR. A black and white printer turns grey into nothing, so a stop
+   that is already delivered says so in words as well. */
+.packet-stop--done { opacity: 0.75; border-left-style: dashed; }
+.packet-blank { margin-top: 0.4rem !important; letter-spacing: 0.02em; }
+.packet-foot { margin-top: 1rem; }
+
+/* WHAT COMES OUT OF THE PRINTER IS THE DAY, AND NOTHING ELSE.
+
+   Without this the printout carries the tab bar, the header and every button
+   on the screen, and the person at the barn is reading HSF's navigation
+   instead of their route. */
+@media print {
+  body { background: #fff; color: #000; }
+  header, nav, .tabbar, .btn, button, .float-panel, .sheet { display: none !important; }
+  #main { padding: 0 !important; }
+  .card { border: 0 !important; box-shadow: none !important; padding: 0 !important;
+          margin: 0 !important; background: #fff !important; }
+  .packet { color: #000; }
+  /* A DELIVERY MUST NOT BE SPLIT ACROSS TWO SHEETS. Half an address at the
+     bottom of page one is how a customer gets missed. */
+  .packet-stop, .packet-driver { break-inside: avoid; page-break-inside: avoid; }
+  .packet-driver { break-before: page; page-break-before: always; }
+  .packet-driver:first-of-type { break-before: auto; page-break-before: auto; }
+}
+
+/* ===========================================================================
+   5.0H.81D — ONE OPERATOR WORKSPACE
+   Three regions and one next action on the day; the route itself in a focused
+   review that reads like the physical day. Every size is rem, so 200% text
+   scales the whole layout instead of clipping it (see the Operator CSS rule).
+   =========================================================================== */
+.dayhead, .rvhead { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin: 0 0 .75rem; }
+.dayhead .backlink, .rvhead .backlink { margin: 0; }
+.dayhead-title, .rvhead-title { flex: 1 1 10rem; min-width: 0; margin: 0; font-size: 1.25rem; line-height: 1.2; overflow-wrap: anywhere; }
+.dayhead-tools { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.dayhead-tools .btn { margin: 0; }
+.dayhead-date input { min-height: 2.75rem; padding: .375rem .5rem; font: inherit; border: 1px solid var(--line); border-radius: .625rem; max-width: 100%; background: #fff; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.wsp { margin: 0 0 .75rem; padding: .875rem 1rem; }
+.wsp-h { margin: 0 0 .5rem; font-size: .8125rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.wsp .btn, .attn-item .btn { margin: .5rem 0 0; }
+.wsp .btn + .btn { margin-left: 0; }
+.wsp .btn--big, .rvbar .btn--big { display: block; width: 100%; }
+
+.avl-list { list-style: none; margin: 0; padding: 0; }
+.avl-yes { padding: .125rem 0; font-size: 1.0625rem; overflow-wrap: anywhere; }
+.avl-until { color: var(--ok); font-weight: 800; font-size: .875rem; white-space: nowrap; }
+.avl-none { margin: 0; font-weight: 800; font-size: 1.0625rem; }
+.avl-counts { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
+/* THE AVAILABILITY HOURS BLOCK (LC1.1).
+ *
+ * This was `.avl-untilrow`: a flex row holding a native time input and a SAVE TIME button. On the
+ * owner's phone the button sat on top of the input. A native time control has its own intrinsic
+ * width and its own picker affordance, and there is no width at which it shares a 320px row with
+ * a button and stays tappable — so it does not share one. Everything is stacked, full width, and
+ * the action gets its own line.
+ *
+ * `rem`, not `px`: the suite measures this at 200% text and a px size re-breaks it. */
+/* FOUR ANSWERS, TWO BY TWO (LC1.1). `flex: 1 1 auto` stacked them four deep on a 320px screen,
+   which on a nineteen-driver roster is a very long scroll to find one name. A 40% basis pairs
+   them on any phone and still lets them stack when the text is at 200%. */
+.avl-answers .btn { flex: 1 1 40%; min-width: 7.5rem; }
+
+.avl-hours { display: block; margin-top: .625rem; padding-top: .625rem;
+  border-top: 1px solid var(--line); }
+.avl-hours .fld { display: block; margin: 0 0 .625rem; }
+.avl-hours .fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+/* Full width, and tall enough to hit without aiming. */
+.avl-hours .fld input[type="time"] { display: block; width: 100%; box-sizing: border-box;
+  min-height: 2.75rem; font-size: 1rem; }
+.avl-hours .check-inline { margin: 0 0 .625rem; }
+.avl-hours .avl-said { margin: 0 0 .625rem; }
+.avl-hours .avl-save { display: block; width: 100%; margin: 0; }
+.avl-hours .avl-save[hidden] { display: none; }
+
+.plan-driver { padding: .5rem 0; border-top: 1px solid var(--line); }
+.plan-driver:first-child { border-top: 0; padding-top: 0; }
+.plan-driver-name { font-weight: 800; font-size: 1.125rem; text-transform: uppercase; overflow-wrap: anywhere; }
+.plan-driver-facts { font-size: 1rem; }
+.plan-driver-done { font-weight: 800; font-size: 1rem; }
+.plan-promise { margin: .375rem 0 0; font-weight: 800; color: var(--ok); }
+.plan-promise--bad { color: #b91c1c; }
+.plan-big { margin: .125rem 0; font-size: 1.25rem; font-weight: 800; }
+.plan-mine, .plan-sent { margin: .375rem 0 0; font-size: .875rem; color: var(--muted); }
+.plan-new { margin: 0 0 .5rem; padding: .5rem .625rem; border-radius: .5rem; background: #e0f2fe; font-size: .9375rem; }
+
+/* SAT-CREW: the owner's crew and OWNER OUT BY — one control on the plan. rem only (large text). */
+.crew { margin: .625rem 0 0; border: 1px solid var(--line); border-radius: .625rem; background: #fafafa; }
+.crew > summary { cursor: pointer; padding: .625rem .75rem; font-weight: 800; font-size: .9375rem;
+  letter-spacing: .02em; overflow-wrap: anywhere; list-style-position: inside; }
+.crew-body { padding: 0 .75rem .75rem; }
+.crew-out { margin: 0 0 .375rem; font-size: 1rem; }
+.crew-out--late { color: var(--bad); }
+.crew-late, .crew-warn { margin: 0 0 .5rem; padding-left: 1.125rem; font-size: .875rem; }
+.crew-warn { color: var(--warn); }
+.crew-says { margin: 0 0 .5rem; font-size: .9375rem; }
+.crew-modes { display: flex; flex-wrap: wrap; gap: .5rem; margin: .25rem 0 .5rem; }
+.crew-modes .btn { margin: 0; flex: 1 1 9rem; }
+.crew-modes .btn--on { background: var(--ink, #111827); color: #fff; }
+.crew-list { list-style: none; margin: 0 0 .5rem; padding: 0; }
+.crew-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .375rem;
+  padding: .375rem 0; border-top: 1px solid var(--line); }
+.crew-row:first-child { border-top: 0; }
+.crew-name { font-weight: 800; font-size: 1rem; overflow-wrap: anywhere; min-width: 0; flex: 1 1 10rem; }
+.crew-state { display: block; font-weight: 600; font-size: .8125rem; color: var(--muted); }
+.crew-state--idle { color: var(--warn); }
+.crew-pick { font-size: 1rem; min-height: 2.75rem; flex: 0 1 10rem; max-width: 100%; }
+.crew-fld { display: block; margin: 0 0 .5rem; }
+.crew-fld span { display: block; font-size: .875rem; color: var(--muted); margin-bottom: .25rem; }
+.crew-fld em { font-style: normal; }
+.crew-fld input[type="time"] { display: block; width: 100%; box-sizing: border-box; min-height: 2.75rem; font-size: 1rem; }
+.crew-save { display: block; width: 100%; margin: .25rem 0 0; }
+.crew-note { margin: .375rem 0 0; font-size: .8125rem; color: var(--muted); }
+
+.attn-item { padding: .5rem 0; border-top: 1px solid var(--line); }
+.attn-item:first-child { border-top: 0; padding-top: 0; }
+.attn-item strong { display: block; overflow-wrap: anywhere; }
+
+.rvtools { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .5rem; }
+.rvtools .btn { margin: 0; }
+.rv-mine, .rv-refused, .rv-hint { margin: .25rem 0 .5rem; font-size: .875rem; }
+.rv-refused { color: #92400e; }
+
+.rvedit { margin: 0 0 .75rem; padding: .75rem .875rem; border-radius: .75rem; background: #f3f4f6; }
+.rvedit--ok { background: #ecfdf5; border-left: .25rem solid var(--ok); }
+.rvedit--no { background: #fef2f2; border-left: .25rem solid #dc2626; }
+.rvedit--unknown { background: #fef3c7; border-left: .25rem solid var(--warn); }
+.rvedit-head { display: block; font-size: 1.375rem; line-height: 1.2; }
+.rvedit-why { margin: .25rem 0 0; font-weight: 700; }
+.rvedit-lines { margin: .25rem 0 0; padding-left: 1.125rem; }
+.rvedit .btn { margin: .5rem 0 0; }
+
+.route { margin: 0 0 .75rem; padding: .75rem .875rem; }
+.rt-name { margin: 0; font-size: 1.125rem; text-transform: uppercase; overflow-wrap: anywhere; }
+.rt-facts, .rt-promise { margin: .125rem 0 0; font-size: .9375rem; }
+.rt-promise { font-weight: 800; color: var(--ok); }
+.rt-promise--bad { color: #b91c1c; }
+.rt-events { margin-top: .5rem; }
+
+.ev { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .25rem .625rem; padding: .5rem 0; border-top: 1px solid var(--line); position: relative; }
+.ev--load, .ev--finish { margin: 0 -.875rem; padding: .5rem .875rem; background: #f8fafc; }
+.ev--reload { background: #fff7ed; }
+.ev-main { flex: 1 1 8rem; min-width: 0; }
+.ev-title { display: block; font-weight: 800; font-size: 1rem; overflow-wrap: anywhere; }
+.ev--load .ev-title, .ev--finish .ev-title { font-size: .875rem; letter-spacing: .06em; }
+.ev-sub { display: block; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.ev-tap { min-height: 2.75rem; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ev-seq { flex: 0 0 auto; min-width: 1.75rem; height: 1.75rem; margin-top: .125rem; border-radius: 999px; background: var(--ink); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-weight: 800; font-size: .875rem; }
+.ev-promise { color: var(--ok); font-weight: 700; }
+.ev-sub.ev-promise { color: var(--ok); }
+.ev-sub.ev-promise--bad { color: #b91c1c; }
+.ev-promise--bad { color: #b91c1c; font-weight: 800; }
+.ev-count:empty { display: none; }
+.ev-count { flex: 0 0 auto; align-self: center; padding: .125rem .5rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-weight: 800; font-size: .8125rem; letter-spacing: .04em; white-space: nowrap; }
+.ev-count--count { background: var(--ink); border-color: var(--ink); color: #fff; }
+.ev-handle { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .5rem; background: #fff; font-size: 1.25rem; line-height: 1; cursor: grab; touch-action: none; }
+.ev-updown { display: flex; gap: .25rem; }
+.ev-updown .btn { min-width: 2.75rem; margin: 0; }
+.ev-actions { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: .5rem; }
+.ev-actions .btn { margin: 0; }
+.ev--dragging { z-index: 5; background: #fff; opacity: .9; box-shadow: 0 .25rem 1rem rgba(0,0,0,.15); }
+.ev-drop { height: .25rem; border-radius: .125rem; background: var(--brand); }
+
+.rvdetails { margin: 0 0 .75rem; }
+.rvbar { position: sticky; bottom: 0; z-index: 4; margin-top: .5rem; padding: .625rem 0 .75rem; border-top: 1px solid var(--line); background: var(--bg); }
+.rvbar-line { margin: 0 0 .375rem; font-weight: 800; }
+.rvbar-check { display: block; margin: 0 0 .375rem; }
+.sheetpick { display: block; width: 100%; margin: 0 0 .5rem; text-align: left; }
+.sheetpick + .sheetpick { margin-left: 0; }
+.sheetpick .sub { display: block; }
+
+
+/* ---- 5.0H.85: field-ready simplification ---------------------------------- */
+/* The day's controls are quiet: the day changes itself, Refresh is a fallback. */
+.dayhead-tools { gap: .25rem .5rem; }
+.dayhead-date input { min-height: 2.75rem; font-size: .9375rem; }
+.dayhead-refresh {
+  min-height: 2.75rem; padding: 0 .5rem; border: 0; background: none;
+  color: var(--muted, #6b7280); font: inherit; font-size: .875rem; font-weight: 600;
+  text-decoration: underline; text-underline-offset: .15em; cursor: pointer;
+}
+/* The first wave, named once, above everyone else. */
+.avl-wave { margin: 0 0 .375rem; font-size: .9375rem; font-weight: 700; }
+.avl-wave-h {
+  margin: .75rem 0 .375rem; font-size: .8125rem; font-weight: 800;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #6b7280);
+}
+/* Explanations are one tap away, never in the way. */
+.enroll-why { margin: .75rem 0 0; }
+.enroll-why summary {
+  min-height: 2.75rem; display: flex; align-items: center; cursor: pointer;
+  font-size: .9375rem; font-weight: 600; color: var(--muted, #6b7280);
+}
+
+/* =============================================================
+   DAY-AFTER TEXTS: one customer at a time (day-after-1)
+
+   The finished text is shown whole (never clipped) in a plain block that can still be selected and copied by
+   hand. Every size is rem, so the phone's text setting works; the buttons stack full width on a narrow phone
+   (the .rowcard-actions rule) and sit in the sheet, above the tab bar, never under it.
+   ============================================================= */
+.da-pos { margin: 0 0 .25rem; }
+.da-head { margin: 0 0 .25rem; font-size: 1.0625rem; line-height: 1.35; overflow-wrap: anywhere; }
+.da-ctx { margin: 0 0 .5rem; }
+.da-step { margin: .75rem 0 .5rem; font-size: .875rem; letter-spacing: .04em; color: var(--muted); }
+.da-text {
+  margin: 0 0 .75rem; padding: .75rem .875rem;
+  font: inherit; font-size: 1rem; line-height: 1.5; color: var(--ink);
+  background: var(--card); border: 1px solid var(--line); border-radius: .625rem;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.da-actions { margin-top: .25rem; }
+.da-viewall { margin: .75rem 0 0; }
+
+/* ---- OCP1: what cannot wait, what changed ---------------------------------------------- */
+/* Red is spent only here: a promise about to be missed, a driver gone, orders not arriving. */
+.card--urgent { border-color: var(--bad); border-width: 2px; }
+.card--urgent h2 { color: var(--bad); }
+.exc--risk .exc-who { overflow-wrap: anywhere; }
+.exc--attention .exc-who, .exc--push .exc-who { color: var(--warn); }
+.exc--urgent .exc-who, .exc--miss .exc-who { color: var(--bad); }
+.riskmsg-label { margin: 0.5rem 0 0.25rem; }
+.riskmsg {
+  margin: 0; padding: 0.625rem 0.75rem; font-size: 1rem; line-height: 1.45; color: var(--ink);
+  border: 1px solid var(--line); border-radius: 0.5rem; background: #fafafa;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+.evlist { list-style: none; margin: 0; padding: 0; }
+.evrow { padding: 0.75rem 0; border-top: 1px solid var(--line); }
+.evrow:first-child { border-top: 0; padding-top: 0.125rem; }
+.evrow-head { margin: 0 0 0.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.evrow-when { color: var(--muted); font-size: 0.8125rem; white-space: nowrap; }
+.evrow-what { margin: 0 0 0.375rem; line-height: 1.45; overflow-wrap: anywhere; }
+.evrow--done .evrow-head strong, .evrow--done .evrow-what { color: var(--muted); font-weight: 600; }
+.evrow--urgent .evrow-head strong { color: var(--bad); }
+
+/* ONE OBVIOUS ACTION ON THE SCREEN (OCP1). The first card leads; a card opened from behind the
+   "more" fold keeps its button and its class, and loses only the red that says "this one first". */
+.morework .exc .btn--primary { background: var(--ink); border-color: var(--ink); }
+
+/* ---- DO1: driver outreach ------------------------------------------------------------- */
+/* Could work is not booked: an outline, never the filled green of confirmed work. */
+.pill--soft { background: transparent; color: var(--ink); border: 1px dashed var(--muted); }
+.dro { padding: 0.875rem 0; border-top: 1px solid var(--line); }
+.dro:first-of-type { border-top: 0; }
+.dro--muted .dro-head strong, .dro--muted .sub { color: var(--muted); }
+.dro--choice { background: #fafafa; border: 1px solid var(--line); border-radius: 0.625rem; padding: 0.75rem;
+  margin-bottom: 0.75rem; }
+.dro-head { margin: 0 0 0.25rem; line-height: 1.35; overflow-wrap: anywhere; }
+.dro-lyle { font-weight: 700; margin: 0 0 0.75rem; line-height: 1.4; }
+.dro-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.125rem 0.75rem; margin: 0.375rem 0; }
+.dro-facts dt { color: var(--muted); font-size: 0.875rem; }
+.dro-facts dd { margin: 0; overflow-wrap: anywhere; }
+.dro-kind { margin: 0.5rem 0 0.25rem; font-size: 0.8125rem; font-weight: 800; letter-spacing: .04em; color: var(--muted); }
+.dro-kind--offer { color: var(--ok); }
+.dro-answer { margin-top: 0.5rem; padding: 0.625rem; border: 1px solid var(--line); border-radius: 0.5rem; }
+.dro-answer .fld input { width: 100%; box-sizing: border-box; }
+@media (max-width: 22rem) { .dro-facts { grid-template-columns: 1fr; } }
+/* Work confirmed (and the old CAN DRIVE): the one filled green on the sheet. It was referenced and
+   never defined, so a confirmed driver looked exactly like one nobody had asked. */
+.pill--ok { background: #dcfce7; color: #166534; }
+
+/* ---- FR1: can each driver leave the barn with no signal? ----------------------------- */
+/* One row per driver: the facts wrap as words at any width and any text size (rem only;
+   a px size here re-breaks large text). The action is a sentence, never a button. */
+.card--phones { margin-top: 0.75rem; }
+.prow { padding: 0.625rem 0; border-top: 1px solid var(--line, #e4e7ec); min-width: 0; }
+.prow:first-of-type { border-top: 0; }
+.prow-facts { margin: 0; line-height: 1.5; font-size: 0.875rem; color: var(--muted, #5b6472);
+  overflow-wrap: anywhere; }
+.prow-who { display: block; font-size: 1rem; font-weight: 800; color: var(--ink, #111); }
+/* Each fact wraps as one piece, and only breaks inside itself when it is wider than the line. */
+.prow-f { display: inline-block; max-width: 100%; margin-right: 0.75rem; }
+.prow-nw { white-space: nowrap; }
+.prow--ready .prow-f { color: var(--ok, #1c7c43); }
+.prow-do { margin: 0.25rem 0 0; font-size: 0.9375rem; font-weight: 700; line-height: 1.4;
+  color: var(--brand, #b3122b); overflow-wrap: anywhere; }
+.prow-note { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted, #5b6472); }
+
+/* ---- OS1-C: the one day card ------------------------------------------------------------- */
+/* Phone-first, rem only (pixel font sizes re-break large text). Its own class so suites that take
+   the first .card--stage or .card--preflight never find it. */
+.card--cycle { border-left: 0.25rem solid var(--brand, #b3122b); margin-bottom: 0.75rem; min-width: 0; }
+.card--cycle-waiting { border-left-color: var(--line, #e4e7ec); }
+.card--cycle-closed { border-left-color: var(--ok, #1c7c43); }
+.cycle-kicker { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 0.75rem;
+  margin: 0 0 0.25rem; font-size: 0.8125rem; font-weight: 700; letter-spacing: 0.02em;
+  color: var(--muted, #5b6472); }
+.cycle-prog { font-weight: 600; }
+.cycle-head { margin: 0 0 0.375rem; font-size: 1.375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.cycle-says { margin: 0 0 0.75rem; font-size: 1rem; line-height: 1.4; overflow-wrap: anywhere; }
+.card--cycle .btn--big { width: 100%; box-sizing: border-box; }
+.cycle-link { display: block; margin-top: 0.5rem; font-size: 0.9375rem; }
+.cycle-also { margin: 0.75rem 0 0; font-size: 0.875rem; color: var(--muted, #5b6472); overflow-wrap: anywhere; }
+.cycle-more { margin-top: 0.75rem; }
+.cycle-more > summary { font-size: 0.9375rem; font-weight: 700; cursor: pointer; min-height: 2.75rem;
+  display: flex; align-items: center; }
 .cycle-paytext { margin: 0 0 0.5rem; font-size: 1rem; line-height: 1.45; overflow-wrap: anywhere;
   user-select: text; -webkit-user-select: text; }
 

@@ -502,7 +502,7 @@ function stepMoney(f, rel) {
   if (m.money_back) return { state: 'DONE' };
   return { state: 'NOW', concern: { code: 'MONEY_TO_CLOSE', count: m.money_back_kinds,
     head: 'MONEY ' + plural(m.money_back_kinds, 'THING', 'THINGS') + ' TO CLOSE', says: m.words.money_back },
-    action: { label: 'REVIEW', act: 'day-review' } };
+    action: { label: 'CLOSE OUT', act: 'day-review' } };
 }
 
 function stepPay(f, rel) {
@@ -528,9 +528,8 @@ function stepPay(f, rel) {
   return { state: 'NOW', concern: { code: 'PAY_DRIVERS', count: unpaid.length,
     head: 'PAY ' + plural(unpaid.length, 'DRIVER', 'DRIVERS') + ' · ' + money(total),
     says: unpaid.map((d) => d.first_name + ' ' + money(d.still_owed_cents)).join(' · ') + '. Tips not included.' },
-    action: first && first.comp_id
-      ? { label: 'PAY ' + up(first.first_name), act: 'pay-person', id: first.comp_id }
-      : { label: 'OPEN THE DAY', act: 'day-review' } };
+    /* PAYING HAPPENS ON THE ONE CLOSE-OUT SCREEN (owner 2026-10-12): the Drivers step has the hours, the text and PAID. */
+    action: { label: first ? 'PAY ' + up(first.first_name) : 'OPEN THE DAY', act: 'day-review' } };
 }
 
 function stepClose(f, rel) {
@@ -539,7 +538,7 @@ function stepClose(f, rel) {
   const m = f.money;
   return { state: 'NOW', concern: { code: 'CLOSE_THE_DAY', count: null, head: 'CLOSE THE DAY',
     says: (m && m.words && m.words.close) || 'Money back. Drivers paid.' },
-    action: { label: 'CONFIRM', act: 'day-review' } };
+    action: { label: 'CLOSE OUT DAY', act: 'day-review' } };
 }
 
 /* ------------------------------------------------------------------ THE FRIDAY FLOW, AND WHEN A DAY IS READY

@@ -310,6 +310,8 @@ export async function backOfficeTotals(db, { from, to, dataMode = 'PRODUCTION' }
     `SELECT COALESCE(SUM(amount_cents),0) AS c, COUNT(*) AS n
        FROM expenses
       WHERE data_mode = ? AND status <> 'VOID'
+        /* the day close-out's rows are labor and bonuses, counted under compensation below */
+        AND COALESCE(source, '') <> 'DAY_CLOSEOUT'
         AND ${expDays.sql}`)
     .bind(dataMode, ...expDays.binds).first();
   const pay = await db.prepare(
@@ -528,6 +530,7 @@ import { effectiveTipSql, openTipBalances } from './tip-truth.mjs';
 import { factsStatement, payStartBasis, payStartFrom, payEndFrom, payStartNote, returnTimeRequired,
   returnTimeCard, payStartReview, payStartCard } from './shift-evidence.mjs';
 import { withToldBarnTimes } from './told-barn-time.mjs';
+import { pendingHandovers } from './cash-handover.mjs';
 
 export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = [];
@@ -544,6 +547,8 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   const dupP = quiet(duplicateWork(db, { dataMode }));
   const owedP = quiet(peopleToPay(db, { dataMode }));
   const cashP = quiet(cashOutstanding(db, { dataMode }));
+  /* A DRIVER IS BACK AND NOBODY HAS SAID WHAT CASH HE HANDED OVER (day close-out, owner 2026-10-12): Lyle's one card. */
+  const handoverP = dataMode === 'PRODUCTION' ? quiet(pendingHandovers(db, { today: businessToday(now) })) : null;
   const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
   /* THE SHIFT'S TWO OPEN QUESTIONS (timekeeping-1): a day finished with no return to the barn, asked while it is fresh,
      and (only under an explicit pay-start override) unpaid days worked out under the other rule. The owner chose the
@@ -768,6 +773,22 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       amount_cents: countedTotal, expected_cents: uncountedExpected,
       expected_only: unverified === withDriver.length,
       unverified_items: unverified, items: withDriver.length });
+  }
+
+  /* "SILAS IS BACK: CASH HE HANDED YOU? $300  [CONFIRM] [DIFFERENT AMOUNT]" (owner 2026-10-12). One card per driver and day, on Lyle's
+     TODAY; one tap records it (day-closeout.js, action handover). The amount is what the driver collected in cash at the door. */
+  if (handoverP) {
+    try {
+      for (const h of ((await handoverP) || []).slice(0, 6)) {
+        const first = (String(h.driver_name || '').replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'The driver');
+        const amt = h.expected_cents % 100 === 0 ? '$' + (h.expected_cents / 100) : money(h.expected_cents);
+        out.push({ severity: 'WARN', type: 'CASH_HANDOVER',
+          title: first + ' is back: cash he handed you? ' + amt,
+          detail: first + ' collected ' + money(h.expected_cents) + ' in cash at the doors on ' + h.date + '. Tap CONFIRM if he handed you that.',
+          recommended_action: 'CONFIRM, or enter what he really handed you.',
+          driver_id: h.driver_id, first_name: first, work_date: h.date, amount_cents: h.expected_cents });
+      }
+    } catch { /* the cash read being unreadable must not take the back office down */ }
   }
 
   /* ONLY THE PROMISES THAT ARE NOT ALREADY A DELIVERY ON SOMEBODY'S SCREEN.

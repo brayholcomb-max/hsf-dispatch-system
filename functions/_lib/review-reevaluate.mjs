@@ -76,6 +76,9 @@ export async function reevaluateMatches(db, { now, limit = 500 } = {}) {
        JOIN review_events e ON e.id = m.review_event_id
       WHERE m.resolved_by IS NULL
         AND m.status != 'REJECTED'
+        /* A review pasted into the day close-out has its own lifecycle (review-paste.mjs: matched against the deliveries of
+           the days before the review, and kept open until Bray resolves it). Judging it again by name alone would undo that. */
+        AND COALESCE(e.source, '') <> 'GOOGLE_PASTE'
         AND (m.decided_candidates IS NULL OR m.decided_candidates != ?)
       LIMIT ?`
   ).bind(n, limit).all().catch(() => ({ results: [] }));

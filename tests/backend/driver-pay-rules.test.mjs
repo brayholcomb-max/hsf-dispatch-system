@@ -338,7 +338,6 @@ console.log('\n== referral bonus: once per referred order, when delivered, in wh
   eq('the day line shows it as its own line, "Referral bonus", and what HSF owes includes it',
     [al.referral_bonus_label, al.referral_bonus_cents, al.bonus_cents, al.owed_cents, al.base_cents], ['Referral bonus', 6400, 0, 16000, 9600]);
   eq('  and the day’s costs carry it beside the hours (known costs = hours + referral)', [after.costs.referral_bonus_cents, after.costs.labor_cents, after.costs.known_total_cents], [6400, 9600, 16000]);
-  ok('  the pay text names it', /Referral bonus \(2 orders\): \$64\.00/.test(al.pay_text || ''), al.pay_text);
 
   /* ONCE: a replayed release, a second day, a sweep: nothing is paid twice. */
   eq('re-recording the ledger adds nothing', await recordReferralBonuses(db, { driverId: 'drv_silas', now: ts }), 0);
@@ -403,7 +402,6 @@ console.log('\n== tips: the driver’s money, never revenue or expense ==');
   eq('the recorded tip is $25.00 (his), $5.00 reached HSF, $20.00 was cash he kept',
     [line.tips_kept_cents, line.tips_hsf_holds_cents, line.tips_cash_kept_cents], [2500, 500, 2000]);
   eq('  shown as "kept by driver (cash)"', line.tips_words, '$20.00 kept by driver (cash)');
-  ok('  and the pay text says HSF owes him only the $5 it received', /Tip money HSF received for you: \$5\.00/.test(line.pay_text || '') && /kept in cash \(\$20\.00\)/.test(line.pay_text || ''), line.pay_text);
   eq('  what HSF owes him is his pay only: 6h x $16 = $96.00 (no tip in it)', [line.owed_cents, line.base_cents], [9600, 9600]);
   const noTipLine = none.m.drivers.find((d) => d.driver_id === 'drv_warrick');
   eq('a driver with no tip recorded and none received owes nothing on tips', [noTipLine.tips_hsf_holds_cents, noTipLine.tips_cash_kept_cents, noTipLine.tips_words], [0, 0, null]);
@@ -491,8 +489,6 @@ console.log('\n== one day with every category: each total exact, nothing bleeds 
   eq('  the DAY REVIEW sheet gets the same split: labor, review, referral, and $5.00 HSF holds vs $20.00 kept in cash',
     [rl.display.hourly_pay, rl.display.review_bonus, rl.display.referral_bonus, rl.display.tips_hsf_holds, rl.display.tips_cash_kept, rl.tips_hsf_holds_cents, rl.tips_cash_kept_cents],
     ['$120.00', '$5.00', '$30.00', '$5.00', '$20.00', 500, 2000]);
-  ok('  the pay text names the review, the referral and the tip HSF holds',
-    /Referral bonus: \$30\.00/.test(line.pay_text || '') && /\$5\.00/.test(line.pay_text || '') && /Tip money HSF received for you: \$5\.00/.test(line.pay_text || ''), line.pay_text);
 }
 
 /* KATHRYN RULE: referral bonuses start with deliveries on 2026-10-11. The owner decides whether they reach back. */

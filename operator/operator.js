@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.3';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.4';
 
   var state = {
     screen: 'today',
@@ -725,7 +725,7 @@
       case 'order': return t.order_id ? openOrderSheet(t.order_id) : null;
       case 'thank': return t.item_id ? openThankSheet(t.item_id) : null;
       case 'recovery': return t.item_id ? openRecoveryById(t.item_id) : null;
-      case 'dayreview': return t.date ? dayReviewSheet(t.date) : null;
+      case 'dayreview': return t.date ? dayCloseoutSheet(t.date) : null;
       case 'outreach': return t.date ? openOutreachSheet(t.date) : null;
       case 'avail': case 'plan': return landOnDayRegion(t.open === 'avail' ? 'availRegion' : 'planRegion');
       default: return null;
@@ -1837,11 +1837,6 @@
         '>' + esc(a.label) + '</button>'
       : '';
     var extra = '';
-    /* THE PAY TEXTS BRAY COPIES (OS1-C): offered where paying happens, never sent by HSF. */
-    if (c.stage === 'DRIVERS_PAID' && a) {
-      extra = '<button type="button" class="linkbtn linkbtn--tap cycle-link" data-act="cycle-paytexts" data-date="' +
-        esc(c.date) + '">Pay texts to copy</button>';
-    }
     /* ON THE ROAD OPENS NOW (ops-lane-1). With drivers out, the question behind that line is
        "where are they and what are they doing" — a quiet link, so the card keeps one primary. */
     if (c.concern && c.concern.code === 'ON_THE_ROAD') {
@@ -3808,7 +3803,7 @@
           '<button type="button" class="btn ' +
             (String(nx.entity_id) === todayPrimaryReview ? 'btn--primary btn--big' : 'btn--dark') +
             '" data-act="day-review" ' +
-            'data-date="' + esc(nx.entity_id) + '">REVIEW THAT DAY</button>' +
+            'data-date="' + esc(nx.entity_id) + '">CLOSE OUT THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED') {
       /* A LONG-DISTANCE CUSTOMER NEEDS A FEE TEXT (delivery-fee-economics-1; owner 2026-10-08).
@@ -3852,6 +3847,15 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="more-open" ' +
             'data-id="reviews">OPEN REVIEWS</button>' +
+        '</div>';
+    } else if (nx.type === 'CASH_HANDOVER') {
+      /* "SILAS IS BACK: CASH HE HANDED YOU? $300": one obvious tap (owner 2026-10-12). CONFIRM takes the amount the card names;
+         DIFFERENT AMOUNT asks for the number. It is Lyle's only card from the close-out. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary btn--big" data-act="cash-confirm" data-driver="' + esc(nx.driver_id) +
+            '" data-date="' + esc(nx.work_date) + '">CONFIRM</button>' +
+          '<button type="button" class="btn btn--quiet" data-act="cash-different" data-driver="' + esc(nx.driver_id) +
+            '" data-date="' + esc(nx.work_date) + '" data-first="' + esc(nx.first_name || '') + '">DIFFERENT AMOUNT</button>' +
         '</div>';
     } else if (nx.type === 'BRING_LOAD') {
       /* A LOAD TO BRING WAS A CARD WITH NO BUTTON (today-focus-1): it opens the day it is for. */
@@ -9364,7 +9368,10 @@
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
     }
-    if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
+    if (act === 'day-review') return dayCloseoutSheet(t.getAttribute('data-date') || '', t.getAttribute('data-step') || null);
+    if (act === 'cash-confirm') return cashHandoverConfirm(t.getAttribute('data-driver'), t.getAttribute('data-date'));
+    if (act === 'cash-different') return cashHandoverDifferent(t.getAttribute('data-driver'), t.getAttribute('data-date'), t.getAttribute('data-first') || 'him');
+    if (/^co-/.test(act) && coAct(act, t)) return;
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
@@ -9536,31 +9543,6 @@
       state.rosterFocus = id || null;
       if (overlayOpen()) closeSheet();
       state.screen = 'more:drivers'; render(); return;
-    }
-    if (act === 'cycle-paytexts') {
-      var pdate = t.getAttribute('data-date');
-      return api('/operator/day-money?date=' + encodeURIComponent(pdate)).then(function (dm) {
-        state.cyclePayTexts = (dm.drivers || []).filter(function (x) { return x.pay_text; });
-        openSheet({ title: 'Pay texts', okLabel: null, body:
-          '<p class="sub">Copy each one and send it yourself. HSF sends nothing, and marking someone paid is still MARK PAID.</p>' +
-          (state.cyclePayTexts.length ? state.cyclePayTexts.map(function (x, i) {
-            return '<section class="card"><h3 class="h">' + esc(x.driver_name || 'Driver') + ' · ' +
-                esc(x.paid_word || '') + '</h3>' +
-              '<p class="cycle-paytext">' + esc(x.pay_text) + '</p>' +
-              '<button type="button" class="btn" data-act="cycle-copy" data-id="' + i + '">COPY</button></section>';
-          }).join('') : '<p class="empty">No pay can be worked out yet.</p>') });
-      }).catch(function (err) { toast('Could not load: ' + err.message); });
-    }
-    if (act === 'cycle-copy') {
-      var pt = (state.cyclePayTexts || [])[Number(id)];
-      if (!pt) return;
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        return navigator.clipboard.writeText(pt.pay_text).then(
-          function () { toast('Copied. Paste it into a message to ' + (pt.first_name || 'him') + '.'); },
-          function () { toast('Could not copy. Select the text and copy it by hand.'); });
-      }
-      toast('Copying is not available here. Select the text and copy it by hand.');
-      return;
     }
     if (act === 'copy-display') {
       var txt = displayInfoText();
@@ -11070,7 +11052,7 @@
       ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="dm-deposit">DEPOSIT ' + esc(dmMoney(inHouse)) + '</button>'
       : unplaced > 0
       ? '<button type="button" class="btn btn--primary btn--big" data-primary-when-alone="1" data-act="truth-review">SAY WHERE THE CASH IS</button>'
-      : '<button type="button" class="btn ' + (allIn ? 'btn--quiet' : 'btn--primary btn--big') + '"' + (allIn ? '' : ' data-primary-when-alone="1"') + ' data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
+      : '<button type="button" class="btn ' + (allIn ? 'btn--quiet' : 'btn--primary btn--big') + '"' + (allIn ? '' : ' data-primary-when-alone="1"') + ' data-act="day-review" data-date="' + esc(d.date) + '">CLOSE OUT</button>';
     box.innerHTML = title +
       '<div class="ms-figs">' + fig('Collected', c ? c.received_cents : null) + fig('Still owed', c ? c.outstanding_cents : null) +
         fig('Cash to bank', bank) + '</div>' +
@@ -11134,7 +11116,7 @@
         esc(dmMoney(d.cash.to_deposit_cents)) + '</button>';
     }
     actions += '<button type="button" class="btn' + (d.cash.to_deposit_cents > 0 ? '' : ' btn--primary') +
-      '" data-act="day-review" data-date="' + esc(d.date) + '">REVIEW &amp; CLOSE</button>';
+      '" data-act="day-review" data-date="' + esc(d.date) + '">CLOSE OUT</button>';
 
     var people = (d.drivers || []).map(function (x) {
       var rows = [];
@@ -11183,10 +11165,14 @@
       var act = x.pay_state === 'HOURS_NEED_REVIEW'
         ? '<button type="button" class="btn" data-act="dm-hours" data-driver="' + esc(x.driver_id) +
             '" data-date="' + esc(d.date) + '">ENTER HOURS</button>'
-        : (x.pay_state === 'READY_TO_PAY' || x.pay_state === 'PART_PAID')
-          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">' +
-              (x.pay_state === 'PART_PAID' ? 'PAY THE REST' : 'MARK PAID') + '</button>'
-          : '';
+        : x.pay_state === 'PART_PAID'
+          ? '<button type="button" class="btn" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">PAY THE REST</button>'
+          /* PAYING IS ON THE CLOSE-OUT (owner 2026-10-12): the hours, the text to send and PAID are on its Drivers step. The old
+             MARK PAID stays, demoted (a styling rule: demote the old button, never remove it), for a payment made another way. */
+          : (x.pay_state === 'READY_TO_PAY' || x.pay_state === 'PAY_NOT_CALCULATED')
+            ? '<button type="button" class="btn" data-act="day-review" data-step="drivers" data-date="' + esc(d.date) + '">PAY ON THE CLOSE-OUT</button>' +
+              (x.pay_state === 'READY_TO_PAY' ? '<button type="button" class="btn btn--quiet btn--sm" data-act="pay-person" data-id="' + esc(x.comp_id || '') + '">MARK PAID</button>' : '')
+            : '';
       /* CORRECT RECORD (data-repair-1): quiet, on the driver's own line. It never replaces the action above. */
       act += '<button type="button" class="btn btn--quiet btn--sm" data-act="repair-driver" data-driver="' + esc(x.driver_id) +
         '" data-date="' + esc(d.date) + '" data-name="' + esc(x.driver_name || '') + '">CORRECT RECORD</button>';
@@ -13701,157 +13687,323 @@
     });
   }
 
-  /* ------------------------------------------------------------------ THE DAY-AFTER REVIEW
+  /* ------------------------------------------------------------------ THE DAY CLOSE-OUT
    *
-   * HOW DID WE DO YESTERDAY? (P1, 2026-09-20)
+   * The owner paid his drivers out of a chat and said that is how the app should do it (2026-10-12): "Here's how much cash we got,
+   * here's when they started, here's when they ended... Here are the reviews that we got. It should just be really that easy."
    *
-   * The owner ran a delivery day, opened this app the next morning expecting exactly this, and
-   * found nothing — there had never been a prior-day review. The shape here is deliberately the
-   * owner's order of questions and not the old money screen's: first whether HSF's money came
-   * back, then what the drivers are owed, then only the things that genuinely need a decision.
-   *
-   * A CLEAN DAY IS A NUMBER AND A BUTTON. Seven deliveries with nothing wrong must not produce
-   * ten cards; the exceptions list is empty and CONFIRM is right there.
-   */
-  /* THE LINE'S OWN ACTION, AS A BUTTON (operator-dead-ends-1). Each "Needs a decision" line named what to do
-     in capital letters and drew it as text. A line gets a button only where the screen that does it
-     exists: the cash and the money to chase are on MONEY, the hours have their sheet, a delivery nobody
-     recorded and a count to review open the order. Quiet buttons: the sheet's own primary is CONFIRM
-     SETTLEMENT. A kind that is not here keeps its words and nothing else. */
-  function reviewExceptionButton(x, date) {
-    var label = esc(String(x.action || '').slice(0, 40));
-    if (!label) return '';
-    var d = isoOf(date);
-    if (x.kind === 'CASH_NOT_BACK' || x.kind === 'CASH_AMOUNT_UNREPORTED') {
-      return deadBtn(label, 'go-money', { focus: 'cash', date: d }, true);
-    }
-    if (x.kind === 'CUSTOMER_STILL_OWES') return deadBtn(label, 'go-money', { date: d }, true);
-    if (x.kind === 'HOURS_UNKNOWN' && x.driver_id && d) {
-      return deadBtn(label, 'dm-hours', { driver: x.driver_id, date: d }, true);
-    }
-    if ((x.kind === 'DELIVERY_UNACCOUNTED' || x.kind === 'CUSTOM_COUNT_DEVIATION') && x.order_id) {
-      return deadBtn(label, 'order-edit', { id: x.order_id }, true);
-    }
-    return '';
+   * ONE SCREEN PER DELIVERY DAY, ONE THING AT A TIME: CUSTOMERS, CASH, DRIVERS, REVIEWS, CLOSE. It replaces the day-after review
+   * sheet (the long list of everything, with CONFIRM SETTLEMENT) and the "pay texts to copy" sheet. The server decides every figure
+   * (functions/_lib/day-closeout.mjs); this only draws it and sends what a person says. Nothing is sent to a driver by HSF: the
+   * text is copied, and PAID is Bray saying he sent the Venmo. */
+  var CO_STEPS = [['customers', 'CUSTOMERS'], ['cash', 'CASH'], ['drivers', 'DRIVERS'], ['reviews', 'REVIEWS'], ['close', 'CLOSE']];
+  var coState = { date: null, data: null, step: 'customers', include: undefined, pasted: null, busy: false };
+  function coMoney(c) { return '$' + (Math.abs(Number(c || 0)) / 100).toFixed(2); }
+  function coWhole(c) { var v = Math.abs(Number(c || 0)); return '$' + (v % 100 === 0 ? String(v / 100) : (v / 100).toFixed(2)); }
+  function coCents(raw) {
+    var t = String(raw || '').replace(/[$,\s]/g, '');
+    if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+    return Math.round(Number(t) * 100);
+  }
+  function coStepHasProblem(d, step) {
+    return (d.checks || []).some(function (c) { return c.blocking && c.step === step; });
+  }
+  function coTrack(d) {
+    return '<nav class="co-track" aria-label="Close-out steps">' + CO_STEPS.map(function (s) {
+      var bad = s[0] !== 'close' && coStepHasProblem(d, s[0]);
+      return '<button type="button" class="co-dot' + (coState.step === s[0] ? ' is-now' : '') + (bad ? ' is-bad' : '') + '" data-act="co-step" data-step="' + s[0] + '"' +
+        (coState.step === s[0] ? ' aria-current="step"' : '') + '>' + s[1] + (bad ? ' <span class="co-bang" aria-label="needs you">!</span>' : '') + '</button>';
+    }).join('') + '</nav>';
+  }
+  function coNext(step) {
+    var i = 0; CO_STEPS.forEach(function (s, k) { if (s[0] === step) i = k; });
+    var prev = CO_STEPS[i - 1], next = CO_STEPS[i + 1];
+    return '<div class="co-nav">' +
+      (prev ? '<button type="button" class="btn btn--quiet" data-act="co-step" data-step="' + prev[0] + '">BACK</button>' : '') +
+      (next ? '<button type="button" class="btn btn--primary" data-act="co-step" data-step="' + next[0] + '">NEXT: ' + next[1] + '</button>' : '') + '</div>';
   }
 
-  function dayReviewSheet(date) {
-    api('/operator/day-review?date=' + encodeURIComponent(date)).then(function (d) {
-      var r = d.review;
-      if (!r) { toast('Nothing to review for that day.'); return; }
-      var m = r.money;
-
-      var lines = function (rows) {
-        return '<ul class="list small">' + rows.filter(Boolean).map(function (x) {
-          return '<li>' + x + '</li>'; }).join('') + '</ul>';
-      };
-
-      /* Every driver, in the three groups that matter: HSF's money, their tips (which are not
-         HSF's money and never counted as such), and what HSF owes them. */
-      var drivers = (r.drivers || []).map(function (dr) {
-        var owed = dr.display.owed
-          ? '<strong>Pay by Venmo: ' + esc(dr.display.owed) + '</strong>'
-          : '<strong class="err">Cannot work out what he is owed</strong>' +
-            '<br><span class="sub">' + esc(dr.hours_unknown_why || '') + '</span>';
-        return '<section class="card">' +
-          '<h3 class="h">' + esc(dr.driver_name) + '</h3>' +
-          '<p class="sub">' + dr.deliveries + ' ' +
-            (dr.deliveries === 1 ? 'delivery' : 'deliveries') + ' · ' +
-            esc(dr.display.business_expected) + ' of HSF money</p>' +
-          lines([
-            'Cash he said he took, not yet counted in: <strong>' +
-              esc(dr.display.cash_counted_not_back) + '</strong>',
-            (dr.cash_unreported_cents
-              ? 'Deliveries where nobody recorded what was collected: <strong>' +
-                esc(dr.display.cash_unreported) + '</strong> owed'
-              : 'Every delivery has a collected figure'),
-            'Hours: <strong>' + esc(dr.paid_hours_display || 'not known') + '</strong>' +
-              (dr.display.hourly_pay ? ' · ' + esc(dr.display.hourly_pay) : ''),
-            'Review bonuses: <strong>' + esc(dr.display.review_bonus) + '</strong>' +
-              (dr.review_bonus_count ? '' : ' (none confirmed)'),
-            (dr.referral_bonus_cents ? 'Referral bonus: <strong>' + esc(dr.display.referral_bonus) + '</strong>' +
-              (dr.referral_bonus_count > 1 ? ' (' + dr.referral_bonus_count + ' orders)' : '') : null),
-            /* TIPS ARE HIS, AND ONLY WHAT REACHED HSF IS OWED (operator-release-b-2): say which part is which. */
-            (dr.tips_hsf_holds_cents > 0
-              ? 'Tip money HSF holds for him: <strong>' + esc(dr.display.tips_hsf_holds) + '</strong> (his money, not revenue, not an expense; HSF owes him this)'
-              : null),
-            (dr.tips_hsf_holds_cents > 0
-              ? (dr.tips_cash_kept_cents > 0 ? 'Tips he kept in cash: <strong>' + esc(dr.display.tips_cash_kept) + '</strong> (not owed)' : null)
-              : 'Tips he keeps: <strong>' + esc(dr.display.tips) + '</strong>')
-          ]) +
-          '<p>' + owed + '</p>' +
-        '</section>';
-      }).join('');
-
-      var exceptions = (r.exceptions || []).map(function (x) {
-        var go = reviewExceptionButton(x, date);
-        return '<div class="note note--warn">' +
-          '<strong>' + esc(x.what) + '</strong>' +
-          '<p class="sub">' + esc(x.evidence || '') + '</p>' +
-          (go ? '<div class="rowcard-actions dr-do">' + go + '</div>' : '') +
-        '</div>';
-      }).join('');
-
-      var body =
-        '<p class="lead">' + esc(m.headline) + '</p>' +
-        '<section class="card">' +
-          '<h3 class="h">HSF’s money</h3>' +
-          lines([
-            'Deliveries: <strong>' + r.deliveries.completed + '</strong>' +
-              (r.deliveries.canceled ? ' · ' + r.deliveries.canceled + ' called off' : '') +
-              (r.deliveries.unaccounted
-                ? ' · <strong class="err">' + r.deliveries.unaccounted +
-                  ' unaccounted for</strong>' : ''),
-            'Charged to customers: <strong>' + esc(m.display.business_expected) + '</strong>',
-            'Cash reported taken, not yet counted in: <strong>' +
-              esc(m.display.cash_counted_not_back) + '</strong>',
-            'Deliveries with no collected figure: <strong>' +
-              esc(m.display.cash_unreported) + '</strong> owed',
-            /* VERIFIED, NOT EXPECTED (MB1). This printed what the Venmo/Zelle deliveries were
-               WORTH under a heading that says the money arrived. */
-            'Venmo or Zelle, checked and in: <strong>' + esc(m.display.non_cash) + '</strong>' +
-              (m.non_cash_awaiting_cents > 0
-                ? ' \u00b7 ' + esc(m.display.non_cash_awaiting) + ' not checked yet' : '')
-          ]) +
-        '</section>' +
-        drivers +
-        (exceptions
-          ? '<h3 class="h">Needs a decision</h3>' + exceptions
-          : '<div class="note note--ok"><strong>Nothing needs a decision on this day.</strong></div>') +
-        '<p class="sub">' + esc(m.tips_note) + '</p>' +
-        (r.settled
-          ? '<div class="note note--ok"><strong>Already settled.</strong>' +
-            '<p class="sub">Confirmed ' + esc(String(r.settled_at || '').slice(0, 16).replace('T', ' ')) +
-            '.</p></div>'
-          : '');
-
-      openSheet({
-        title: date === todayMinusOne() ? 'Yesterday' : date,
-        subtitle: r.deliveries.completed + ' deliveries · ' + r.deliveries.drivers_used +
-          ' ' + (r.deliveries.drivers_used === 1 ? 'driver' : 'drivers'),
-        body: body,
-        okLabel: r.settled ? null : 'CONFIRM SETTLEMENT',
-        cancelLabel: r.settled ? 'CLOSE' : 'NOT YET',
-        onSave: r.settled ? null : function () {
-          return api('/operator/day-review', { method: 'POST', body: { date: date } })
-            .then(function () {
-              toast('Settled — ' + (date === todayMinusOne() ? 'yesterday' : date) + ' is closed out');
-              renderToday();
-            });
-        }
-      });
-    }).catch(function (err) { toast('Could not open the review: ' + err.message); });
+  function coCustomersHtml(d) {
+    var c = d.customers;
+    var rows = (c.rows || []).map(function (r) {
+      var how = (r.how || []).map(function (h) { return esc(h.words) + (h.cents ? ' ' + coWhole(h.cents) : ''); }).join(' + ') || 'not paid';
+      var state = r.state === 'NOT_CHECKED' ? ' <strong class="err">not checked</strong>'
+        : r.state === 'NOT_PAID' ? ' <strong class="err">not paid</strong>' : r.state === 'PART_PAID' ? ' <strong class="err">part paid</strong>'
+        : r.state === 'WRITTEN_OFF' ? ' <strong>written off</strong>' : '';
+      return '<li class="co-cust" data-order="' + esc(r.order_id) + '">' +
+        '<strong>' + esc(r.name) + '</strong> <span class="sub">' + esc(r.order) + ' · ' + esc(r.driver_first) + '</span>' +
+        '<div class="co-line">due ' + coWhole(r.due_cents) + ' · paid ' + (r.state === 'NOT_CHECKED' ? coWhole(r.reported_cents) : coWhole(r.received_cents)) + ' by ' + how + state + '</div>' +
+        (r.tip_cents ? '<div class="co-line">tip ' + coWhole(r.tip_cents) + ' <span class="sub">(his, not revenue)</span></div>' : '') +
+        (r.cash_holder ? '<div class="co-line">cash with <strong>' + esc(r.cash_holder) + '</strong></div>' : '') +
+        (r.state === 'NOT_CHECKED' ? '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="co-verify" data-stop="' + esc(r.route_stop_id) +
+          '" data-cents="' + esc(r.reported_cents) + '">I SEE ' + coWhole(r.reported_cents) + ' IN THE ACCOUNT</button></div>' : '') +
+        '</li>';
+    }).join('');
+    var owing = (c.owing || []).map(function (o) { return '<p class="note-inline">' + esc(o.name) + ' still owes ' + coMoney(o.cents) + '. The day can close with it.</p>'; }).join('');
+    return '<ul class="co-list">' + (rows || '<li class="empty">No deliveries on this day.</li>') + '</ul>' + owing +
+      '<dl class="co-totals">' +
+        '<dt>Revenue</dt><dd>' + coMoney(c.revenue_cents) + '</dd>' +
+        '<dt>Tips <span class="sub">(not revenue)</span></dt><dd>' + coMoney(c.tips_cents) + '</dd>' +
+        '<dt>Cash with Lyle</dt><dd>' + coMoney(c.cash_with_lyle_cents) + '</dd>' +
+      '</dl>' + coNext('customers');
   }
 
-  /* Yesterday, in the business's own date arithmetic — used only to decide whether to say
-     "Yesterday" or name the date, so a three-day-old Saturday is never called yesterday. */
-  function todayMinusOne() {
-    /* `state.todayData`, NOT `state.today` — the latter is never set (5.0H.79G). */
-    var t = (state.todayData && state.todayData.date) || '';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(t)) return '';
-    var d = new Date(t + 'T12:00:00Z');
-    d.setUTCDate(d.getUTCDate() - 1);
-    return d.toISOString().slice(0, 10);
+  function coCashHtml(d) {
+    var cards = (d.cash.drivers || []).map(function (c) {
+      var status = c.state === 'CONFIRMED' ? '<p class="co-ok">✓ ' + coMoney(c.handed_cents) + ' handed to Lyle</p>'
+        : c.state === 'MISMATCH' ? '<p class="err"><strong>' + coMoney(c.handed_cents) + ' handed over, ' + coMoney(c.expected_back_cents) + ' expected: ' +
+            (c.short_cents ? coMoney(c.short_cents) + ' short' : coMoney(c.over_cents) + ' over') + '</strong></p>'
+        : c.state === 'NONE' ? '<p class="sub">No cash this day.</p>' : '<p class="err"><strong>Not confirmed yet</strong></p>';
+      var actions = c.state === 'NONE' ? '' : (c.state === 'WAITING'
+        ? '<button type="button" class="btn btn--primary" data-act="co-handover" data-driver="' + esc(c.driver_id) + '">CONFIRM ' + coWhole(c.expected_back_cents) + '</button>' : '') +
+        '<details class="co-edit"><summary class="btn btn--quiet btn--sm">' + (c.state === 'WAITING' ? 'DIFFERENT AMOUNT' : 'CHANGE THE AMOUNT') + '</summary>' +
+          fieldHtml('co_cash_' + c.driver_id, 'Cash he handed over ($)', c.handed_cents === null ? '' : (c.handed_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
+          '<button type="button" class="btn" data-act="co-handover-diff" data-driver="' + esc(c.driver_id) + '">SAVE</button></details>';
+      return '<section class="card co-card" data-driver="' + esc(c.driver_id) + '"><h3>' + esc(c.first_name) + '</h3>' +
+        '<dl class="co-totals"><dt>Cash collected at the door</dt><dd>' + coMoney(c.collected_cents) + '</dd>' +
+        '<dt>Cash tips he kept</dt><dd>' + coMoney(c.tips_cash_kept_cents) + '</dd>' +
+        '<dt>Handed to Lyle</dt><dd>' + (c.handed_cents === null ? 'not yet' : coMoney(c.handed_cents)) + '</dd></dl>' +
+        status + '<div class="rowcard-actions">' + actions + '</div></section>';
+    }).join('');
+    return (cards || '<p class="empty">No drivers on this day.</p>') + coNext('cash');
+  }
+
+  function coDriverHtml(d, x) {
+    var inc = (x.also_owed || []).map(function (a) {
+      return '<label class="co-also"><input type="checkbox" data-act="co-include" data-date="' + esc(a.date) + '"' + (a.included ? ' checked' : '') + '> ' +
+        esc(a.weekday) + ' ' + esc(a.short_date) + ': ' + esc(a.hours_words) + ' = ' + coMoney(a.labor_cents) + ', send in the same text</label>';
+    }).join('');
+    var startRow = x.has_route
+      ? '<div class="co-row"><span>Told</span><strong>' + esc(x.start_clock || 'unknown') + '</strong><span class="sub">' + esc(x.start_words || '') + '</span>' +
+        '<details class="co-edit"><summary class="btn btn--quiet btn--sm">EDIT</summary>' + fieldHtml('co_told_' + x.driver_id, 'Barn time he was told', x.start_clock || '', { placeholder: '7:00 AM' }) +
+        '<button type="button" class="btn" data-act="co-told" data-driver="' + esc(x.driver_id) + '">SAVE</button></details></div>' : '';
+    var endRow = x.has_route
+      ? '<div class="co-row"><span>Ended</span><strong>' + esc(x.end_confirmed ? x.official_end_clock : (x.proposed_end_clock || 'no end time')) + '</strong>' +
+        (x.end_confirmed ? '<span class="co-ok">✓ confirmed</span>' : '<span class="sub">' + esc(x.proposed_words ? 'proposed from ' + x.proposed_words : 'nobody finished the day') + '</span>') +
+        (x.locked ? '' : (x.end_confirmed ? '' : (x.proposed_end_at ? '<button type="button" class="btn btn--sm btn--primary" data-act="co-end-confirm" data-driver="' + esc(x.driver_id) + '">CONFIRM</button>' : '')) +
+          '<details class="co-edit"><summary class="btn btn--quiet btn--sm">CHANGE</summary>' + fieldHtml('co_end_' + x.driver_id, 'When he really finished', x.end_clock || '', { placeholder: '2:44 PM' }) +
+          '<button type="button" class="btn" data-act="co-end-change" data-driver="' + esc(x.driver_id) + '">SAVE</button></details>') + '</div>' : '';
+    var hours = x.minutes === null ? '<div class="co-row err"><strong>Hours not known yet</strong>' +
+        (x.has_route ? deadBtn('ENTER HOURS INSTEAD', 'dm-hours', { driver: x.driver_id, date: d.date }, true) : '') + '</div>'
+      : '<div class="co-row"><span>Hours</span><strong>' + esc(x.hours_words) + ' × ' + coWhole(d.rate_cents) + '/hr = ' + coMoney(x.labor_cents) + '</strong>' +
+        (x.hours_kind === 'TYPED' ? '<span class="sub">hours you typed</span>' : '') + '</div>' +
+        (x.typed_differs ? '<p class="note-inline">You typed ' + esc(x.hours_words) + ', and the times say ' + Math.floor(x.times_minutes / 60) + 'h ' + (x.times_minutes % 60) + 'm. The hours you typed are used. ' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="co-use-times" data-driver="' + esc(x.driver_id) + '">USE THE TIMES</button></p>' : '');
+    var rev = (x.review_items || []).map(function (r) { return '<li>' + esc(r.customer_name) + (r.counts ? ' ' + coWhole(r.cents) : ' <span class="sub">paid with another pay</span>') + (r.late ? ' <span class="sub">(delivered ' + esc(r.route_date) + ')</span>' : '') + '</li>'; }).join('');
+    var ref = (x.referral_items || []).map(function (r) {
+      return '<li>' + esc(r.customer_name) + ' ' + coWhole(r.cents) + (r.counts ? '' : ' <span class="sub">' + (r.pre_rule ? 'before 10/11, not paid' : 'in another pay') + '</span>') +
+        (r.can_toggle ? ' <button type="button" class="btn btn--quiet btn--sm" data-act="co-referral" data-order="' + esc(r.order_id) + '" data-on="' + (r.granted ? '0' : '1') + '">' +
+          (r.granted ? 'TAKE BACK' : 'PAY THIS REFERRAL') + '</button>' : '') + '</li>';
+    }).join('');
+    var tips = (x.tips_recorded_cents || x.tip_hsf_holds_cents)
+      ? '<div class="co-row"><span>Tips</span><strong>HSF owes ' + coWhole(x.tip_owed_cents) + '</strong><span class="sub">' +
+        (x.tips_kept_cents ? 'he kept ' + coWhole(x.tips_kept_cents) + ' in cash (not owed)' : 'all of it came to HSF') + (x.tip_paid_cents ? ', ' + coWhole(x.tip_paid_cents) + ' already sent' : '') + '</span></div>' : '';
+    var paid = x.paid_state === 'PAID' && !x.tip_owed_cents
+      ? '<p class="co-ok">✓ PAID' + (x.paid_method ? ' by ' + esc(String(x.paid_method).toLowerCase()) : '') + (x.paid_at ? ' on ' + esc(x.paid_at) : '') + '</p>'
+      : '<button type="button" class="btn btn--primary btn--big" data-act="co-paid" data-driver="' + esc(x.driver_id) + '"' +
+        ((x.has_route && !x.end_confirmed && !x.locked) || x.minutes === null && !x.referral_cents && !x.review_cents ? ' disabled' : '') + '>PAID</button>' +
+        '<p class="sub">Tap PAID after you send the Venmo.</p>';
+    return '<section class="card co-card" data-driver="' + esc(x.driver_id) + '"><h3>' + esc(x.first_name) + '</h3>' + startRow + endRow + hours +
+      (x.review_cents || rev ? '<div class="co-row"><span>Review incentive</span><strong>' + coMoney(x.review_cents) + '</strong></div><ul class="co-sub">' + rev + '</ul>' : '') +
+      (ref ? '<div class="co-row"><span>Referral bonus</span><strong>' + coMoney(x.referral_cents) + '</strong></div><ul class="co-sub">' + ref + '</ul>' : '') +
+      tips + inc +
+      '<p class="co-total">TOTAL TO SEND <strong>' + coMoney(x.to_send_cents) + '</strong></p>' +
+      (x.text ? '<textarea class="co-text" id="co_text_' + esc(x.driver_id) + '" rows="5" readonly>' + esc(x.text) + '</textarea>' +
+        '<button type="button" class="btn" data-act="co-copy" data-driver="' + esc(x.driver_id) + '">COPY THE TEXT</button>' : '') +
+      '<div class="rowcard-actions">' + paid + '</div></section>';
+  }
+  function coDriversHtml(d) {
+    return ((d.drivers || []).map(function (x) { return coDriverHtml(d, x); }).join('') || '<p class="empty">No drivers on this day.</p>') + coNext('drivers');
+  }
+
+  function coReviewsHtml(d) {
+    var r = d.reviews;
+    var last = coState.pasted;
+    var said = last ? '<p class="note-inline" data-pasted="1">Read ' + last.found + ': ' + last.confident + ' matched, ' + last.possible + ' need a tap, ' + last.unmatched +
+      ' could not be matched' + (last.known ? ', ' + last.known + ' you already had' : '') + (last.bonuses ? '. ' + last.bonuses + ' new $5 ' + (last.bonuses === 1 ? 'bonus' : 'bonuses') : '') + '.</p>' : '';
+    var counts = (r.for_day || []).map(function (x) {
+      return '<li>' + esc(x.customer_name) + ' <span class="sub">' + esc(x.driver_first) + '</span> ' + (x.counts ? coWhole(x.cents) : 'paid with another pay') + '</li>'; }).join('');
+    var open = (r.open || []).map(function (o) {
+      var stars = o.rating === null ? 'no star count' : o.rating + (o.rating === 1 ? ' star' : ' stars');
+      var opts = (o.choices || []).map(function (c) { return '<option value="' + esc(c.route_stop_id) + '">' + esc(c.customer_name) + ' (' + esc(c.route_date) + ', ' + esc(c.driver_name || '') + ')</option>'; }).join('');
+      return '<li class="co-rev" data-match="' + esc(o.match_id) + '"><strong>' + esc(o.reviewer_name) + '</strong> <span class="sub">' + stars + ' · ' + esc(o.date_words || o.date || '') + (o.deferred ? ' · later' : '') + '</span>' +
+        (o.kind === 'POSSIBLE' && o.candidate
+          ? '<p class="co-line">Looks like <strong>' + esc(o.candidate.customer_name) + '</strong> (' + esc(o.candidate.route_date) + ').</p>' +
+            '<div class="rowcard-actions"><button type="button" class="btn btn--primary btn--sm" data-act="co-review-confirm" data-match="' + esc(o.match_id) + '">YES, THAT IS HER OR HIM</button></div>' : '') +
+        '<label class="field"><span>Which customer?</span><select id="co_pick_' + esc(o.match_id) + '"><option value="">Pick a customer</option>' + opts + '</select></label>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="co-review-pick" data-match="' + esc(o.match_id) + '">MATCH</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="co-review-later" data-match="' + esc(o.match_id) + '">REVIEW LATER</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="co-review-reject" data-match="' + esc(o.match_id) + '">NOT A CUSTOMER</button></div></li>';
+    }).join('');
+    return '<label class="field"><span>Paste Google’s review list</span><textarea id="co_paste" rows="5" placeholder="Paste the reviews here"></textarea></label>' +
+      '<button type="button" class="btn btn--primary" data-act="co-paste">READ THE REVIEWS</button>' + said +
+      '<h3 class="h">Reviews that count for this day</h3><ul class="co-list">' + (counts || '<li class="empty">None yet.</li>') + '</ul>' +
+      (open ? '<h3 class="h">Couldn’t match, review later</h3><ul class="co-list" data-unmatched="1">' + open + '</ul>' : '') + coNext('reviews');
+  }
+
+  function coCloseHtml(d) {
+    var s = d.summary;
+    var bad = (d.checks || []).filter(function (c) { return c.blocking; });
+    var notes = (d.checks || []).filter(function (c) { return !c.blocking; });
+    /* EVERY LINE NAMES WHAT TO DO AND HAS THE BUTTON FOR IT where that screen exists (operator-dead-ends): the cash and the hours are
+       steps here, a delivery nobody recorded is its order, and the amounts nobody recorded are on MONEY. */
+    var checkButtons = function (c) {
+      var b = '';
+      if (c.order_id) b += deadBtn('OPEN THE ORDER', 'order-edit', { id: c.order_id }, true);
+      if ((c.kind === 'HOURS_UNKNOWN' || c.kind === 'MISSING_END') && c.driver_id) b += deadBtn('ENTER HOURS INSTEAD', 'dm-hours', { driver: c.driver_id, date: d.date }, true);
+      if (c.kind === 'CASH_AMOUNT_NOT_RECORDED') b += deadBtn('OPEN MONEY AT THE CASH', 'go-money', { focus: 'cash', date: d.date }, true);
+      else if (c.kind === 'AMOUNT_NOT_RECORDED') b += deadBtn('OPEN THE MONEY SCREEN', 'go-money', { date: d.date }, true);
+      if (c.step && !c.order_id && c.kind !== 'CASH_AMOUNT_NOT_RECORDED' && c.kind !== 'AMOUNT_NOT_RECORDED') b += deadBtn('GO THERE', 'co-step', { step: c.step }, true);
+      return b ? '<div class="rowcard-actions">' + b + '</div>' : '';
+    };
+    var checks = bad.map(function (c) {
+      return '<div class="note note--warn" data-check="' + esc(c.kind) + '"><strong>' + esc(c.text) + '</strong>' + checkButtons(c) + '</div>';
+    }).join('') + notes.map(function (c) {
+      return '<p class="note-inline" data-check="' + esc(c.kind) + '">' + esc(c.text) + '</p>' + (c.order_id ? checkButtons(c) : '');
+    }).join('');
+    var lines = (d.closed ? [{ text: d.closed_expense_line, short_date: d.short_date }] : (d.expense_lines || [])).filter(function (e) { return e.text; });
+    return (d.closed ? '<div class="note note--ok"><strong>This day is closed out.</strong></div>' : '') + checks +
+      '<dl class="co-totals">' +
+        '<dt>Revenue</dt><dd>' + coMoney(s.revenue_cents) + '</dd>' +
+        '<dt>Tips <span class="sub">(not revenue)</span></dt><dd>' + coMoney(s.tips_cents) + '</dd>' +
+        '<dt>Cash with Lyle</dt><dd>' + coMoney(s.cash_with_lyle_cents) + '</dd>' +
+        '<dt>Driver labor</dt><dd>' + coMoney(s.labor_cents) + '</dd>' +
+        '<dt>Review incentives</dt><dd>' + coMoney(s.review_cents) + '</dd>' +
+        '<dt>Referral bonuses</dt><dd>' + coMoney(s.referral_cents) + '</dd>' +
+      '</dl>' +
+      '<h3 class="h">The expense line' + (lines.length === 1 ? '' : 's') + '</h3>' +
+      lines.map(function (e, i) { return '<p class="co-expense" data-line="' + i + '">' + esc(e.text) + '</p>'; }).join('') +
+      (lines.length ? '<button type="button" class="btn" data-act="co-copy-lines">COPY THE LINE' + (lines.length === 1 ? '' : 'S') + '</button>' : '') +
+      (d.closed ? '' : '<div class="rowcard-actions"><button type="button" class="btn btn--primary btn--big" data-act="co-close"' + (d.can_close ? '' : ' disabled') + '>CLOSE OUT DAY</button></div>') +
+      '<div class="co-nav"><button type="button" class="btn btn--quiet" data-act="co-step" data-step="reviews">BACK</button></div>';
+  }
+
+  function coPaint() {
+    var d = coState.data, body = el('sheetBody');
+    if (!d || !body) return;
+    var inner = coState.step === 'cash' ? coCashHtml(d) : coState.step === 'drivers' ? coDriversHtml(d)
+      : coState.step === 'reviews' ? coReviewsHtml(d) : coState.step === 'close' ? coCloseHtml(d) : coCustomersHtml(d);
+    var keep = (document.getElementById('co_paste') || {}).value;
+    body.innerHTML = coTrack(d) + '<div class="co-step" data-step="' + coState.step + '">' + inner + '</div>';
+    var ta = document.getElementById('co_paste'); if (ta && keep) ta.value = keep;
+    var sheet = body.closest ? body.closest('.sheet') : null;
+    if (sheet && sheet.scrollTo) sheet.scrollTo(0, 0);
+  }
+  function coLoad() {
+    var q = '/operator/day-closeout?date=' + encodeURIComponent(coState.date) + (coState.include !== undefined ? '&include=' + encodeURIComponent(coState.include.join(',')) : '');
+    return api(q).then(function (r) { coState.data = r.closeout; coPaint(); });
+  }
+  /* One call for everything a person says here: send it, keep the fresh day the server answers with, repaint. */
+  function coSay(body, doneWords) {
+    if (coState.busy) return Promise.resolve();
+    coState.busy = true;
+    body.date = coState.date;
+    if (coState.include !== undefined) body.include = coState.include;
+    return api('/operator/day-closeout', { method: 'POST', body: body }).then(function (r) {
+      coState.busy = false;
+      if (r.closeout) coState.data = r.closeout;
+      if (r.pasted) coState.pasted = r.pasted;
+      coPaint();
+      if (doneWords) toast(typeof doneWords === 'function' ? doneWords(r) : doneWords);
+      return r;
+    }).catch(function (err) { coState.busy = false; toast((err && err.message) || 'That did not save.'); });
+  }
+
+  function dayCloseoutSheet(date, step) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) { toast('Pick a day first.'); return; }
+    coState = { date: date, data: null, step: step || 'customers', include: undefined, pasted: null, busy: false };
+    openSheet({ title: satDateWordsMixed(date), subtitle: 'Close out the day', okLabel: null, cancelLabel: 'CLOSE', staticActions: true,
+      body: '<p class="sub">Loading the day…</p>' });
+    coLoad().catch(function (err) { toast('Could not open the close-out: ' + err.message); });
+  }
+  function satDateWordsMixed(iso) {
+    var dt = new Date(iso + 'T12:00:00');
+    if (isNaN(dt)) return iso;
+    return dt.toLocaleDateString(undefined, { weekday: 'long', month: 'numeric', day: 'numeric' });
+  }
+
+  function coAct(act, t) {
+    var driver = t.getAttribute('data-driver');
+    if (act === 'co-step') { coState.step = t.getAttribute('data-step'); coPaint(); return true; }
+    if (act === 'co-verify') {
+      return api('/operator/money', { method: 'POST', body: { route_stop_id: t.getAttribute('data-stop'), action: 'ELECTRONIC_VERIFIED', amount_cents: Number(t.getAttribute('data-cents')) } })
+        .then(function () { toast('Recorded.'); return coLoad(); }).catch(function (e) { toast('Not recorded: ' + e.message); }), true;
+    }
+    if (act === 'co-handover') { coSay({ action: 'handover', driver_id: driver, write_key: 'hov-' + driver + '-' + Date.now().toString(36) }, 'Recorded. Lyle has the cash.'); return true; }
+    if (act === 'co-handover-diff') {
+      var c = coCents(val('co_cash_' + driver));
+      if (c === null) { toast('Type the amount like 300 or 295.50.'); return true; }
+      coSay({ action: 'handover', driver_id: driver, amount_cents: c }, function (r) {
+        return r && r.handover && r.handover.matches ? 'Recorded. It matches.' : 'Recorded. It does not match what he collected.'; });
+      return true;
+    }
+    if (act === 'co-told') { coSay({ action: 'told_start', driver_id: driver, clock: val('co_told_' + driver) }, 'Start time saved.'); return true; }
+    if (act === 'co-end-confirm') { coSay({ action: 'end', driver_id: driver, mode: 'CONFIRM' }, 'End time confirmed.'); return true; }
+    if (act === 'co-end-change') {
+      var clock = val('co_end_' + driver);
+      if (!clock) { toast('Type the time he finished, like 2:44 PM.'); return true; }
+      coSay({ action: 'end', driver_id: driver, mode: 'CHANGE', clock: clock }, 'End time saved.'); return true;
+    }
+    if (act === 'co-use-times') { coSay({ action: 'use_times', driver_id: driver }, 'Using the times.'); return true; }
+    if (act === 'co-referral') { coSay({ action: 'referral', order_id: t.getAttribute('data-order'), on: t.getAttribute('data-on') === '1' }, t.getAttribute('data-on') === '1' ? 'That referral will be paid.' : 'Taken back.'); return true; }
+    if (act === 'co-include') {
+      var dates = [];
+      [].forEach.call(document.querySelectorAll('#sheetBody input[data-act="co-include"]'), function (b) { if (b.checked && dates.indexOf(b.getAttribute('data-date')) < 0) dates.push(b.getAttribute('data-date')); });
+      coState.include = dates; coLoad(); return true;
+    }
+    if (act === 'co-copy') {
+      var d0 = coState.data, x = (d0.drivers || []).filter(function (z) { return z.driver_id === driver; })[0];
+      if (x && x.text) copyText(x.text, 'Copied. Paste it into the Venmo note or a message.');
+      return true;
+    }
+    if (act === 'co-copy-lines') {
+      var ls = coState.data.closed ? [coState.data.closed_expense_line] : (coState.data.expense_lines || []).map(function (e) { return e.text; });
+      copyText(ls.filter(Boolean).join('\n'), 'Copied.'); return true;
+    }
+    if (act === 'co-paid') {
+      var x2 = (coState.data.drivers || []).filter(function (z) { return z.driver_id === driver; })[0];
+      if (!x2) return true;
+      openConfirm({ title: 'Mark ' + x2.first_name + ' paid?', body: 'You sent ' + coMoney(x2.to_send_cents) + ' by Venmo. This records it with today’s date.', confirmLabel: 'YES, I SENT IT' },
+        function () { return coSay({ action: 'pay', driver_id: driver, method: 'VENMO', write_key: 'pay-' + driver + '-' + coState.date + '-' + Date.now().toString(36) }, x2.first_name + ' is marked paid.'); });
+      return true;
+    }
+    if (act === 'co-paste') {
+      var text = val('co_paste');
+      if (!text || text.length < 5) { toast('Paste Google’s review list first.'); return true; }
+      coSay({ action: 'paste_reviews', text: text }, 'Read the reviews.'); return true;
+    }
+    if (act === 'co-review-confirm') { coSay({ action: 'review_confirm', match_id: t.getAttribute('data-match') }, 'Matched.'); return true; }
+    if (act === 'co-review-pick') {
+      var m = t.getAttribute('data-match'), stop = val('co_pick_' + m);
+      if (!stop) { toast('Pick which customer it was.'); return true; }
+      coSay({ action: 'review_pick', match_id: m, route_stop_id: stop }, 'Matched.'); return true;
+    }
+    if (act === 'co-review-later') { coSay({ action: 'review_later', match_id: t.getAttribute('data-match') }, 'It stays on the list.'); return true; }
+    if (act === 'co-review-reject') { coSay({ action: 'review_reject', match_id: t.getAttribute('data-match') }, 'Closed. Not one of ours.'); return true; }
+    if (act === 'co-close') {
+      coSay({ action: 'close' }, function (r) { return 'Closed out. ' + (r.closed && r.closed.expense_line ? r.closed.expense_line : ''); })
+        .then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+      return true;
+    }
+    return false;
+  }
+
+  /* LYLE'S CASH CARD: CONFIRM takes the amount the card names; DIFFERENT AMOUNT asks for the number. One tap, then the card is gone. */
+  function cashHandoverConfirm(driverId, date, cents) {
+    return api('/operator/day-closeout', { method: 'POST', body: { action: 'handover', date: date, driver_id: driverId, amount_cents: cents === undefined ? undefined : cents,
+      write_key: 'hov-' + driverId + '-' + date + '-' + Date.now().toString(36) } }).then(function (r) {
+        toast(r && r.handover && !r.handover.matches ? 'Recorded. It does not match what he collected, so Bray will see it.' : 'Recorded. Thank you.');
+        if (state.screen === 'today') renderToday();
+      }).catch(function (err) { toast('Could not record that: ' + err.message); });
+  }
+  function cashHandoverDifferent(driverId, date, first) {
+    openSheet({ title: 'How much did ' + first + ' hand you?', subtitle: 'Cash only', okLabel: 'RECORD IT', focus: '#hov_amt',
+      body: fieldHtml('hov_amt', 'Cash he handed you ($)', '', { inputmode: 'decimal' }),
+      onSave: function () {
+        var c = coCents(val('hov_amt'));
+        if (c === null) return Promise.reject(new Error('Type the amount like 300 or 295.50.'));
+        return cashHandoverConfirm(driverId, date, c);
+      } });
   }
 
   function renderMoreSub(which) {

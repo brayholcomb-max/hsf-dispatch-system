@@ -88,7 +88,7 @@ export function expectedStopCents(row, snap, std) {
 /* Every completed stop on that date, by driver. Pure: reads, returns, writes nothing. */
 export async function moneyByDriver(db, date) {
   const { results: rows = [] } = await db.prepare(
-    `SELECT s.id AS route_stop_id, s.status AS stop_status, s.standards_rev,
+    `SELECT s.id AS route_stop_id, s.status AS stop_status, s.standards_rev, s.stop_sequence, r.id AS route_id,
             s.operational_snapshot_json,
             o.id AS order_id, o.customer_name, o.package, o.service,
             o.amount_due_cents, o.amount_override_cents, s.finalized_amount_cents,
@@ -160,7 +160,10 @@ export async function moneyByDriver(db, date) {
         /* Deliveries whose amount is the owner's correction rather than the frozen figure. Shown
            as information, never as something to confirm. */
         owner_corrected: [],
-        tips_cents: 0
+        tips_cents: 0,
+        /* EVERY COMPLETED DELIVERY, ONE ROW EACH (day close-out, 2026-10-12): the customers list reads the same priced
+           rows the totals above are made of, so the close-out can never show a customer a figure the totals did not use. */
+        stops: []
       });
     }
     const card = byDriver.get(key);
@@ -226,6 +229,13 @@ export async function moneyByDriver(db, date) {
        amount, which is the "confirmed received, nobody retyped it" case. */
     const collectedHere = reported !== null ? reported : (settledHere ? expected : 0);
     card.collected_cents += collectedHere;
+    card.stops.push({
+      route_stop_id: row.route_stop_id, route_id: row.route_id, stop_sequence: Number(row.stop_sequence) || 0,
+      order_id: row.order_id, customer_name: row.customer_name, method: bucket, reported_cents: reported,
+      expected_cents: expected, collected_cents: collectedHere, tip_cents: Number(row.tip_cents || 0),
+      custody_state: row.custody_state || null, reconciliation_status: status,
+      written_off: method === 'WRITTEN_OFF', owner_corrected: ownerCorrected, lines
+    });
 
     /* An electronic payment is money when somebody verified it, and a claim until then. */
     if (!wasWrittenOff && (bucket === 'VENMO' || bucket === 'ZELLE')) {

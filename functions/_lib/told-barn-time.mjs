@@ -18,15 +18,17 @@
  * attaches `told_barn_at` (an ISO instant) and `told_barn_source` to fact rows already read, in two queries however
  * many rows there are. A failed read is "no told time", never an error: pay must still be derivable. */
 import { selectIn } from './db.mjs';
-import { businessInstant } from './business-date.mjs';
+import { businessInstant, businessClock } from './business-date.mjs';
 
 export const TOLD_SOURCE = Object.freeze({
   DRIVER_GROUP_TEXT: 'DRIVER_GROUP_TEXT',
-  APPROVED_PLAN: 'APPROVED_PLAN'
+  APPROVED_PLAN: 'APPROVED_PLAN',
+  CLOSEOUT_EDIT: 'CLOSEOUT_EDIT'
 });
 export const TOLD_SOURCE_WORDS = Object.freeze({
   DRIVER_GROUP_TEXT: 'the driver group text you sent',
-  APPROVED_PLAN: 'the approved plan; the group text was not recorded as sent'
+  APPROVED_PLAN: 'the approved plan; the group text was not recorded as sent',
+  CLOSEOUT_EDIT: 'the barn time you set on the day close-out'
 });
 
 /* "7:00 AM" -> "07:00"; anything else -> null. */
@@ -101,5 +103,18 @@ export async function withToldBarnTimes(db, rows) {
     r.told_barn_clock = at ? clock : null;
     r.told_barn_source = at ? source : null;
   }
+  /* THE BARN TIME BRAY SET ON THE DAY CLOSE-OUT WINS (owner 2026-10-12: "told start, editable"). The sent text or the plan is
+     what he told the driver; when that is wrong or was said another way, he types the real one there, and every reader of
+     the told time (pay, the money screen, the close-out) sees it. */
+  try {
+    const edits = await selectIn(db, (q) =>
+      `SELECT delivery_date, driver_id, told_start_at FROM day_closeout_drivers
+        WHERE told_start_at IS NOT NULL AND delivery_date IN (${q})`, dates);
+    const by = new Map(edits.map((e) => [e.delivery_date + '|' + e.driver_id, e.told_start_at]));
+    for (const r of list) {
+      const at = by.get(r.route_date + '|' + r.driver_id);
+      if (at) { r.told_barn_at = at; r.told_barn_clock = businessClock(at); r.told_barn_source = TOLD_SOURCE.CLOSEOUT_EDIT; }
+    }
+  } catch { /* no table yet, or unreadable: the sent text and the plan stand */ }
   return rows;
 }

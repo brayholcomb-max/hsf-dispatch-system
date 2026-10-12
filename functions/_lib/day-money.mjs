@@ -37,7 +37,6 @@ import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
 import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT }
   from './shift-evidence.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
-import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
 import { earnedReferralRows, REFERRAL_LABEL } from './referral-bonus.mjs';
 import { tipSplit, tipsHeldByHsf } from './tip-truth.mjs';
@@ -193,7 +192,10 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
     `SELECT id, amount_cents, description, category, vendor, source
        FROM expenses
       WHERE ${expenseDay.sql}
-        AND status != 'VOID' AND data_mode = ?`
+        AND status != 'VOID' AND data_mode = ?
+        /* The close-out's own expense rows are the labor and bonuses already counted from the pay ledger below; counting them
+           again here would double the day's cost. */
+        AND COALESCE(source, '') <> 'DAY_CLOSEOUT'`
   ).bind(...expenseDay.binds, dataMode).all();
   const bonusP = earnedBonusesQuery(db);
   const referralP = earnedReferralRows(db).catch(() => []);
@@ -271,7 +273,6 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       ...line
     };
   });
-  for (const d of drivers) d.pay_text = payText(d, { date, sender });
   const recordedExpenses = expenseRows.reduce((n, e) => n + Number(e.amount_cents || 0), 0);
   const laborKnown = drivers.every((d) => d.labor_cents !== null);
   const laborCents = drivers.reduce((n, d) => n + Number(d.labor_cents || 0), 0);
@@ -521,50 +522,11 @@ export function dayWords(date) {
   const wd = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
   return DAYS[wd] + ' ' + Number(m[2]) + '/' + Number(m[3]);
 }
-const signed = (c) => (c < 0 ? '-' : '') + money(Math.abs(c));
 
-/* THE TEXT BRAY COPIES AND SENDS A DRIVER (OS1). Plain words, no em dash, the driver by first
- * name, every figure from the pay line above and nothing else. Tips are named only to say they
- * are his and not part of this. It is copy: sending it records nothing, and PAID is still only
- * what the existing MARK PAID records. Signed by whoever is reading it (never hard-coded), and
- * null when HSF cannot yet say what he is owed, because a text with a guessed total is worse than
- * no text. */
-export function payText(line, { date, sender = 'BRAY' } = {}) {
-  if (!line || line.owed_cents === null || line.owed_cents === undefined) return null;
-  const who = line.first_name || firstName(line.driver_name) || 'there';
-  const parts = [];
-  parts.push('Hi ' + who + ', here is your pay for ' + dayWords(date || line.date) + '.');
-  if (line.paid_minutes !== null && line.hourly_cents) {
-    parts.push('Hours: ' + hm(line.paid_minutes) + ' at ' + money(line.hourly_cents) + '/hr = ' +
-      money(line.base_cents) + '.');
-  } else if (line.base_cents !== null) {
-    parts.push('Hours pay: ' + money(line.base_cents) + '.');
-  }
-  if (line.bonus_cents) {
-    parts.push('Review bonus' + (line.bonus_count === 1 ? '' : 'es') +
-      (line.bonus_count ? ' (' + line.bonus_count + ')' : '') + ': ' + money(line.bonus_cents) + '.');
-  }
-  if (line.referral_bonus_cents) {
-    parts.push(REFERRAL_LABEL + (line.referral_bonus_count > 1 ? ' (' + line.referral_bonus_count + ' orders)' : '') +
-      ': ' + money(line.referral_bonus_cents) + '.');
-  }
-  if (line.adjustment_cents) {
-    parts.push('Adjustment: ' + signed(line.adjustment_cents) +
-      (line.adjustment_reason ? ' (' + String(line.adjustment_reason).replace(/[\u2014\u2013]/g, '-') + ')' : '') + '.');
-  }
-  parts.push('Total: ' + money(line.owed_cents) + '.');
-  if (line.pay_state === 'PAID') {
-    parts.push('Paid' + (line.paid_method ? ' by ' + String(line.paid_method).toLowerCase() : '') + '.');
-  }
-  if (line.tips_hsf_holds_cents > 0) {
-    parts.push('Tip money HSF received for you: ' + money(line.tips_hsf_holds_cents) + ', paid to you separately. It is not part of the pay above.');
-    if (line.tips_cash_kept_cents > 0) parts.push('Tips you kept in cash (' + money(line.tips_cash_kept_cents) + ') are yours and are not included.');
-  } else if (line.tips_kept_cents > 0) {
-    parts.push('Tips you kept (' + money(line.tips_kept_cents) + ') are yours and are not included.');
-  }
-  parts.push('Thanks! ' + (customerFacingSenderName(sender) || 'High School Firewood'));
-  return parts.join(' ');
-}
+/* THE TEXT BRAY SENDS A DRIVER IS NOT BUILT HERE ANY MORE. It used to be (payText: "Hi Arlo, here is your pay ..."), from
+   the pay line alone, which knew nothing of which customers' reviews and tips were behind the figures. The day close-out
+   (day-closeout.mjs driverText) writes the one finished text, in the owner's words, with the told start and end, the named
+   reviews and referrals, and the tip split. */
 
 /* ------------------------------------------------------------------ THE BUSINESS CLOSEOUT (OS1)
  *
@@ -651,7 +613,11 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
 function payRowsQuery(db, date, dataMode) {
   return db.prepare(
     `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name, r.route_date,
-            dep.departed_at, dc.closed_at, dc.return_at, dc.return_kind, dc.recorded_late,
+            dep.departed_at,
+            /* THE OFFICIAL END IS BRAY'S (day close-out, owner 2026-10-12): the end he confirmed or changed beats the driver's
+               finish tap, and a late-recorded close stops mattering once a person has said when the day really ended. */
+            COALESCE(co.official_end_at, dc.closed_at) AS closed_at, dc.return_at, dc.return_kind,
+            CASE WHEN co.official_end_at IS NOT NULL THEN 0 ELSE dc.recorded_late END AS recorded_late,
             /* timekeeping-1: the barn arrival, for the pay-start rule and for what the other rule would pay. */
             (SELECT MIN(se.occurred_at) FROM shift_events se WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL'
                 AND se.business_date = r.route_date) AS shift_arrival_at,
@@ -669,6 +635,7 @@ function payRowsQuery(db, date, dataMode) {
        JOIN drivers d ON d.id = r.driver_id
        LEFT JOIN route_departures dep ON dep.route_id = r.id
        LEFT JOIN route_day_close dc ON dc.route_id = r.id
+       LEFT JOIN day_closeout_drivers co ON co.delivery_date = r.route_date AND co.driver_id = r.driver_id
        LEFT JOIN employee_work w ON w.driver_id = r.driver_id AND w.work_date = r.route_date
                                 AND w.status = 'RECORDED' AND w.data_mode = ?
        LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
