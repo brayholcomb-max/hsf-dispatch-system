@@ -28,6 +28,8 @@
 import { newId, nowIso, audit } from './db.mjs';
 import { storedStaffing } from './staffing-refresh.mjs';
 import { readAvailability, windowWords } from './availability-words.mjs';
+import { canonicalOf, recordAnswer, readFreeText, askText, groupAskText, AvailabilityError } from './availability-state.mjs';
+import { dayFeasibility } from './day-feasibility.mjs';
 import { raiseMany, dischargeMany } from './obligations.mjs';
 import { defaultAssumptions } from './optimizer/adapter.mjs';
 import { businessToday, businessDate } from './business-date.mjs';
@@ -49,9 +51,13 @@ export const OUTREACH_POLICY = Object.freeze({
 });
 const BARN_RETURN_MIN = defaultAssumptions().dayLatestReturnMin;   // the 7 PM rule, from the planner itself
 
+/* Which of the five rows on the contact screen a status sits in. */
+const GROUP_OF = { NOT_ASKED: 'NEEDS_ASKING', ASKED: 'WAITING', WORK_OFFERED: 'WAITING', CAN_DRIVE: 'CAN_DRIVE',
+  WORK_CONFIRMED: 'CAN_DRIVE', ASSIGNED: 'CAN_DRIVE', UNAVAILABLE: 'CANNOT', SOFT_AVAILABLE: 'MAYBE', UNSURE: 'MAYBE' };
+
 export const STATUS_WORDS = {
-  NOT_ASKED: 'Not asked', ASKED: 'Asked, no answer yet', SOFT_AVAILABLE: 'Could work, not booked',
-  UNSURE: 'Not sure yet', UNAVAILABLE: 'Can’t this day', WORK_OFFERED: 'Work offered, waiting',
+  NOT_ASKED: 'Not asked', ASKED: 'Asked, no answer yet', CAN_DRIVE: 'Can drive', SOFT_AVAILABLE: 'Could work, not booked',
+  UNSURE: 'Maybe', UNAVAILABLE: 'Can’t this day', WORK_OFFERED: 'Work offered, waiting',
   WORK_CONFIRMED: 'Work confirmed', ASSIGNED: 'On the route'
 };
 
@@ -85,10 +91,12 @@ export function dayPhrase(date, today = businessToday()) {
 
 /* ------------------------------------------------------------------ the words Bray sends */
 
-/* A SOFT ASK PROMISES NOTHING, and says so. */
-export function softAskText({ name, date, today }) {
-  return 'Hey ' + first(name) + ', we may need another driver ' + dayPhrase(date, today) + '. ' +
-    'I can’t promise work yet, but could you drive if we need you? If so, what times would work for you?';
+/* THE ASK (availability-truth-1). One sentence, three ways to answer it ("Hi Lowell, can you drive
+   Saturday 10/10? Reply YES (all day), YES with your hours, or NO."). It promises no work: a yes says the
+   driver CAN drive, and what he drives comes from the plan. The old SOFT ASK wording ("I can't promise
+   work yet") is retired with the soft/hard split of a YES. */
+export function softAskText({ name, date }) {
+  return askText({ name, date });
 }
 
 /* A WORK OFFER quotes the plan's own shift: the barn time, and an expected finish rounded up to five
@@ -109,13 +117,16 @@ export function releaseText({ name, date, today }) {
 
 export function statusOf(av, { liveOffer = null, liveSoft = null, assigned = false } = {}) {
   if (assigned) return 'ASSIGNED';
-  const r = String((av && av.response) || '').toUpperCase();
-  if (r === 'YES') return 'WORK_CONFIRMED';
+  const r = String((av && av.response) || '');
+  /* A YES is CAN DRIVE. It is WORK CONFIRMED only when it is tied to a work offer he accepted: a
+     commitment is derived from that, never typed (availability-state.mjs). */
+  if (r === 'YES') return av.commit_offer_id ? 'WORK_CONFIRMED' : 'CAN_DRIVE';
   if (r === 'NO') return 'UNAVAILABLE';
   if (liveOffer) return 'WORK_OFFERED';
   if (r === 'MAYBE') return String(av.soft_level || '').toUpperCase() === 'AVAILABLE' ? 'SOFT_AVAILABLE' : 'UNSURE';
-  /* ASKED comes from the ask itself: recording a text as copied touches nothing the planner reads,
-     so it never makes staffing recompute. (A PENDING row from the group-message workflow is asked too.) */
+  /* ASKED comes from the ask itself, and only from the owner's I SENT IT: callers pass liveSoft and
+     liveOffer only for an ask in state SENT. Copying the words or opening Messages is not asking.
+     (A PENDING row from the group-message workflow is asked too: the owner recorded that round.) */
   if (r === 'PENDING' || liveSoft) return 'ASKED';
   return 'NOT_ASKED';
 }
@@ -192,14 +203,52 @@ async function loadDay(db, date) {
   return { staffing, avail, offers, drivers, routes, choice, trucks };
 }
 
+/* THE GROUP ROUND (owner rule 2026-10-11). Drivers are asked by ONE group text: step 1 the TEAM (the preferred
+   drivers), then step 2 EVERYONE ELSE, offered only when the team has been asked and the day is still short.
+   Nobody is texted one by one. Recipients leave out inactive drivers and anyone who already answered NO for
+   this date; an answer of YES or NOT SURE stays on the list (it is one group text, and they are in the group).
+   Answers are still recorded per driver. Pure. */
+export const GROUP_REASON = Object.freeze({ TEAM: 'GROUP_TEAM', EVERYONE: 'GROUP_EVERYONE' });
+export function groupRound({ date, drivers, avail, offers, staffing = null, feasibility = null }) {
+  const availBy = new Map(avail.map((a) => [a.driver_id, a]));
+  const eligible = drivers.filter((x) => {
+    if (x.active !== undefined && x.active !== null && !Number(x.active)) return false;
+    const role = String(x.role || '').toUpperCase();
+    if (!(role === '' || role === 'DRIVER' || role === 'BOTH')) return false;
+    const a = availBy.get(x.id);
+    return !(a && String(a.response || '').toUpperCase() === 'NO');
+  });
+  const rec = (x) => ({ driver_id: x.id, name: x.display_name, first: first(x.display_name), phone: x.phone || null });
+  const byName = (a, b) => String(a.name).localeCompare(String(b.name));
+  const team = eligible.filter((x) => Number(x.preferred_group)).map(rec).sort(byName);
+  const rest = eligible.filter((x) => !Number(x.preferred_group)).map(rec).sort(byName);
+  const sentAt = (scope) => {
+    const rows = offers.filter((o) => o.reason === GROUP_REASON[scope] && (o.state === 'SENT' || o.state === 'ANSWERED') && o.sent_at)
+      .map((o) => o.sent_at).sort();
+    return rows.length ? rows[rows.length - 1] : null;
+  };
+  const d = (staffing && staffing.decision) || null;
+  const short = feasibility ? feasibility.state === 'NOT_ENOUGH_CAPACITY' : !!(d && d.state === 'REQUIRED');
+  const teamSent = sentAt('TEAM'), everyoneSent = sentAt('EVERYONE');
+  return {
+    team: { recipients: team, message: groupAskText({ date, scope: 'TEAM' }), sent: !!teamSent, sent_at: teamSent },
+    everyone: {
+      /* Only when the day is still short AND the team has been asked (or there is no team to ask). */
+      offered: rest.length > 0 && short && (!!teamSent || team.length === 0),
+      recipients: rest, message: groupAskText({ date, scope: 'EVERYONE' }), sent: !!everyoneSent, sent_at: everyoneSent
+    },
+    short
+  };
+}
+
 /* EVERYTHING BRAY NEEDS TO STAFF ONE DAY, AND THE ONE LINE LYLE NEEDS. No solve. */
-export async function outreachView(db, date, { today = businessToday(), now = Date.now() } = {}) {
-  const day = await loadDay(db, date);
-  return buildView({ date, today, now, ...day });
+export async function outreachView(db, date, { today = businessToday(), now = Date.now(), env = null } = {}) {
+  const [day, feasibility] = await Promise.all([loadDay(db, date), dayFeasibility(db, date).catch(() => null)]);
+  return buildView({ date, today, now, ...day, feasibility });
 }
 
 export function buildView({ date, today, now = Date.now(), staffing, avail, offers, drivers, routes, choice,
-                            trucks = [], policy = OUTREACH_POLICY }) {
+                            trucks = [], policy = OUTREACH_POLICY, feasibility = null }) {
   const truckBy = new Map(trucks.map((t) => [t.driver_id, t]));
   const d = (staffing && staffing.decision) || null;
   const byDriver = new Map(drivers.map((x) => [x.id, x]));
@@ -208,6 +257,8 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   const live = new Map();
   for (const o of offers) if (o.state === 'COPIED' || o.state === 'SENT') live.set(o.driver_id + '|' + o.kind, o);
   const liveOffer = (id) => live.get(id + '|WORK_OFFER') || null;
+  /* ASKED means the owner tapped I SENT IT. An ask whose words were only copied is not one. */
+  const sentOnly = (o) => (o && o.state === 'SENT' ? o : null);
   const findings = d ? commitmentFindings({ decision: d, avail, offers, policy }) : [];
   const findingBy = new Map(findings.map((f) => [f.driver_id, f]));
 
@@ -220,6 +271,13 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
     for (const a of d.ask || []) ids.add(a.driver_id);
     for (const b of d.bench || []) ids.add(b.driver_id);
     for (const id of Object.keys(d.crew_work || {})) ids.add(id);
+  }
+  /* EVERY DRIVER WHO DRIVES IS ON THE DAY'S SHEET (availability-truth-1): the ones nobody has asked
+     are the NEEDS ASKING group, so the owner never has to go looking for who is left. */
+  for (const dr of drivers) {
+    const role = String(dr.role || '').toUpperCase();
+    if (dr.active !== undefined && dr.active !== null && !Number(dr.active)) continue;
+    if (role === '' || role === 'DRIVER' || role === 'BOTH') ids.add(dr.id);
   }
   const askBy = new Map(((d && d.ask) || []).map((a) => [a.driver_id, a]));
   const benchBy = new Map(((d && d.bench) || []).map((b) => [b.driver_id, b]));
@@ -248,7 +306,8 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
     const drv = byDriver.get(id);
     if (!drv) continue;
     const av = availBy.get(id) || null;
-    const status = statusOf(av, { liveOffer: liveOffer(id), liveSoft: live.get(id + '|SOFT_ASK') || null, assigned: assigned.has(id) });
+    const status = statusOf(av, { liveOffer: sentOnly(liveOffer(id)), liveSoft: sentOnly(live.get(id + '|SOFT_ASK')), assigned: assigned.has(id) });
+    const canon = canonicalOf(av, { asked: status === 'ASKED' || status === 'WORK_OFFERED' });
     const ask = askBy.get(id) || null, bench = benchBy.get(id) || null;
     const stated = av && (av.requested_start || av.estimated_end) && String(av.response || '').toUpperCase() !== 'PENDING'
       ? { start: av.requested_start || null, end: av.estimated_end || null, end_is_hard: !!av.end_is_hard } : null;
@@ -304,13 +363,15 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
 
     candidates.push({
       driver_id: id, name: drv.display_name, first: first(drv.display_name),
+      preferred: !!drv.preferred_group,
       phone: drv.phone || null, phone_ok: String(drv.phone || '').replace(/\D/g, '').length >= 10,
       status, status_words: STATUS_WORDS[status],
       soft: status === 'SOFT_AVAILABLE' || status === 'UNSURE',
       answered_at: answeredAt, answered_days_ago: ageDays,
       /* His own hours — not the shift he accepted, which reads back as the work below. */
       available_words: (status === 'WORK_CONFIRMED' || status === 'ASSIGNED') && av && av.commit_offer_id ? null
-        : (stated ? windowWords(stated) : (status === 'SOFT_AVAILABLE' ? 'said yes, no hours given' : null)),
+        : (stated ? windowWords(stated) : (status === 'SOFT_AVAILABLE' ? 'said yes, no hours given'
+          : (status === 'CAN_DRIVE' ? 'all day' : null))),
       stated_window: stated, note: av ? av.note || null : null,
       why, usable, unusable,
       work: workTerms ? { starts: clockWords(workTerms.start), ends: clockWords(workTerms.end),
@@ -319,6 +380,10 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
       truck: truckWords(truckBasis, truckBy.get(id)), truck_basis: truckBasis,
       outreach_type: type === 'SOFT_ASK_CANDIDATE' ? 'SOFT_ASK' : type, type_why: typeWhy,
       live: lo || live.get(id + '|SOFT_ASK') || null,
+      /* THE CONTRACT, for every screen that draws this driver (availability-state.mjs). */
+      availability: canon, group: GROUP_OF[status] || 'NEEDS_ASKING',
+      derived: { committed: canon.committed, assigned: assigned.has(id) },
+      ask_text: askText({ name: drv.display_name, date }),
       message: type === 'WORK_OFFER'
         ? workOfferText({ name: drv.display_name, date, today, start: workTerms.start, end: workTerms.end })
         : (type === 'SOFT_ASK_CANDIDATE' ? softAskText({ name: drv.display_name, date, today }) : null),
@@ -338,17 +403,20 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
   }
 
   const RANK = { WORK_OFFER: 0, SOFT_ASK: 1 };
-  const statusRank = { WORK_OFFERED: 1, WORK_CONFIRMED: 2, ASSIGNED: 2, SOFT_AVAILABLE: 3, ASKED: 4, UNSURE: 5, NOT_ASKED: 6, UNAVAILABLE: 9 };
+  const statusRank = { WORK_OFFERED: 1, WORK_CONFIRMED: 2, ASSIGNED: 2, CAN_DRIVE: 2, SOFT_AVAILABLE: 3, ASKED: 4, UNSURE: 5, NOT_ASKED: 6, UNAVAILABLE: 9 };
   /* The engine's own ranking breaks ties — it is who to ask first, not the alphabet. */
   const benchRank = (id) => { const i = benchOrder.indexOf(id); return i === -1 ? 99 : i; };
   candidates.sort((a, b) => ((RANK[a.outreach_type] ?? 5) - (RANK[b.outreach_type] ?? 5)) ||
     ((statusRank[a.status] ?? 7) - (statusRank[b.status] ?? 7)) || (benchRank(a.driver_id) - benchRank(b.driver_id)) ||
-    String(a.name).localeCompare(String(b.name)));
+    ((b.preferred ? 1 : 0) - (a.preferred ? 1 : 0)) || String(a.name).localeCompare(String(b.name)));
 
-  const confirmed = candidates.filter((c) => c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED').length;
+  const confirmed = candidates.filter((c) => c.status === 'CAN_DRIVE' || c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED').length;
   const offering = candidates.filter((c) => c.outreach_type === 'WORK_OFFER' || c.status === 'WORK_OFFERED');
-  const toText = candidates.filter((c) => (c.outreach_type === 'WORK_OFFER' || c.outreach_type === 'SOFT_ASK') && !c.live);
-  const waiting = candidates.filter((c) => c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT'));
+  /* Still to send: copying the words is not sending them, so a copied-but-unsent ask is still to send. */
+  const toText = candidates.filter((c) => (c.outreach_type === 'WORK_OFFER' || c.outreach_type === 'SOFT_ASK') && !(c.live && c.live.state === 'SENT'));
+  const waiting = candidates.filter((c) => c.live && c.live.state === 'SENT');
+  const groups = { NEEDS_ASKING: [], WAITING: [], CAN_DRIVE: [], CANNOT: [], MAYBE: [] };
+  for (const c of candidates) (groups[c.group] || groups.NEEDS_ASKING).push(c.driver_id);
   /* HEADCOUNT ON A SWAP (OS1 review S2): the drivers a swap leaves home are not part of the day, so
      a swap of one for one needs as many drivers as are confirmed, not one more. */
   const swapOut = d && (d.mode === 'REPLACE' || d.mode === 'KEEP_OR_RELEASE')
@@ -387,7 +455,11 @@ export function buildView({ date, today, now = Date.now(), staffing, avail, offe
         benefits: d.resilience.recommended.benefits, says: d.resilience.recommended.says,
         drivers: (d.resilience.recommended.added || []).map((id) => (byDriver.get(id) || {}).display_name).filter(Boolean) } : null
     } : null,
-    candidates, to_text: toText.length, waiting: waiting.length,
+    candidates, groups, feasibility,
+    group_round: groupRound({ date, drivers, avail, offers, staffing, feasibility }),
+    counts: { can_drive: groups.CAN_DRIVE.length, cannot: groups.CANNOT.length, maybe: groups.MAYBE.length,
+      waiting: groups.WAITING.length, needs_asking: groups.NEEDS_ASKING.length },
+    to_text: toText.length, waiting: waiting.length,
     shift_changes: candidates.filter((c) => c.shift_changed).length,
     sends_message: false
   };
@@ -439,7 +511,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
                                             said = null, start = null, end = null, end_is_hard: hardIn = null,
                                             am_pm: ampm = null, option = null, confirm_release = false,
                                             actor = 'operator', actor_type: actorType = 'OPERATOR',
-                                            stated = false,
+                                            stated = false, scope = null,
                                             source = 'DIRECT', today = businessToday() }) {
   const ts = nowIso();
   if (action === 'choose') {
@@ -450,6 +522,39 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
     await audit(db, { actorType, actorId: actor, action: 'STAFFING_PLAN_CHOSEN', entityType: 'delivery_day',
       entityId: date, after: { option } });
     return { chosen: option };
+  }
+  /* WHAT WOULD THIS SAVE AS? (availability-truth-1) The owner types what the driver said and is shown how
+     it was read BEFORE anything is written: "Saved as: CAN DRIVE, all day". Nothing is saved here. */
+  if (action === 'read') {
+    const r = readFreeText(text || said || '');
+    return { read: r, saved_as: r.saved_as, state: r.state, window: r.window, understood: r.understood,
+      needs_am_pm: r.needs_am_pm, saves_nothing: true };
+  }
+  /* I SENT IT FOR A GROUP TEXT (owner rule 2026-10-11): one tap records that the owner sent the one group text to
+     everyone on that list, so each of them is ASKED. Copying or opening Google Voice records nothing. The server
+     builds the list itself (never a client's), so a NO or an inactive driver can never be marked asked. */
+  if (action === 'group_sent') {
+    const sc = String(scope || '').toUpperCase();
+    if (!['TEAM', 'EVERYONE'].includes(sc)) throw new OutreachError('BAD_SCOPE', 'scope must be TEAM or EVERYONE');
+    const gv = await outreachView(db, date, { today });
+    const g = gv.group_round[sc.toLowerCase()];
+    if (sc === 'EVERYONE' && !g.offered) throw new OutreachError('NOT_SHORT', 'Everyone else is asked only when the team has been asked and the day is still short.');
+    if (!g.recipients.length) throw new OutreachError('NOBODY_TO_ASK', 'There is nobody on that list.');
+    for (const r of g.recipients) {
+      const cur = await db.prepare(`SELECT id FROM driver_outreach WHERE delivery_date = ? AND driver_id = ? AND kind = 'SOFT_ASK'
+        AND state IN ('COPIED','SENT')`).bind(date, r.driver_id).first();
+      if (cur) {
+        await db.prepare(`UPDATE driver_outreach SET state = 'SENT', message_text = ?, reason = ?, sent_at = COALESCE(sent_at, ?) WHERE id = ?`)
+          .bind(g.message, GROUP_REASON[sc], ts, cur.id).run();
+      } else {
+        await db.prepare(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, message_text, reason, created_by,
+            created_at, copied_at, sent_at) VALUES (?, ?, ?, 'SOFT_ASK', 'SENT', ?, ?, ?, ?, ?, ?)`)
+          .bind(newId('dox'), r.driver_id, date, g.message, GROUP_REASON[sc], actor, ts, ts, ts).run();
+      }
+    }
+    await audit(db, { actorType, actorId: actor, action: 'OUTREACH_GROUP_SENT', entityType: 'delivery_day', entityId: date,
+      after: { date, scope: sc, drivers: g.recipients.map((r) => r.driver_id) } });
+    return { state: 'SENT', scope: sc, recipients: g.recipients.length, message_sent_by_hsf: false };
   }
   if (!driverId) throw new OutreachError('DRIVER_REQUIRED', 'driver_id is required');
   const view = await outreachView(db, date, { today });
@@ -468,7 +573,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       await db.prepare(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, message_text, window_start, window_end,
           paid_minutes, pay_cents, deliveries, reloads, truck_basis, reason, created_by, created_at, copied_at, sent_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(newId('dox'), driverId, date, kind,
-        action === 'sent' ? 'SENT' : 'COPIED', text || c.message || null,
+        action === 'sent' ? 'SENT' : 'COPIED', text || c.message || c.ask_text || null,
         terms ? hhmm(clockMins(terms.starts)) : null, terms ? hhmm(clockMins(terms.ends)) : null,
         terms ? terms.paid_minutes : null, terms ? terms.pay_cents : null, terms ? terms.deliveries : null,
         terms ? terms.reloads : null, c.truck_basis || null, view.state === 'REQUIRED' ? 'REQUIRED' : (view.tight ? 'GETTING_TIGHT' : 'BRAY_CHOICE'),
@@ -483,15 +588,22 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
   }
 
   if (action === 'answer') {
-    const ans = String(answer || '').toUpperCase();
+    let ans = String(answer || '').toUpperCase();
+    /* NO BUTTON, JUST WORDS (availability-truth-1): the free-text rule decides. */
+    if (!ans) {
+      const rd = readFreeText(said || text || '');
+      if (!rd.state) throw new OutreachError('BAD_ANSWER', 'Say what the driver said, or pick YES, NO or MAYBE.');
+      ans = rd.state === 'CAN_DRIVE' ? 'YES' : (rd.state === 'CANNOT_DRIVE' ? 'NO' : 'MAYBE');
+    }
     if (!['YES', 'NO', 'MAYBE'].includes(ans)) throw new OutreachError('BAD_ANSWER', 'answer must be YES, NO or MAYBE');
     const liveRow = await db.prepare(`SELECT * FROM driver_outreach WHERE delivery_date = ? AND driver_id = ?
       AND state IN ('COPIED','SENT') ORDER BY CASE kind WHEN 'WORK_OFFER' THEN 0 ELSE 1 END LIMIT 1`).bind(date, driverId).first();
     const k = kind || (liveRow ? liveRow.kind : (c.outreach_type === 'WORK_OFFER' ? 'WORK_OFFER' : 'SOFT_ASK'));
     const prev = await db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`).bind(date, driverId).first();
-    const wasCommitted = !!(prev && String(prev.response).toUpperCase() === 'YES');
+    /* WHO SAID IT: the driver's own phone, the owner relaying a message, or the owner's own tap. */
+    const src = source === 'DRIVER_APP' ? 'DRIVER_APP' : (said ? 'IMPORTED_MESSAGE' : 'OWNER');
     let offerId = liveRow && liveRow.kind === 'WORK_OFFER' ? liveRow.id : null;
-    let fields;
+    let written;
 
     if (k === 'WORK_OFFER' && ans === 'YES') {
       /* ACCEPTING THIS WORK: the exact terms he was offered, never a generic yes. */
@@ -516,79 +628,62 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
          screen still has hours to show. */
       const ownHours = !!(prev && (prev.requested_start || prev.estimated_end) &&
         (String(prev.response || '').toUpperCase() !== 'PENDING' || (prev.end_is_hard && prev.estimated_end)));
-      fields = { response: 'YES', responded_at: ts,
-        ...(ownHours ? {} : { requested_start: terms.start, estimated_end: terms.end, end_is_hard: 0, end_basis: null }),
-        soft_level: null, commit_offer_id: offerId, source, note: said || (prev ? prev.note : null) };
-    } else if (ans === 'NO') {
-      fields = { response: 'NO', responded_at: ts, soft_level: null, commit_offer_id: null, source, note: said || null,
-        /* A NO THAT THE PERSON GAVE HIMSELF CLEARS HIS WINDOW (LC1). When Bray records a no he has
-           often just been told "not this week, but I'm normally free nine to two", and keeping the
-           hours beside it is worth something. When the driver taps NO on his own screen there is no
-           such sentence: leaving yesterday's nine-to-two under a no is his own app showing him a
-           window he has just withdrawn. */
-        ...(stated ? { requested_start: null, estimated_end: null, end_is_hard: 0 } : {}) };
-    } else if (stated) {
-      /* A STRUCTURED ANSWER, FROM A PERSON WHO CHOSE IT (LC1).
-       *
-       * Everything below this branch exists to read a sentence Bray was told over the phone —
-       * "some time after lunch", "about nine to two", morning-or-evening when the clock is
-       * ambiguous. A driver tapping YES or MAYBE on his own screen with two time fields has
-       * already answered all of that. Running the parser over an empty string then asks it to
-       * judge how sure he sounded, and it answers UNSURE, because there is nothing to read — so a
-       * driver who clearly said "yes, I can work" was being recorded as not sure.
-       *
-       * So when the answer is stated rather than reported, nothing is inferred: the level comes
-       * from which button he pressed, the hours are the ones he typed, and an end time is an
-       * estimate unless he said it was hard. */
-      fields = { response: 'MAYBE', responded_at: ts,
-        soft_level: ans === 'YES' ? 'AVAILABLE' : 'UNSURE',
-        requested_start: start || null, estimated_end: end || null, end_basis: end ? 'STATED' : null,
-        end_is_hard: hardIn ? 1 : 0, commit_offer_id: null, source, note: said || null };
+      written = await recordAnswer(db, { date, driverId, state: 'CAN_DRIVE', text: said, source: src, legacySource: source,
+        actor, actorType, now: ts, acceptOffer: { offerId, terms, keepOwnHours: ownHours } });
     } else {
-      /* A SOFT ANSWER: whatever hours he gave, structured where routing needs structure. */
-      const read = readAvailability(said || '');
-      if (read.needs_am_pm && !ampm && !start) {
-        throw new OutreachError('NEEDS_AM_PM', 'Was that morning or evening?', { read });
+      let state = ans === 'YES' ? 'CAN_DRIVE' : (ans === 'NO' ? 'CANNOT_DRIVE' : 'MAYBE');
+      let window = null;
+      if (state !== 'CANNOT_DRIVE') {
+        if (stated) {
+          /* A STRUCTURED ANSWER, FROM A PERSON WHO CHOSE IT (LC1). Somebody pressed a button and typed
+             a time; there is no sentence to interpret, so nothing is inferred: the level comes from
+             which button he pressed, the hours are the ones he typed, and an end time is an estimate
+             unless he said it was hard. */
+          window = { start: start || null, end: end || null, end_is_hard: !!hardIn };
+        } else {
+          /* A SENTENCE: whatever hours it gave, structured where routing needs structure. */
+          const read = readAvailability(said || '');
+          if (read.needs_am_pm && !ampm && !start) {
+            throw new OutreachError('NEEDS_AM_PM', 'Was that morning or evening?', { read });
+          }
+          let s = start || read.start, e = end || read.end;
+          if (read.needs_am_pm && ampm === 'PM') {
+            if (s && mins(s) < 12 * 60) s = hhmm(mins(s) + 12 * 60);
+            if (e && mins(e) < 12 * 60) e = hhmm(mins(e) + 12 * 60);
+          }
+          window = { start: s || null, end: e || null, end_is_hard: hardIn !== null ? !!hardIn : !!e };
+        }
+        window.whole_day = state === 'CAN_DRIVE' && !window.start && !window.end;
       }
-      let s = start || read.start, e = end || read.end;
-      if (read.needs_am_pm && ampm === 'PM') {
-        if (s && mins(s) < 12 * 60) s = hhmm(mins(s) + 12 * 60);
-        if (e && mins(e) < 12 * 60) e = hhmm(mins(e) + 12 * 60);
-      }
-      const level = ans === 'YES' && read.level !== 'UNSURE' ? 'AVAILABLE' : (ans === 'YES' && (s || e || read.whole_day) ? 'AVAILABLE' : 'UNSURE');
-      fields = { response: 'MAYBE', responded_at: ts, soft_level: ans === 'MAYBE' ? 'UNSURE' : level,
-        requested_start: s || null, estimated_end: e || null, end_basis: e ? 'STATED' : null,
-        end_is_hard: hardIn !== null ? (hardIn ? 1 : 0) : (e ? 1 : 0), commit_offer_id: null, source, note: said || null };
+      written = await recordAnswer(db, { date, driverId, state, window, text: said, source: src, legacySource: source,
+        actor, actorType, now: ts });
     }
-    await writeAvailability(db, date, driverId, fields, ts);
-    if (liveRow) {
-      await db.prepare(`UPDATE driver_outreach SET state = 'ANSWERED', answer = ?, answer_said = ?, answered_at = ? WHERE id = ?`)
-        .bind(ans, said || null, ts, liveRow.id).run();
-    } else if (offerId === null) {
+    if (!liveRow && offerId === null) {
       /* An answer without a recorded ask (he replied to a call or a group message): kept as a record. */
       await db.prepare(`INSERT INTO driver_outreach (id, driver_id, delivery_date, kind, state, answer, answer_said, created_by,
           created_at, answered_at) VALUES (?, ?, ?, ?, 'ANSWERED', ?, ?, ?, ?, ?)`)
         .bind(newId('dox'), driverId, date, k, ans, said || null, actor, ts, ts).run();
-    } else {
+    } else if (offerId !== null && !(liveRow && liveRow.id === offerId)) {
       await db.prepare(`UPDATE driver_outreach SET state = 'ANSWERED', answer = ?, answer_said = ?, answered_at = ? WHERE id = ?`)
         .bind(ans, said || null, ts, offerId).run();
     }
-    /* A CONFIRMED DRIVER WHOSE PLANS CHANGED is raised at once, not at the next refresh. */
-    const nowCommitted = fields.response === 'YES';
-    if (wasCommitted && (!nowCommitted || (fields.estimated_end && prev.estimated_end && mins(fields.estimated_end) < mins(prev.estimated_end)))) {
+    /* A DRIVER WHO COULD DRIVE AND NO LONGER CAN is raised at once, not at the next refresh. The owner's
+       own tap is not news to him; a driver's answer, or a message he relays, is. */
+    if (written.commitment_changed && src !== 'OWNER') {
       const near = daysBetween(today, date) <= 7;
       await raiseMany(db, [{ type: 'DRIVER_COMMITMENT_CHANGED', entityType: 'driver_day', entityId: date + '|' + driverId,
         urgency: near ? 'CRITICAL' : 'HIGH',
         summary: first(c.name || '') + ' changed plans for ' + dayPhrase(date, today).replace(/^on /, ''),
-        detail: 'He had confirmed work. Staffing is being worked out again; check TODAY for who else is needed.' }]);
+        detail: 'He had said he could drive. Staffing is being worked out again; check TODAY for who else is needed.' }]);
     }
     await audit(db, { actorType, actorId: actor, action: 'OUTREACH_ANSWER_' + ans, entityType: 'driver',
-      entityId: driverId, after: { date, kind: k, answer: ans } });
-    const after = { ...(prev || {}), ...fields };
-    /* An accepted offer no longer writes hours (ST1), so its window is the row as it now stands. */
-    const w = k === 'WORK_OFFER' && ans === 'YES' ? after : fields;
-    return { status: statusOf(after), kind: k, answer: ans, window: w.requested_start || w.estimated_end
-      ? { start: w.requested_start || null, end: w.estimated_end || null, end_is_hard: !!w.end_is_hard } : null };
+      entityId: driverId, after: { date, kind: k, answer: ans, source: src } });
+    const stored = written.stored || {};
+    const after = { ...(prev || {}), ...stored };
+    return { status: statusOf(after), kind: k, answer: ans, state: written.state, saved_as: written.saved_as || null,
+      override: !!written.override,
+      window: stored.requested_start || stored.estimated_end
+        ? { start: stored.requested_start || null, end: stored.estimated_end || null, end_is_hard: !!stored.end_is_hard } : null };
   }
 
   if (action === 'withdraw') {
@@ -616,7 +711,7 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
 export async function syncOutreachObligations(db, date, { today = businessToday() } = {}) {
   const view = await outreachView(db, date, { today });
   const raise = [], close = [];
-  const toText = view.candidates.filter((c) => (c.outreach_type === 'WORK_OFFER' || c.outreach_type === 'SOFT_ASK') && !c.live);
+  const toText = view.candidates.filter((c) => (c.outreach_type === 'WORK_OFFER' || c.outreach_type === 'SOFT_ASK') && !(c.live && c.live.state === 'SENT'));
   if (toText.length) {
     const offers = toText.filter((c) => c.outreach_type === 'WORK_OFFER');
     raise.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date,
@@ -626,6 +721,16 @@ export async function syncOutreachObligations(db, date, { today = businessToday(
       detail: offers.length
         ? 'Real work from the current plan. The text is written; you send it, then record what they say.'
         : 'Nothing is booked for them yet. Ask whether they could drive if needed; HSF does not promise work.' });
+  } else if (view.state === 'REQUIRED' && view.groups.NEEDS_ASKING.length && !view.groups.WAITING.length) {
+    /* The day needs another driver and nobody has been asked: the card is there even when the engine has
+       no shift to quote, so CONTACT DRIVERS is always one tap away from the shortage. It clears itself
+       the moment someone is asked (I SENT IT) or enough drivers say yes. */
+    const names = view.groups.NEEDS_ASKING.map((id) => view.candidates.find((c) => c.driver_id === id))
+      .filter((c) => c && c.usable !== false).slice(0, 3).map((c) => c.first);
+    if (names.length) raise.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, urgency: 'HIGH',
+      summary: 'Ask who can drive: ' + names.join(', ') + ' — ' + date,
+      detail: 'The day needs another driver and nobody has been asked. The words are written; you send them, then tap I SENT IT.' });
+    else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
   } else close.push({ type: 'DRIVER_OUTREACH', entityType: 'delivery_day', entityId: date, evidence: 'NOTHING_TO_SEND' });
 
   const changedIds = new Set();
@@ -650,7 +755,7 @@ export async function syncOutreachObligations(db, date, { today = businessToday(
     for (const o of changed) {
       const id = String(o.entity_id).split('|')[1];
       const c = view.candidates.find((x) => x.driver_id === id);
-      const reconfirmed = c && (c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED');
+      const reconfirmed = c && (c.status === 'CAN_DRIVE' || c.status === 'WORK_CONFIRMED' || c.status === 'ASSIGNED');
       const covered = !view.updating && view.state && view.state !== 'REQUIRED';
       if (reconfirmed || covered) {
         close.push({ type: 'DRIVER_COMMITMENT_CHANGED', entityType: 'driver_day', entityId: o.entity_id,

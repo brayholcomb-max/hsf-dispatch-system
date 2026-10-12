@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.119.4';
+  var OPERATOR_BUILD = 'Operator 5.0H.120';
 
   var state = {
     screen: 'today',
@@ -2247,16 +2247,19 @@
      the words and opens Messages, I SENT IT is Bray's own confirmation.
      --------------------------------------------------------------------------- */
   var OUTREACH_PILL = {
-    WORK_CONFIRMED: 'pill--ok', ASSIGNED: 'pill--ok', WORK_OFFERED: 'pill--warn',
-    SOFT_AVAILABLE: 'pill--soft', UNSURE: 'pill--quiet', ASKED: 'pill--quiet', NOT_ASKED: 'pill--quiet',
+    WORK_CONFIRMED: 'pill--ok', ASSIGNED: 'pill--ok', CAN_DRIVE: 'pill--ok', WORK_OFFERED: 'pill--warn',
+    SOFT_AVAILABLE: 'pill--soft', UNSURE: 'pill--warn', ASKED: 'pill--quiet', NOT_ASKED: 'pill--quiet',
     UNAVAILABLE: 'pill--quiet'
   };
   /* WHAT THE DRIVER SAID, AS A COLOURED LABEL (owner-review-train-3): green YES, grey NOT SURE, red NO.
-     Anything that is not an answer yet (asked, offered, not asked) keeps its quiet words. */
-  var ANSWER_OF = { WORK_CONFIRMED: 'YES', ASSIGNED: 'YES', SOFT_AVAILABLE: 'YES', UNSURE: 'MAYBE', UNAVAILABLE: 'NO' };
+     Anything that is not an answer yet (asked, offered, not asked) keeps its quiet words.
+     Release B: the labels read the availability contract's statuses (availability-truth-1): CAN_DRIVE is a
+     YES; the old "could work, not booked" soft answer (SOFT_AVAILABLE) is a NOT SURE, never a YES. */
+  var ANSWER_OF = { WORK_CONFIRMED: 'YES', ASSIGNED: 'YES', CAN_DRIVE: 'YES', SOFT_AVAILABLE: 'MAYBE', UNSURE: 'MAYBE', UNAVAILABLE: 'NO' };
   function answerOf(c) { return ANSWER_OF[c.status] || null; }
   /* the one thing the colour alone does not say: booked work versus could-work (kept from the old pill) */
-  function sayWords(c) { return c.status_words ? ' <span class="dro-status">' + esc(String(c.status_words)) + '</span>' : ''; }
+  var STATUS_WORDS_SHOWN = { WORK_CONFIRMED: 1, ASSIGNED: 1, SOFT_AVAILABLE: 1 };
+  function sayWords(c) { return c.status_words && STATUS_WORDS_SHOWN[c.status] ? ' <span class="dro-status">' + esc(String(c.status_words)) + '</span>' : ''; }
   function answerLabelHtml(c) {
     var a = answerOf(c);
     if (a === 'YES') return '<span class="ans-label ans-yes">YES</span>' + sayWords(c);
@@ -2264,60 +2267,101 @@
     if (a === 'NO') return '<span class="ans-label ans-no">NO</span>' + sayWords(c);
     return '<span class="pill ' + (OUTREACH_PILL[c.status] || '') + '">' + esc(String(c.status_words || '').toUpperCase()) + '</span>';
   }
+  /* THE FIVE ROWS OF THE CONTACT SCREEN (availability-truth-1), in the order a person asks: who still
+     needs asking, who has not answered, who can drive, who cannot, who is not sure. */
+  var OUTREACH_GROUPS = [
+    ['NEEDS_ASKING', 'NEEDS ASKING'], ['WAITING', 'WAITING FOR ANSWER'], ['CAN_DRIVE', 'CAN DRIVE'],
+    ['CANNOT', 'CAN’T'], ['MAYBE', 'MAYBE']
+  ];
   function money2(c) { return (c === null || c === undefined) ? '' : '$' + (Number(c) / 100).toFixed(0); }
   function outreachCardHtml(c, lead, date) {
     var type = c.outreach_type;
-    var badge = type === 'WORK_OFFER'
-      ? '<p class="dro-kind dro-kind--offer">WORK OFFER · real work from the plan</p>'
-      : (type === 'SOFT_ASK' ? '<p class="dro-kind">SOFT ASK · no work promised</p>' : '');
+    var isOffer = type === 'WORK_OFFER';
+    var badge = isOffer ? '<p class="dro-kind dro-kind--offer">WORK OFFER · real work from the plan</p>' : '';
     var facts = [];
-    if (c.available_words) facts.push(['Available', c.available_words]);
+    if (c.available_words) facts.push([c.group === 'CAN_DRIVE' ? 'Hours' : 'Available', c.available_words]);
     if (c.work) {
-      facts.push([type === 'WORK_OFFER' || c.status === 'WORK_OFFERED' ? 'The work' : (c.status === 'WORK_CONFIRMED' ? 'Confirmed for' : 'Would work'),
+      facts.push([isOffer || c.status === 'WORK_OFFERED' ? 'The work' : (c.status === 'WORK_CONFIRMED' ? 'Confirmed for' : 'Would work'),
         c.work.starts + ' to ' + c.work.ends + ' (estimate)']);
       if (c.work.paid_words) facts.push(['Paid', 'about ' + c.work.paid_words + (c.work.pay_cents ? ' · about ' + money2(c.work.pay_cents) : '')]);
     }
     if (c.truck) facts.push(['Truck', c.truck === 'ESTIMATED' ? 'size estimated' : (c.truck === 'OBSERVED' ? 'seen on a real load' : 'size stated')]);
-    var msg = c.message
-      ? '<p class="riskmsg" id="omsg_' + esc(c.driver_id) + '">' + esc(c.message) + '</p>' : '';
-    var live = c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT');
-    var actions = '';
-    if (c.message && !live) {
-      actions += '<button type="button" class="btn ' + (lead ? 'btn--primary' : 'btn--dark') + '" data-act="outreach-text" ' +
-        'data-id="' + esc(c.driver_id) + '" data-kind="' + esc(type) + '" data-date="' + esc(date) + '">TEXT ' +
-        esc(String(c.first || '').toUpperCase()) + '</button>';
-    }
-    if (live && c.live.state === 'COPIED') {
-      actions += '<button type="button" class="btn btn--dark" data-act="outreach-sent" data-id="' + esc(c.driver_id) +
-        '" data-kind="' + esc(c.live.kind) + '" data-date="' + esc(date) + '">I SENT IT</button>';
-    }
+    var needs = c.group === 'NEEDS_ASKING';
+    /* NO TEXT BUTTON ON A PERSON (owner rule 2026-10-11): drivers are asked by ONE group text, in the two steps above
+       the list (TEAM, then EVERYONE ELSE if still short). A card records the ANSWER and nothing else. A drafted WORK
+       OFFER, which is not an availability ask, is shown as words only. */
+    var msg = isOffer && c.message ? '<p class="riskmsg" id="omsg_' + esc(c.driver_id) + '">' + esc(c.message) + '</p>' : '';
     var changed = c.shift_changed
       ? '<p class="note-inline"><strong>Shift changed.</strong> ' + esc(c.shift_changed.words) + '</p>' +
         (c.shift_changed.kind === 'WORK_REMOVED'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-release" data-id="' + esc(c.driver_id) +
               '" data-date="' + esc(date) + '">RELEASE ' + esc(String(c.first || '').toUpperCase()) + '</button>' : '')
       : '';
-    return '<div class="dro' + (c.usable === false ? ' dro--muted' : '') + '" data-oc="' + esc(c.driver_id) + '">' +
+    var av = c.availability || {};
+    var sub = '';
+    if (c.group === 'WAITING' && av.asked_at) sub = 'You said you sent it. Waiting on the answer.';
+    var override = av.override ? '<p class="sub">You changed what ' + esc(c.first) + ' told us.</p>' : '';
+    return '<div class="dro' + (c.usable === false ? ' dro--muted' : '') + '" data-oc="' + esc(c.driver_id) + '" data-group="' + esc(c.group) + '">' +
       '<p class="dro-head"><strong>' + esc(c.name) + '</strong> ' + answerLabelHtml(c) + '</p>' +
-      (c.why ? '<p class="sub">' + esc(c.why) + '</p>' : '') +
+      (c.why && needs ? '<p class="sub">' + esc(c.why) + '</p>' : '') +
       (c.usable === false && c.unusable ? '<p class="sub">' + esc(c.unusable) + '</p>' : '') +
       (!c.usable || !c.type_why || c.usable === false ? '' : '<p class="sub">' + esc(c.type_why) + '</p>') +
       (facts.length ? '<dl class="dro-facts">' + facts.map(function (f) {
         return '<dt>' + esc(f[0]) + '</dt><dd>' + esc(f[1]) + '</dd>'; }).join('') + '</dl>' : '') +
       (c.note ? '<p class="sub">They said: “' + esc(c.note) + '”</p>' : '') +
+      override +
       (c.reconfirm && c.reconfirm.length ? '<p class="note-inline">' + esc(c.reconfirm.join(' ')) + '</p>' : '') +
-      changed + badge + msg +
-      (live ? '<p class="sub">' + (c.live.state === 'SENT' ? 'You sent this. Waiting on the answer.'
-        : 'Copied. Paste it in Google Voice, send it, then tap I SENT IT.') + '</p>' : '') +
-      (actions ? '<div class="rowcard-actions">' + actions + '</div>' : '') +
+      changed + badge + msg + (sub ? '<p class="sub">' + esc(sub) + '</p>' : '') +
       /* THEIR ANSWER IS THREE BUTTONS (owner-review-train-3, owner 2026-10-08: "no free-text box, just YES / NOT
-         SURE / NO"). YES needs no hours: it means the whole day, and a limited day is the Who-is-driving sheet's
-         optional hours. The server's free-text reader is for messages that are imported, not for this screen. */
+         SURE / NO"). YES needs no hours: it means the whole day (availability-truth-1: stored as the planner's
+         YES, never as a MAYBE), and a limited day is the Who-is-driving sheet's optional hours. The server's
+         free-text reader is for messages that are imported, not for this screen. */
       (c.status !== 'ASSIGNED' ? '<div class="dro-answers" role="group" aria-label="Their answer">' +
         [['YES', 'YES', 'ans-yes'], ['MAYBE', 'NOT SURE', 'ans-maybe'], ['NO', 'NO', 'ans-no']].map(function (a) {
           return '<button type="button" class="btn btn--sm ans-btn ' + a[2] + (answerOf(c) === a[0] ? ' is-on' : '') + '" data-act="outreach-answer" data-id="' +
             esc(c.driver_id) + '" data-date="' + esc(date) + '" data-answer="' + a[0] + '" aria-pressed="' + (answerOf(c) === a[0] ? 'true' : 'false') + '">' + a[1] + '</button>';
         }).join('') + '</div>' : '') +
+    '</div>';
+  }
+  /* THE GROUP TEXT, IN TWO STEPS (owner rule 2026-10-11). Drivers are asked by ONE group text: 1. the TEAM, and only
+     when that was sent and the day is still short, 2. EVERYONE ELSE. Nobody is texted one by one. TEXT opens the
+     existing two-step Google Voice sheet (the numbers, then the message); I SENT IT is the owner's own word that he
+     sent it. Opening Google Voice records nothing. Who is on each list is the server's: no NO, no inactive driver. */
+  function groupStepHtml(scope, n, title, g, date) {
+    var who = g.recipients || [];
+    var head = '<h3 class="dro-group-h">' + n + '. ' + title + ' (' + who.length + ')</h3>';
+    var list = who.length ? '<dl class="dro-facts dro-recips">' + who.map(function (r) {
+      return '<dt data-recip="' + esc(r.driver_id) + '">' + esc(r.name) + '</dt><dd>' + (r.phone ? esc(phoneWords(r.phone)) : 'no number on file') + '</dd>';
+    }).join('') + '</dl>' : '<p class="sub">Nobody is left on this list.</p>';
+    var body = '<p class="riskmsg">' + esc(g.message) + '</p>' + list;
+    var acts;
+    if (g.sent) {
+      acts = '<p class="sub" data-group-sent="' + scope + '">You said you sent this' + (g.sent_at ? ' at ' + esc(prettyClock(g.sent_at)) : '') + '. Waiting on the answers.</p>';
+    } else if (who.length) {
+      acts = '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="outreach-group-text" data-scope="' + scope + '" data-date="' + esc(date) + '">TEXT THE ' +
+        (scope === 'TEAM' ? 'TEAM' : 'REST') + '</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-group-sent" data-scope="' + scope + '" data-date="' + esc(date) + '">I SENT IT</button></div>';
+    } else acts = '';
+    return '<section class="dro dro-round" data-round="' + scope + '">' + head + body + acts + '</section>';
+  }
+  function groupRoundHtml(gr, date) {
+    if (!gr) return '';
+    var out = '';
+    if ((gr.team.recipients || []).length || gr.team.sent) out += groupStepHtml('TEAM', 1, 'TEAM', gr.team, date);
+    if (gr.everyone.offered || gr.everyone.sent) out += groupStepHtml('EVERYONE', 2, 'EVERYONE ELSE', gr.everyone, date);
+    else if ((gr.everyone.recipients || []).length && (gr.team.recipients || []).length) {
+      out += '<p class="sub" data-round-note="EVERYONE">If the day is still short after the team answers, EVERYONE ELSE appears here.</p>';
+    }
+    return out;
+  }
+  /* ONE LINE AT THE TOP: can this day be driven at all, before anyone runs the planner. */
+  function feasibilityHtml(f) {
+    if (!f || f.state === 'NO_DELIVERIES') return '';
+    var bad = f.state === 'NOT_ENOUGH_CAPACITY';
+    var first = bad ? (f.short[0] && f.short[0].says) : String(f.line || '').replace(/^READY TO PLAN: /, '');
+    return '<div class="dro-feas ' + (bad ? 'dro-feas--bad' : 'dro-feas--ok') + '" role="status" data-feasibility="' + esc(f.state) + '">' +
+      '<p class="dro-feas-line"><strong>' + esc(f.label) + '</strong> ' + esc(first || '') + '</p>' +
+      (bad ? (f.short || []).slice(1, 3).map(function (x) { return '<p class="sub">' + esc(x.says) + '</p>'; }).join('') : '') +
     '</div>';
   }
   function outreachBodyHtml(v) {
@@ -2339,17 +2383,31 @@
         '<div class="rowcard-actions"><button type="button" class="btn btn--dark btn--sm" data-act="outreach-choose" ' +
           'data-date="' + esc(d) + '" data-option="RESILIENCE">USE THIS PLAN</button></div></div>';
     }
+    var byId = {};
+    (v.candidates || []).forEach(function (c) { byId[c.driver_id] = c; });
     var lead = true;
-    var cards = (v.candidates || []).filter(function (c) { return c.status !== 'NOT_ASKED' || c.outreach_type !== 'NONE' || c.why; })
-      .map(function (c) {
-        var isLead = lead && c.message && !(c.live && (c.live.state === 'COPIED' || c.live.state === 'SENT'));
+    var groups = '';
+    OUTREACH_GROUPS.forEach(function (g) {
+      var ids = ((v.groups || {})[g[0]] || []).filter(function (id) { return byId[id]; });
+      if (!ids.length) return;
+      var cards = ids.map(function (id, i) {
+        var c = byId[id];
+        var isLead = lead && g[0] === 'NEEDS_ASKING' && (c.message || c.ask_text);
         if (isLead) lead = false;
-        return outreachCardHtml(c, isLead, d);
+        return { html: outreachCardHtml(c, !!isLead, d), i: i };
       });
-    return (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
+      var SHOW = 8;
+      var head = cards.slice(0, g[0] === 'NEEDS_ASKING' ? SHOW : cards.length).map(function (x) { return x.html; }).join('');
+      var rest = g[0] === 'NEEDS_ASKING' ? cards.slice(SHOW) : [];
+      groups += '<section class="dro-group" data-group="' + g[0] + '"><h3 class="dro-group-h">' + g[1] + ' (' + ids.length + ')</h3>' + head +
+        (rest.length ? '<details class="dro-more"><summary>MORE DRIVERS (' + rest.length + ')</summary>' +
+          rest.map(function (x) { return x.html; }).join('') + '</details>' : '') + '</section>';
+    });
+    return feasibilityHtml(v.feasibility) + groupRoundHtml(v.group_round, d) +
+      (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
       (v.updating ? '<p class="note-inline">STAFFING UPDATING — something changed; the answer below is being worked out again.</p>' : '') +
-      choice + (cards.length ? cards.join('') : '<p class="empty">Nobody to contact for this day.</p>') +
-      '<p class="sub"><strong>HSF does not send these.</strong> TEXT copies the words and opens Google Voice; you send it.</p>';
+      choice + (groups || '<p class="empty">Nobody to contact for this day.</p>') +
+      '<p class="sub"><strong>HSF does not send these.</strong> TEXT opens Google Voice with the group text; you send it, then tap I SENT IT.</p>';
   }
   function openOutreachSheet(date) {
     state.outreachDate = date;
@@ -8755,7 +8813,8 @@
     var pill = function (a) {
       if (a === 'YES') return '<span class="pill pill--ok">CAN DRIVE</span>';
       if (a === 'MAYBE') return '<span class="pill pill--warn">MAYBE</span>';
-      if (a === 'NO') return '<span class="pill pill--bad">CAN\u2019T</span>';
+      if (a === 'NO') return '<span class="pill pill--bad">CAN\u2019T DRIVE</span>';
+      if (a === 'PENDING') return '<span class="pill pill--quiet">WAITING FOR ANSWER</span>';
       return '<span class="pill">NOT ASKED</span>';
     };
     var btn = function (d, response, label, cls) {
@@ -8763,8 +8822,8 @@
          existed this read "not YES and not NO", which lit NOT ASKED under a driver who had said
          MAYBE — the screen contradicting the record. */
       var on = d.availability === response ||
-        (response === 'PENDING' && d.availability !== 'YES' && d.availability !== 'NO' &&
-         d.availability !== 'MAYBE');
+        (response === 'NOT_ASKED' && d.availability !== 'YES' && d.availability !== 'NO' &&
+         d.availability !== 'MAYBE' && d.availability !== 'PENDING');
       return '<button type="button" class="btn btn--sm ' + (on ? cls : 'btn--quiet') + '" ' +
         'data-act="avail-set" data-driver="' + esc(d.driver_id) + '" ' +
         'data-response="' + esc(response) + '">' + esc(label) + '</button>';
@@ -8823,57 +8882,41 @@
     var hoursFor = function (d) {
       if (d.availability !== 'YES' && d.availability !== 'MAYBE') return '';
       var from = d.available_from || '';
-      /* An end the driver has to keep and an end the planner merely expects are the same column
-         and a different promise. Both are shown; the tick is what tells them apart. */
-      var by = d.available_until || '';
-      var hard = !!d.until_is_hard;
+      /* LIMITED HOURS (availability-truth-1). CAN DRIVE is the whole day until somebody says otherwise.
+         Two optional fields, behind one fold: when he can start, and when he must leave. A time he must
+         leave by is a limit the planner keeps. Nothing is invented: blank means no limit. */
+      var by = (d.until_is_hard ? d.available_until : '') || '';
       var said = [];
       if (from) said.push('from ' + from);
-      if (by) said.push((hard ? 'must finish by ' : 'expects to finish about ') + by);
-      return '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" ' +
-        'data-answer="' + esc(d.availability) + '">' +
+      if (by) said.push('must leave by ' + by);
+      return '<details class="avl-limited"' + (said.length ? ' open' : '') + '><summary>Limited hours' +
+          (said.length ? ': ' + esc(said.join(', ')) : '') + '</summary>' +
+        '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" data-answer="' + esc(d.availability) + '">' +
         '<label class="fld"><span>Available from</span>' +
           '<input type="time" data-from-input="' + esc(d.driver_id) + '" value="' + esc(from) + '">' +
         '</label>' +
-        '<label class="fld"><span>Must be done by</span>' +
+        '<label class="fld"><span>Must leave by</span>' +
           '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' + esc(by) + '">' +
         '</label>' +
-        /* THE OPERATOR APP'S OWN CHECKBOX, not the Driver app's (LC1.1). The first cut used the
-           Driver's `.check` button pattern, which this stylesheet has never defined — so it drew
-           a bare tick that looked ticked while it was off. A control that lies about its own
-           state is worse than no control. `.check-inline` is this app's idiom, it is a real
-           checkbox, and it already carries the 44pt hit area the mobile gate requires. */
-        '<label class="check-inline avl-hard"><input type="checkbox" data-hard-input="' +
-          esc(d.driver_id) + '"' + (hard ? ' checked' : '') + '> ' +
-          'He absolutely has to be done by that time</label>' +
-        /* SAID versus ASSUMED, in one line, and only when there is something to say. */
-        /* Phrased as the RECORD, not as the form. It sits above a field somebody may be halfway
-           through typing into, and "he gave no times" beside a filled box reads as a
-           contradiction; "nothing on file" is true either way, and it is the distinction that
-           matters — what he said versus what HSF is assuming for planning. */
-        (said.length
-          ? '<p class="sub avl-said">On file: ' + esc(said.join(', ')) + '.</p>'
-          : '<p class="sub avl-said">No times on file. HSF plans him for an ordinary day ' +
-            'unless you enter some.</p>') +
-        /* ONE ACTION, AND ONLY ONCE THERE IS SOMETHING TO SAVE (LC1.1). A permanent SAVE button
-           on every card invites a tap that saves nothing and reads as though it did. */
-        '<button type="button" class="btn btn--primary btn--sm avl-save" data-act="avail-hours" ' +
-          'data-driver="' + esc(d.driver_id) + '" hidden>SAVE AVAILABILITY</button>' +
-      '</div>';
+        '<button type="button" class="btn btn--dark btn--sm avl-save" data-act="avail-hours" ' +
+          'data-driver="' + esc(d.driver_id) + '" hidden>SAVE HOURS</button>' +
+      '</div></details>';
     };
 
     var oneRow = function (d) {
       return '<div class="rowcard">' +
         '<div class="rowcard-main"><strong>' + esc(d.driver_name) + '</strong> ' +
           pill(d.availability) +
+          (d.availability === 'YES' && !d.available_from && !(d.until_is_hard && d.available_until)
+            ? '<div class="sub">All day</div>' : '') +
           /* Only the truck fact somebody has to act on (5.0H.85). */
           (d.capacity_juniors ? '' : '<div class="sub">Truck not measured</div>') +
         '</div>' +
         '<div class="rowcard-actions avl-answers">' +
           btn(d, 'YES', 'CAN DRIVE', 'btn--ok') +
+          btn(d, 'NO', 'CAN\u2019T DRIVE', 'btn--danger') +
           btn(d, 'MAYBE', 'MAYBE', 'btn--warn') +
-          btn(d, 'NO', 'CAN\u2019T', 'btn--danger') +
-          btn(d, 'PENDING', 'NOT ASKED', 'btn--dark') +
+          btn(d, 'NOT_ASKED', 'NOT ASKED', 'btn--dark') +
         '</div>' +
         /* Hours belong to an answer. A driver nobody has asked gets no scheduling controls at
            all — an empty form under every unasked name was most of what made this sheet
@@ -9028,9 +9071,12 @@
   }
 
   function setDriverAvailability(driverId, response) {
-    return api('/operator/availability', { method: 'POST', body: {
-      date: state.routeDate, driver_id: driverId, response: response
-    } }).then(function () {
+    var body = { date: state.routeDate, driver_id: driverId, response: response };
+    /* ONE TAP = THE WHOLE DAY. Hours somebody already gave are not wiped by a tap; limiting them is the
+       Limited hours fold. */
+    var drow = ((state.board && state.board.drivers) || []).find(function (x) { return x.driver_id === driverId; });
+    if (response === 'YES' && !(drow && (drow.available_from || (drow.until_is_hard && drow.available_until)))) body.whole_day = true;
+    return api('/operator/availability', { method: 'POST', body: body }).then(function () {
       return loadBoard().then(function (board) {
         /* Repaint the open sheet in place so the taps feel instant and the
            list does not jump back to the top. */
@@ -9357,28 +9403,21 @@
       paintFeeChips(); paintOrders(); return;
     }
     if (act === 'outreach-open') return openOutreachSheet(t.getAttribute('data-date'));
-    if (act === 'outreach-text') {
-      /* COPY FIRST, then Messages addressed to him with no body (the 5.0H.64 rule): an empty draft
-         he has to retype is worse than none, so if the copy fails Messages does not open. */
-      var oc = ((state.outreach || {}).candidates || []).find(function (x) { return x.driver_id === id; });
-      if (!oc || !oc.message) return;
-      var digits = String(oc.phone || '').replace(/\D/g, '');
-      if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
-      var record = function () {
-        return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'copied',
-          kind: t.getAttribute('data-kind'), text: oc.message }).then(refreshOutreachSheet);
-      };
-      /* 'copied' is recorded only once the message really was copied and Google Voice was opened; it is never 'sent'. */
-      if (digits.length >= 10) {
-        return textInGoogleVoice(oc.message, digits, oc.name || oc.display_name || oc.first || null)
-          .then(function (went) { if (went) record(); });
-      }
-      record();
-      return copyText(oc.message, 'Copied. No number on file: send it however you reach him');
+    if (act === 'outreach-group-text') {
+      /* ONE GROUP TEXT: the numbers first (COPY NUMBERS), then the message (COPY MESSAGE & OPEN GOOGLE VOICE), in the
+         same two-step sheet every customer text uses. Opening it records NOTHING; I SENT IT is separate. */
+      var gscope = t.getAttribute('data-scope') === 'EVERYONE' ? 'EVERYONE' : 'TEAM';
+      var gr = ((state.outreach || {}).group_round || {})[gscope.toLowerCase()];
+      if (!gr || !(gr.recipients || []).length) return;
+      var nums = gr.recipients.filter(function (r) { return r.phone; }).map(function (r) {
+        var dg = String(r.phone).replace(/\D/g, ''); if (dg.length === 11 && dg.charAt(0) === '1') dg = dg.slice(1);
+        return { name: r.name, digits: dg, words: phoneWords(r.phone) };
+      });
+      return textInGoogleVoice(gr.message, null, gscope === 'TEAM' ? 'The team' : 'Everyone else', { numbers: nums });
     }
-    if (act === 'outreach-sent') {
-      return outreachPost({ date: t.getAttribute('data-date'), driver_id: id, action: 'sent', kind: t.getAttribute('data-kind') })
-        .then(function () { toast('Recorded as sent'); return refreshOutreachSheet(); })
+    if (act === 'outreach-group-sent') {
+      return outreachPost({ date: t.getAttribute('data-date'), action: 'group_sent', scope: t.getAttribute('data-scope') })
+        .then(function (r) { toast('Recorded as sent to ' + r.recipients + (r.recipients === 1 ? ' driver' : ' drivers')); return refreshOutreachSheet(); })
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
     if (act === 'outreach-answer') {
@@ -9388,8 +9427,7 @@
       var ansBefore = ansGroup ? [].slice.call(ansGroup.querySelectorAll('.ans-btn')).map(function (b) { return b.classList.contains('is-on'); }) : [];
       if (ansGroup) [].forEach.call(ansGroup.querySelectorAll('.ans-btn'), function (b) { b.classList.toggle('is-on', b === t); });
       return outreachPost(body).then(function (r) {
-        toast(r.status === 'WORK_CONFIRMED' ? 'Work confirmed' : (r.answer === 'NO' ? 'Recorded: can\u2019t'
-          : (r.answer === 'MAYBE' ? 'Recorded: not sure' : 'Recorded: can work')));
+        toast(r.status === 'WORK_CONFIRMED' ? 'Work confirmed' : 'Saved as: ' + (r.saved_as || (r.answer === 'NO' ? 'CAN\u2019T DRIVE' : (r.answer === 'MAYBE' ? 'MAYBE' : 'CAN DRIVE'))));
         return refreshOutreachSheet();
       }).catch(function (e) {
         if (ansGroup) [].forEach.call(ansGroup.querySelectorAll('.ans-btn'), function (b, i) { b.classList.toggle('is-on', !!ansBefore[i]); });
@@ -9758,7 +9796,7 @@
       var hardEl = document.querySelector('[data-hard-input="' + hd + '"]');
       var from = ((fromEl && fromEl.value) || '').trim();
       var by = ((untilEl && untilEl.value) || '').trim();
-      var isHard = !!(hardEl && hardEl.checked);
+      var isHard = true;   /* "Must leave by" is a limit by definition */
       /* His answer is whatever it already is; this is about hours, not about changing a yes into
          a maybe. The card only shows these fields for YES and MAYBE. */
       var box = document.querySelector('[data-hours-for="' + hd + '"]');
@@ -9767,8 +9805,8 @@
         requested_start: from };
       /* A hard end IS the end; a soft one is an expectation. One field, one flag, and the
          endpoint refuses a hard end on anything but a YES. */
-      if (isHard && by && current === 'YES') hoursBody.must_be_done_by = by;
-      else { hoursBody.estimated_end = by; if (current === 'YES') hoursBody.must_be_done_by = ''; }
+      if (by) hoursBody.must_be_done_by = by;
+      else hoursBody.must_be_done_by = '';
       return api('/operator/availability', { method: 'POST', body: hoursBody })
         .then(function (r) {
           toast((r && r.says) || 'Recorded.');
@@ -15634,10 +15672,13 @@
      NO DEEP LINK, ON PURPOSE. Google documents no URL that opens a Google Voice conversation or compose box for a given
      number (the iOS app publishes no URL scheme; the web app's ?itemId=t.%2B1XXXXXXXXXX thread link has one forum report
      that it opens only conversations that already exist). Neither is guessed at, so the number is always shown and copied. */
-  function textInGoogleVoice(text, phone, who) {
-    var num = phoneWords(phone);
-    var digits = String(phone || '').replace(/[^0-9]/g, '');
-    if (digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
+  function textInGoogleVoice(text, phone, who, group) {
+    /* GROUP (optional): one text to several people. Step 1 lists them and COPY NUMBERS copies every number, comma
+       separated, for the To box; the rest of the sheet is the same. */
+    var many = group && group.numbers && group.numbers.length ? group.numbers : null;
+    var num = many ? many.length + (many.length === 1 ? ' number' : ' numbers') : phoneWords(phone);
+    var digits = many ? many.map(function (m) { return m.digits; }).join(', ') : String(phone || '').replace(/[^0-9]/g, '');
+    if (!many && digits.length === 11 && digits.charAt(0) === '1') digits = digits.slice(1);
     var name = who || 'this customer';
     return new Promise(function (resolve) {
       var old = el('gvSheet');
@@ -15656,19 +15697,20 @@
         box.innerHTML =
           '<p class="sub gv-step">Step 1 of 2</p>' +
           '<h2 class="gv-who">' + esc(name) + '</h2>' +
-          '<p class="gv-number" id="gvNumber">' + esc(num) + '</p>' +
-          '<button type="button" class="btn btn--primary btn--big" id="gvCopyNumber">COPY NUMBER</button>' +
-          '<p class="sub" id="gvNumState" hidden>Number copied. Paste it in the To box in Google Voice.</p>' +
+          (many ? '<ul class="gv-list" id="gvNumber">' + many.map(function (m) { return '<li><strong>' + esc(m.name) + '</strong> ' + esc(m.words) + '</li>'; }).join('') + '</ul>'
+            : '<p class="gv-number" id="gvNumber">' + esc(num) + '</p>') +
+          '<button type="button" class="btn btn--primary btn--big" id="gvCopyNumber">' + (many ? 'COPY NUMBERS' : 'COPY NUMBER') + '</button>' +
+          '<p class="sub" id="gvNumState" hidden>' + (many ? 'Numbers copied. Paste them in the To box in Google Voice.' : 'Number copied. Paste it in the To box in Google Voice.') + '</p>' +
           '<button type="button" class="btn btn--quiet btn--big" id="gvNext">NEXT: THE MESSAGE</button>' +
           '<button type="button" class="btn btn--quiet" id="gvCancel">Cancel</button>';
         el('gvCopyNumber').addEventListener('click', function () {
           copyRaw(digits).then(function (ok) {
             var st = el('gvNumState'); if (!st) return;
-            st.textContent = ok ? 'Number copied. Paste it in the To box in Google Voice.'
-              : 'Could not copy the number. Type ' + num + ' by hand.';
+            st.textContent = ok ? (many ? 'Numbers copied. Paste them in the To box in Google Voice.' : 'Number copied. Paste it in the To box in Google Voice.')
+              : 'Could not copy the numbers. Type them by hand.';
             st.hidden = false;
             if (ok) {
-              el('gvCopyNumber').textContent = 'NUMBER COPIED';
+              el('gvCopyNumber').textContent = many ? 'NUMBERS COPIED' : 'NUMBER COPIED';
               el('gvCopyNumber').className = 'btn btn--quiet btn--big';
               el('gvNext').className = 'btn btn--primary btn--big';
             }

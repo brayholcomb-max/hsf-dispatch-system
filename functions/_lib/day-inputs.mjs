@@ -27,6 +27,7 @@ import { computeTravelMatrix } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
+import { isCanDrive } from './availability-state.mjs';
 
 export async function loadInputs(db, date) {
   const std = await getActiveStandards(db);
@@ -79,8 +80,9 @@ export async function loadInputs(db, date) {
       ORDER BY o.created_at`
   ).bind(date, date, date).all();
 
-  /* Only drivers who said YES are planned with. PENDING drivers are reported
-     as coverage risk rather than silently assumed. */
+  /* ONLY CAN_DRIVE IS PLANNED WITH (availability-state.mjs). A driver who said yes, in any of the ways a
+     yes is said, is the stored YES; a MAYBE is shown to the owner and never planned; an unanswered or
+     PENDING driver is reported as coverage risk rather than silently assumed. */
   /* With the window of the work offer each driver ACCEPTED (ST1): an accepted window binds the
      planner (effective-window.mjs), and this is the one read that brings it in. */
   const { results: availAll = [] } = await db.prepare(
@@ -89,7 +91,7 @@ export async function loadInputs(db, date) {
        LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
       WHERE a.delivery_date = ?`
   ).bind(date).all();
-  const yes = availAll.filter((a) => a.response === 'YES');
+  const yes = availAll.filter(isCanDrive);
 
   const { results: drivers = [] } = await db.prepare(
     `SELECT d.*,

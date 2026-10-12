@@ -66,9 +66,9 @@ console.log('\n== 1-4. one writer, and "I can work" is not "I accept this work" 
   const { raw, db } = world();
   const r = await answer(db, { answer: 'YES', start: '09:00', end: '14:00', end_is_hard: true });
   const stored = row(raw);
-  eq('1. a yes with no work on the table is availability, not a booking', stored.response, 'MAYBE');
-  eq('   and it is the strong kind of availability, not a shrug', stored.soft_level, 'AVAILABLE');
-  eq('   which the shared status machine calls "could work, not booked"', statusOf(stored), 'SOFT_AVAILABLE');
+  eq('1. a yes with no work on the table is CAN DRIVE (the stored YES), not a booking', stored.response, 'YES');
+  eq('   it carries no soft level and no accepted offer', [stored.soft_level, stored.commit_offer_id], [null, null]);
+  eq('   which the shared status machine calls CAN_DRIVE, not WORK_CONFIRMED', statusOf(stored), 'CAN_DRIVE');
   eq('2. with the hours he actually typed', [stored.requested_start, stored.estimated_end], ['09:00', '14:00']);
   eq('3. and a hard finish is stored as hard', stored.end_is_hard, 1);
   eq('4. marked as his own words, not a group message', stored.source, DRIVER_SOURCE);
@@ -118,7 +118,7 @@ console.log('\n== 4bb. a plan that WANTS to offer him work is not an offer he ha
 
   await answer(db, { answer: 'YES', start: '09:00', end: '14:00' });
   const stored = row(raw);
-  eq('a yes is still only availability while nothing has been sent to him', stored.response, 'MAYBE');
+  eq('a yes is still only CAN DRIVE while nothing has been sent to him (no accepted offer)', [stored.response, stored.commit_offer_id], ['YES', null]);
   eq('  he is not tied to terms he has never seen', stored.commit_offer_id, null);
   eq('  and his own hours survive, rather than the plan’s',
     [stored.requested_start, stored.estimated_end], ['09:00', '14:00']);
@@ -209,9 +209,9 @@ console.log('\n== 17-20. Lowell: could work is not will work ==');
   const { raw, db } = world();
   await answer(db, { answer: 'YES', start: '08:00', end: '16:00', note: 'Free most of the day.' });
   const free = row(raw);
-  eq('17. "I could work" is stored as available, never promoted to a booking',
-    [free.response, free.soft_level], ['MAYBE', 'AVAILABLE']);
-  eq('18. and it is ranked as somebody worth asking', statusOf(free), 'SOFT_AVAILABLE');
+  eq('17. "I can work" is stored as CAN DRIVE, never promoted to accepted work',
+    [free.response, free.soft_level, free.commit_offer_id], ['YES', null, null]);
+  eq('18. and the status machine calls it CAN_DRIVE', statusOf(free), 'CAN_DRIVE');
 
   await answer(db, { answer: 'MAYBE' });
   const unsure = row(raw);
@@ -219,14 +219,13 @@ console.log('\n== 17-20. Lowell: could work is not will work ==');
     [unsure.response, unsure.soft_level, statusOf(unsure)], ['MAYBE', 'UNSURE', 'UNSURE']);
   ok('    neither of them holds accepted work', !free.commit_offer_id && !unsure.commit_offer_id);
 
-  /* THE PROHIBITION, PINNED AT THE SOURCE. The confirmed crew is response = 'YES' and nothing
-     else. If this ever widens, a soft-available teenager gets put on a route he never agreed to,
+  /* THE PROHIBITION, PINNED AT THE SOURCE. The planned roster is CAN_DRIVE (the stored YES) and
+     nothing else. If this ever widens, a maybe-driver gets put on a route he never agreed to,
      and the first he hears of it is a text on Saturday morning. */
   const src = (await import('node:fs')).readFileSync(
     new URL('../../functions/_lib/day-inputs.mjs', import.meta.url), 'utf8');
-  ok('20. the planner’s roster still admits only a YES',
-    /availAll\.filter\(\(a\) => a\.response === 'YES'\)/.test(src),
-    (src.match(/availAll\.filter[^\n]*/) || [])[0]);
+  ok('20. the planner’s roster admits only CAN_DRIVE (isCanDrive), which is the stored YES and nothing else',
+    /availAll\.filter\(isCanDrive\)/.test(src), (src.match(/availAll\.filter[^\n]*/) || [])[0]);
 }
 
 console.log('\n== 21-24. breaking a commitment is allowed, and never quiet ==');

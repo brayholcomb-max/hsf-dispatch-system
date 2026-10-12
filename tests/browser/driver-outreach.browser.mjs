@@ -70,7 +70,7 @@ const coop = v.candidates.find((c) => c.driver_id === colby);
 ok('Colby: not usable, and why (7 PM barn rule)', coop && coop.usable === false && /7:00 PM/.test(coop.unusable), coop);
 const vt = await view(TIGHT);
 const soft = vt.candidates.find((c) => c.outreach_type === 'SOFT_ASK');
-ok('GETTING TIGHT: a soft ask that promises nothing', !!soft && /can.t promise work/.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
+ok('GETTING TIGHT: an ask that promises nothing', !!soft && /can you drive/.test(soft.message) && /Reply YES \(all day\), YES with your hours, or NO\./.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {
@@ -137,8 +137,9 @@ await bray.eval(`(function(){var b=document.createElement('button');b.setAttribu
 ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000));
 {
   const t = await sheetText(bray);
-  ok('Bray knows who to text first: one red TEXT button', await bray.eval(`document.querySelectorAll('#sheetBody .btn--primary').length === 1 &&
-    /^TEXT /.test(document.querySelector('#sheetBody .btn--primary').textContent)`));
+  ok('Bray knows what to do first: one red TEXT THE TEAM button (one group text, no text per person)', await bray.eval(`document.querySelectorAll('#sheetBody .btn--primary').length === 1 &&
+    /^TEXT THE (TEAM|REST)$/.test(document.querySelector('#sheetBody .btn--primary').textContent) &&
+    !document.querySelector('[data-oc] [data-act="outreach-text"], [data-oc] [data-act="outreach-copy"], [data-oc] [data-act="outreach-sent"]')`));
   ok('  the work, paid time and pay are there, labelled as estimates', /\(estimate\)/.test(t) && /about \d+h/.test(t) && /about \$\d+/.test(t), t.slice(0, 500));
   ok('  a WORK OFFER is marked as real work', /WORK OFFER/.test(t));
   ok('  Colby is shown as not usable, with the 7 PM reason', /back at the barn by 7:00 PM/.test(t));
@@ -151,8 +152,8 @@ await fitsAll(bray, 'bray-candidates');
 await call('/api/operator/outreach', { body: { date: REQ, driver_id: offer.driver_id, action: 'copied', kind: 'WORK_OFFER', text: offer.message } });
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-await waitFor(bray, `/I SENT IT/.test(document.getElementById('sheetBody').innerText)`, 20000);
-ok('copied is COPIED, and asks Bray to say when it is sent (H)', sql(`SELECT state FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === 'COPIED');
+await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000);
+ok('a copied work offer is COPIED, not sent: nothing counts as asked until Bray says so (H)', sql(`SELECT state FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === 'COPIED');
 await bray.screenshot('do1-work-offer-message-390');
 
 /* Recording the answer (owner-review-train-3): THREE QUICK BUTTONS, no free-text box, no hours to type. */
@@ -189,34 +190,36 @@ await fitsAll(bray, 'shift-changed');
 console.log('\n== the soft ask, and hours in their own words ==');
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(TIGHT)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-ok('the tight day\u2019s sheet opens', await waitFor(bray, `/SOFT ASK/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
+ok('the tight day\u2019s sheet opens', await waitFor(bray, `/Reply YES \\(all day\\), YES with your hours, or NO/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
 {
   const t = await sheetText(bray);
-  ok('the soft ask says no work is promised, in the badge and the words', /no work promised/.test(t) && /can.t promise work/.test(t));
+  ok('the ask gives three ways to answer and promises no work', /can you drive/.test(t) && /Reply YES \(all day\), YES with your hours, or NO\./.test(t) && !/we have work/i.test(t));
+  ok('  the day is split into the five rows, NEEDS ASKING first', /NEEDS ASKING \(\d+\)/.test(t) && t.indexOf('NEEDS ASKING') < (t.indexOf('CAN DRIVE (') === -1 ? 1e9 : t.indexOf('CAN DRIVE (')));
+  ok('  one line at the top says whether the day can be driven', await bray.eval(`!!document.querySelector('#sheetBody [data-feasibility]')`));
   ok('  and quotes no shift', !/barn around/.test(t));
 }
 await fitsAll(bray, 'soft-ask-message');
 /* THE BUTTON: YES with no hours at all is "could work", the whole day, and needs nothing typed. */
 await bray.eval(`(function(){
   document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('soft YES (one tap, no hours): could work, not booked', await waitFor(bray, `/COULD WORK, NOT BOOKED/.test(document.getElementById('sheetBody').innerText)`, 20000));
+ok('soft YES (one tap, no hours): CAN DRIVE, the whole day, in the YES group', await waitFor(bray, `(function(){var c=document.querySelector('[data-oc="${soft.driver_id}"]');return !!c && c.getAttribute('data-group')==='CAN_DRIVE' && !!c.querySelector('.ans-label.ans-yes');})()`, 20000));
 {
-  const av = sql(`SELECT response || '|' || soft_level || '|' || IFNULL(requested_start,'') || '|' || IFNULL(estimated_end,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
-  ok('  stored soft AVAILABLE with no hours (the whole day), never YES, never "not sure" (A)', av === 'MAYBE|AVAILABLE||', av);
-  ok('  shown as a green YES label, and it looks different from confirmed work', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .ans-label.ans-yes') && !!document.querySelector('[data-oc="${soft.driver_id}"] .dro-status')`));
+  const av = sql(`SELECT response || '|' || COALESCE(soft_level,'') || '|' || IFNULL(requested_start,'') || '|' || IFNULL(commit_offer_id,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  stored as the planner\u2019s YES with no hours (the whole day) and no accepted offer behind it, never a MAYBE (availability-truth-1)', av === 'YES|||', av);
+  ok('  shown as a green YES label (owner-review-train-3), with no free-text box on the screen', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .ans-label.ans-yes') && !document.querySelector('[data-oc="${soft.driver_id}"] input[type="text"]')`));
 }
 /* The server's free-text reader is still there for messages that are IMPORTED (never typed on this screen). */
 {
   const imp = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'one around 7' } });
   ok('an imported "one around 7" still asks morning or evening instead of guessing', imp.status === 400 && /NEEDS_AM_PM/.test(JSON.stringify(imp.data)), imp);
   const imp2 = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'yes, 7-12' } });
-  const av2 = sql(`SELECT response || '|' || soft_level || '|' || requested_start || '|' || estimated_end FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
-  ok('  and an imported "yes, 7-12" is read as 7 to 12 (soft, never YES)', imp2.status === 200 && av2 === 'MAYBE|AVAILABLE|07:00|12:00', { s: imp2.status, av2 });
+  const av2 = sql(`SELECT response || '|' || COALESCE(soft_level,'') || '|' || requested_start || '|' || estimated_end || '|' || COALESCE(commit_offer_id,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  and an imported "yes, 7-12" is the planner\u2019s YES with the hours he gave, and no accepted offer behind it', imp2.status === 200 && av2 === 'YES||07:00|12:00|', { s: imp2.status, av2 });
 }
 /* A bench, not a blast: with one soft yes in hand, at most one more soft ask is suggested. Any other
    bench driver can still be recorded, whatever the ask was. */
 const vt2 = await view(TIGHT);
-ok('one soft yes in hand → at most one more soft ask', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 1,
+ok('a bench, not a blast: at most two asks are suggested', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 2,
    vt2.candidates.map((c) => [c.first, c.status, c.outreach_type]));
 const other = vt2.candidates.find((c) => c.driver_id !== soft.driver_id && c.driver_id !== will && c.driver_id !== colby &&
   (c.status === 'NOT_ASKED' || c.status === 'ASKED'));

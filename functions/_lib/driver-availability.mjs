@@ -39,6 +39,7 @@
  *      never clipped, never rounded into range and never refused.
  */
 import { recordOutreach, statusOf, STATUS_WORDS, dayPhrase } from './outreach.mjs';
+import { canonicalOf, STATE_WORDS } from './availability-state.mjs';
 import { defaultAssumptions, ASSUMED_DRIVER_START_MIN, ASSUMED_DRIVER_END_MIN } from './optimizer/adapter.mjs';
 import { businessToday, addDays, daysBetween } from './business-date.mjs';
 
@@ -150,8 +151,9 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
   const [av, offer, route] = await Promise.all([
     db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
       .bind(date, driverId).first().catch(() => null),
+    /* An offer is on his phone only when the owner SAID he sent it. Copying the words is not sending them. */
     db.prepare(`SELECT * FROM driver_outreach WHERE delivery_date = ? AND driver_id = ? AND kind = 'WORK_OFFER'
-                 AND state IN ('COPIED','SENT') ORDER BY created_at DESC LIMIT 1`)
+                 AND state = 'SENT' ORDER BY created_at DESC LIMIT 1`)
       .bind(date, driverId).first().catch(() => null),
     db.prepare(`SELECT r.id, r.status, (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stops
                   FROM routes r WHERE r.route_date = ? AND r.driver_id = ? LIMIT 1`)
@@ -176,8 +178,11 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
 
   /* WHAT HE WOULD BE GIVING UP. Only ever true of accepted work — an offer he has not answered
      is not a commitment, and a plan that happens to include him is not one either. */
-  const committed = !!(av && answer === 'YES');
-  const holdsWork = committed && !!av.commit_offer_id;
+  /* "CAN DRIVE" is his answer. "COMMITTED" is derived: it needs a work offer he accepted. */
+  const canDrive = !!(av && answer === 'YES');
+  const committed = canDrive && !!av.commit_offer_id;
+  const holdsWork = committed;
+  const canon = canonicalOf(av, { asked: !!offer });
 
   return {
     date,
@@ -190,6 +195,10 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
       : (STATUS_WORDS[status] || null),
     conflict,
     answer: answer && ANSWERS.includes(answer) ? answer : null,
+    /* THE CONTRACT (availability-state.mjs): one of NOT_ASKED, ASKED, CAN_DRIVE, CANNOT_DRIVE, MAYBE. */
+    state: canon.state, state_words: STATE_WORDS[canon.state], contract_window: canon.window,
+    asked_at: canon.asked_at, responded_at: canon.responded_at, response_source: canon.response_source,
+    override: canon.override, can_drive: canDrive,
     window: av && (av.requested_start || av.estimated_end)
       ? { start: av.requested_start || null, end: av.estimated_end || null, end_is_hard: !!av.end_is_hard }
       : null,
@@ -219,7 +228,9 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
         ? 'You are on the route for this day. If your plans have changed, say so here and HSF will work the day out again.'
         : (committed
           ? 'You are down as working this day. If that has changed, say so here rather than leaving it.'
-          : null)),
+          : (canDrive
+            ? 'You told us you can drive this day. If that has changed, say so here rather than leaving it.'
+            : null))),
     answerable: !isPast(date, today)
   };
 }
@@ -235,10 +246,13 @@ export class DriverAvailabilityError extends Error {
  * Everything specific to a driver answering for himself happens here; the write itself is
  * delegated, so there is no second path into `driver_availability` to keep in step with the
  * first. */
-export async function recordDriverAnswer(db, { driverId, date, answer,
+export async function recordDriverAnswer(db, { driverId, date, answer = null, state = null,
                                                start = null, end = null, end_is_hard = null,
                                                note = null, today = businessToday() }) {
-  const ans = String(answer || '').toUpperCase();
+  /* The contract's names are accepted as well as the buttons': CAN_DRIVE is YES, CANNOT_DRIVE is NO. */
+  const ALIAS = { CAN_DRIVE: 'YES', CANNOT_DRIVE: 'NO' };
+  const asked = String(answer || state || '').toUpperCase();
+  const ans = ALIAS[asked] || asked;
   if (!ANSWERS.includes(ans)) {
     throw new DriverAvailabilityError('BAD_ANSWER', 'answer must be YES, MAYBE or NO');
   }
@@ -315,7 +329,8 @@ export async function recordDriverAnswer(db, { driverId, date, answer,
     answer: ans,
     hours: check.says,
     /* Named so the screen can say it plainly rather than inferring it from two states. */
-    commitment_changed: !!(before.committed && !after.committed),
+    commitment_changed: !!(before.can_drive && !after.can_drive),
+    state: after.state, saved_as: result.saved_as || null,
     was: { status: before.status, answer: before.answer },
     now: { status: after.status, answer: after.answer, window: after.window }
   };

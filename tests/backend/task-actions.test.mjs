@@ -216,7 +216,7 @@ console.log('\n== 6. the endpoint ==');
   eq('a task that is not here is refused, never invented', (await act(db, 'OPERATOR', { task_id: 'obl:obl_nope', action: 'RESOLVE' })).status, 400);
   eq('parseTaskId reads the five kinds of card key', ['obl:a', 'exc:b', 'stop:c', 'drop:d', 'late:e', 'queue:f'].map((k) => !!parseTaskId(k)), [true, true, true, true, true, false]);
   const mig = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('no migration was needed: the last one is still 0094', mig[mig.length - 1].slice(0, 4), '0094');
+  eq('no migration was needed: the last one on this line is 0095 (availability audit), task-actions added none', mig[mig.length - 1].slice(0, 4), '0095');
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

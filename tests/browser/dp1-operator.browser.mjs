@@ -192,7 +192,7 @@ ok('   with a work offer', !!lead, lead);
 const leadTruck = Number(sql(`SELECT COUNT(*) FROM trucks WHERE driver_id = ${lit(lead)} AND active = 1
   AND (capacity_juniors > 0 OR observed_lower_je > 0 OR model_planning_je > 0)`));
 ok('   to a driver with a truck HSF can plan — never the one it has no truck for (15)', lead !== NOCAR && leadTruck > 0, { lead, NOCAR, leadTruck });
-await layout('drivers-sheet', `#opSheet [data-act="outreach-text"], #opSheet [data-act="outreach-answer"]`, '.dro');
+await layout('drivers-sheet', `#opSheet [data-act="outreach-group-text"], #opSheet [data-act="outreach-answer"]`, '.dro');
 await js(`document.querySelector('[data-act="outreach-answer"][data-id=${JSON.stringify(lead)}][data-answer="YES"]').click()`);
 ok('YES is recorded in the sheet', await waitFor(`/work confirmed/i.test((document.querySelector('#opSheet [data-oc=${JSON.stringify(lead)}] .dro-status')||{}).textContent||'')`, 20000));
 const todayCallsBefore = await js('window.__dp1Today || 0');

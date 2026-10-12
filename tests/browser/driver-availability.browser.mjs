@@ -193,8 +193,8 @@ try {
   await wait(3500);
 
   let seen = await operatorSees(driverId);
-  eq('7. a yes with nothing offered reaches the Operator as availability, not a booking',
-    seen && seen.response, 'MAYBE');
+  eq('7. a yes with nothing offered reaches the Operator as CAN DRIVE (the stored YES), not as accepted work',
+    seen && [seen.response, seen.commit_offer_id || null], ['YES', null]);
   eq('8. with the hours he typed', [seen && seen.requested_start, seen && seen.estimated_end], ['09:00', '14:00']);
   ok('9. and a finish he did not call a deadline is not stored as one', !seen.end_is_hard, seen.end_is_hard);
 
@@ -275,8 +275,8 @@ try {
 
   const committed = JSON.parse(await chrome.eval(`(function(){
     var t = document.getElementById('main').innerText;
-    return JSON.stringify({ text: t, warns: /down as working|on the route/i.test(t) }); })()`));
-  ok('16. once HSF has him down as working, his screen says so before he changes anything',
+    return JSON.stringify({ text: t, warns: /down as working|on the route|you can drive this day/i.test(t) }); })()`));
+  ok('16. once HSF has him down as able to drive, his screen says so before he changes anything',
     committed.warns, committed.text.slice(0, 400));
   artifacts.push(await chrome.screenshot('lc1-avail-5-committed'));
 
