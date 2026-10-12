@@ -52,6 +52,10 @@ if (up.status !== 200) {
 const stamp = String(Date.now()).slice(-6);
 const [DAY] = await emptyDays((p) => req(p).then((r) => r.data), { seed: 6650, count: 1 });
 
+/* THE FIXTURE DAY MOVES BACK TWO GEORGIA DAYS, relative to now. A hard-coded August date drifted out of every day-after window
+   as the calendar moved on (the old rule's 14 days, this one's 28). */
+const { businessToday: bizToday, addDays: bizAddDays } = await import('../../functions/_lib/business-date.mjs');
+const BACK_DAY = bizAddDays(bizToday(), -2);
 let DRIVER = null, TOKEN = null, ROUTE = null, STOPS = [], ORDERS = [];
 
 console.log('\n== Friday: the work arrives and is acknowledged ==');
@@ -204,45 +208,42 @@ console.log('\n== the return, then FINISH DAY ==');
 
 console.log('\n== the day after: the check-in comes due ==');
 {
-  /* The 24-hour rule is anchored to the first DELIVERED. Rather than waiting a
-     day, the route is moved into the past — the same mechanism the
-     late-closeout suite uses, and the only way to test a rule about tomorrow. */
+  /* The day after counts from the stop's COMPLETE (day-after-1), so the route is moved into the past WITH its completion
+     events: the same mechanism the late-closeout suite uses, and the only way to test a rule about tomorrow. */
   const moved = await req('/api/test/backdate', { method: 'POST', body: {
-    route_id: ROUTE, date: '2026-08-22' } });
+    route_id: ROUTE, date: BACK_DAY, with_completions: true, with_orders: true } });
   eq('the fixture day can be moved into the past', moved.status, 200);
 
-  const due = await req('/api/operator/messages-due');
-  const mine = ((due.data && due.data.due) || []).filter((m) =>
-    STOPS.some((s) => s.id === m.route_stop_id));
+  const due = await req('/api/operator/messages?type=DAY_AFTER');
+  const mine = ((due.data && due.data.items) || []).filter((m) => ORDERS.includes(m.order_id));
   eq('both customers are due a check-in', mine.length, 2);
   for (const m of mine) {
-    ok('  the message is already written', !!(m.body && m.body.length > 40), m.body);
-    ok('  it names the customer', new RegExp(m.customer_first_name).test(m.body), m.body);
-    ok('  and the driver', new RegExp(m.driver_first_name).test(m.body), m.body);
+    ok('  the message is already written', !!(m.draft && m.draft.length > 40), m.draft);
+    ok('  it is the check-in, with the day it really was', m.type === 'FOLLOW_UP' && /after your delivery on (Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\./.test(m.draft), m.draft);
+    ok('  and it names the driver the app saw', new RegExp(m.source.driver_first_name).test(m.draft), m.draft);
     /* NOBODY SENT IT. */
   }
   const comms = ((await req('/api/operator/export?entity=communication_events&format=json'))
-    .data.rows || []).filter((c) => STOPS.some((s) => s.id === c.route_stop_id));
+    .data.rows || []).filter((c) => ORDERS.includes(c.order_id));
   eq('and nothing has been sent to anybody', comms.filter((c) => c.type === 'FOLLOW_UP_SENT').length, 0);
 }
 
 console.log('\n== the Operator sends them, and says so ==');
 {
   for (let i = 0; i < 2; i++) {
-    const r = await req('/api/operator/messages-due', { method: 'POST', body: {
-      order_id: ORDERS[i], route_stop_id: STOPS[i].id, type: 'FOLLOW_UP_SENT' } });
+    const r = await req('/api/operator/comms', { method: 'POST', body: {
+      order_id: ORDERS[i], type: 'FOLLOW_UP_SENT', confirm_sent: true, channel: 'SMS' } });
     eq('recorded as sent by a person', r.status, 200);
-    ok('  by the Operator, not the software', r.data.recorded === true, r.data);
+    ok('  by the Operator, not the software', r.data.type === 'FOLLOW_UP_SENT' && r.data.message_sent_by_hsf === false, r.data);
 
     /* A DOUBLE TAP IS NOT A SECOND MESSAGE. */
-    const again = await req('/api/operator/messages-due', { method: 'POST', body: {
-      order_id: ORDERS[i], route_stop_id: STOPS[i].id, type: 'FOLLOW_UP_SENT' } });
+    const again = await req('/api/operator/comms', { method: 'POST', body: {
+      order_id: ORDERS[i], type: 'FOLLOW_UP_SENT', confirm_sent: true, channel: 'SMS' } });
     eq('  and tapping again changes nothing', again.data.already, true);
   }
 
   const comms = ((await req('/api/operator/export?entity=communication_events&format=json'))
-    .data.rows || []).filter((c) => STOPS.some((s) => s.id === c.route_stop_id) &&
-      c.type === 'FOLLOW_UP_SENT');
+    .data.rows || []).filter((c) => ORDERS.includes(c.order_id) && c.type === 'FOLLOW_UP_SENT');
   eq('exactly one record per customer', comms.length, 2);
 }
 
@@ -254,7 +255,7 @@ console.log('\n== the money, which is the one thing still open ==');
   /* CASH IS NOT AN UNPAID DELIVERY, and TODAY does not treat it as one — the
      customer paid, the notes are in a teenager's pocket, and that is Saturday
      working correctly. It belongs on MONEY, not in Harlan's exception list. */
-  const before = await req('/api/operator/today?date=2026-08-22');
+  const before = await req('/api/operator/today?date=' + BACK_DAY);
   const unpaid = ((before.data && before.data.needs_you) || []).filter((n) =>
     n.type === 'MONEY_UNPAID' && STOPS.some((s) => s.id === n.route_stop_id));
   eq('recorded cash is not raised as an unpaid delivery', unpaid.length, 0);
@@ -288,19 +289,18 @@ console.log('\n== the money, which is the one thing still open ==');
 
 console.log('\n== and the day goes quiet ==');
 {
-  const due = await req('/api/operator/messages-due');
-  const mine = ((due.data && due.data.due) || []).filter((m) =>
-    STOPS.some((s) => s.id === m.route_stop_id));
-  eq('no check-in is due', mine.length, 0);
+  const due = await req('/api/operator/messages?type=DAY_AFTER');
+  const mine = ((due.data && due.data.items) || []).filter((m) => ORDERS.includes(m.order_id));
+  eq('no check-in is due (each delivery\'s one next step is now its review request)', mine.filter((m) => m.type === 'FOLLOW_UP').length, 0);
 
-  const t = await req('/api/operator/today?date=2026-08-22');
+  const t = await req('/api/operator/today?date=' + BACK_DAY);
   const cards = ((t.data && t.data.needs_you) || []).filter((n) =>
     n.driver_id === DRIVER || STOPS.some((s) => s.id === n.route_stop_id));
   if (cards.length) console.log('   cards still up: ' +
     JSON.stringify(cards.map((c) => ({ type: c.type, title: c.title }))));
   eq('nothing about this day needs Harlan', cards.length, 0);
 
-  const ros = await req('/api/operator/roster?date=2026-08-22');
+  const ros = await req('/api/operator/roster?date=' + BACK_DAY);
   const me = ((ros.data && ros.data.drivers) || []).find((d) => d.id === DRIVER);
   eq('the day is still closed after everything else happened', me && me.work_state, 'CLOSED');
 }

@@ -802,17 +802,6 @@ export async function latestPushFor(db, endpoint, { withinMinutes = 120, now = D
       Date.parse(test.at) >= now - 5 * 60000 && (!ev || String(test.at) > String(ev.pushed_at))) {
     return { title: 'High School Firewood', body: NOTIFICATION_TEXT, tag: 'hsf-test', url: '/operator/#today' };
   }
-  /* THE NOTIFIER THAT IS LIVE TODAY STILL SENDS ONE KIND OF PUSH (the day-after follow-up, 5.0H.64)
-     until it is redeployed with this release's code. If its send is the newest, say what it was
-     about rather than something newer it was not. */
-  const fu = await db.prepare(
-    `SELECT sent_at FROM notification_sends WHERE category = 'CUSTOMER_FOLLOW_UP_DUE' AND delivered > 0
-      ORDER BY sent_at DESC LIMIT 1`).first().catch(() => null);
-  if (fu && fu.sent_at && Date.parse(fu.sent_at) >= now - withinMinutes * 60000 &&
-      (!ev || String(fu.sent_at) > String(ev.pushed_at))) {
-    return { title: 'High School Firewood', body: 'HSF: a customer follow-up is due', tag: 'hsf-followup',
-      url: '/operator/#today' };
-  }
   if (!ev) return null;
   return { title: 'High School Firewood', body: pushSentence(ev.push_category, ev),
     tag: 'hsf-' + String(ev.push_category).toLowerCase(), url: deepLinkFor(ev),

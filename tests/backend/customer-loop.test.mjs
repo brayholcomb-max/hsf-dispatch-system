@@ -11,8 +11,8 @@ import { closeDeliveredRecoveries, resolveRecovery, RESOLUTIONS, isStillOwed }
 import { updateAlreadySent, reUpdateReason, updateKey, customerUpdateDraft, RE_UPDATE_AFTER_MIN }
   from '../../functions/_lib/promise-risk.mjs';
 import { oneCardPerCustomer, concernOf, CONCERNS } from '../../functions/_lib/customer-concern.mjs';
-import { reviewRequestFor, reviewRequestText } from '../../functions/_lib/review-request.mjs';
-import { followUpFor, followUpText, OUTCOMES } from '../../functions/_lib/customer-follow-up.mjs';
+import { reviewRequestText } from '../../functions/_lib/review-request.mjs';
+import { followUpFor, followUpText, OUTCOMES, STEPS } from '../../functions/_lib/customer-follow-up.mjs';
 import { recordCommunication } from '../../functions/_lib/comms.mjs';
 
 let passes = 0, failures = 0;
@@ -62,10 +62,10 @@ console.log('\n== 1-2. the next-day check-in is one concern, and confirming it s
 {
   const { raw, db } = world();
   const f = await followUpFor(db, await order(db), { today: TODAY, actor: 'OPERATOR' });
-  eq('1. a delivered customer is owed a check-in', [f.eligible, f.blocker || null], [true, null]);
+  eq('1. a delivered customer is owed a check-in', [f.eligible, f.step], [true, STEPS.FOLLOW_UP]);
   await recordCommunication(db, { orderId: 'ord_1', type: 'FOLLOW_UP_SENT', channel: 'SMS', actorId: 'BRAY' });
   const after = await followUpFor(db, await order(db), { today: TODAY });
-  eq('2. once it is sent, nobody is asked to send it again', [after.eligible, after.blocker], [false, 'ALREADY_SENT']);
+  eq('2. once it is sent, nobody is asked to send it again (the next step is the review request)', [after.check_in, after.step], ['SENT', STEPS.REVIEW_REQUEST]);
 }
 
 console.log('\n== 3-5. what the answer does ==');
@@ -75,16 +75,16 @@ console.log('\n== 3-5. what the answer does ==');
   await recordCommunication(db, { orderId: 'ord_1', type: OUTCOMES.ALL_GOOD, channel: 'SMS', actorId: 'BRAY' });
   const recoveries = raw.prepare(`SELECT COUNT(*) AS n FROM service_recovery`).all()[0].n;
   eq('3. "everything was fine" opens no service recovery', recoveries, 0);
-  const r = await reviewRequestFor(db, await order(db), { actor: 'OPERATOR' });
-  eq('4. and a review ask is available under the ordinary rules', [r.eligible, r.blockers], [true, []]);
+  const r = await followUpFor(db, await order(db), { today: TODAY, actor: 'OPERATOR' });
+  eq('4. and the review request is available under the ordinary rules', [r.step, r.review_state], [STEPS.REVIEW_REQUEST, 'REQUEST_DUE']);
 
   /* 5. the same customer, but they never answered. */
   const { db: db2 } = world();
   await recordCommunication(db2, { orderId: 'ord_1', type: 'FOLLOW_UP_SENT', channel: 'SMS', actorId: 'BRAY' });
   await recordCommunication(db2, { orderId: 'ord_1', type: OUTCOMES.NO_REPLY, channel: 'SMS', actorId: 'BRAY' });
-  const r2 = await reviewRequestFor(db2, await order(db2), { actor: 'OPERATOR' });
+  const r2 = await followUpFor(db2, await order(db2), { today: TODAY, actor: 'OPERATOR' });
   ok('5. a customer who said nothing is exactly as eligible as one who was pleased (A)',
-    r2.eligible === true, r2.blockers);
+    r2.step === STEPS.REVIEW_REQUEST, r2.hold);
 }
 
 console.log('\n== 6-8. a reported problem becomes a case that can be finished ==');
@@ -92,15 +92,15 @@ console.log('\n== 6-8. a reported problem becomes a case that can be finished ==
   const { raw, db } = world();
   openRecovery(raw);
   const f = await followUpFor(db, await order(db), { today: TODAY });
-  eq('6-7. while HSF owes them something, the check-in and the review ask both wait',
-    [f.blocker, (await reviewRequestFor(db, await order(db))).blockers], ['OPEN_SERVICE_ISSUE', ['OPEN_SERVICE_ISSUE']]);
+  eq('6-7. while HSF owes them something, the check-in and the review request both wait',
+    [f.hold, f.step, f.review_state], ['OPEN_SERVICE_ISSUE', null, 'ISSUE_OPEN']);
 
   const res = await resolveRecovery(db, { id: 'rec_1', resolution: RESOLUTIONS.RESOLVED_WITH_CUSTOMER,
     note: 'Spoke to them, they are happy.', actor: 'BRAY', now: TS });
   eq('8a. a person can settle it without pretending it never happened', [res.ok, res.status, res.resolution],
     [true, 'FULFILLED', 'RESOLVED_WITH_CUSTOMER']);
-  const r = await reviewRequestFor(db, await order(db));
-  ok('8b. and the review ask comes back once it is settled (B)', r.eligible === true, r.blockers);
+  const r = await followUpFor(db, await order(db), { today: TODAY });
+  ok('8b. and the review request comes back once it is settled (B), though the check-in comes first', r.step === STEPS.FOLLOW_UP && r.review_state === 'REQUEST_DUE', [r.step, r.review_state]);
   const again = await resolveRecovery(db, { id: 'rec_1', resolution: RESOLUTIONS.NO_ACTION_NEEDED, actor: 'LYLE' });
   eq('   settling it twice does not rewrite the first answer', [again.already, again.resolution],
     [true, 'RESOLVED_WITH_CUSTOMER']);
@@ -114,7 +114,7 @@ console.log('\n== the production shape: a make-good that was delivered and never
   deliverMakeGood(raw);
   openRecovery(raw, { status: 'SCHEDULED', fulfilled: 'ord_mg' });
   const before = await followUpFor(db, await order(db), { today: TODAY });
-  eq('before: the delivered make-good still blocks that customer', before.blocker, 'OPEN_SERVICE_ISSUE');
+  eq('before: the delivered make-good still blocks that customer', before.hold, 'OPEN_SERVICE_ISSUE');
   const closed = await closeDeliveredRecoveries(db, { now: TS });
   eq('the delivery itself closes the case', [closed.closed, closed.ids], [1, ['rec_1']]);
   const row = raw.prepare(`SELECT status, resolution, resolved_by, fulfilled_at FROM service_recovery`).all()[0];
@@ -124,7 +124,7 @@ console.log('\n== the production shape: a make-good that was delivered and never
   const second = await closeDeliveredRecoveries(db, { now: TS });
   eq('  running it again closes nothing', second.closed, 0);
   const after = await followUpFor(db, await order(db), { today: TODAY });
-  ok('  and that customer is reachable again', after.eligible === true, after.blocker);
+  ok('  and that customer is reachable again', after.eligible === true, after.hold);
 }
 
 console.log('\n== a case with no delivered make-good is never closed by the system ==');
@@ -215,7 +215,7 @@ console.log('\n== 19-21. one customer, one concern ==');
 {
   const cards = [
     card('SERVICE_RECOVERY_DUE', { order_id: 'ord_1' }),
-    card('CUSTOMER_FOLLOW_UP_DUE', { order_id: 'ord_1' }),
+    card('PROBLEM_COMPLAINT', { order_id: 'ord_1' }),
     card('REVIEW_REQUEST_AVAILABLE', { order_id: 'ord_1' }),
     card('MONEY_UNPAID', { order_id: 'ord_1' }),
     card('PROMISE_AT_RISK', { order_id: 'ord_2' }),
@@ -242,15 +242,14 @@ console.log('\n== 22-25. the quiet rules ==');
 
   const { db: cdb } = world({ cancelled: true });
   const f = await followUpFor(cdb, await order(cdb), { today: TODAY });
-  eq('24. a cancelled order is never followed up', [f.eligible, f.blocker], [false, 'NOT_DELIVERED_YET']);
+  eq('24. a cancelled order is never followed up', [f.eligible, f.hold], [false, 'NOT_DELIVERED_YET']);
 
   const { db: udb } = world();
-  const t = followUpText({ order: { customer_name: 'Dana Fields' }, deliveredByName: null, actor: 'OPERATOR' });
-  ok('25. with no confirmed driver the check-in names nobody', !/Bowman/.test(t) && /We delivered your firewood/.test(t), t);
-  ok('   and the words the customer reads carry no em dash (owner rule)',
-    !/—/.test(t.split('\n—')[0]), t.split('\n—')[0].slice(-90));
-  ok('   and it is signed and introduced by the same person',
-    /this is Lyle with High School Firewood/.test(t) && /\nThanks,\nLyle$/.test(t), t.slice(-40));
+  const t = followUpText({ order: { customer_name: 'Dana Fields' }, actor: 'OPERATOR', deliveredDate: DAY, today: TODAY });
+  ok('25. with no confirmed driver the check-in names nobody', !/Bowman/.test(t) && /your delivery\? Is there anything/.test(t), t);
+  ok('   and the words the customer reads carry no em dash (owner rule)', !/—/.test(t), t);
+  ok('   and it is introduced by the person sending it, with no sign-off to contradict it',
+    /this is Lyle with High School Firewood/.test(t) && !/Thanks,/.test(t), t.slice(0, 70));
 }
 
 console.log('\n== the shapes production already holds ==');
@@ -274,34 +273,34 @@ console.log('\n== the shapes production already holds ==');
   /* And the legacy FOLLOW_UP_SENT row — keyed on the order, as the canonical queue writes it —
      still settles that customer's check-in. */
   const f = await followUpFor(db, await order(db), { today: TODAY });
-  eq('  a check-in sent before this pass still counts as sent', f.blocker, 'ALREADY_SENT');
+  eq('  a check-in sent before this pass still counts as sent', f.check_in, 'SENT');
 }
 
-console.log('\n== the review ask, and the policy it must never break ==');
+console.log('\n== the review request, and the policy it must never break ==');
 {
-  const text = reviewRequestText({ order: { customer_name: 'Dana Fields' }, senderName: 'Lyle' });
-  ok('C. it never asks for five stars', !/5 star|five star|5-star/i.test(text), text.slice(0, 80));
+  const text = reviewRequestText();
+  ok('C. it never asks for five stars', !/5 star|five star|5-star|star/i.test(text), text.slice(0, 80));
   ok('D. it never asks them to name a driver', !/driver|Bowman|mention (him|her|them)/i.test(text));
-  ok('E. it never asks for particular content', /honest/.test(text) && /Good or bad/i.test(text), text.slice(0, 140));
-  ok('F. the ordinary Google link is what it offers', /https:\/\/g\.page\/r\//.test(text));
-  ok('   and the words the customer reads carry no em dash (owner rule)',
-    !/—/.test(text.split('\n—')[0]), text.split('\n—')[0].slice(-80));
+  ok('E. it asks for nothing particular: an honest review about their experience', /honest/.test(text) && /about your experience/.test(text) && !/Good or bad|positive|great/i.test(text), text);
+  ok('F. the ordinary Google link is what it offers, once', (text.match(/https:\/\/g\.page\/r\//g) || []).length === 1);
+  ok('   and the words the customer reads carry no em dash (owner rule)', !/—/.test(text), text);
 
   const src = (await import('node:fs')).readFileSync(
     new URL('../../functions/_lib/review-request.mjs', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-  ok('A. eligibility reads no follow-up outcome and no star rating anywhere',
-    !/ALL_GOOD|FOLLOW_UP_PROBLEM|NO_REPLY|e\.rating|review_events\.rating|stars/i.test(src), 
+  ok('A. the request reads no follow-up outcome and no star rating anywhere',
+    !/ALL_GOOD|FOLLOW_UP_PROBLEM|NO_REPLY|e\.rating|review_events\.rating|stars/i.test(src),
     (src.match(/ALL_GOOD|FOLLOW_UP_PROBLEM|NO_REPLY|e\.rating|stars/gi) || []).slice(0, 3));
 }
 
 console.log('\n== an asked customer is not asked again ==');
 {
   const { db } = world();
-  const before = await reviewRequestFor(db, await order(db));
+  await recordCommunication(db, { orderId: 'ord_1', type: 'FOLLOW_UP_SENT', channel: 'SMS', actorId: 'BRAY' });
+  const before = await followUpFor(db, await order(db), { today: TODAY });
   await recordCommunication(db, { orderId: 'ord_1', type: 'REVIEW_REQUEST_SENT', channel: 'SMS', actorId: 'BRAY' });
-  const after = await reviewRequestFor(db, await order(db));
-  eq('recording the ask is what stops it being asked twice', [before.eligible, after.eligible, after.blocker],
-    [true, false, 'ALREADY_ASKED']);
+  const after = await followUpFor(db, await order(db), { today: TODAY });
+  eq('recording the request is what stops it being asked twice', [before.step, after.step, after.review_state],
+    [STEPS.REVIEW_REQUEST, null, 'REQUEST_SENT']);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

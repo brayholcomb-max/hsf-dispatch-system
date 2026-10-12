@@ -14,13 +14,12 @@ import { newId, nowIso, audit } from '../../_lib/db.mjs';
 const CATEGORIES = [
   'NEW_ORDER_NEEDS_ACK', 'ROUTE_NEEDS_APPROVAL', 'RELOAD_OR_LOGISTICS',
   'UNPAID_OR_MISMATCH', 'SERIOUS_CUSTOMER_OR_SAFETY',
-  /* 5.0H.64 — the first category HSF actually delivers. A day-after check-in
-     is the one obligation that is invisible from inside the app: it becomes due
-     while nobody is looking at a screen. */
+  /* A STORED NAME ONLY. The 24-hour check-in push (5.0H.64) is gone (day-after-1: the day-after texts are one
+     card on TODAY and are never notified), but a phone that subscribed while it existed has this category in
+     its saved list, so it still has to parse. Nothing sends it. */
   'CUSTOMER_FOLLOW_UP_DUE',
   /* OCP1 — the alerts HSF now sends: rare, and only for what cannot wait for TODAY. The phrasing
-     of each is in operator-events.mjs (PUSH). The follow-up above stays a known category so an
-     old phone's subscription still parses, but it is no longer pushed (owner decision, OCP1). */
+     of each is in operator-events.mjs (PUSH). */
   'DRIVER_REQUIRED', 'PROMISE_TIGHT', 'PROMISE_URGENT', 'PROMISE_MISS',
   'REPAIR_APPROVAL', 'DRIVER_DROPPED', 'SYSTEM_FAILURE',
   /* DO1: a driver who confirmed work this week changed plans. */

@@ -1,8 +1,9 @@
-/* CL1.1 — ONE STEP AT A TIME, ON THE SCREEN (2026-09-23).
+/* CL1.1 — ONE STEP AT A TIME, ON THE SCREEN (2026-09-23; day-after-1).
  *
  * The make-good sheet: one scheduling action, no standalone SAVE THE PRICE, an amount box only
- * when an amount is what you chose. The review conversation: ask whether they are willing, record
- * what they said, and send the link only to somebody who said yes.
+ * when an amount is what you chose. The review request: ONE neutral text with the one link, the
+ * next step after the check-in, never held for a positive reply (it replaced the ask-first,
+ * link-second conversation; those server and screen paths are gone and this suite proves it).
  *
  * 320 / 375 / 390 / 430 and 200% text.
  *
@@ -67,35 +68,32 @@ sql(`UPDATE orders SET planned_date = date('now','-2 day'), requested_date = dat
       WHERE id IN (${lit(WILLING)}, ${lit(ISSUE)})`);
 sql(`UPDATE routes SET route_date = date('now','-2 day')
       WHERE id IN (SELECT route_id FROM route_stops WHERE order_id IN (${lit(WILLING)}, ${lit(ISSUE)}))`);
+/* The day after counts from COMPLETE: the completion events move back with the delivery (day-after-1). */
+sql(`UPDATE completion_events SET client_created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 day'), server_received_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-2 day')
+      WHERE route_stop_id IN (SELECT id FROM route_stops WHERE order_id IN (${lit(WILLING)}, ${lit(ISSUE)}))`);
 
 /* ------------------------------------------------------------ the server */
-const consent = async (id) => (await call('/api/operator/orders/' + id)).data.review_consent;
+const state = async (id) => (await call('/api/operator/orders/' + id)).data.follow_up;
 await call('/api/operator/comms', { body: { order_id: WILLING, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const answered = await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'NO_REPLY' } });
-ok('a customer who never replied is offered the permission step (no review gating)',
-  answered.data && answered.data.review_stage === 'ASK_PERMISSION', answered.data && answered.data.review_stage);
-ok('  and what is offered is the question, not the link',
-  !/g\.page|http/i.test(((answered.data.review_next || {}).text) || 'x'),
-  ((answered.data.review_next || {}).text || '').slice(0, 130));
+const w1 = await state(WILLING);
+ok('a customer who never replied is offered the review request (no review gating)',
+  answered.status === 200 && w1.step === 'REVIEW_REQUEST' && w1.review_state === 'REQUEST_DUE', w1.review_state);
+ok('  and what is offered is the one neutral request, with the one link, in one message',
+  /honest Google review about your experience: https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review$/.test(w1.text) && (w1.text.match(/g\.page/g) || []).length === 1, (w1.text || '').slice(0, 160));
 
-/* The link cannot be recorded before a yes. */
-const early = await call('/api/operator/comms', { body: { order_id: WILLING, type: 'REVIEW_LINK_SENT', confirm_sent: true } });
-ok('the link cannot be marked sent before they say yes', early.status >= 400, early.status);
+/* The old three-step server paths are gone, not merely hidden. */
+const oldAnswer = await call('/api/operator/comms', { body: { order_id: WILLING, review_answer: 'YES' } });
+ok('a "yes" round trip no longer exists (nothing waits on an answer)', oldAnswer.status === 400, oldAnswer.status);
+ok('  and the retired review keys are not served', (await call('/api/operator/orders/' + WILLING)).data.review_consent === undefined);
 
-await call('/api/operator/comms', { body: { order_id: WILLING, type: 'REVIEW_PERMISSION_ASK_SENT', confirm_sent: true } });
-ok('once asked, the screen waits on an answer rather than offering the link',
-  (await consent(WILLING)).stage === 'WAITING_ON_ANSWER');
-await call('/api/operator/comms', { body: { order_id: WILLING, review_answer: 'YES' } });
-const yes = await consent(WILLING);
-ok('a yes unlocks the link', yes.stage === 'SEND_LINK' && /g\.page/.test(yes.text || ''), yes.stage);
-
-/* The other customer reports a problem: no review question while HSF owes them something. */
+/* The other customer reports a problem: no review request while HSF owes them something. */
 await call('/api/operator/comms', { body: { order_id: ISSUE, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const problem = await call('/api/operator/comms', { body: { order_id: ISSUE, outcome: 'PROBLEM',
   note: 'Half of it was left in the driveway.' } });
 const RECOVERY = problem.data && problem.data.service_recovery_id;
-ok('a reported problem opens a case and pauses the review question',
-  !!RECOVERY && (await consent(ISSUE)).stage === 'ISSUE_OPEN', (await consent(ISSUE)).stage);
+ok('a reported problem opens a case and pauses the review request',
+  !!RECOVERY && (await state(ISSUE)).review_state === 'ISSUE_OPEN', (await state(ISSUE)).review_state);
 
 /* ------------------------------------------------------------ the screens */
 const launch = async () => {
@@ -168,34 +166,31 @@ console.log('\n== the make-up sheet ==');
   await closeSheet(lyle);
 }
 
-console.log('\n== the review conversation ==');
+console.log('\n== the review request ==');
 {
-  /* The customer who said yes: the screen is at SEND THE REVIEW LINK. */
-  await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','review-step');
+  /* The customer whose check-in is done: the day-after sheet, opened at their review request. */
+  await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','dayafter-open');
     b.setAttribute('data-id',${JSON.stringify(WILLING)}); document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
   ok('it opens at the step this customer is actually at',
-    await waitFor(lyle, `/review/i.test((document.getElementById('sheetBody')||{}).innerText||'')`, 15000));
+    await waitFor(lyle, `document.querySelector('#daBody[data-da-step="REVIEW_REQUEST"][data-da-order="${WILLING}"]')`, 15000));
   const t = await sheetText(lyle);
-  ok('  there is no policy paragraph about Google on the screen',
-    !/never asks for a rating|never picks who to ask/i.test(t), t.slice(0, 300));
-  ok('  the link is here because they said yes', /g\.page/.test(t), t.slice(0, 200));
+  ok('  there is no policy paragraph about Google on the screen', !/never asks for a rating|never picks who to ask/i.test(t), t.slice(0, 300));
+  ok('  the one link is in the one message', (t.match(/g\.page\/r\/CfjM3MezTkQxEBM\/review/g) || []).length === 1, t.slice(0, 300));
   ok('  and the message carries no em dash', !/—/.test(t), t.slice(0, 300));
-  await fitsAll(lyle, 'review-send-link');
-  await closeSheet(lyle);
+  ok('  nothing about asking first, a yes, or a second message (the three-step conversation is gone)',
+    !/willing to leave|after they say yes|THEY SAID YES|COPY THE TEXT/.test(t), t.slice(0, 300));
+  await fitsAll(lyle, 'review-request');
+  await lyle.eval(`(function(){var s=document.getElementById('opSheet'); if(s) s.remove(); return 1;})()`);
 
-  /* The customer with an open issue: no review step opens at all. The sheet is emptied first,
-     because a closed sheet keeps its last contents in the DOM and reading those would prove
-     nothing. */
-  await lyle.eval(`(function(){var b=document.getElementById('sheetBody'); if(b)b.innerHTML=''; return 1;})()`);
-  await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','review-step');
+  /* The customer with an open issue: their delivery has no day-after step at all. */
+  const gone = (await call('/api/operator/messages?type=DAY_AFTER')).data.items.every((i) => i.order_id !== ISSUE);
+  ok('a customer who is owed something has no review request and no link anywhere in the queue', gone);
+  await lyle.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','dayafter-open');
     b.setAttribute('data-id',${JSON.stringify(ISSUE)}); document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-  await wait(1500);
-  const blocked = await sheetText(lyle);
-  ok('a customer who is owed something gets no review step and no link',
-    !/g\.page/.test(blocked) && blocked.trim() === '', blocked.slice(0, 200));
-  const toast = await lyle.eval(`(document.querySelector('.toast, #toast') || {}).textContent || ''`);
-  ok('  and the screen says what has to happen first',
-    /owed|fix/i.test(toast) || blocked.trim() === '', toast);
+  await wait(2000);
+  const blocked = await lyle.eval(`(document.getElementById('daText')||{}).innerText||''`);
+  ok('  and opening the sheet at them shows nobody else\'s words as theirs',
+    !/g\.page/.test(blocked) || !/ZZCons B/i.test(await lyle.eval(`(document.getElementById('daHead')||{}).innerText||''`)), blocked.slice(0, 200));
   await lyle.screenshot('cl11-review-issue-open-390');
 }
 lyle.close();

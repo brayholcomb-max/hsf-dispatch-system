@@ -26,7 +26,7 @@ import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
 import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
-import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
+import { dayAfterOverdueOf } from '../../_lib/customer-follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate, businessClock } from '../../_lib/business-date.mjs';
@@ -133,7 +133,6 @@ export const onRequestGet = handler(async (context) => {
     return spent;
   }).catch(() => new Set());
   const messagesDueP = quiet(customerMessagesDue(db));
-  const followUpsP = followUpsDue(db).catch(() => []);
   const waitingP = db.prepare(
     `SELECT COUNT(*) AS n FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
@@ -273,8 +272,7 @@ export const onRequestGet = handler(async (context) => {
      one card with a count; the records underneath are unchanged and still in `obligations`. */
   const QUEUED = {
     MATCH_REVIEWER: (n) => n === 1 ? '1 review is not matched to a customer yet'
-                                   : n + ' reviews are not matched to a customer yet',
-    THANK_REVIEWER: (n) => n === 1 ? '1 reviewer to thank' : n + ' reviewers to thank'
+                                   : n + ' reviews are not matched to a customer yet'
   };
   const queued = new Map();
   const spentDays = await spentP;
@@ -392,35 +390,8 @@ export const onRequestGet = handler(async (context) => {
      the same job: a text Bray owes a customer. It is WARN rather than HARD —
      nobody is waiting on it to work, and a delivery that went well should not
      shout at the owner from the same rank as an unacknowledged order. */
-  /* ONE FOLLOW-UP CONCERN, NOT TWO SYSTEMS (CL1).
-   *
-   * Two modules answered "who is owed a check-in": the canonical queue, keyed on the ORDER, which
-   * raises one card for the whole category, and this older per-stop list, keyed on the ROUTE STOP,
-   * which raised a card each. They disagreed by construction — a send recorded through the queue
-   * wrote no route_stop_id, so it never silenced the per-stop card — and they landed on different
-   * people's screens, so neither owner could see the duplicate. Production showed it plainly: one
-   * card saying "12 customer follow-ups waiting" beside 7 "24-HOUR CHECK-IN" cards, with all 12
-   * per-order follow-up obligations already completed.
-   *
-   * The queue is canonical. This list is still computed, because it is the only place that knows
-   * about a late closeout and about a 1-3 star review, and those facts ride along on the queue
-   * card rather than as cards of their own. It no longer raises anything. */
-  const followUps = await followUpsP;
-  for (const f of []) {
-    const words = saysAboutFollowUp(f);
-    add('WARN', 'CUSTOMER_FOLLOW_UP_DUE', words.headline, words.detail, {
-      order_id: f.order_id,
-      route_stop_id: f.route_stop_id,
-      recommended_action: words.action,
-      customer_first_name: f.customer_first_name,
-      driver_first_name: f.driver_first_name,
-      phone: f.phone,
-      phone_ok: f.phone_ok,
-      late_confirmation: f.late_confirmation,
-      review_stars: f.review_stars,
-      body_text: f.body
-    });
-  }
+  /* THE DAY AFTER IS ONE SYSTEM (day-after-1). Its card, DAY-AFTER TEXTS, comes from the obligation list above
+     (customer-follow-up.mjs is the only definition of what is due); there is no second per-stop list here. */
 
   for (const m of messagesDue) {
     add(m.due_status === 'OVERDUE' ? 'CRITICAL' : 'HARD',
@@ -1162,7 +1133,14 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
-  needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
+  /* WITHIN A SEVERITY, THE CUSTOMER WHO HAS AN ISSUE COMES FIRST AND THE ROUTINE DAY-AFTER TEXTS COME LAST
+     (day-after-1). An open customer issue (a service-recovery case) outranks the other cards of its severity;
+     the day-after texts rank below operating blockers but are never cut (NEVER_CUT), and a card with deliveries
+     already overdue rises a little, to the top of its routine group. Array.sort is stable, so everything else
+     keeps the order it was built in. */
+  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1
+    : (n.obligation_type === 'CUSTOMER_FOLLOW_UP' ? (dayAfterOverdueOf(n.detail) > 0 ? 1 : 2) : 0));
+  needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) || tiebreak(a) - tiebreak(b));
 
   /* ---- whose job is this? (5.0H.72) ----------------------------------------
 
@@ -1358,7 +1336,11 @@ export const onRequestGet = handler(async (context) => {
        not left, or whose truck blocks his route: bounded by the drivers on the day, and each one is
        something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
        so it sorts to the top and is never the card the cap reaches; the set stays at ten.) */
-    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK'
+    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
+    /* THE DAY-AFTER LINE ALWAYS APPEARS (day-after-1). One card for the whole category, however many
+       deliveries are owed a text, so it is bounded; routine and last in its severity, it was exactly the kind of
+       card a busy day's forty-card cap cut off. */
+    'OBLIGATION_CUSTOMER_FOLLOW_UP'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);

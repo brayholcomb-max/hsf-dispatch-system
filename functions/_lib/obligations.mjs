@@ -576,12 +576,10 @@ export async function deriveObligations(db, { date = null } = {}) {
       continue;
     }
 
-    pending.push({
-      type: 'THANK_REVIEWER', entityType: 'review_event', entityId: rv.id,
-      urgency: 'LOW',
-      summary: 'Thank ' + (rv.customer_name || rv.reviewer_name) + ' for their review',
-      detail: 'A short private text. Separate from replying on Google.'
-    });
+    /* A MATCHED, GOOD REVIEW'S THANK-YOU IS A DAY-AFTER TEXT NOW (day-after-1). It is one item in the same
+       queue as the check-in and the review request, once, for that delivery (customer-follow-up.mjs
+       THANK_YOU), so it is closed here and no second card asks for the same text. */
+    closing.push({ type: 'THANK_REVIEWER', entityType: 'review_event', entityId: rv.id });
   }
 
   /* ---- ORDER SYNC: one exception for the whole of intake ----
@@ -707,23 +705,16 @@ export async function deriveObligations(db, { date = null } = {}) {
     }
   } catch { /* A review that cannot be derived must never take TODAY down with it. */ }
 
-  /* ---- CUSTOMER_FOLLOW_UP: one queue, not one card per customer (P5A, reshaped P5B) ----
+  /* ---- CUSTOMER_FOLLOW_UP: DAY-AFTER TEXTS, one card for the whole category ----
    *
-   * P5A raised ONE OBLIGATION PER DELIVERY. On its first production load that was twelve cards
-   * and TODAY went from about 31 items to 43 — every card legitimate, and the screen still
-   * wrong. A list where routine courtesy outnumbers money, staffing and promises at risk stops
-   * being a list of what needs doing, and the owner said so.
+   * One obligation keyed on a constant, never one per delivery: P5A raised a card per delivery and its
+   * first production load took TODAY from about 31 items to 43. The deliveries themselves are derived
+   * on read by `followUpQueue` (check-in, review request, thank-you: one next step per delivery) and
+   * the card opens them one at a time. Still derived on every TODAY load, so a cron that did not fire
+   * or three days nobody opened the app cannot turn into customers who never heard from anybody.
    *
-   * So the category gets ONE obligation, keyed on a constant rather than an order. The
-   * individual follow-ups are still separate records underneath — `followUpQueue` derives them
-   * on demand, nothing was merged away, and opening the card shows all of them in the order
-   * that puts a customer HSF has already had to fix ahead of nine routine check-ins.
-   *
-   * Still derived on every TODAY load, for the same reason as before: a cron that did not fire
-   * or three days nobody opened the app must not turn into customers who never heard from
-   * anybody. And still NORMAL, so it never competes with a promise at risk or missing money,
-   * and is never notified.
-   */
+   * NORMAL, so it never competes with a promise at risk or missing money, and is never notified; it is
+   * Bray's (task-ownership.mjs), and never cut off TODAY (NEVER_CUT in today.js). */
   try {
     const q = await queueP;
     if (q.count) {
@@ -737,8 +728,7 @@ export async function deriveObligations(db, { date = null } = {}) {
       closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'follow_up_queue', entityId: 'QUEUE' });
     }
     /* P5A raised one per ORDER. Those rows still exist on production and nothing else would
-       ever close them, so every open per-order follow-up is discharged here — the queue card
-       now carries all of them, and a card nothing can close is what P1 was about. */
+       ever close them, so every open per-order follow-up is discharged here. */
     for (const orderId of await settledP) {
       if (orderId === 'QUEUE') continue;
       closing.push({ type: 'CUSTOMER_FOLLOW_UP', entityType: 'order', entityId: orderId });

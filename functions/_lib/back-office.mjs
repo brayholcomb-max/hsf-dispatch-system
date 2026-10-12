@@ -17,6 +17,7 @@
 import { businessToday, storedDaySql } from './business-date.mjs';
 import { LEDGER_CUTOVER } from './review-attribution.mjs';
 import { newId } from './db.mjs';
+import { properFirstName } from './customer-name.mjs';
 
 export const WORK_SOURCES = ['APP_DERIVED', 'MANUAL_CONFIRMED', 'CORRECTION'];
 export const PAY_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER'];
@@ -265,9 +266,10 @@ export async function openServiceRecovery(db, { dataMode = 'PRODUCTION', include
      it on a Saturday — that is the duplicate the owner reported. A promise
      whose fulfilment was cancelled is owed again, and says so. */
   const { results = [] } = await db.prepare(
-    `SELECT r.*, f.order_status AS fulfilment_status
+    `SELECT r.*, f.order_status AS fulfilment_status, oo.customer_name AS customer_name
        FROM service_recovery r
        LEFT JOIN orders f ON f.id = r.fulfilled_order_id
+       LEFT JOIN orders oo ON oo.id = r.original_order_id
       WHERE r.status IN ('OPEN','SCHEDULED') AND r.data_mode = ?
       ORDER BY COALESCE(r.due_by, r.requested_date, r.created_at) ASC`
   ).bind(dataMode).all();
@@ -769,13 +771,23 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
      second card about the same job is the duplicate this pass removes. */
   const recovery = await recoveryP;
   for (const r of recovery) {
+    /* A CUSTOMER WHO HAS AN ISSUE, NOT YET A MAKE-UP DELIVERY (day-after-1). CUSTOMER HAS AN ISSUE on the
+       day-after sheet opens a case with no wood quantified: nobody has decided what HSF owes. Calling that
+       "owed a make-up delivery" invents a decision. It is one actionable card, it ranks above the routine
+       texts (today.js), and it hides that customer's review request until it is resolved. */
+    const isIssue = !r.plannable && !r.live_fulfilment && !r.fulfilled_order_id &&
+      String(r.pricing_treatment || 'UNRESOLVED') === 'UNRESOLVED';
+    const who = properFirstName(r.customer_name);
     out.push({ severity: 'WARN', type: 'SERVICE_RECOVERY_DUE',
-      title: 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',
-      detail: (r.custom_description || (r.quantity + ' × ' + r.package)) +
-        (r.blocked_reason ? '. ' + r.blocked_reason + ' before it can be planned.' : '.'),
-      recommended_action: r.blocked_reason
-        ? 'Confirm what this takes up in a truck.'
-        : 'Put it on a Saturday.',
+      title: isIssue ? 'A CUSTOMER HAS AN ISSUE' : 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',
+      detail: isIssue
+        ? (who ? who + ' reported a problem with the delivery' : 'A customer reported a problem with the delivery') +
+          '. Nobody has decided yet what HSF is doing about it.'
+        : (r.custom_description || (r.quantity + ' × ' + r.package)) +
+          (r.blocked_reason ? '. ' + r.blocked_reason + ' before it can be planned.' : '.'),
+      recommended_action: isIssue
+        ? 'Call them, find out what happened, and decide what HSF will do.'
+        : (r.blocked_reason ? 'Confirm what this takes up in a truck.' : 'Put it on a Saturday.'),
       service_recovery_id: r.id, blocks_delivery: false,
       /* ONE CUSTOMER, ONE CONCERN (OS1): the customer this make-good is for, so their check-in,
          review and delivery-issue cards fold behind it instead of standing beside it. Read only

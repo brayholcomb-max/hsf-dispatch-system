@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.119.2';
+  var OPERATOR_BUILD = 'Operator 5.0H.119.3';
 
   var state = {
     screen: 'today',
@@ -2201,7 +2201,10 @@
      they used to sit on ORDERS above the active orders).
      ========================================================================= */
   var MSGQ_TYPE = { ACK: 'ORDER RECEIVED', DAY_BEFORE: 'DAY BEFORE', DAY_BEFORE_UPDATE: 'PLAN CHANGED',
-    FOLLOW_UP: 'FOLLOW-UP', REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
+    FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU',
+    REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
+  /* The three day-after steps: one row per delivery, always its single next step (day-after-1). */
+  var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT' };
   function msgqWho(identity) {
     var u = String(identity || '').toUpperCase();
     return u === 'BRAY' ? 'Bray' : (u === 'OPERATOR' ? 'Lyle' : (identity || 'someone'));
@@ -2218,6 +2221,7 @@
   var MSGQ_STATUS_KEYS = { READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', STALE: 'STALE', SUPPRESSED: 'SUPPRESSED' };
   function msgqStatusKey(it) { return MSGQ_STATUS_KEYS[it && it.status] || 'OTHER'; }
   function msgqWhen(it) {
+    if (MSGQ_DAY_AFTER[it.type] && it.overdue_words) return it.overdue_words;
     if (it.bucket === 'OVERDUE' && it.age_days) return it.age_days === 1 ? '1 day late' : it.age_days + ' days late';
     if (it.bucket === 'UPCOMING' && it.due_date) return 'Due ' + it.due_date;
     return it.bucket === 'OVERDUE' ? 'Overdue' : 'Due today';
@@ -2246,10 +2250,13 @@
       '<div class="rowcard-actions">' +
         (draft && !it.blocked_reason && it.status !== 'WAITING_ON_PLAN'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-copy" data-key="' + esc(it.key) + '">COPY</button>' +
-            (it.type === 'FOLLOW_UP' || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
+            (MSGQ_DAY_AFTER[it.type] || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
               ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(it.key) + '">I SENT IT</button>' : '')
           : '') +
         (it.type === 'FOLLOW_UP' ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-skip" data-key="' + esc(it.key) + '">SKIP</button>' : '') +
+        (it.type === 'REVIEW_REQUEST'
+          ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rv" data-rv="ALREADY_REVIEWED" data-key="' + esc(it.key) + '">ALREADY REVIEWED</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-rv" data-rv="NOT_NOW" data-key="' + esc(it.key) + '">NOT NOW</button>' : '') +
         (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-approve" data-key="' + esc(it.key) + '">APPROVE FOR LATER</button>' : '') +
         (it.type === 'REORDER'
@@ -2266,7 +2273,7 @@
       '</div>';
     return '<div class="rowcard msgq-row" data-msgq="' + esc(it.key) + '" data-type="' + esc(it.type) +
         '" data-msgq-status="' + msgqStatusKey(it) + '"' +
-        (it.type === 'FOLLOW_UP' ? ' data-followup="' + esc(it.order_id) + '"' : '') +
+        (MSGQ_DAY_AFTER[it.type] ? ' data-followup="' + esc(it.order_id) + '"' : '') +
         (it.reorder_id ? ' data-rr="' + esc(it.reorder_id) + '" data-rrstate="' + esc(it.reorder_state || '') + '"' : '') + '>' +
       '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
       '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') + '</p>' +
@@ -2290,6 +2297,7 @@
       '<section class="card msgq-head"><button type="button" class="btn btn--quiet btn--sm" data-act="go-today">‹ Today</button>' +
         '<h2 style="margin-top:8px">Customer messages</h2>' +
         '<p class="sub" id="msgqSummary">Loading…</p>' +
+        '<p id="msgqDayAfter" hidden></p>' +
         (filter === 'REORDER'
           ? '<p class="sub">Showing reorder texts. <button type="button" class="btn btn--quiet btn--sm" data-act="msgq-all">SHOW EVERY MESSAGE</button></p>'
           : '') +
@@ -2308,6 +2316,13 @@
       var items = d.items || [];
       var c = d.counts || {};
       var sum = el('msgqSummary');
+      var dayN = items.filter(function (i) { return MSGQ_DAY_AFTER[i.type]; }).length;
+      var startEl = el('msgqDayAfter');
+      if (startEl) {
+        startEl.hidden = !dayN;
+        startEl.innerHTML = dayN ? '<button type="button" class="btn btn--primary btn--sm" data-act="dayafter-open">DAY-AFTER TEXTS: ' +
+          dayN + ' \u00b7 ONE AT A TIME</button>' : '';
+      }
       if (sum) sum.textContent = items.length
         ? (items.length + ' to handle' + (c.overdue ? ' · ' + c.overdue + ' overdue' : '') +
            '. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.')
@@ -2413,8 +2428,8 @@
     var approveFirst = it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
       ? api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
       : Promise.resolve();
-    var call = it.type === 'FOLLOW_UP'
-      ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: 'FOLLOW_UP_SENT',
+    var call = MSGQ_DAY_AFTER[it.type]
+      ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
           body_text: text, confirm_sent: true, channel: 'SMS' } })
       : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
           action: it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT', text: text } }); });
@@ -2514,6 +2529,14 @@
             .then(function () { toast('Skipped, the reason is on the record'); loadMessages(); });
         }
       });
+      return true;
+    }
+    if (act === 'msgq-rv') {
+      /* The review request's two non-sends: they have reviewed us, or not now (held until tomorrow). */
+      var rv = t.getAttribute('data-rv');
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: rv } })
+        .then(function () { toast(rv === 'ALREADY_REVIEWED' ? 'Recorded. A thank-you is next' : 'Held until tomorrow'); loadMessages(); })
+        .catch(function (e) { toast(e.message); });
       return true;
     }
     if (act === 'msgq-rr') {
@@ -3351,8 +3374,8 @@
           '<button type="button" class="btn btn--primary" data-act="more-open" ' +
             'data-id="reviews">OPEN REVIEWS</button>' +
         '</div>';
-    } else if (nx.obligation_type === 'THANK_REVIEWER' ||
-               nx.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
+    } else if (nx.obligation_type === 'REVIEW_SERVICE_FOLLOW_UP') {
+      /* A POOR REVIEW'S REAL REPLY. The ordinary thank-you is a THANK-YOU step of DAY-AFTER TEXTS now (day-after-1). */
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="thank-open" ' +
             'data-id="' + esc(nx.entity_id) + '">REVIEW &amp; SEND</button>' +
@@ -3381,17 +3404,15 @@
             esc(String(nx.entity_id || '').split('|')[1] || '') + '">OPEN DRIVERS FOR THAT DAY</button>' +
         '</div>';
     } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
-      /* ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B, 2026-09-20).
+      /* DAY-AFTER TEXTS: ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B; day-after-1).
        *
-       * P5A put one card here per delivery. Its first production load raised twelve and took
-       * TODAY from about 31 items to 43 — every card legitimate, and the screen still wrong: a
-       * list where routine courtesy outnumbers money, staffing and promises at risk stops being
-       * a list of what needs doing. The individual follow-ups did not go away; they moved
-       * behind one door, in an order that puts a customer HSF has already had to fix ahead of
-       * nine routine check-ins. */
+       * One card, however many deliveries are owed a text, because a list where routine courtesy
+       * outnumbers money, staffing and promises at risk stops being a list of what needs doing. It opens
+       * the day-after sheet: one customer at a time, the check-in then the review request, a customer HSF
+       * has already had to fix first. Bray's card (task-ownership.mjs); Lyle sends from Customer messages. */
       actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="followup-queue">' +
-            'OPEN CUSTOMER MESSAGES</button>' +
+          '<button type="button" class="btn btn--primary" data-act="dayafter-open">' +
+            'SEND DAY-AFTER TEXTS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'ORDER_CORRECTION_PROPOSED') {
       /* A DRIVER SAW SOMETHING DIFFERENT AT THE DOOR (P2R, 2026-09-21).
@@ -4325,147 +4346,192 @@
     return MON[Number(m[2]) - 1] + ' ' + Number(m[3]) + ' \u00b7 ' + h + ':' + m[5] + ' ' + ap;
   }
 
-  /* WHY THE REVIEW ASK IS NOT OFFERED, in words rather than an enum. A button that silently
-     disappears teaches somebody the app is broken; a sentence teaches them the rule. */
-  function reviewBlockWords(blockers) {
-    var b = blockers || [];
-    if (b.indexOf('OPEN_SERVICE_ISSUE') !== -1) return 'not yet — this customer is owed a make-good first';
-    if (b.indexOf('ALREADY_ASKED') !== -1) return 'already asked';
-    if (b.indexOf('ALREADY_REVIEWED') !== -1) return 'they have already left one';
-    if (b.indexOf('NOT_DELIVERED_YET') !== -1) return 'after it has been delivered';
-    if (b.indexOf('ARCHIVED') !== -1) return 'this order is archived';
-    return 'not available for this one';
-  }
+  /* =========================================================================
+     DAY-AFTER TEXTS: ONE CUSTOMER AT A TIME (day-after-1, 2026-10-11)
 
-  /* COPYING IS NOT SENDING, AND NEITHER IS OPENING A DRAFT.
-   *
-   * Both COPY and TEXT end here, because both of them hand the words to a person and neither is
-   * evidence that a customer heard anything. HSF records FOLLOW_UP_SENT only when somebody says
-   * it went out — which is the thing that stops a customer being asked twice. */
-  function followUpConfirmSend(orderId, text) {
-    openConfirm({
-      title: 'Did you send it?',
-      body: 'Send it from your own phone, then say so here — that is what stops this customer ' +
-        'being asked twice.',
-      confirmLabel: 'YES, I SENT IT'
-    }, function () {
-      return api('/operator/comms', { method: 'POST', body: {
-        order_id: orderId, type: 'FOLLOW_UP_SENT', body_text: text,
-        confirm_sent: true, channel: 'SMS' } })
-        .then(function () {
-          toast('Recorded — thank you');
-          /* Straight back to the list, minus the one just done. */
-          if (document.getElementById('opSheet')) loadFollowUpQueue();
-          if (state.screen === 'today') renderToday();
-        })
-        .catch(function (err) { toast('Could not record that: ' + err.message); });
+     The day after a delivery HSF puts a finished text in front of Bray: the check-in, then the review
+     request, and a thank-you for anyone who has already reviewed. Each customer is one screen with ONE next
+     step, in the order the server sends them (customers HSF fixed something for, then the longest overdue).
+
+       header   Customer: Nancy · Delivered by Silas · Saturday          (and "1 DAY OVERDUE" when it is)
+       TEXT IT  the existing two-step Google Voice sheet: name and a large number with COPY NUMBER, then COPY
+                MESSAGE & OPEN GOOGLE VOICE. The number stays up until it is dismissed.
+       I SENT IT  the ONLY thing that records a send. Opening Google Voice or copying records nothing.
+
+     After each terminal action the server is asked again, so the next customer (or this customer's review
+     request, right after their check-in) loads from the same shared truth Lyle and Bray both read.
+     This replaced the old follow-up sheet (a list of textareas) and the three-message review conversation.
+     ========================================================================= */
+  var DA_STEP = { FOLLOW_UP: 'TEXT 1 · CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU' };
+  var DA_SENT = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT' };
+  var DA_TYPES = { FOLLOW_UP: 1, REVIEW_REQUEST: 1, THANK_YOU: 1 };
+  function daFirstName(it) {
+    var n = String(it.display_name || it.customer_name || '').trim().split(/\s+/)[0] || 'Customer';
+    return n.charAt(0).toUpperCase() + n.slice(1);
+  }
+  function dayAfterOpen(stayOn) {
+    state.da = { items: [], cur: null, went: {}, skipping: false, total: 0, d: null };
+    openSheet({ title: 'Day-after texts', okLabel: null, cancelLabel: 'Close', staticActions: true,
+      body: '<p class="empty">Loading…</p>' });
+    return dayAfterLoad(stayOn || null, true);
+  }
+  function dayAfterLoad(stayOn, first) {
+    return api('/operator/messages?type=DAY_AFTER').then(function (d) {
+      var box = el('sheetBody');
+      if (!box || !state.da) return;
+      var items = (d.items || []).filter(function (i) { return DA_TYPES[i.type]; });
+      state.da.d = d; state.da.items = items; state.da.skipping = false;
+      if (first) state.da.total = items.length;
+      var pick = stayOn ? items.filter(function (i) { return i.order_id === stayOn; })[0] : null;
+      state.da.cur = pick || items[0] || null;
+      if (!first && items.length > state.da.total) state.da.total = items.length;
+      dayAfterPaint();
+    }).catch(function (err) {
+      var box = el('sheetBody');
+      if (box) box.innerHTML = '<p class="err">Could not load these: ' + esc(err.message) + '</p>';
     });
   }
-
-  /* THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
-   *
-   * One door, opened from one TODAY card, behind which Lyle works down a list. The whole design
-   * goal is that he opens HSF, sees "12 follow-ups", taps once, and sends through them — without
-   * hunting orders, remembering who delivered, copying names or rewriting messages.
-   *
-   * Each row carries the three things a decision needs — who, when, and who delivered it — and
-   * then the message itself, already written. The primary action is TEXT, which hands the phone
-   * its own Messages app with the words and the number filled in; HSF still sends nothing.
-   */
-  function followUpQueueSheet() {
-    openSheet({
-      title: 'Customer follow-ups',
-      subtitle: 'HSF does not send these — you do.',
-      okLabel: null, cancelLabel: 'Done', staticActions: true,
-      body: '<p class="empty">Loading…</p>'
-    });
-    loadFollowUpQueue();
-  }
-
-  function loadFollowUpQueue() {
-    api('/operator/comms?follow_ups=1').then(function (d) {
-      var box = document.getElementById('sheetBody');
-      if (!box) return;
-      var items = d.follow_ups || [];
-      if (!items.length) {
-        box.innerHTML = '<p class="empty">Nobody is owed a check-in right now.</p>' +
-          followUpAwaitingBlock(d);
-        return;
-      }
-      /* THE COUNTS FIRST, so he knows the shape of the job before the first row. */
-      box.innerHTML =
-        '<div class="note-inline"><strong>' + esc(followUpCountWords(d)) + '</strong>' +
-          (d.oldest_date ? '<br><span class="sub">Oldest: ' + esc(d.oldest_date) + '</span>' : '') +
-        '</div>' +
-        items.map(followUpRow).join('') +
-        followUpAwaitingBlock(d);
-      fitFollowUpMessages();
-      watchFollowUpMessages();
-    }).catch(function (e) {
-      var box = document.getElementById('sheetBody');
-      if (box) box.innerHTML = '<p class="err">Could not load these: ' + esc(e.message) + '</p>';
-    });
-  }
-
-  /* SHOW THE WHOLE MESSAGE.
-   *
-   * A fixed `rows` clipped the longer backlog wording mid-sentence, so the person about to send
-   * something to a customer could not read all of it without scrolling a box inside a sheet.
-   * Each one is grown to its own content instead. It stays a textarea rather than becoming a
-   * paragraph so the words can still be selected and copied by hand on a browser that refuses
-   * the clipboard API. */
-  function fitFollowUpMessages() {
-    var boxes = document.querySelectorAll('.fu-msg');
-    for (var i = 0; i < boxes.length; i++) {
-      var b = boxes[i];
-      b.style.height = 'auto';
-      b.style.height = (b.scrollHeight + 2) + 'px';
+  function dayAfterPaint() {
+    var box = el('sheetBody'), da = state.da;
+    if (!box || !da) return;
+    var it = da.cur, d = da.d || {};
+    var viewAll = '<p class="da-viewall"><button type="button" class="btn btn--quiet btn--sm" data-act="da-viewall">VIEW ALL</button></p>';
+    if (!it) {
+      box.innerHTML = '<div id="daBody" data-da-empty="1"><p class="empty">Nobody is owed a day-after text right now.</p>' +
+        (d.expired_count ? '<p class="sub">' + esc(String(d.expired_count)) + ' older ' + (d.expired_count === 1 ? 'delivery is' : 'deliveries are') +
+          ' past ' + esc(String(d.window_days || 28)) + ' days and no longer offered. Open the order to text them.</p>' : '') +
+        viewAll + '</div>';
+      return;
     }
+    var left = da.items.length;
+    var pos = Math.max(1, (da.total || left) - left + 1);
+    var by = it.driver_first_name && it.type !== 'THANK_YOU' ? ' · Delivered by ' + esc(it.driver_first_name) : '';
+    var day = it.type === 'THANK_YOU' ? ' · Reviewed us' : (it.delivered_weekday ? ' · ' + esc(it.delivered_weekday) : '');
+    var step = it.type;
+    var key = it.key;
+    var went = !!da.went[key];
+    var blocked = it.blocked_reason;
+    var nameTxt = daFirstName(it);
+    var primary = function (act, label) { return '<button type="button" class="btn ' + (went ? 'btn--quiet' : 'btn--primary') +
+      '" data-act="' + act + '" data-key="' + esc(key) + '">' + label + '</button>'; };
+    var quiet = function (act, label, extra) { return '<button type="button" class="btn btn--quiet" data-act="' + act +
+      '" data-key="' + esc(key) + '"' + (extra || '') + '>' + label + '</button>'; };
+    var textBtn = blocked
+      ? '<button type="button" class="btn btn--primary" data-act="da-fix" data-key="' + esc(key) + '">' +
+          (blocked === 'PHONE NEEDED' ? 'ADD THE PHONE' : 'ADD THE NAME') + '</button>'
+      : primary('da-text', 'TEXT IT');
+    var sentBtn = blocked ? '' : '<button type="button" class="btn ' + (went ? 'btn--primary' : 'btn--quiet') +
+      '" data-act="da-sent" data-key="' + esc(key) + '">I SENT IT</button>';
+    var actions;
+    if (da.skipping && step === 'FOLLOW_UP') {
+      actions = '<label class="field"><span>Why are you skipping it?</span><textarea id="daSkipWhy" rows="3"></textarea></label>' +
+        '<div class="rowcard-actions da-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="da-skip-go" data-key="' + esc(key) + '">SKIP IT</button>' +
+          quiet('da-skip-back', 'BACK') + '</div>' +
+        '<p class="sub">It stays on the record with your reason. Nothing is deleted.</p>';
+    } else if (step === 'FOLLOW_UP') {
+      actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn +
+        quiet('da-skip', 'SKIP') + quiet('da-snooze', 'SNOOZE') + quiet('da-issue', 'CUSTOMER HAS AN ISSUE') + '</div>' +
+        '<p class="sub">SNOOZE holds this customer until tomorrow.</p>';
+    } else if (step === 'REVIEW_REQUEST') {
+      actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn +
+        quiet('da-reviewed', 'ALREADY REVIEWED') + quiet('da-notnow', 'NOT NOW') + '</div>' +
+        '<p class="sub">NOT NOW holds the request until tomorrow.</p>';
+    } else {
+      actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn + '</div>';
+    }
+    box.innerHTML = '<div id="daBody" data-da-step="' + esc(step) + '" data-da-order="' + esc(it.order_id) + '">' +
+      '<p class="sub da-pos">' + esc(String(pos)) + ' of ' + esc(String(Math.max(da.total || 0, pos))) + '</p>' +
+      '<p class="da-head" id="daHead"><strong>Customer: ' + esc(nameTxt) + '</strong>' + by + day +
+        (it.overdue_words ? ' <span class="pill pill--warn" id="daOverdue">' + esc(it.overdue_words) + '</span>' : '') + '</p>' +
+      (it.in_person_says ? '<p class="sub da-ctx" id="daCtx">' + esc(it.in_person_says) + '</p>' : '') +
+      '<h3 class="da-step">' + esc(DA_STEP[step] || step) + '</h3>' +
+      (blocked === 'PHONE NEEDED'
+        ? '<p class="note-inline note-inline--warn">NO PHONE NUMBER on this order. Add it, then text them.</p>'
+        : (blocked ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>' : '')) +
+      (it.draft ? '<p class="da-text" id="daText">' + esc(it.draft) + '</p>' : '') +
+      actions + viewAll +
+      (d.expired_count ? '<p class="sub">' + esc(String(d.expired_count)) + ' older ' + (d.expired_count === 1 ? 'delivery is' : 'deliveries are') +
+        ' past ' + esc(String(d.window_days || 28)) + ' days and no longer offered.</p>' : '') +
+      '</div>';
   }
-
-  /* AND AGAIN WHENEVER THE SHAPE CHANGES.
-   *
-   * A height measured at one width is wrong at another: the same message wraps to more lines on
-   * a narrower phone, and the box kept its old height and clipped the last line. Rotation does
-   * it, and so does turning up the phone's text size — which is the case that matters most,
-   * because the person most likely to need bigger text is the one this screen was built for.
-   *
-   * A `resize` listener alone is not enough: a text-size change reflows the page without
-   * necessarily resizing the window. A ResizeObserver on the sheet body fires for BOTH, because
-   * it watches the layout rather than guessing at its causes. The listener stays as the fallback
-   * for anything without the observer. */
-  var fuObserver = null;
-  function watchFollowUpMessages() {
-    if (typeof ResizeObserver !== 'function') return;
-    var body = document.getElementById('sheetBody');
-    if (!body) return;
-    if (fuObserver) fuObserver.disconnect();
-    var fitting = false;
-    fuObserver = new ResizeObserver(function () {
-      /* The fit changes the body's height, which would call this again for ever. */
-      if (fitting) return;
-      fitting = true;
-      fitFollowUpMessages();
-      setTimeout(function () { fitting = false; }, 0);
-    });
-    fuObserver.observe(body);
+  function daCur(t) {
+    var da = state.da, key = t && t.getAttribute('data-key');
+    if (!da || !da.cur || (key && da.cur.key !== key)) return null;
+    return da.cur;
   }
-
-  window.addEventListener('resize', function () {
-    if (document.querySelector('.fu-msg')) fitFollowUpMessages();
-  });
-
-  function followUpCountWords(d) {
-    var n = d.count || 0;
-    return n === 1 ? '1 customer is owed a check-in'
-                   : n + ' customers are owed a check-in';
+  /* Whatever happens, the next thing is asked of the server: the shared queue is the only truth. */
+  function daAfter(it, toastWords, stay) {
+    if (toastWords) toast(toastWords);
+    if (state.screen === 'today') renderToday({ quiet: true });
+    if (state.screen === 'messages') loadMessages();
+    return dayAfterLoad(stay ? it.order_id : null, false);
+  }
+  function dayAfterAction(act, t) {
+    var it = daCur(t);
+    if (act === 'dayafter-open') { dayAfterOpen(t.getAttribute('data-id') || null); return true; }
+    if (act === 'da-viewall') { closeSheet(); openMessages(''); return true; }
+    if (!it) { toast('That one is no longer on the list'); if (state.da) dayAfterLoad(null, false); return true; }
+    var text = it.draft || '';
+    if (act === 'da-fix') { closeSheet(); openOrderSheet(it.order_id); return true; }
+    if (act === 'da-text') {
+      /* Copies the words and opens Google Voice behind the two-step sheet. Nothing is recorded by this. */
+      textInGoogleVoice(text, it.phone, it.display_name || it.customer_name || null).then(function (went) {
+        if (went && state.da) { state.da.went[it.key] = true; dayAfterPaint(); }
+      });
+      return true;
+    }
+    if (act === 'da-sent') {
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: DA_SENT[it.type],
+        body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (r) {
+        /* The check-in done, the same customer's review request is the next screen (if they are eligible). */
+        return daAfter(it, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent',
+          it.type === 'FOLLOW_UP');
+      }).catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    if (act === 'da-skip') { state.da.skipping = true; dayAfterPaint(); var w = el('daSkipWhy'); if (w) w.focus(); return true; }
+    if (act === 'da-skip-back') { state.da.skipping = false; dayAfterPaint(); return true; }
+    if (act === 'da-skip-go') {
+      var why = String((el('daSkipWhy') || {}).value || '').trim();
+      if (!why) { toast('A reason is required'); return true; }
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, skip: true, reason: why } })
+        .then(function () { return daAfter(it, 'Skipped, the reason is on the record', true); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    if (act === 'da-snooze') {
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, snooze: true } })
+        .then(function () { return daAfter(it, 'Back tomorrow', false); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    if (act === 'da-issue') {
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, outcome: 'PROBLEM' } })
+        .then(function () { return daAfter(it, 'Recorded. It is on TODAY as something to fix', false); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    if (act === 'da-reviewed') {
+      /* They have already reviewed us: the request stops for good, and one thank-you becomes due. */
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: 'ALREADY_REVIEWED' } })
+        .then(function () { return daAfter(it, 'Recorded. A thank-you is next', true); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    if (act === 'da-notnow') {
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: 'NOT_NOW' } })
+        .then(function () { return daAfter(it, 'Held until tomorrow', false); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
+    return false;
   }
 
   /* SENT, AND WAITING ON AN ANSWER.
    *
-   * Without this, recording what a customer said back means finding their order — which is
-   * exactly the hunting this screen exists to remove. It is deliberately below the list of
-   * people still owed a message, because sending is the job and answering is the follow-on. */
+   * Without this, recording what a customer said back means finding their order. It is deliberately below
+   * the list of people still owed a message, because sending is the job and answering is the follow-on. */
   function followUpAwaitingBlock(d) {
     var rows = (d && d.awaiting_reply) || [];
     if (!rows.length) return '';
@@ -4476,85 +4542,17 @@
           '<br><span class="sub">Checked in ' + esc(niceStamp(a.sent_at)) + '</span>' +
           '<div class="rowcard-actions">' +
             outcomeBtn(a.order_id, 'ALL_GOOD', 'ALL GOOD') +
-            outcomeBtn(a.order_id, 'PROBLEM', 'A PROBLEM') +
+            outcomeBtn(a.order_id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
             outcomeBtn(a.order_id, 'NO_REPLY', 'NO REPLY') +
           '</div>' +
         '</div>';
       }).join('');
   }
 
-  /* One row. Deliberately not a form: the decisions are send, skip, or say what came back. */
-  function followUpRow(f) {
-    var w = f.delivered_by_words || null;
-    var who = w ? (w.label + ': ' + w.value) : 'Not recorded';
-    return '<div class="rowcard" data-followup="' + esc(f.order_id) + '">' +
-      '<strong>' + esc(f.customer_name || 'Customer') + '</strong>' +
-      (f.band === 'OPEN_ISSUE'
-        ? '<br><span class="sub"><strong>HSF had to fix something for them.</strong></span>' : '') +
-      '<br><span class="sub">' + esc(f.delivered_words || '') + '</span>' +
-      '<br><span class="sub">' + esc(who) + '</span>' +
-      (f.last_name_needed && !f.text
-        ? '<p class="note-inline note-inline--warn">' + esc(lastNameNeededWords()) + '</p>'
-        : '<textarea class="fu-msg" rows="5" readonly>' + esc(f.text || '') + '</textarea>') +
-      '<div class="rowcard-actions">' +
-        (f.phone
-          ? '<button type="button" class="btn btn--primary" data-act="followup-text" ' +
-              'data-id="' + esc(f.order_id) + '">TEXT</button>'
-          : '') +
-        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-copy" ' +
-          'data-id="' + esc(f.order_id) + '">COPY</button>' +
-        '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-skip" ' +
-          'data-id="' + esc(f.order_id) + '">SKIP</button>' +
-      '</div>' +
-    '</div>';
-  }
-
-  /* One button per outcome, because the three answers are equally ordinary — a quiet row of
-     three, not a primary action and two afterthoughts. */
+  /* One button per outcome, because the three answers are equally ordinary. */
   function outcomeBtn(orderId, outcome, label) {
     return '<button type="button" class="btn btn--quiet btn--sm" data-act="followup-outcome" ' +
       'data-id="' + esc(orderId) + '" data-outcome="' + esc(outcome) + '">' + esc(label) + '</button>';
-  }
-
-  /* THE REVIEW ASK, OFFERED AFTER AN ANSWER (CL1) — never because the answer was a good one.
-     One neutral message, copied by a person and sent by a person, and recorded so nobody is
-     asked twice. */
-  /* THE REVIEW CONVERSATION, ONE STEP AT A TIME (CL1.1).
-     Ask whether they are willing; send the link only to somebody who said yes. The policy that
-     governs this lives in the code and the SOP, not on Lyle's screen: he needs the next action,
-     not a paragraph about Google every time he texts somebody. */
-  function reviewStepSheet(orderId, view) {
-    if (!view) return;
-    /* MR. + LAST NAME OR NO DRAFT (FIELD RELIABILITY SPRINT 1). */
-    if (view.last_name_needed && !view.text) { toast(lastNameNeededWords()); return; }
-    var stage = view.stage || '';
-    if (stage === 'ASK_PERMISSION' || stage === 'SEND_LINK') {
-      var isLink = stage === 'SEND_LINK';
-      openSheet({ title: isLink ? 'Send the review link' : 'Ask about a review', okLabel: null, body:
-        '<p class="riskmsg" id="reviewmsg_' + esc(orderId) + '">' + esc(view.text) + '</p>' +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="review-step-copy" data-id="' +
-            esc(orderId) + '">COPY THE TEXT</button>' +
-          '<button type="button" class="btn" data-act="review-step-sent" data-id="' + esc(orderId) +
-            '" data-type="' + esc(view.next_type || '') + '">I SENT IT</button>' +
-        '</div>' +
-        '<p class="sub">' + (isLink ? 'They said yes, so this is the link.'
-          : 'Just the question. The link goes out after they say yes.') + '</p>' });
-      return;
-    }
-    if (stage === 'WAITING_ON_ANSWER') {
-      openSheet({ title: 'What did they say?', okLabel: null, body:
-        '<p class="sub">You asked whether they would be willing to leave a review.</p>' +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="review-answer" data-id="' +
-            esc(orderId) + '" data-answer="YES">THEY SAID YES</button>' +
-          '<button type="button" class="btn" data-act="review-answer" data-id="' + esc(orderId) +
-            '" data-answer="NO">THEY SAID NO</button>' +
-        '</div>' +
-        '<p class="sub">No answer is normal. Leave it and nothing else happens.</p>' });
-      return;
-    }
-    toast(view.says || 'Nothing to send.');
   }
 
   function outcomeWords(type) {
@@ -4574,7 +4572,7 @@
           return role === '' || role === 'DRIVER' || role === 'BOTH';
         }).map(function (r) { return { value: r.id, label: r.display_name }; }));
 
-      /* WHO DELIVERED IT, AND THE REVIEW ASK (P5A, 2026-09-20).
+      /* WHO DELIVERED IT (P5A, 2026-09-20).
        *
        * The owner opened old orders and could not tell which driver delivered them. The first
        * version of this answered him at the BOTTOM of the sheet, under fifteen editable fields
@@ -4585,10 +4583,7 @@
        * Three different sentences for three different claims — a delivery the app saw, a round
        * somebody was merely assigned, and no record at all. See _lib/delivered-by.mjs. It is left
        * out entirely for an order nobody has taken yet, where "not recorded" states the obvious.
-       *
-       * The review ask sits with it, because "who delivered this" and "may we ask them for a
-       * review" are one thought. When something blocks the ask the reason is named, rather than
-       * the button quietly vanishing. */
+       * The day after sits with it (below), in words. */
       var attribution = '';
       if (d.delivered_by_words && (finished ||
           (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
@@ -4600,29 +4595,22 @@
               ? '<br><span class="sub">' + esc(niceStamp(d.delivered_by.delivered_at)) + '</span>' : '') +
             (d.delivered_by_words.note
               ? '<br><span class="sub">' + esc(d.delivered_by_words.note) + '</span>' : '') +
-            /* THE REVIEW CONVERSATION, PICKED UP WHERE IT STANDS (CL1.1). One button, and what
-               it does depends on the stage: ask whether they are willing, record what they said,
-               or send the link. When there is nothing to do it says so quietly instead of
-               offering a button that would repeat a message. */
-            (d.review_consent
-              ? (d.review_consent.text || d.review_consent.stage === 'WAITING_ON_ANSWER'
-                ? '<br><button type="button" class="btn btn--quiet" data-act="review-step" ' +
-                    'data-id="' + esc(o.id) + '" style="margin-top:10px">' +
-                    esc(d.review_consent.stage === 'SEND_LINK' ? 'SEND THE REVIEW LINK'
-                      : (d.review_consent.stage === 'WAITING_ON_ANSWER' ? 'WHAT DID THEY SAY?'
-                        : 'ASK ABOUT A REVIEW')) + '</button>'
-                : '<br><span class="sub">Review: ' + esc(d.review_consent.says || '') + '</span>')
-              : '') +
           '</div>';
       }
 
-      /* THE DAY-AFTER CHECK-IN (P5A, 2026-09-20), kept separate from the review ask above it
-         on purpose: a customer with a problem is asked about the problem, not for a review.
-         Once it has gone out, what the customer said back is the question — and "no reply" is
-         one of the three answers, because it is what usually happens and it is not a failure. */
-      if (d.follow_up && (d.follow_up.eligible || d.follow_up.sent_at)) {
+      /* THE DAY AFTER FOR THIS DELIVERY (day-after-1): the check-in, the review request and the thank-you as one
+         block, in words, with the one button that does the next thing. A customer with a problem is asked
+         about the problem, not for a review (the case hides the request until it is resolved). Once the
+         check-in has gone out, what the customer said back is the question: "no reply" is one of the three
+         answers, because it is what usually happens and it is not a failure. */
+      if (d.follow_up && (d.follow_up.step || d.follow_up.sent_at || d.follow_up.review_state === 'REQUEST_SENT' ||
+          d.follow_up.thank_you_sent_at || d.follow_up.issue_open)) {
         var fu = d.follow_up;
-        attribution += '<div class="note-inline">' +
+        var reviewLine = fu.review_state === 'REQUEST_SENT' ? 'Review request sent ' + niceStamp(fu.review_sent_at)
+          : (fu.review_state === 'ALREADY_REVIEWED' ? 'They have already reviewed us'
+            : (fu.review_state === 'ISSUE_OPEN' ? 'Review request waits until the issue is resolved'
+              : (fu.review_state === 'NOT_NOW' ? 'Review request held until tomorrow' : '')));
+        attribution += '<div class="note-inline" data-dayafter="' + esc(fu.step || 'NONE') + '">' +
           (fu.sent_at
             ? '<strong>Checked in ' + esc(niceStamp(fu.sent_at)) + '</strong>' +
               (fu.outcome
@@ -4630,13 +4618,15 @@
                 : '<br><span class="sub">Nothing recorded about what they said back.</span>' +
                   '<div class="rowcard-actions" style="margin-top:8px">' +
                     outcomeBtn(o.id, 'ALL_GOOD', 'ALL GOOD') +
-                    outcomeBtn(o.id, 'PROBLEM', 'A PROBLEM') +
+                    outcomeBtn(o.id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
                     outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
                   '</div>')
-            : '<strong>Check in about this delivery</strong>' +
-              '<br><span class="sub">The words are ready. HSF does not send it — you do.</span>' +
-              '<br><button type="button" class="btn btn--quiet" data-act="followup-copy" ' +
-                'data-id="' + esc(o.id) + '" style="margin-top:10px">COPY THE MESSAGE</button>') +
+            : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed' : (fu.step === 'REVIEW_REQUEST' ? 'Ask for a review' : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
+          (reviewLine ? '<br><span class="sub">' + esc(reviewLine) + '</span>' : '') +
+          (fu.step
+            ? '<br><button type="button" class="btn btn--quiet" data-act="dayafter-open" data-id="' + esc(o.id) +
+              '" style="margin-top:10px">OPEN THE DAY-AFTER TEXT</button>'
+            : '') +
         '</div>';
       }
 
@@ -8889,7 +8879,10 @@
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
-    'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1 };
+    'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1,
+    /* day-after-1: opening the texting sheet, the skip box, VIEW ALL, or the sheet itself only looks; the actions that
+       record something (I SENT IT, SNOOZE, the issue, the review answers, SKIP IT) keep the double-tap guard. */
+    'da-text': 1, 'da-skip': 1, 'da-skip-back': 1, 'da-viewall': 1, 'dayafter-open': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -8952,7 +8945,7 @@
     var opens = FOCUS_OPENS[act] || TAP_ALSO_OPENS[act];
     if (main && opens && main.closest('.exc, .card--cycle') === card) main.click();
   });
-  var TAP_ALSO_OPENS = { 'repair-settle': 1, 'msg-open': 1, 'pair-driver': 1, 'roster-open': 1, 'followup-queue': 1, 'dm-hours': 1,
+  var TAP_ALSO_OPENS = { 'repair-settle': 1, 'msg-open': 1, 'pair-driver': 1, 'roster-open': 1, 'dayafter-open': 1, 'dm-hours': 1,
     'go-labor-end': 1, 'preflight-retry': 1 };
 
   document.addEventListener('click', function (e) {
@@ -9002,14 +8995,6 @@
     if (act.indexOf('msgq-') === 0 && msgqAction(act, t)) return;
     if (act === 'more-open' && id === 'messages') { openMessages(''); return; }
 
-    if (act === 'review-step') {
-      /* Opens at whatever step this customer is actually at. HSF sends nothing either way. */
-      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
-        var view = d && d.review_consent;
-        if (!view) { toast('Nothing to send for this one.'); return; }
-        reviewStepSheet(id, view);
-      }).catch(function (e) { toast('Could not open that: ' + e.message); });
-    }
     if (act === 'correction-decide') {
       /* APPROVE applies the one correction transaction exactly once on the
          server; REJECT changes nothing but the proposal. Either way the card
@@ -9024,125 +9009,24 @@
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
     if (act === 'preflight-retry') { renderToday({ quiet: true }); return; }
-    /* ONE SHARED QUEUE (customer-messaging-1): the follow-up card opens the customer messages, where
-       the follow-ups are compact rows among every other message owed, not a sheet of 14 screens. */
-    if (act === 'followup-queue') { openMessages(''); return; }
+    if (act === 'dayafter-open' || act.indexOf('da-') === 0) { if (dayAfterAction(act, t)) return; }
     if (act === 'messages-open') { openMessages(t.getAttribute('data-filter') || ''); return; }
 
-    if (act === 'followup-text') {
-      /* HANDS THE PHONE ITS OWN MESSAGES APP, with the number and the words already in it.
-       *
-       * This is as close to sending as HSF goes, and it is deliberately not sending: the
-       * message opens in a draft that a person reads and presses send on. So it CANNOT record
-       * anything as sent by itself — opening a draft is not evidence a customer heard from
-       * anybody, and the confirmation is a separate, deliberate tap. */
-      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
-        var f = d && d.follow_up;
-        var phone = d && d.order && d.order.phone;
-        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
-        if (phoneWords(phone)) {
-          return textInGoogleVoice(f.text, phone, (d.order && d.order.customer_name) || null)
-            .then(function (went) { if (went) followUpConfirmSend(id, f.text); });
-        }
-        copyText(f.text, 'No number on file — copied instead');
-        followUpConfirmSend(id, f.text);
-      }).catch(function (e) { toast('Could not open that: ' + e.message); });
-    }
-
-    if (act === 'followup-skip') {
-      /* SKIPPING IS A DECISION SOMEBODY MAKES, AND IT IS KEPT AS ONE. The reason is required:
-         a skip with no reason is indistinguishable from a bug, and the owner's instruction was
-         that nothing in the backlog gets cleared silently. */
-      return openSheet({
-        title: 'Skip this follow-up?',
-        subtitle: 'It stays on the record with your reason. Nothing is deleted.',
-        okLabel: 'SKIP IT', focus: '#fuSkipWhy',
-        body: fieldHtml('fuSkipWhy', 'Why are you skipping it?', '', { textarea: true, rows: 3 }),
-        onSave: function () {
-          var why = val('fuSkipWhy');
-          if (!why) { toast('A reason is required'); return Promise.reject(new Error('reason required')); }
-          return api('/operator/comms', { method: 'POST',
-            body: { order_id: id, skip: true, reason: why } })
-            .then(function () { toast('Skipped — the reason is on the record'); followUpQueueSheet(); });
-        }
-      });
-    }
-
-    if (act === 'followup-copy') {
-      /* Copy, then ASK. The two are separate on purpose: copying is not sending, and a
-         follow-up recorded as sent because somebody tapped a button is exactly the kind of
-         record that makes a customer get the same message twice. */
-      return api('/operator/orders/' + encodeURIComponent(id)).then(function (d) {
-        var f = d && d.follow_up;
-        if (!f || !f.text) { toast(f && f.last_name_needed ? lastNameNeededWords() : 'No follow-up for this one'); return; }
-        copyText(f.text);
-        followUpConfirmSend(id, f.text);
-      }).catch(function (e) { toast('Could not copy that: ' + e.message); });
-    }
     if (act === 'followup-outcome') {
-      /* WHAT THE CUSTOMER SAID BACK. A problem opens a SERVICE RECOVERY — the record that
-         means HSF owes this customer something — with its money treatment UNRESOLVED, because
-         what HSF owes them is a decision a person makes. It is also what pauses the review ask,
-         so "fix it before you ask them for anything" runs off the record somebody resolves. */
+      /* WHAT THE CUSTOMER SAID BACK. CUSTOMER HAS AN ISSUE opens a SERVICE RECOVERY, the record that means
+         HSF owes this customer something, with its money treatment UNRESOLVED because what HSF owes them is a
+         decision a person makes. It is one case, it ranks above the routine texts on TODAY, and it hides that
+         customer's review request until somebody resolves it. Every answer settles the check-in. */
       var outcome = t.getAttribute('data-outcome') || '';
       return api('/operator/comms', { method: 'POST',
         body: { order_id: id, outcome: outcome } })
-        .then(function (r) {
-          /* AN ANSWER THAT IS NOT A PROBLEM NOW LEADS SOMEWHERE (CL1). Recording it settles the
-             check-in, and when this customer is eligible on the ordinary rules the review ask is
-             offered as the next tap. The offer is a convenience of this screen: eligibility never
-             reads what they said, so a customer who never replied is offered it too. */
-          var rq = r && r.review_next;
-          toast(outcome === 'PROBLEM'
-            ? 'Recorded — it is on the list as something to fix'
-            : 'Recorded');
-          /* ONE SHEET AT A TIME (CL1). The queue reload writes into the same sheet a moment
-             later, so offering the review ask AND reloading the list meant the offer was wiped
-             off the screen. When there is an ask to make, it is the next thing a person sees;
-             the queue is refreshed when that sheet closes. */
-          if (rq && rq.text) {
-            reviewStepSheet(id, rq);
-          } else if (document.getElementById('opSheet') && document.querySelector('#sheetBody [data-followup], #sheetBody h3.sub')) {
-            loadFollowUpQueue();
-          } else { closeSheet(); }
+        .then(function () {
+          toast(outcome === 'PROBLEM' ? 'Recorded. It is on TODAY as something to fix' : 'Recorded');
+          if (document.getElementById('opSheet')) closeSheet();
           if (state.screen === 'today') renderToday();
           if (state.screen === 'messages') loadMessages();
         })
         .catch(function (err) { toast('Could not record that: ' + err.message); });
-    }
-    if (act === 'review-step-copy') {
-      var rbox = document.getElementById('reviewmsg_' + id);
-      if (rbox && navigator.clipboard && navigator.clipboard.writeText) {
-        return navigator.clipboard.writeText(rbox.textContent).then(
-          function () { toast('Copied. Send it from your phone.'); },
-          function () { toast('Select it and copy by hand'); });
-      }
-      return;
-    }
-    if (act === 'review-step-sent') {
-      /* Recorded only when a person says it went out, and the server refuses to record a link
-         for anybody who has not said yes. */
-      var sentType = t.getAttribute('data-type') || 'REVIEW_PERMISSION_ASK_SENT';
-      return api('/operator/comms', { method: 'POST', body: {
-        order_id: id, type: sentType, confirm_sent: true } })
-        .then(function () {
-          toast(sentType === 'REVIEW_LINK_SENT' ? 'Link sent.' : 'Asked. Record what they say.');
-          closeSheet();
-          if (state.screen === 'today') renderToday(); else render();
-        })
-        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
-    }
-    if (act === 'review-answer') {
-      var answer = t.getAttribute('data-answer') || '';
-      return api('/operator/comms', { method: 'POST', body: {
-        order_id: id, review_answer: answer } })
-        .then(function (r) {
-          toast(answer === 'YES' ? 'Recorded. Send them the link.' : 'Recorded. They will not be asked again.');
-          closeSheet();
-          if (r && r.review_next && r.review_next.text) { reviewStepSheet(id, r.review_next); }
-          else if (state.screen === 'today') renderToday(); else render();
-        })
-        .catch(function () { toast('That did not save.'); });
     }
     if (act === 'day-review') return dayReviewSheet(t.getAttribute('data-date') || '');
     if (act === 'distance-open') return openDistanceSheet(id);

@@ -29,8 +29,7 @@ const N = await import('../../functions/_lib/customer-name.mjs');
 const { dayBeforeRouteText, dayBeforeUpdateText } = await import('../../functions/_lib/day-before.mjs');
 const { customerUpdateDraft } = await import('../../functions/_lib/promise-risk.mjs');
 const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
-const { permissionText } = await import('../../functions/_lib/review-consent.mjs');
-const { reviewRequestText } = await import('../../functions/_lib/review-request.mjs');
+const { thankYouText } = await import('../../functions/_lib/review-match.mjs');
 const { serviceFollowUpText } = await import('../../functions/_lib/review-match.mjs');
 const { customerFeeText } = await import('../../functions/_lib/long-distance.mjs');
 const { acknowledgmentText } = await import('../../functions/_lib/acknowledgment.mjs');
@@ -191,9 +190,8 @@ for (const [name, title, open] of CASES) {
     'day-before': dayBeforeRouteText({ customerName: name, customerTitle: title, ...route1 }),
     'day-before update': dayBeforeUpdateText({ customerName: name, customerTitle: title, ...route1 }),
     'running late (ETA)': customerUpdateDraft({ customerName: name, customerTitle: title, forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' }).text,
-    'follow-up': followUpText({ order: o, actor: 'BRAY' }),
-    'review ask': permissionText({ order: o, actor: 'BRAY' }),
-    'review ask (order sheet)': reviewRequestText({ order: o, senderName: 'Bray' }),
+    'follow-up': followUpText({ order: o, actor: 'BRAY', deliveredDate: addDays(TODAY, -1), today: TODAY }),
+    'thank-you': thankYouText(name, 'BRAY', title),
     'service recovery': serviceFollowUpText(name, 'BRAY', title),
     'distance fee': customerFeeText({ surchargeCents: 2500, totalCents: 32000, customerName: name, title, actor: 'BRAY' }),
     'acknowledgment': acknowledgmentText(o, { actor: 'BRAY' })
@@ -201,12 +199,6 @@ for (const [name, title, open] of CASES) {
   for (const [k, text] of Object.entries(drafts)) {
     if (k === 'service recovery' && typeof text === 'string' && !/^Hi /.test(text)) {
       ok(k + ' for ' + JSON.stringify([name, title]) + ' names them the same way', text.indexOf(open.slice(3, -1)) !== -1, text);
-      continue;
-    }
-    if (k === 'review ask (order sheet)' && typeof text === 'string') {
-      /* This one thanks them first: "... High School Firewood, Mr. Smith." */
-      ok(k + ' for ' + JSON.stringify([name, title]) + ' names them "' + open.slice(3, -1) + '"', text.indexOf(', ' + open.slice(3, -1) + '.') !== -1, text.slice(0, 80));
-      ok('  and has no em dash', !N.EM_DASH.test(text));
       continue;
     }
     if (k === 'acknowledgment' && typeof text === 'string') {
@@ -225,7 +217,7 @@ for (const [name, title, open] of CASES) {
 {
   const blocked = { customer_name: 'The Smith Family', title: null };
   eq('no usable name: no day-before draft', dayBeforeRouteText({ customerName: blocked.customer_name, ...route1 }), null);
-  eq('  no follow-up draft', followUpText({ order: blocked, actor: 'BRAY' }), null);
+  eq('  no follow-up draft', followUpText({ order: blocked, actor: 'BRAY', deliveredDate: addDays(TODAY, -1), today: TODAY }), null);
   eq('  no reorder draft, CUSTOMER NAME REQUIRED', draftFor({ ...blocked, name_from: 'APP' }, 'BRAY').words, 'CUSTOMER NAME REQUIRED');
   eq('  no running-late draft', customerUpdateDraft({ customerName: 'Dr. Lee', forecastArrivalMin: 800, minutesOver: 30 }).text, null);
   eq('a reorder identity with no confirmed surname is greeted by first name, never a guessed title',
@@ -269,7 +261,7 @@ console.log('\n== 4. one shared queue: whoever sends it, it is gone for both =='
   const rowJ = lyle.data.items.find((i) => i.key === 'FOLLOW_UP:' + fu);
   const rowB = bray.data.items.find((i) => i.key === 'FOLLOW_UP:' + fu);
   ok('Lyle and Bray see the same message', !!rowJ && !!rowB && rowJ.status === 'READY' && rowB.status === 'READY');
-  ok('  signed by whoever reads it (Lyle signs as Lyle, Bray as Bray)', /Thanks,\nLyle$/.test(rowJ.draft) && /Thanks,\nBray$/.test(rowB.draft), [rowJ.draft, rowB.draft]);
+  ok('  signed by whoever reads it (Lyle signs as Lyle, Bray as Bray)', /this is Lyle with High School Firewood\./.test(rowJ.draft) && /this is Bray with High School Firewood\./.test(rowB.draft), [rowJ.draft, rowB.draft]);
   eq('  the same draft version for both', rowJ.draft_version, rowB.draft_version);
   eq('  greeted by the helper', rowJ.customer, 'Mr. Followup');
   eq('  one primary action: TEXT', rowJ.primary, { act: 'msgq-text', label: 'TEXT' });

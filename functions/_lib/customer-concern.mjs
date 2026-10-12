@@ -7,7 +7,7 @@
  *   they complained at the door        PROBLEM_COMPLAINT      (Lyle)
  *   they are owed a make-good          SERVICE_RECOVERY_DUE   (Lyle)
  *   they left two stars                REVIEW_SERVICE_FOLLOW_UP (Lyle)
- *   they are due a next-day check-in   CUSTOMER_FOLLOW_UP_DUE (Bray)  + the queue card (Lyle)
+ *   they are due a next-day check-in   the DAY-AFTER TEXTS card (Bray)
  *
  * A person reading that screen cannot tell it is one customer. This file decides, for one order,
  * what the CURRENT actionable concern is — the one thing to do next about that customer — and
@@ -61,7 +61,6 @@ export const CARD_CONCERN = {
   STOP_LEFT_UNFINISHED: CONCERNS.DELIVERY_ISSUE,
   PROMISE_AT_RISK: CONCERNS.CUSTOMER_UPDATE,
   CUSTOMER_MESSAGE_UPDATE: CONCERNS.CUSTOMER_UPDATE,
-  CUSTOMER_FOLLOW_UP_DUE: CONCERNS.FOLLOW_UP,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: CONCERNS.SERVICE_RECOVERY,
   REVIEW_REQUEST_AVAILABLE: CONCERNS.REVIEW_REQUEST
 };

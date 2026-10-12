@@ -112,8 +112,11 @@ eq('his screen loads', bt.status, 200);
 eq('  and knows who is looking at it', bt.data.viewer_identity, 'BRAY');
 const bTypes = new Set((bt.data.needs_you || []).map((n) => n.type));
 const bAreas = new Set((bt.data.needs_you || []).map((n) => n.area));
-ok('  everything on it is back office or maintenance',
-   [...bAreas].every((a) => a === 'FINANCIAL_BACK_OFFICE' || a === 'SYSTEM_MAINTENANCE'),
+/* A SHARED CARD (a customer who has an issue, day-after-1; reorders) is on both screens by design and is filed under
+   one area for the feed; it is not "the other owner's work on this screen". */
+const bShared = (bt.data.needs_you || []).filter((n) => (n.shared_owners || []).length);
+ok('  everything on it is back office or maintenance (or a card shared with Lyle by design)',
+   (bt.data.needs_you || []).every((n) => (n.shared_owners || []).length || n.area === 'FINANCIAL_BACK_OFFICE' || n.area === 'SYSTEM_MAINTENANCE'),
    [...bAreas]);
 ok('  he is told somebody is owed wages', bTypes.has('EMPLOYEE_OWED'),
    [...bTypes].slice(0, 12));
@@ -146,7 +149,7 @@ console.log('\n== the badge counts the list under it ==');
                  Number(t.data.needs_more_reminders || 0),
        { shown, counted, hidden: t.data.needs_more });
     const foreign = (t.data.needs_you || []).filter((n) =>
-      n.owner && n.owner !== (name === 'Lyle' ? 'OPERATOR' : 'BRAY'));
+      n.owner && n.owner !== (name === 'Lyle' ? 'OPERATOR' : 'BRAY') && !(n.shared_owners || []).length);
     eq('  and nothing on ' + name + "'s screen belongs to the other one",
        foreign.length, 0, foreign.map((f) => f.type));
   }

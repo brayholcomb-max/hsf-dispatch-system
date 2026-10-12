@@ -10,7 +10,8 @@
  * read from the truth that already exists. Nothing here is a second copy of that truth:
  *
  *   ACK / DAY_BEFORE / DAY_BEFORE_UPDATE   messages.mjs customerMessagesDue (route, snapshot)
- *   FOLLOW_UP                              customer-follow-up.mjs followUpQueue
+ *   FOLLOW_UP / REVIEW_REQUEST / THANK_YOU customer-follow-up.mjs followUpQueue (the day-after: one item
+ *                                          per delivery, always its single next step)
  *   REORDER / REORDER_FOLLOW_UP            repeat-revenue.js reorderView (reorder_opportunities)
  *   WAITING ON APPROVED PLAN               orders due tomorrow (and the next days) with no approved stop
  *   SENT / SKIPPED                         communication_events (and reorder_opportunities.state)
@@ -52,8 +53,11 @@ import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.m
 
 export const TYPE_WORDS = {
   ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
-  FOLLOW_UP: 'Follow-up', REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up'
+  FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you',
+  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up'
 };
+/* The three steps of the day after. One item per delivery, never two for the same one. */
+export const DAY_AFTER_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU']);
 
 /* THE DRAFT VERSION: a short fingerprint of the facts a draft says (greeting, driver, window, day,
    package...), never of the sender's name, so the same draft read by Lyle and by Bray is the same
@@ -123,13 +127,15 @@ async function waitingOnPlan(db, today) {
 
 /* THE QUEUE. `actor` decides only the sender's name inside the words (Lyle signs as Lyle, Bray as
    Bray); what is owed, and to whom, is the same for both. */
-export async function messageQueue(db, actor, { today: asOf = null, reorders = null } = {}) {
+export async function messageQueue(db, actor, { today: asOf = null, reorders = null, dayAfterOnly = false } = {}) {
   const today = asOf || businessToday();
+  /* `dayAfterOnly` is the one-at-a-time sheet (day-after-1): only the day after, so it does not pay for the
+     acknowledgments, the day-before texts and the reorders it will not show. */
   const [due, follow, rr, waiting, consentRows] = await Promise.all([
-    customerMessagesDue(db, actor, { today: asOf }),
+    dayAfterOnly ? Promise.resolve([]) : customerMessagesDue(db, actor, { today: asOf }),
     followUpQueue(db, { today, actor }),
-    reorders ? reorders(today).catch((e) => ({ error: String(e && e.message || e) })) : Promise.resolve(null),
-    waitingOnPlan(db, today),
+    !dayAfterOnly && reorders ? reorders(today).catch((e) => ({ error: String(e && e.message || e) })) : Promise.resolve(null),
+    dayAfterOnly ? Promise.resolve({ tomorrow: null, rows: [] }) : waitingOnPlan(db, today),
     db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
                  WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => [])
   ]);
@@ -190,26 +196,31 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     });
   }
 
-  /* ---- follow-ups (the P5B queue, now coalesced) ---- */
+  /* ---- the day after: check-in, review request, thank-you (one item per delivery) ---- */
   for (const f of (follow.items || []).concat(follow.suppressed || [])) {
     const g = salutationForOrder({ customer_name: f.customer_name, title: f.title });
-    const dueDate = f.delivered_date ? addDays(f.delivered_date, 1) : today;
+    const step = f.step;
+    /* The thank-you is owed whenever a review exists, so it is due the day it is known. */
+    const dueDate = step === 'THANK_YOU' ? today : (f.due_date || today);
     const late = daysBetween(dueDate, today);
+    const by = f.delivered_by && f.delivered_by.basis === 'CONFIRMED_IN_APP' && f.delivered_by.driver_name
+      ? 'Delivered by ' + f.delivered_by.driver_name : null;
     items.push({
-      key: 'FOLLOW_UP:' + f.order_id, type: 'FOLLOW_UP', order_id: f.order_id, route_stop_id: null, reorder_id: null,
+      key: step + ':' + f.order_id, type: step, order_id: f.order_id, route_stop_id: null, reorder_id: null,
       customer: g.ok ? g.salutation : null, customer_name: f.customer_name || null, phone: f.phone || null,
       delivery_date: f.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
       bucket: late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: f.band === 'OPEN_ISSUE',
       due_date: dueDate, age_days: late > 0 ? late : 0,
-      why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') + (f.delivered_words || 'Delivered') +
-        /* Who delivered it, only when HSF knows (status only when it says something). */
-        (f.delivered_by_words && f.delivered_by && f.delivered_by.basis && f.delivered_by.basis !== 'UNKNOWN'
-          ? ' \u00b7 ' + f.delivered_by_words.label + ': ' + f.delivered_by_words.value : ''),
+      overdue_words: step === 'THANK_YOU' ? '' : (f.overdue_words || ''),
+      why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') +
+        (step === 'THANK_YOU' ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')) +
+        (by && step !== 'THANK_YOU' ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
+      driver_first_name: f.driver_first_name || null, delivered_weekday: f.weekday || null,
+      in_person_says: f.in_person_says || null, review_event_id: f.thank_you_review_event_id || null,
       auto_draft: f.text || null,
-      draft_version: draftVersion(['FOLLOW_UP', g.salutation,
-        f.delivered_by && f.delivered_by.basis === 'CONFIRMED_IN_APP' ? f.delivered_by.driver_name : null, f.backlog ? 1 : 0]),
+      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]),
       plan_version: null, prepared_at: f.delivered_date || null,
-      blocked_reason: f.text ? null : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
+      blocked_reason: f.text ? (f.phone ? null : 'PHONE NEEDED') : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
       source: f
     });
   }
@@ -323,13 +334,14 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       waiting_on_plan: live.filter((i) => i.status === STATUS.WAITING_ON_PLAN).length,
       stale: live.filter((i) => i.status === STATUS.STALE).length,
       reorders: live.filter((i) => PROMOTIONAL.has(i.type)).length,
-      follow_ups: live.filter((i) => i.type === 'FOLLOW_UP').length,
+      follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type)).length,
       suppressed: items.length - live.length
     },
     /* Behind an expand on the screen. */
     suppressed: items.filter((i) => i.status === STATUS.SUPPRESSED)
       .map((i) => ({ key: i.key, type: i.type, customer: i.customer, customer_name: i.customer_name, why: i.suppressed_reason })),
     awaiting_reply: follow.awaiting_reply || [],
+    expired_count: follow.expired_count || 0, window_days: follow.window_days || null,
     reorders_on_hold: rr && !rr.error ? (rr.on_hold || []) : [],
     reorders_upcoming: rr && !rr.error ? rr.upcoming : null,
     /* Past customers the reorder rules hold back (OPTED_OUT, HAS_OPEN_ORDER, ...), as counts. */
@@ -376,6 +388,7 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
+                         'REVIEW_REQUEST_SENT','THANK_YOU_SENT',
                          'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','CUSTOMER_UPDATE_SENT')
         ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
     db.prepare(

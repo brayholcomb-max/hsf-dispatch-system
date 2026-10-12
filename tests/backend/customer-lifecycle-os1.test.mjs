@@ -5,11 +5,12 @@
  *   on the delivery day, a replan's "tell them their delivery changed" card and the live
  *     promise-risk card for the same customer are ONE card (the promise owns day D), even when the
  *     promise card is urgent; on D-1 the update card still stands on its own
- *   a make-good owed to a customer and that customer's check-in are one concern (the make-good)
+ *   a make-good owed to a customer and that customer's other cards are one concern (the make-good)
  *   service recovery has terminal states and they never resurrect across later days:
  *     a completed make-good closes its case; a person's alternative settlement closes it;
  *     a cancelled make-good order makes the case owed again (visible, never silently closed)
- *   the review question never opens while HSF owes the customer something, and opens afterwards
+ *   the review request never opens while HSF owes the customer something, and is eligible afterwards
+ *   (it is never sent by itself)
  *
  *   node tests/backend/customer-lifecycle-os1.test.mjs     (real schema in memory, no server)
  */
@@ -18,7 +19,7 @@ import { oneCardPerCustomer } from '../../functions/_lib/customer-concern.mjs';
 import { closeDeliveredRecoveries, resolveRecovery, RESOLUTIONS, isStillOwed }
   from '../../functions/_lib/service-recovery-close.mjs';
 import { openServiceRecovery, backOfficeNeeds } from '../../functions/_lib/back-office.mjs';
-import { reviewConsentFor, STAGES } from '../../functions/_lib/review-consent.mjs';
+import { STAGES } from '../../functions/_lib/review-consent.mjs';
 import { followUpFor, OUTCOMES } from '../../functions/_lib/customer-follow-up.mjs';
 import { recordCommunication } from '../../functions/_lib/comms.mjs';
 
@@ -48,11 +49,11 @@ console.log('\n== one delivery-day concern is one card ==');
   eq('a non-urgent promise and an update: still one card', calm.kept.map((c) => c.type), ['PROMISE_AT_RISK']);
 }
 
-console.log('\n== a make-good and the same customer\'s check-in are one concern ==');
+console.log('\n== a make-good and the same customer\'s other cards are one concern ==');
 {
   const g = oneCardPerCustomer([
     { type: 'SERVICE_RECOVERY_DUE', service_recovery_id: 'rec_1', concern_order_id: 'ord_1', severity: 'WARN' },
-    { type: 'CUSTOMER_FOLLOW_UP_DUE', order_id: 'ord_1', severity: 'WARN' },
+    { type: 'PROBLEM_COMPLAINT', order_id: 'ord_1', severity: 'WARN' },
     { type: 'REVIEW_REQUEST_AVAILABLE', order_id: 'ord_1', severity: 'INFO' }]);
   eq('the make-good is the one card', g.kept.map((c) => c.type), ['SERVICE_RECOVERY_DUE']);
   eq('  and says two more things wait behind it', g.kept[0].also_about_this_customer, 2);
@@ -79,6 +80,9 @@ function world() {
     created_at: TS, updated_at: TS });
   return { raw, db };
 }
+/* The review request's stage for the delivery, from the one module the queue reads (day-after-1). */
+const reviewStage = async (db, order, now) =>
+  (await followUpFor(db, order, { today: new Date(now).toISOString().slice(0, 10), actor: 'BRAY' })).review_state;
 const orderRow = (db) => db.prepare(`SELECT * FROM orders WHERE id = 'ord_1'`).first();
 const recRow = (db) => db.prepare(`SELECT * FROM service_recovery WHERE id = 'rec_1'`).first();
 const checkedIn = async (db) => {
@@ -101,7 +105,7 @@ console.log('\n== a completed make-good closes its case, and it stays closed =='
   const { raw, db } = world();
   await checkedIn(db);
   eq('while HSF owes them, nobody asks about a review',
-     (await reviewConsentFor(db, await orderRow(db), { now: NOW0 })).stage, STAGES.ISSUE_OPEN);
+     await reviewStage(db, await orderRow(db), NOW0), STAGES.ISSUE_OPEN);
   ins(raw, 'orders', { id: 'ord_mg', customer_name: 'Orrin Cedarby', canonical_key: 'ord_mg',
     amount_due_cents: 0, amount_override_cents: 0, order_status: 'COMPLETED', planned_date: '2031-05-24',
     requested_date: '2031-05-24', pricing_treatment: 'COMPLIMENTARY', service_recovery_id: 'rec_1',
@@ -116,9 +120,9 @@ console.log('\n== a completed make-good closes its case, and it stays closed =='
     ok('  ' + new Date(t).toISOString().slice(0, 10) + ': nothing reopens or re-closes', again.closed === 0, again);
     ok('    not owed', !isStillOwed(await recRow(db)));
     ok('    no make-good card', !(await openServiceRecovery(db)).some((x) => x.id === 'rec_1'));
-    const v = await reviewConsentFor(db, await orderRow(db), { now: t });
-    ok('    the review question is open again (the issue is settled, whatever they said)',
-       v.stage === STAGES.ASK_PERMISSION, v.stage);
+    const v = await reviewStage(db, await orderRow(db), t);
+    ok('    the review request is eligible again (the issue is settled, whatever they said)',
+       v === STAGES.REQUEST_DUE, v);
   }
 }
 
@@ -136,7 +140,7 @@ console.log('\n== a person\'s alternative settlement is terminal, and stays so =
     await closeDeliveredRecoveries(db, { now: new Date(t).toISOString() });
     ok('  ' + new Date(t).toISOString().slice(0, 10) + ': still settled', !isStillOwed(await recRow(db)));
     const f = await followUpFor(db, await orderRow(db), { today: new Date(t).toISOString().slice(0, 10) });
-    ok('    the check-in is not blocked by an open issue', !f.blockers.includes('OPEN_SERVICE_ISSUE'), f.blockers);
+    ok('    the check-in is not blocked by an open issue', f.issue_open === false && f.hold !== 'OPEN_SERVICE_ISSUE', f.hold);
   }
 }
 

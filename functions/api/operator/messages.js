@@ -4,6 +4,8 @@
  *                             overdue first, then due today, then upcoming (see _lib/message-queue.mjs)
  *   GET ?view=history         what went out today and what was skipped (deferred: only on expand)
  *   GET ?type=REORDER         only the reorder rows (the evening reminder and TODAY's card land here)
+ *   GET ?type=DAY_AFTER       only the day after (check-in, review request, thank-you), one item per delivery,
+ *                             for the one-at-a-time sheet (day-after-1)
  *   POST { key, action: 'EDIT', text, draft_version }   save the owner's own words for one message
  *   POST { key, action: 'KEEP', draft_version }         keep my edit after the facts changed
  *   POST { key, action: 'REBUILD' }                     drop my edit, use the rebuilt draft
@@ -18,7 +20,7 @@
 import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
-import { messageQueue, messageHistory, recordEdit, latestEdits } from '../../_lib/message-queue.mjs';
+import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES } from '../../_lib/message-queue.mjs';
 import { reorderView } from './repeat-revenue.js';
 import { withoutEmDash } from '../../_lib/customer-name.mjs';
 
@@ -41,12 +43,14 @@ export const onRequestGet = handler(async (context) => {
     const h = await messageHistory(db, { today: asOf });
     return ok({ ...h, perf: perf() });
   }
+  const type = String(url.searchParams.get('type') || '').toUpperCase();
+  const dayAfterOnly = type === 'DAY_AFTER';
   const q = await messageQueue(db, actor, {
-    today: asOf,
+    today: asOf, dayAfterOnly,
     reorders: (today) => reorderView(db, actor, today, { withMetrics: false })
   });
-  const type = String(url.searchParams.get('type') || '').toUpperCase();
-  const items = type === 'REORDER' ? q.items.filter((i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP') : q.items;
+  const items = type === 'REORDER' ? q.items.filter((i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP')
+    : (dayAfterOnly ? q.items.filter((i) => DAY_AFTER_TYPES.has(i.type)) : q.items);
   return ok({ ...q, items, filtered_to: type || null, generated_at: new Date().toISOString(),
     sending: 'HSF sends nothing. Copy or TEXT, send it from your phone, then tap I SENT IT.',
     perf: perf() });

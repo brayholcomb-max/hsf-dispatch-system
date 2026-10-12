@@ -1732,30 +1732,24 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 }
 
 /* =============================================================
-   THE FOLLOW-UP QUEUE (P5B, 2026-09-20).
+   DAY-AFTER TEXTS: one customer at a time (day-after-1)
 
-   One sheet, worked top to bottom. The message is shown in full rather than
-   truncated, because a person about to send something to a customer should be
-   able to read the whole of it first — and `readonly` rather than disabled so
-   it can still be selected and copied by hand on a browser where the clipboard
-   API is refused.
+   The finished text is shown whole (never clipped) in a plain block that can still be selected and copied by
+   hand. Every size is rem, so the phone's text setting works; the buttons stack full width on a narrow phone
+   (the .rowcard-actions rule) and sit in the sheet, above the tab bar, never under it.
    ============================================================= */
-.fu-msg {
-  width: 100%;
-  margin-top: 8px;
-  font: inherit;
-  font-size: 0.9375rem;
-  line-height: 1.45;
-  color: var(--ink);
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px 12px;
-  resize: vertical;
-  /* Grown to its content by `fitFollowUpMessages`; this is the floor if that never runs. */
-  min-height: 7.5em;
-  overflow: hidden;
+.da-pos { margin: 0 0 .25rem; }
+.da-head { margin: 0 0 .25rem; font-size: 1.0625rem; line-height: 1.35; overflow-wrap: anywhere; }
+.da-ctx { margin: 0 0 .5rem; }
+.da-step { margin: .75rem 0 .5rem; font-size: .875rem; letter-spacing: .04em; color: var(--muted); }
+.da-text {
+  margin: 0 0 .75rem; padding: .75rem .875rem;
+  font: inherit; font-size: 1rem; line-height: 1.5; color: var(--ink);
+  background: var(--card); border: 1px solid var(--line); border-radius: .625rem;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.da-actions { margin-top: .25rem; }
+.da-viewall { margin: .75rem 0 0; }
 
 /* ---- OCP1: what cannot wait, what changed ---------------------------------------------- */
 /* Red is spent only here: a promise about to be missed, a driver gone, orders not arriving. */

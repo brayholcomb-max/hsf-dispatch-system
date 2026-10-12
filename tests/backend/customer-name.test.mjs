@@ -38,11 +38,8 @@ const { customerSalutation, properFirstName, LAST_NAME_NEEDED, LAST_NAME_NEEDED_
   await import('../../functions/_lib/customer-name.mjs');
 const { dayBeforeRouteText, dayBeforeUpdateText } = await import('../../functions/_lib/day-before.mjs');
 const { customerUpdateDraft } = await import('../../functions/_lib/promise-risk.mjs');
-const { followUpText: dayAfterText } = await import('../../functions/_lib/follow-up.mjs');
-const { followUpText: queueFollowUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
+const { followUpText: dayAfterText } = await import('../../functions/_lib/customer-follow-up.mjs');
 const { acknowledgmentVariants, acknowledgmentText } = await import('../../functions/_lib/acknowledgment.mjs');
-const { permissionText, linkText } = await import('../../functions/_lib/review-consent.mjs');
-const { reviewRequestText } = await import('../../functions/_lib/review-request.mjs');
 const { thankYouText, serviceFollowUpText } = await import('../../functions/_lib/review-match.mjs');
 const { dayBeforeText } = await import('../../functions/_lib/comms.mjs');
 const { customerFeeText } = await import('../../functions/_lib/long-distance.mjs');
@@ -223,22 +220,17 @@ eq('running late, no usable name: no draft', lateCassius.text, null);
 eq('  and the reason is NAME_REQUIRED', lateCassius.reason, 'NAME_REQUIRED');
 eq('  in the Operator\'s words', lateCassius.blocked_reason, 'CUSTOMER NAME REQUIRED');
 
-checkText('day-after check-in', dayAfterText({ customerName: NICO, customerTitle: 'Mr.', driverFirstName: 'Lowell' }));
-eq('day-after check-in, no usable name: no draft', dayAfterText({ customerName: 'J.', driverFirstName: 'Lowell' }), null);
-checkText('follow-up queue text', queueFollowUpText({ order, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
-checkText('follow-up queue text, no title recorded', queueFollowUpText({ order: nicoNoTitle, actor: 'BRAY' }), 'Hi Nico,');
-eq('follow-up queue text, no usable name: no draft', queueFollowUpText({ order: cassius, actor: 'BRAY' }), null);
+const dayAfter = { deliveredDate: '2026-10-03', today: '2026-10-04', actor: 'BRAY' };
+checkText('day-after check-in', dayAfterText({ order, driverFirstName: 'Lowell', ...dayAfter }));
+checkText('day-after check-in, no title recorded', dayAfterText({ order: nicoNoTitle, ...dayAfter }), 'Hi Nico,');
+eq('day-after check-in, no usable name: no draft', dayAfterText({ order: cassius, driverFirstName: 'Lowell', ...dayAfter }), null);
 
 for (const v of acknowledgmentVariants(order, 'OPERATOR')) checkText('ACK ' + v.id, v.text);
 eq('ACK, no usable name: no variants', acknowledgmentVariants(cassius, 'OPERATOR').length, 0);
 eq('ACK, no usable name: no text', acknowledgmentText(cassius, { actor: 'OPERATOR' }), null);
 
-checkText('review permission ask', permissionText({ order, actor: 'BRAY' }));
-eq('review permission ask, no usable name: no draft', permissionText({ order: cassius, actor: 'BRAY' }), null);
-checkText('review link', linkText({ order, actor: 'BRAY' }));
-eq('review link, no usable name: no draft', linkText({ order: cassius, actor: 'BRAY' }), null);
-checkText('review ask (order sheet)', reviewRequestText({ order, senderName: 'Bray' }));
-eq('review ask, no usable name: no draft', reviewRequestText({ order: cassius, senderName: 'Bray' }), null);
+/* The review request (review-request.mjs) is one finished text with no greeting, so it needs no name and has nothing to
+   check here; the old permission ask and link texts, which greeted by name, are gone. */
 
 checkText('reviewer thank-you', thankYouText(NICO, 'BRAY', 'Mr.'));
 eq('reviewer thank-you, no usable name: no draft', thankYouText('J.', 'BRAY'), null);
@@ -304,12 +296,8 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
       has('day-before', dayBeforeRouteText({ customerName: typed, customerTitle: title, ...route }));
       has('day-before update', dayBeforeUpdateText({ customerName: typed, customerTitle: title, ...route }));
       has('running late', customerUpdateDraft({ customerName: typed, customerTitle: title, forecastArrivalMin: 800, minutesOver: 30, actor: 'OPERATOR' }).text);
-      has('day-after check-in', dayAfterText({ customerName: typed, customerTitle: title, driverFirstName: 'Lowell' }));
-      has('follow-up queue text', queueFollowUpText({ order: o, deliveredByName: 'Lowell Reed', actor: 'BRAY' }));
+      has('day-after check-in', dayAfterText({ order: o, driverFirstName: 'Lowell', ...dayAfter }));
       for (const v of acknowledgmentVariants(o, 'OPERATOR')) has('ACK ' + v.id, v.text);
-      has('review permission ask', permissionText({ order: o, actor: 'BRAY' }));
-      has('review link', linkText({ order: o, actor: 'BRAY' }));
-      has('review ask', reviewRequestText({ order: o, senderName: 'Bray' }));
       has('reviewer thank-you', thankYouText(typed, 'BRAY', title));
       has('service recovery', serviceFollowUpText(typed, 'BRAY', title));
       has('old comms day-before', dayBeforeText(o));
@@ -327,31 +315,39 @@ console.log('\n== 3e. names typed in one case are capitalised in EVERY template 
   /* the Operator's card labels */
   const { customerMessagesDue } = await import('../../functions/_lib/messages.mjs');
   ok('messages.mjs labels customers through properFirstName', /properFirstName\(full\)/.test(readFileSync(join(ROOT, 'functions/_lib/messages.mjs'), 'utf8')));
-  for (const f of ['functions/_lib/follow-up.mjs', 'functions/_lib/customer-follow-up.mjs', 'functions/api/operator/thank-reviewer.js',
+  for (const f of ['functions/api/operator/thank-reviewer.js',
                    'functions/api/operator/messages-due.js', 'functions/api/operator/today.js']) {
     ok(f + ' labels a customer through properFirstName, not a raw split', /properFirstName\(/.test(readFileSync(join(ROOT, f), 'utf8')));
   }
-  const { followUpTitle } = await import('../../functions/_lib/customer-follow-up.mjs');
-  eq('follow-up card title for "dave smith"', followUpTitle('dave smith'), 'Check in with Dave about yesterday');
 }
 
-console.log('\n== 4. the Driver texts never block a driver: a plain greeting and a flag ==');
+console.log('\n== 4. the Driver texts never block a driver: the recorded title, the first name, or a plain greeting and a flag ==');
 {
   const M = HSF.MESSAGES;
-  const eta = M.preArrival({ partOfDay: 'MORNING', title: '', name: NICO, driver: 'Lowell', eta: '9:05 AM' });
+  /* A RECORDED title: the title + the surname. */
+  const eta = M.preArrival({ partOfDay: 'MORNING', title: 'Mr.', name: NICO, driver: 'Lowell', eta: '9:05 AM' });
   checkText('driver ETA', eta);
   ok('  starts "Good morning, Mr. Du Pienaar."', eta.indexOf('Good morning, Mr. Du Pienaar.') === 0, eta);
-  const etaCassius = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'Cassius', driver: 'Lowell', eta: '9:05 AM' });
-  ok('driver ETA with no last name: a neutral greeting, still sendable', etaCassius.indexOf('Good morning. This is Lowell') === 0, etaCassius);
-  ok('  never the first name', !/Cassius/.test(etaCassius), etaCassius);
+  /* NO recorded title: the FIRST name, never "Mr." (the 10/9 production defect: "Good morning, Mr. Rimm"). */
+  const etaRick = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'Martha Rimm', driver: 'Lowell', eta: '9:05 AM' });
+  ok('driver ETA with no recorded title: the first name', etaRick.indexOf('Good morning, Martha. This is Lowell') === 0, etaRick);
+  ok('  never "Mr." and never the surname', !/Mr\.|Rick/.test(etaRick), etaRick);
+  eq('driver thank-you draft with no recorded title', M.thankYouDraft({ title: '', name: 'Martha Rimm' }).slice(0, 22), 'Thank you, Martha. You');
+  eq('driver review-link draft with no recorded title', M.reviewLinkDraft({ title: '', name: 'Martha Rimm', link: 'https://x' }).slice(0, 28), 'Thank you again, Martha. Her');
+  ok('driver absentEnough with no recorded title', M.absentEnough({ partOfDay: 'AFTERNOON', title: '', name: 'Kathryn Hillingham' }).indexOf('Good afternoon, Kathryn. I stopped by') === 0);
+  /* A recorded title with a surname still wins over the first name. */
+  eq('driver thank-you draft with a recorded Mrs.', M.thankYouDraft({ title: 'Mrs.', name: 'Martha Rimm' }).slice(0, 25), 'Thank you, Mrs. Rimm. You');
+  /* NOTHING usable (blank, lone initial, household): a plain greeting, still sendable. */
+  const etaBlank = M.preArrival({ partOfDay: 'MORNING', title: '', name: 'J.', driver: 'Lowell', eta: '9:05 AM' });
+  ok('driver ETA with no usable name: a neutral greeting, still sendable', etaBlank.indexOf('Good morning. This is Lowell') === 0, etaBlank);
   for (const k of ['absentEnough', 'absentNotEnough']) {
-    const t = M[k]({ partOfDay: 'AFTERNOON', title: '', name: NICO });
+    const t = M[k]({ partOfDay: 'AFTERNOON', title: 'Mr.', name: NICO });
     checkText('driver ' + k, t);
-    const c = M[k]({ partOfDay: 'AFTERNOON', title: '', name: 'Cassius' });
-    ok('driver ' + k + ' with no last name: neutral', c.indexOf('Good afternoon. I stopped by') === 0 && !/Cassius/.test(c), c);
+    const c = M[k]({ partOfDay: 'AFTERNOON', title: '', name: 'The Smith Family' });
+    ok('driver ' + k + ' with no usable name: neutral', c.indexOf('Good afternoon. I stopped by') === 0 && !/Smith/.test(c), c);
   }
-  checkText('driver thank-you draft', M.thankYouDraft({ title: '', name: NICO }));
-  checkText('driver review link draft', M.reviewLinkDraft({ title: '', name: NICO, link: 'https://x' }));
+  checkText('driver thank-you draft', M.thankYouDraft({ title: 'Mr.', name: NICO }));
+  checkText('driver review link draft', M.reviewLinkDraft({ title: 'Mr.', name: NICO, link: 'https://x' }));
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('app.js passes the WHOLE name to the templates, never a first name',
      !/firstName:\s*firstNameOf\(s\.name\)/.test(app) && /name: s\.name/.test(app));
@@ -361,9 +357,8 @@ console.log('\n== 4. the Driver texts never block a driver: a plain greeting and
 
 console.log('\n== 4b. no template anywhere still greets by first name ==');
 {
-  const files = ['functions/_lib/day-before.mjs', 'functions/_lib/promise-risk.mjs', 'functions/_lib/follow-up.mjs',
-    'functions/_lib/customer-follow-up.mjs', 'functions/_lib/acknowledgment.mjs', 'functions/_lib/review-consent.mjs',
-    'functions/_lib/review-request.mjs', 'functions/_lib/review-match.mjs', 'functions/_lib/comms.mjs',
+  const files = ['functions/_lib/day-before.mjs', 'functions/_lib/promise-risk.mjs',
+    'functions/_lib/customer-follow-up.mjs', 'functions/_lib/acknowledgment.mjs', 'functions/_lib/review-match.mjs', 'functions/_lib/comms.mjs',
     'functions/_lib/messages.mjs', 'sop-data.js'];
   for (const f of files) {
     const src = readFileSync(join(ROOT, f), 'utf8');

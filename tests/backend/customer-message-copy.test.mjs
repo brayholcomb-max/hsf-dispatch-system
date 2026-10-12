@@ -38,7 +38,7 @@ const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), a === b, { expected
 const { acknowledgmentText, acknowledgmentVariants, acknowledgmentCopyProblems } =
   await import('../../functions/_lib/acknowledgment.mjs');
 const { dayBeforeRouteText } = await import('../../functions/_lib/day-before.mjs');
-const { followUpText } = await import('../../functions/_lib/follow-up.mjs');
+const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
 
 const REVIEW = /\b(review|google|stars?|rate us|rating)\b/i;
 const PAYMENT = /\b(paid|payment|pay|venmo|zelle|cash|owe|balance|invoice|receipt|\$\d)/i;
@@ -120,14 +120,15 @@ console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');
   }
 }
 
-console.log('\n== 4. the follow-up, a day after COMPLETE ==');
+console.log('\n== 4. the day-after check-in, the day after COMPLETE ==');
 {
   /* owner rule 2026-10-06: Mr. is recorded, so "Mr. Customer". */
-  const t = followUpText({ customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', stacked: true });
+  const order = { customer_name: 'ZZ Test Customer', title: 'Mr.' };
+  const t = followUpText({ order, driverFirstName: 'Sam', stacked: true, actor: 'BRAY', deliveredDate: '2026-10-03', today: '2026-10-04' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 30));
-  ok('signed by Bray (the routine check-in is Bray\'s)', /this is Bray with High School Firewood\./.test(t), t);
+  ok('signed by whoever is sending it (Bray here)', /this is Bray with High School Firewood\./.test(t), t);
   ok('asks about the stacking when it was stacked', /the firewood, the stacking, and your experience with Sam\?/.test(t), t);
-  const dumped = followUpText({ customerName: 'ZZ Test Customer', driverFirstName: 'Sam', stacked: false });
+  const dumped = followUpText({ order, driverFirstName: 'Sam', stacked: false, actor: 'BRAY', deliveredDate: '2026-10-03', today: '2026-10-04' });
   ok('never mentions stacking when it was not stacked', !/stacking/.test(dumped), dumped);
   ok('no review request', !REVIEW.test(t), t);
   ok('no payment language', !PAYMENT.test(t), t);

@@ -1,8 +1,8 @@
-/* P5A — THE DAY AFTER, ON THE SCREEN (2026-09-20).
+/* P5A — THE DAY AFTER, ON THE SCREEN (2026-09-20; day-after-1).
  *
  * The owner asked that every completed delivery get a copy-ready follow-up the next day. This
- * proves the card is there, that COPY actually copies, that recording the send is a separate
- * deliberate act, and that what the customer said back can be recorded afterwards.
+ * proves the card is there (Bray's DAY-AFTER TEXTS), that COPY actually copies, that recording the
+ * send is a separate deliberate act, and that what the customer said back can be recorded afterwards.
  *
  * WHY IT TAPS THE BUTTON RATHER THAN LOOKING FOR IT. The first version of the review ask in
  * this same sheet called a `copyText` helper that did not exist anywhere in the file, so the
@@ -52,7 +52,7 @@ const stamp = String(Date.now()).slice(-6);
  * `Date.now() - 86400000` produces a date the server still calls TODAY — and the follow-up
  * comes back TOO_SOON. HSF has been bitten by this in dev-seed before. The server's own
  * business date is the only correct starting point. */
-const BUSINESS_TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const BUSINESS_TODAY = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
 const YESTERDAY = (() => {
   const d = new Date(BUSINESS_TODAY + 'T00:00:00.000Z');
   d.setUTCDate(d.getUTCDate() - 1);
@@ -82,6 +82,9 @@ await ev('ARRIVED', {});
 await ev('PAYMENT', { method: 'CASH', verified_amount_cents: 10900, tip_cents: 0 });
 await ev('COMPLETE', { pkg: 'SOPHOMORE', service: 'STACKED' });
 sql(`UPDATE routes SET route_date = ${lit(YESTERDAY)} WHERE route_date = ${lit(DAY)};`);
+/* The day after counts from COMPLETE: the completion events move back with the delivery (day-after-1). */
+sql(`UPDATE completion_events SET client_created_at = ${lit(YESTERDAY + 'T17:30:00.000Z')}, server_received_at = ${lit(YESTERDAY + 'T17:30:00.000Z')}
+      WHERE route_stop_id IN (SELECT id FROM route_stops WHERE order_id = ${lit(orderId)});`);
 sql(`UPDATE orders SET planned_date = ${lit(YESTERDAY)}, requested_date = ${lit(YESTERDAY)} WHERE id = ${lit(orderId)};`);
 ok('and the delivery was yesterday', true);
 
@@ -91,7 +94,7 @@ ok('and the delivery was yesterday', true);
   const f = d.data.follow_up;
   ok('the order carries a follow-up that is owed', f && f.eligible === true, f);
   ok('  naming, by first name, the driver the app saw deliver it',
-     /Bowmanzz dropped your firewood/.test(f.text), f.text);
+     /your experience with Bowmanzz\?/.test(f.text), f.text);
   ok('  and it is NOT the review ask', !/review/i.test(f.text), f.text);
 }
 
@@ -109,57 +112,42 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
   var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-    var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
+    var s=document.getElementById('identitySel');if(s)s.value='BRAY';
     document.getElementById('deviceLabel').value='FUP '+Date.now();document.getElementById('newPin').value='3131';
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
   return 1;})()`);
-ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
+ok('the Operator app opens (as Bray, who owns the day-after texts)', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
 
-/* THE CARD ON TODAY (reshaped by P5B, 2026-09-20).
+/* THE CARD ON TODAY (reshaped by P5B, 2026-09-20; Bray's DAY-AFTER TEXTS in day-after-1).
  *
- * P5A put one card here per delivery, which this suite asserted. P5B replaced that with ONE
- * card for the whole category, because twelve of them on a real morning took TODAY from about
- * 31 items to 43. The check-in itself did not change — it moved behind one door. */
-ok('a follow-up card is waiting on TODAY',
-   await waitFor(`document.querySelector('[data-act="followup-queue"]')`, 40000));
-/* TODAY collapses everything past the first card behind "N more". Open it, or the card under
-   test is present in the DOM and invisible to the person the screen is for. */
+ * ONE card for the whole category: twelve of them on a real morning took TODAY from about 31 items
+ * to 43. The check-in itself did not change: it moved behind one door. */
+ok('a day-after card is waiting on TODAY',
+   await waitFor(`document.querySelector('.exc [data-act="dayafter-open"]')`, 40000));
+/* TODAY shows the first card and the rest behind "N more things"; show it the way a person would. */
 await js(`(function(){
-  var d=document.querySelector('[data-act="followup-queue"]');
-  var det=d&&d.closest('details'); if(det)det.open=true;
-  var more=document.querySelector('[data-act="needs-more"], .needs-more');
-  if(more&&more.click)more.click();
+  var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc');
+  if (e && e.classList.contains('today-off')) { var m=document.querySelector('[data-act="today-more"]'); if (m) m.click(); }
   return 1;})()`);
 await wait(600);
 ok('  and a person can actually see it, not just the DOM', await js(`(function(){
-  var b=document.querySelector('[data-act="followup-queue"]');
+  var b=document.querySelector('.exc [data-act="dayafter-open"]');
   if(!b) return false;
   var r=b.getBoundingClientRect();
   return r.width > 0 && r.height > 0;})()`));
 {
-  /* WALK UP FROM THE BUTTON, and stop at the first ancestor that is a whole card.
-     Naming a class here is what broke this twice: a guessed `.card` walks past the row and
-     reads a NEIGHBOURING card's words, which is how a test passes on somebody else's text. */
-  const words = await js(`(function(){
-    var b=document.querySelector('[data-act="followup-queue"]');
-    if(!b) return '';
-    var n=b.parentElement;
-    for(var i=0;i<6&&n;i++){
-      var t=(n.innerText||'').trim();
-      if(t.length>40) return t;
-      n=n.parentElement;
-    }
-    return n?(n.innerText||''):'';})()`);
-  ok('  counting who is waiting rather than listing them',
-     /customer follow-up(s)? waiting/.test(words), words.slice(0, 300));
+  const words = await js(`(function(){ var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc'); return e?e.innerText:''; })()`);
+  ok('  counting who is waiting rather than listing them', /DAY-AFTER TEXTS: \d+/.test(words), words.slice(0, 300));
   ok('  and saying HSF does not send them', /does not send|you do/i.test(words), words.slice(0, 300));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('follow-up-today-390');
 
-/* ONE TAP TO THE LIST, and this customer is in it by name. */
-await js(`document.querySelector('[data-act="followup-queue"]').click()`);
-ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));
+/* ONE TAP TO THE ONE-AT-A-TIME SHEET; VIEW ALL IS THE LIST, and this customer is in it by name. */
+await js(`document.querySelector('.exc [data-act="dayafter-open"]').click()`);
+ok('one tap opens the day-after sheet', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
+await js(`(function(){var v=document.querySelector('#daBody [data-act="da-viewall"]'); if (v) v.click(); return 1;})()`);
+ok('VIEW ALL opens the list of every day-after text', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));
 ok('  with this customer in it by name',
    /* customer-messaging-1: the queue is the shared customer-messages screen, not a sheet. */
    await js(`/Jeffreyzz/.test((document.getElementById('main')||{}).innerText||'')`));
@@ -181,7 +169,7 @@ await wait(1500);
         name and never a guessed "Mr." (the FR1 "Mr. + last name" default is gone). */
      /High School Firewood/.test(copied) && /^Hi Jeffreyzz,/.test(copied) && !/\bMr\./.test(copied), copied.slice(0, 200));
   ok('  the same words the server prepared, not a placeholder',
-     /how everything went/i.test(copied) && /come fix it/i.test(copied), copied.slice(0, 200));
+     /How did everything go with the firewood, the stacking, and your experience with Bowmanzz\?/.test(copied) && /Is there anything we could have done better\?/.test(copied), copied.slice(0, 260));
   /* CL1.1: the first message is a check on the delivery. The review conversation is separate,
      and it starts with a question, not a link. */
   ok('  and it mentions no review and carries no link',
@@ -204,26 +192,18 @@ await wait(2500);
   ok('  saying yes records it', (after.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'),
      (after.data.events || []).map((e) => e.type));
   const d = await call('/api/operator/orders/' + orderId);
-  ok('  and nobody is asked twice', d.data.follow_up.eligible === false &&
-     d.data.follow_up.blockers.includes('ALREADY_SENT'), d.data.follow_up);
+  ok('  and nobody is asked twice (the next step for the same delivery is the review request)',
+     d.data.follow_up.check_in === 'SENT' && d.data.follow_up.step === 'REVIEW_REQUEST', d.data.follow_up);
 }
-ok('the row leaves the queue once it is done',
-   await waitFor(`!document.querySelector('[data-followup=' + JSON.stringify(${JSON.stringify(orderId)}) + ']')`, 20000));
+ok('the check-in row leaves the list once it is done (the delivery\'s one row is now its review request)',
+   await waitFor(`!document.querySelector('[data-followup="${orderId}"][data-type="FOLLOW_UP"]') && !!document.querySelector('[data-followup="${orderId}"][data-type="REVIEW_REQUEST"]')`, 20000));
 
-/* THE REVIEW ASK'S OWN COPY BUTTON — the one that would have thrown.
+/* THE ORDER SHEET SHOWS THE DAY AFTER IN WORDS, WITH ONE BUTTON THAT OPENS IT.
  *
- * Checked BEFORE any outcome is recorded, because a reported problem correctly pauses the
- * review ask: asking afterwards would be testing the paused state and calling it a missing
- * button.
- *
- * THE CHECK-IN COMES FIRST (OS1 5a69dae, plan E R6). The review question now waits until the
- * check-in is finished: an answer recorded, a deliberate skip, or CHECK_IN_GRACE_DAYS (3) of
- * silence after it went out. The check-in was sent a moment ago, so the sheet must first say
- * so and offer no review button. Then the send is moved back three days (silence is an answer,
- * and WHICH answer is never read), and the button must appear and open at the question. */
+ * It replaces the three-step review conversation and its "Check in first" line: the order sheet says what
+ * has happened (checked in, nothing recorded about what they said), what is next (the review request) and
+ * opens the one-at-a-time sheet at this customer. */
 {
-  /* The follow-up queue is still open in a sheet of its own, with its own outcome buttons, so
-     the order sheet is recognised by its own name field, after whatever sheet was up is gone. */
   const openSheet = async () => {
     await js(`(function(){ var s=document.getElementById('opSheet'); if (!s) return 0;
       var c=s.querySelector('[data-sheet-cancel]'); if (c) c.click(); else s.remove(); return 1; })()`);
@@ -237,32 +217,18 @@ ok('the row leaves the queue once it is done',
     return waitFor(`document.querySelector('#sheetBody #o_name')`, 20000);
   };
   await openSheet();
-  {
-    const text = await js(`(document.getElementById('sheetBody')||{}).innerText||''`);
-    const btn = await js(`!!document.querySelector('[data-act="review-step"]')`);
-    ok('the review question waits for the check-in, and the sheet says so',
-       !btn && /Check in first\. The review question comes after\./.test(text), { btn, text: text.slice(0, 300) });
-  }
-  const threeDaysAgo = new Date(Date.now() - 3 * 86400000 - 60000).toISOString();
-  sql(`UPDATE communication_events SET occurred_at = ${lit(threeDaysAgo)}
-        WHERE order_id = ${lit(orderId)} AND type = 'FOLLOW_UP_SENT';`);
-  await openSheet();
-  await waitFor(`document.querySelector('[data-act="review-step"]')`, 20000);
-  await js(`window.__copied=[]`);
-  /* CL1.1: the order sheet no longer copies a review request in one tap, because the link is no
-     longer the first thing a customer receives. It opens the conversation at the step this
-     customer is at, and the first step is the question. */
-  const has = await js(`!!document.querySelector('[data-act="review-step"]')`);
-  if (has) {
-    await js(`document.querySelector('[data-act="review-step"]').click()`);
-    await wait(1800);
-    const sheetText = await js(`(document.getElementById('sheetBody')||{}).innerText||''`);
-    ok('the review step opens at the question, and hands over no link',
-       /willing to leave us an honest Google review/.test(sheetText) && !/g\.page/.test(sheetText),
-       sheetText.slice(0, 200));
-  } else {
-    ok('the review step is on the order sheet', false, 'the button was not on the sheet');
-  }
+  const text = await js(`(document.getElementById('sheetBody')||{}).innerText||''`);
+  ok('the order sheet says it was checked in and what is next, with the one button',
+     /Checked in/.test(text) && /Nothing recorded about what they said back/.test(text) &&
+     await js(`!!document.querySelector('#sheetBody [data-dayafter] [data-act="dayafter-open"]')`), text.slice(0, 400));
+  ok('  and the old review-conversation controls are gone',
+     await js(`!document.querySelector('[data-act="review-step"], [data-act="review-answer"]')`) && !/Check in first\. The review question comes after\./.test(text));
+  await js(`document.querySelector('#sheetBody [data-dayafter] [data-act="dayafter-open"]').click()`);
+  ok('  the button opens the day-after sheet at the review request for this customer',
+     await waitFor(`document.querySelector('#daBody[data-da-step="REVIEW_REQUEST"][data-da-order="${orderId}"]')`, 15000));
+  const msg = await js(`(document.getElementById('daText')||{}).innerText||''`);
+  ok('  with the neutral words and the one link', /honest Google review about your experience: https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review/.test(msg), msg);
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 }
 
 /* LEAVE THE DATABASE AS IT WAS FOUND.
@@ -294,7 +260,7 @@ ok('the order sheet offers the three answers',
 {
   const labels = await js(`Array.prototype.map.call(
     document.querySelectorAll('#sheetBody [data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
-  ok('  including no reply, which is not a failure', /NO REPLY/.test(labels), labels);
+  ok('  including no reply, which is not a failure, and the problem named for what it does', /NO REPLY/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels), labels);
   await chrome.screenshot('follow-up-outcome-390');
   await js(`document.querySelector('#sheetBody [data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
   await wait(2500);
@@ -314,10 +280,9 @@ ok('the order sheet offers the three answers',
      { open: back.data && back.data.service_recovery_open, rows: rows.slice(0, 3) });
   ok('    left OPEN, with the money deliberately undecided',
      mine.every((r) => r.status === 'OPEN' && r.pricing_treatment === 'UNRESOLVED'), mine);
-  ok('    and it pauses that customer\u2019s review ask', await (async () => {
+  ok('    and it pauses that customer\u2019s review request', await (async () => {
     const d2 = await call('/api/operator/orders/' + orderId);
-    return d2.data.review_request.eligible === false &&
-           d2.data.review_request.blockers.includes('OPEN_SERVICE_ISSUE');
+    return d2.data.follow_up.review_state === 'ISSUE_OPEN' && d2.data.follow_up.step === null;
   })());
 }
 

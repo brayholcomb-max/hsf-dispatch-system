@@ -62,15 +62,6 @@ const AREA_BY_TYPE = {
      absent — Lyle saw nothing and could not know four texts were owed. This is
      the card that makes the absence visible, and approving the route is his. */
   CUSTOMER_TIMES_WAITING: AREAS.OPERATIONS,
-  /* THE ROUTINE DAY-AFTER CHECK-IN MOVED TO BRAY (5.0H.73).
-
-     It looks like customer contact, which is Lyle's side, and the owner moved
-     it anyway — deliberately. It is quality-and-reconciliation work: a standing
-     sweep over every delivered stop, sent a day later, signed by Bray, and the
-     thing it produces is a complaint to act on rather than a decision about a
-     delivery in flight. Putting one on Lyle's screen for every delivery would
-     be the routine bookkeeping the whole split exists to keep off it. */
-  CUSTOMER_FOLLOW_UP_DUE: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
   /* THE DAY-AFTER REVIEW IS THE PERSON WHO RAN THE DAY'S (P1, 2026-09-20).
@@ -83,10 +74,13 @@ const AREA_BY_TYPE = {
    * person holding the facts. The money detail inside it is still Bray's to action, and ownership
    * has never restricted reading anything. */
   OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
-  /* P5A. Not to be confused with CUSTOMER_FOLLOW_UP_DUE above, which is Bray chasing money that
-     never came back. This one is somebody asking a customer whether their delivery was alright,
-     which is the part of the business Lyle runs. */
-  OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.OPERATIONS,
+  /* DAY-AFTER TEXTS ARE BRAY'S (owner, day-after-1, 2026-10-11). The check-in, the review request and the
+     thank-you are one job, with one owner: Bray. It is quality-and-reconciliation work, sent a day later,
+     and the thing it produces is a complaint to act on rather than a decision about a delivery in flight.
+     Lyle does not carry the card on his TODAY, but he can open Customer messages (More) and send any of
+     them: the queue is one server truth keyed on the delivery, so a send by either of them clears it for
+     both, and there is never a second task for the same delivery. */
+  OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
   /* P2R. A driver's correction is decided by whoever is running the day; a repair
      that needs approval is the day itself. A truck's capacity is Bray's question. */
   OBLIGATION_ORDER_CORRECTION_PROPOSED: AREAS.OPERATIONS,
@@ -98,9 +92,11 @@ const AREA_BY_TYPE = {
   /* A referred customer whose referrer is not driving: the day is Lyle's. */
   OBLIGATION_REFERRER_NOT_DRIVING: AREAS.OPERATIONS,
   OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
-  OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
-  OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
-  OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,
+  /* The review side of the same job (day-after-1): matching a reviewer, thanking one, and answering a poor
+     review are Bray's, like the day-after texts they belong with. */
+  OBLIGATION_THANK_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_MATCH_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
   DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
   /* notify-lyle-1: a driver who has not left the barn by the planned time is the day itself. */
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
@@ -283,7 +279,9 @@ export function assignOwnership(needs) {
 /* SHARED CARDS (ops-lane-1, owner 2026-10-05): on BOTH owners' TODAY. Reorder texts are Lyle's
    and Bray's alike; whoever acts first wins, and the queue behind the card is one server table. */
 /* Referrals (owner, 10/8): a referred customer whose referrer is not driving is on both Lyle's and Bray's TODAY. */
-export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING']);
+/* A customer who has an issue (day-after-1): Bray raises it from the day-after sheet and Lyle plans the make-good,
+   so the case is on both of their TODAYs and ranks above the routine texts on each. */
+export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

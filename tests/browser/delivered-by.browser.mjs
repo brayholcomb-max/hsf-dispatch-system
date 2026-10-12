@@ -64,25 +64,20 @@ ok('and the driver delivers it', true);
      d.data.delivered_by && d.data.delivered_by.basis === 'CONFIRMED_IN_APP', d.data.delivered_by);
   ok('  naming the driver who actually did it',
      String((d.data.delivered_by_words || {}).value || '').includes('ZZ Attr Driver'), d.data.delivered_by_words);
-  ok('  and offers the review ask for a delivered customer',
-     d.data.review_request && d.data.review_request.eligible === true, d.data.review_request);
-  /* OS1 (5a69dae): the legacy one-shot ask put the link in the first message and is retired as
-     words; the review is now a conversation (review_consent) that waits for the check-in first. */
-  ok('  the old one-shot text is retired, never offered',
-     d.data.review_request.text === null && d.data.review_request.retired_text === true, d.data.review_request);
-  ok('  the review conversation waits for the check-in first',
-     (d.data.review_consent || {}).stage === 'WAITING_ON_CHECK_IN', d.data.review_consent);
-  const served = JSON.stringify([d.data.review_request, d.data.review_consent]);
-  ok('  and nothing served asks for a rating or names a driver',
-     !/five star|5 star|good review/i.test(served) &&
-     !/ZZ Attr Driver/.test(JSON.stringify([d.data.review_request && d.data.review_request.text,
-       d.data.review_consent && d.data.review_consent.text, d.data.review_consent && d.data.review_consent.says])),
-     served.slice(0, 300));
+  /* day-after-1: the review request and the check-in are one state with one next step (follow_up). A delivery completed
+     a moment ago is not owed anything until the next Georgia day, and the old review_request / review_consent keys are gone. */
+  const f = d.data.follow_up;
+  ok('  the day after is not due yet (it is the same day), and says why',
+     f && f.step === null && f.hold === 'TOO_SOON' && f.review_state === 'REQUEST_DUE', f);
+  ok('  the retired review keys are not served at all',
+     d.data.review_request === undefined && d.data.review_consent === undefined);
+  ok('  and nothing served asks for a rating or names a driver to the customer',
+     !/five star|5 star|good review/i.test(JSON.stringify(f)) && !/ZZ Attr Driver/.test(String(f.text || '')), JSON.stringify(f).slice(0, 300));
 }
 
-const REVIEW_EL = "(function(){var b=document.querySelector('[data-act=review-step]');if(b)return b;" +
-  "var subs=[].slice.call(document.querySelectorAll('#opSheet .note-inline .sub, .sheet-backdrop .note-inline .sub'));" +
-  "return subs.filter(function(x){return /^Review:/.test((x.innerText||'').trim());})[0]||null;})()";
+/* The "who delivered it" fact: the thing this item put at the top of the order sheet, above the form. */
+const REVIEW_EL = "(function(){var subs=[].slice.call(document.querySelectorAll('#opSheet .note-inline strong, .sheet-backdrop .note-inline strong'));" +
+  "return subs.filter(function(x){return /^Delivered by/.test((x.innerText||'').trim());})[0]||null;})()";
 const chrome = await Chrome.launch('tests/browser/artifacts');
 if (!chrome) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1'); process.exit(failures ? 1 : 0); }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -126,10 +121,10 @@ if (opened) {
   ok('it says who delivered it, in those words',
      /Delivered by/i.test(t) && /ZZ Attr Driver/.test(t), t.slice(0, 400));
   ok('  with when', /(AM|PM)/.test(t), t.slice(0, 400));
-  ok('  and the review stage is right there, not in settings',
+  ok('  and who delivered it is right there, not in settings',
      await js('!!' + REVIEW_EL));
-  ok('  saying the check-in comes first (no review button yet)',
-     await js(`!document.querySelector('[data-act="review-step"]')`) && /Review:/.test(t), t.slice(0, 400));
+  ok('  and nothing about the day after is offered yet (it is still the same day)',
+     await js(`!document.querySelector('#opSheet [data-act="dayafter-open"]')`) && !/Review request|Check in about/.test(t), t.slice(0, 400));
 
   /* THE POINT OF THE WHOLE ITEM. The first build put this answer at the BOTTOM of the sheet,
      under fifteen editable fields — which is the owner's original complaint with extra
@@ -174,7 +169,7 @@ if (opened) {
       var r=b.getBoundingClientRect(), a=bar.getBoundingClientRect();
       return {btmOfBtn:Math.round(r.bottom), topOfBar:Math.round(a.top), topOfBtn:Math.round(r.top)};
     })()`);
-    ok('200% text: the review ask can be scrolled clear of the sticky bar',
+    ok('200% text: the delivered-by fact can be scrolled clear of the sticky bar',
        clear && clear.topOfBtn >= 0 && clear.btmOfBtn <= clear.topOfBar + 1, clear);
     await chrome.screenshot('delivered-by-390-200');
   }
