@@ -362,6 +362,38 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   await js(`document.documentElement.style.fontSize=''; 1`);
   await bray.setViewport(390, 844);
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+
+  /* ---- THE DRIVER ALREADY TEXTED THE REVIEW LINK (S-12): no second ask, only ALREADY REVIEWED / NOT NOW ---- */
+  console.log('\n== the driver already sent the review link: context, and only ALREADY REVIEWED / NOT NOW ==');
+  const LINK = fixture('G', { name: 'Lena Linksent', day: D2 });
+  sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json, client_created_at, server_received_at)
+       VALUES (${lit('ev_da_rv_G' + stamp)}, ${lit('stp_da_G' + stamp)}, 'REVIEW_STATUS', ${lit(JSON.stringify({ outcome: 'ASKED', detail: 'NEEDS_LINK' }))},
+               ${lit(D2 + 'T19:05:00.000Z')}, ${lit(D2 + 'T19:05:00.000Z')});`);
+  sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+       VALUES (${lit('ce_da_fu_G' + stamp)}, ${lit(LINK)}, 'FOLLOW_UP_SENT', 'SMS', 'x', 'OPERATOR', 'BRAY', 'SENT', datetime('now'), datetime('now'));`);
+  {
+    const q = (await call('/api/operator/messages?type=DAY_AFTER')).data;
+    const it = q.items.find((i) => i.order_id === LINK);
+    ok('the server lists the review step with no words, flagged as already sent', !!it && it.type === 'REVIEW_REQUEST' && it.link_already_sent === true && !it.draft, it);
+    eq('  the context names Silas and the day', it && it.in_person_says, 'Review link already sent by Maximilian on ' + WEEKDAY2 + '.');
+  }
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); var b=document.createElement('button'); b.setAttribute('data-act','dayafter-open'); b.setAttribute('data-id', ${JSON.stringify(LINK)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  ok('Lena\u2019s review step opens', await waitFor(`document.querySelector('#daBody[data-da-step="REVIEW_REQUEST"][data-da-order="${LINK}"]')`, 20000));
+  {
+    const mm = JSON.parse(await js(MEASURE));
+    eq('  the only buttons are ALREADY REVIEWED and NOT NOW (no TEXT IT, no I SENT IT)', mm.buttons.filter((b) => b.act !== 'da-viewall').map((b) => b.text), ['ALREADY REVIEWED', 'NOT NOW']);
+    eq('  the context line is on the screen', await js(`(document.getElementById('daCtx')||{}).innerText||''`), 'Review link already sent by Maximilian on ' + WEEKDAY2 + '.');
+    ok('  and no words to send are shown', (await js(`!document.getElementById('daText')`)) === true);
+    GEOMETRY(mm, '390px review link already sent');
+    await bray.screenshot('da-sheet-link-sent-390');
+  }
+  await js(`document.querySelector('#daBody [data-act="da-notnow"]').click()`);
+  await wait(1500);
+  {
+    const ev = (await comm(LINK)).find((e) => e.type === 'REVIEW_NOT_NOW');
+    ok('NOT NOW holds it until tomorrow and never records a send', !!ev && !(await typesOf(LINK)).includes('REVIEW_REQUEST_SENT'), ev);
+  }
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 }
 bray.close();
 
@@ -396,7 +428,7 @@ console.log('\n== Lyle: no card on his TODAY, but he can send; one truth for bot
 }
 
 /* leave the database as it was found: this suite's deliveries are finished or held */
-for (const id of [...MINE, 'ord_da_F' + stamp]) {
+for (const id of [...MINE, 'ord_da_F' + stamp, 'ord_da_G' + stamp]) {
   sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
        VALUES (${lit('ce_post_' + id)}, ${lit(id)}, 'FOLLOW_UP_SKIPPED', 'NONE', 'fixture cleanup', 'OPERATOR', 'test', 'SKIPPED', datetime('now'), datetime('now'));`);
 }

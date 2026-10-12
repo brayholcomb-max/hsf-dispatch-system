@@ -13,6 +13,10 @@
  *   DECLINED IN PERSON the driver asked at the door and recorded that the customer did not commit
  *                      (REVIEW_STATUS ASKED + NO_COMMIT)
  *   REQUEST SENT       someone already sent it (once per delivery, ever)
+ *   LINK ALREADY SENT  the DRIVER already texted the customer the review link from his own phone (he asked at the
+ *                      door and they had no phone to scan with, or the absent-customer thank-you carried the
+ *                      link). A second ask the next day is a double ask: no text is prepared, the screen says who
+ *                      sent it and when, and the only things left are ALREADY REVIEWED and NOT NOW.
  *   ISSUE OPEN         HSF still owes this customer something (service_recovery OPEN); fix it
  *                      first. Resolving the case makes the request eligible again; it is never
  *                      sent by itself.
@@ -40,6 +44,7 @@ export const STAGES = {
   ALREADY_REVIEWED: 'ALREADY_REVIEWED',
   DECLINED_IN_PERSON: 'DECLINED_IN_PERSON',
   REQUEST_SENT: 'REQUEST_SENT',
+  LINK_ALREADY_SENT: 'LINK_ALREADY_SENT',
   NOT_NOW: 'NOT_NOW',
   REQUEST_DUE: 'REQUEST_DUE'
 };
@@ -51,6 +56,7 @@ export const STAGE_WORDS = {
   ALREADY_REVIEWED: 'They have already left a review.',
   DECLINED_IN_PERSON: 'They said no when the driver asked.',
   REQUEST_SENT: 'Review request sent.',
+  LINK_ALREADY_SENT: 'The driver already sent the review link.',
   NOT_NOW: 'Held for now.',
   REQUEST_DUE: 'Ready to ask.'
 };
@@ -87,10 +93,47 @@ export function inPersonContext(driverReview, { driverFirstName = null, whenWord
   return who + ' asked in person' + when + tail + '.';
 }
 
+/* DID THE DRIVER ALREADY SEND THE CUSTOMER THE REVIEW LINK? (operator-release-b-3, integration forecast S-12)
+   `events` are the stop's REVIEW_STATUS events, oldest first: { payload, at } (payload already parsed, `at` an ISO
+   instant). A LINK WAS SENT when
+     - the driver app says so (`link_sent: true` or a `link_sent_at` stamp: the link text, or an absent-customer
+       thank-you that carried the link, was sent), or
+     - the driver recorded ASKED + NEEDS_LINK ("they could not scan, or did not have their phone: text them the
+       link") and nothing says it was NOT sent (`link_sent: false`).
+   What is NOT a sent link: "ready, QR shown" (ASKED, no detail), SCANNED / opened on the spot, NO_COMMIT, NOT ASKED,
+   ALREADY REVIEWED. Showing a QR is an offer; a text with the link is delivery of it. The newest event decides, so a
+   driver who corrected himself (link_sent: false) un-sends it. Returns { sent, at }. */
+export function reviewLinkRead(events) {
+  const list = Array.isArray(events) ? events : [];
+  let sent = false, at = null;
+  for (const e of list) {
+    const p = (e && e.payload) || {};
+    const outcome = String(p.outcome || '').toUpperCase().trim();
+    const detail = String(p.detail || '').toUpperCase().trim();
+    const explicitNo = p.link_sent === false || String(p.link_sent).toLowerCase() === 'false';
+    const explicitYes = p.link_sent === true || String(p.link_sent).toLowerCase() === 'true' || !!p.link_sent_at;
+    if (explicitNo) { sent = false; at = null; continue; }
+    if (explicitYes || (outcome === 'ASKED' && detail === 'NEEDS_LINK')) {
+      sent = true;
+      const stamp = p.link_sent_at ? Date.parse(String(p.link_sent_at)) : NaN;
+      at = Number.isFinite(stamp) ? new Date(stamp).toISOString() : ((e && e.at) || at);
+    } else if (outcome === 'ALREADY REVIEWED' || detail === 'SCANNED' || detail === 'NO_COMMIT') {
+      /* A later, different answer from the door does not erase a link already texted. Left as it was. */
+    }
+  }
+  return { sent, at };
+}
+
+/* "Review link already sent by Warrick on Saturday." The driver's name only when HSF confirmed who delivered; else "the
+   driver". `whenWords` is the usual "on Saturday" / "yesterday" / "today". */
+export function linkSentContext({ driverFirstName = null, whenWords = null } = {}) {
+  return 'Review link already sent by ' + (driverFirstName || 'the driver') + (whenWords ? ' ' + whenWords : '') + '.';
+}
+
 /* WHERE THIS DELIVERY STANDS FOR A REVIEW REQUEST. */
 export function reviewStageFor({ delivered = true, issueOpen = false, reviewedMark = false,
                                  matchedReview = null, driverReview = null, requestSent = false,
-                                 notNowUntil = null, today = null } = {}) {
+                                 linkSent = false, notNowUntil = null, today = null } = {}) {
   const r = inPersonRead(driverReview);
   const reviewedBy = reviewedMark ? 'MARKED' : (matchedReview ? 'MATCHED' : (r.already_reviewed ? 'DRIVER' : null));
   const base = { reviewed_by: reviewedBy, in_person: r };
@@ -102,6 +145,9 @@ export function reviewStageFor({ delivered = true, issueOpen = false, reviewedMa
   if (deferredUntil(notNowUntil, today)) {
     return { ...base, stage: STAGES.NOT_NOW, says: STAGE_WORDS.NOT_NOW, eligible: true, held_until: notNowUntil };
   }
+  /* The driver already texted the link: still on the list (so a person can record that they reviewed, or hold it), but
+     with nothing to send. */
+  if (linkSent) return { ...base, stage: STAGES.LINK_ALREADY_SENT, says: STAGE_WORDS.LINK_ALREADY_SENT, eligible: true, link_sent: true };
   return { ...base, stage: STAGES.REQUEST_DUE, says: STAGE_WORDS.REQUEST_DUE, eligible: true };
 }
 

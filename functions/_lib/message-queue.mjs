@@ -220,10 +220,14 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         (by && step !== 'THANK_YOU' ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
       driver_first_name: f.driver_first_name || null, delivered_weekday: f.weekday || null,
       in_person_says: f.in_person_says || null, review_event_id: f.thank_you_review_event_id || null,
+      link_already_sent: !!f.link_already_sent,
       auto_draft: f.text || null,
       draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]),
       plan_version: null, prepared_at: f.delivered_date || null,
-      blocked_reason: f.text ? (f.phone ? null : 'PHONE NEEDED') : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
+      /* A review request the driver already sent has no words and nothing to fix: it is not blocked, it is done but for
+         ALREADY REVIEWED / NOT NOW. */
+      blocked_reason: f.link_already_sent ? null
+        : f.text ? (f.phone ? null : 'PHONE NEEDED') : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
       source: f
     });
   }

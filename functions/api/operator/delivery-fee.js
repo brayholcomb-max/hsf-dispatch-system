@@ -22,6 +22,7 @@ import { orderPriceKnown } from '../../_lib/long-distance.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { readPolicy, recommendDeliveryFee } from '../../_lib/delivery-fee-policy.mjs';
 import { economics } from '../../_lib/delivery-fee-economics.mjs';
+import { totalWithFee, quoteSubtotal } from '../../_lib/delivery-fee-offer.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { applyDistanceAnswer, raiseDistanceObligations, offerFor, latestFeeQuote }
   from './distance.js';
@@ -93,7 +94,7 @@ export const onRequestPost = handler(async (context) => {
     const known = orderPriceKnown({ subtotalCents: sub, overrideCents: order.amount_override_cents });
     return ok({ order_id: orderId, fee_cents: resolved.fee, expected_trips: resolved.trips,
       overridden: !!resolved.overridden,
-      fee_text: feeQuoteText({ feeCents: resolved.fee, totalCents: known && sub !== null ? sub + resolved.fee : null,
+      fee_text: feeQuoteText({ feeCents: resolved.fee, totalCents: known ? totalWithFee(order, quoteSubtotal(order, dq), resolved.fee) : null,
         customerName: order.customer_name, title: order.title, actor: actor && actor.identity }) });
   }
 

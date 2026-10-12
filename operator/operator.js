@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.4';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.5';
 
   var state = {
     screen: 'today',
@@ -4809,6 +4809,12 @@
       actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn +
         quiet('da-skip', 'SKIP') + quiet('da-snooze', 'SNOOZE') + quiet('da-issue', 'CUSTOMER HAS AN ISSUE') + '</div>' +
         '<p class="sub">SNOOZE holds this customer until tomorrow.</p>';
+    } else if (step === 'REVIEW_REQUEST' && it.link_already_sent) {
+      /* THE DRIVER ALREADY TEXTED THE LINK: nothing to send, so no TEXT IT and no I SENT IT. The context line above says
+         who sent it and when; the only two things left to record are whether they reviewed, or to hold it. */
+      actions = '<div class="rowcard-actions da-actions" data-da-linksent="1">' +
+        quiet('da-reviewed', 'ALREADY REVIEWED') + quiet('da-notnow', 'NOT NOW') + '</div>' +
+        '<p class="sub">No second request goes out. NOT NOW holds this until tomorrow.</p>';
     } else if (step === 'REVIEW_REQUEST') {
       actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn +
         quiet('da-reviewed', 'ALREADY REVIEWED') + quiet('da-notnow', 'NOT NOW') + '</div>' +
@@ -4984,8 +4990,9 @@
         var fu = d.follow_up;
         var reviewLine = fu.review_state === 'REQUEST_SENT' ? 'Review request sent ' + niceStamp(fu.review_sent_at)
           : (fu.review_state === 'ALREADY_REVIEWED' ? 'They have already reviewed us'
+            : (fu.review_state === 'LINK_ALREADY_SENT' ? (fu.in_person_says || 'Review link already sent by the driver.')
             : (fu.review_state === 'ISSUE_OPEN' ? 'Review request waits until the issue is resolved'
-              : (fu.review_state === 'NOT_NOW' ? 'Review request held until tomorrow' : '')));
+              : (fu.review_state === 'NOT_NOW' ? 'Review request held until tomorrow' : ''))));
         attribution += '<div class="note-inline" data-dayafter="' + esc(fu.step || 'NONE') + '">' +
           (fu.sent_at
             ? '<strong>Checked in ' + esc(niceStamp(fu.sent_at)) + '</strong>' +
@@ -4997,7 +5004,7 @@
                     outcomeBtn(o.id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
                     outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
                   '</div>')
-            : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed' : (fu.step === 'REVIEW_REQUEST' ? 'Ask for a review' : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
+            : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed' : (fu.step === 'REVIEW_REQUEST' ? (fu.link_already_sent ? 'Review link already sent' : 'Ask for a review') : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
           (reviewLine ? '<br><span class="sub">' + esc(reviewLine) + '</span>' : '') +
           (fu.step
             ? '<br><button type="button" class="btn btn--quiet" data-act="dayafter-open" data-id="' + esc(o.id) +

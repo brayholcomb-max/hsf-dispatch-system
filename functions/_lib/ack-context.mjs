@@ -98,7 +98,7 @@ export async function ackContext(db, order, { livePolicy = null, itemsByOrder = 
   }
   const subtotal = quoteSubtotal(order, dq);
   const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: order.amount_override_cents });
-  const figures = feeTextFigures({ rec: offer.rec, sent: null, subtotal, priceKnown });
+  const figures = feeTextFigures({ rec: offer.rec, sent: null, subtotal, priceKnown, order });
   return { kind: 'FEE', fee_cents: figures.fee_cents, total_cents: figures.total_cents,
     minutes: Math.round(Number(dq.road_minutes)), trips: offer.trips, price_known: priceKnown,
     package_words: await packageWordsFor(db, order, itemsByOrder) };

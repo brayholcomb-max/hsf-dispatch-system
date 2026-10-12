@@ -20,7 +20,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { freshDb, ins } from './_memory-db.mjs';
-import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, STAGES,
+import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, STAGES, reviewLinkRead, linkSentContext,
          REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT }
   from '../../functions/_lib/review-consent.mjs';
 import { reviewRequestText, REVIEW_LINK } from '../../functions/_lib/review-request.mjs';
@@ -151,6 +151,40 @@ console.log('\n== 22-24. one link, one source ==');
   ok('24. the retired one-message ask and the permission/link texts are gone',
     !/reviewRequestFor|permissionText|linkText|reviewConsentFor/.test(fs.readFileSync(root + 'functions/_lib/review-request.mjs', 'utf8') +
       fs.readFileSync(root + 'functions/_lib/review-consent.mjs', 'utf8')));
+}
+
+console.log('\n== 25. a review link the driver already texted (S-12) ==');
+{
+  const ev = (payload, at = '2031-05-17T19:01:00.000Z') => ({ payload, at });
+  eq('25a. ready + QR shown is not a sent link', reviewLinkRead([ev({ outcome: 'ASKED', detail: '' })]).sent, false);
+  eq('25b. scanned or opened on the spot is not a sent link', reviewLinkRead([ev({ outcome: 'ASKED', detail: 'SCANNED' })]).sent, false);
+  eq('25c. declined, not asked, already reviewed: not a sent link',
+    [{ outcome: 'ASKED', detail: 'NO_COMMIT' }, { outcome: 'NOT ASKED' }, { outcome: 'ALREADY REVIEWED' }].map((p) => reviewLinkRead([ev(p)]).sent), [false, false, false]);
+  eq('25d. did not have their phone (NEEDS_LINK) is a sent link, dated by the event', reviewLinkRead([ev({ outcome: 'ASKED', detail: 'NEEDS_LINK' })]),
+    { sent: true, at: '2031-05-17T19:01:00.000Z' });
+  eq('25e. the driver\u2019s own stamp wins for the date', reviewLinkRead([ev({ outcome: 'ASKED', detail: '', link_sent_at: '2031-05-17T21:00:00.000Z' })]),
+    { sent: true, at: '2031-05-17T21:00:00.000Z' });
+  eq('25f. link_sent: false un-sends it', reviewLinkRead([ev({ outcome: 'ASKED', detail: 'NEEDS_LINK' }), ev({ outcome: 'ASKED', detail: 'NEEDS_LINK', link_sent: false })]).sent, false);
+  eq('25g. a later, different answer does not erase a link already texted',
+    reviewLinkRead([ev({ outcome: 'ASKED', detail: 'NEEDS_LINK' }), ev({ outcome: 'ASKED', detail: 'SCANNED' })]).sent, true);
+  eq('25h. no events, no link', reviewLinkRead([]), { sent: false, at: null });
+  eq('25i. the words', [linkSentContext({ driverFirstName: 'Warrick', whenWords: 'on Saturday' }), linkSentContext({})],
+    ['Review link already sent by Warrick on Saturday.', 'Review link already sent by the driver.']);
+  const r = reviewStageFor({ linkSent: true, today: TODAY });
+  eq('25j. the stage keeps the delivery on the list, with nothing to send', [r.stage, r.eligible, r.link_sent], [STAGES.LINK_ALREADY_SENT, true, true]);
+  eq('25k. already reviewed outranks it; an open issue outranks it; a request already recorded outranks it',
+    [reviewStageFor({ linkSent: true, reviewedMark: true, today: TODAY }).stage, reviewStageFor({ linkSent: true, issueOpen: true, today: TODAY }).stage,
+     reviewStageFor({ linkSent: true, requestSent: true, today: TODAY }).stage],
+    [STAGES.ALREADY_REVIEWED, STAGES.ISSUE_OPEN, STAGES.REQUEST_SENT]);
+  eq('25l. NOT NOW holds it', reviewStageFor({ linkSent: true, notNowUntil: '2031-05-20', today: TODAY }).stage, STAGES.NOT_NOW);
+
+  const { raw, db } = world();
+  ins(raw, 'completion_events', { event_id: 'rv_1', route_stop_id: 'stp_1', event_type: 'REVIEW_STATUS',
+    event_payload_json: JSON.stringify({ outcome: 'ASKED', detail: 'NEEDS_LINK' }), client_created_at: DAY + 'T18:30:00.000Z', server_received_at: DAY + 'T18:30:01.000Z' });
+  await say(db, FOLLOW_UP_SENT, { bodyText: 'x', status: 'SENT' });
+  const st = await stateOf(db);
+  eq('25m. the delivery\u2019s review step: asked on the 19th, sent on the 17th', [st.step, st.link_already_sent, st.text, st.in_person_says],
+    [STEPS.REVIEW_REQUEST, true, null, 'Review link already sent by Bowman on Saturday.']);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

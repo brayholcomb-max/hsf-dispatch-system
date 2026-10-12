@@ -46,7 +46,7 @@ import { salutationOrNull } from './customer-name.mjs';
 import { readConsent, suppressionFor } from './contact-consent.mjs';
 import { thankYouText } from './review-match.mjs';
 import { reviewRequestText } from './review-request.mjs';
-import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil,
+import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil, reviewLinkRead, linkSentContext,
          REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, STAGES }
   from './review-consent.mjs';
 
@@ -267,6 +267,9 @@ function stateFor(order, f, { today, actor }) {
   const rs = evs.filter((e) => e.event_type === 'REVIEW_STATUS').pop() || null;
   const rsPayload = rs ? payloadOf(rs) : null;
   const driverReview = rsPayload ? { outcome: rsPayload.outcome, detail: rsPayload.detail } : null;
+  /* THE LINK THE DRIVER ALREADY TEXTED (S-12): every REVIEW_STATUS on the delivery, oldest first. */
+  const linkRead = reviewLinkRead(evs.filter((e) => e.event_type === 'REVIEW_STATUS')
+    .map((e) => ({ payload: payloadOf(e), at: e.client_at || e.server_at || null })));
 
   const issueOpen = f.recov.some((r) => r.order_id === id && OPEN_NOT.indexOf(String(r.status || '').toUpperCase()) === -1);
   const hadIssue = f.recov.some((r) => r.order_id === id);
@@ -287,7 +290,7 @@ function stateFor(order, f, { today, actor }) {
   const review = reviewStageFor({
     delivered: !blockers.includes('NOT_DELIVERED_YET') && !blockers.includes('ARCHIVED'),
     issueOpen, reviewedMark, matchedReview, driverReview,
-    requestSent: !!sentOf(REVIEW_REQUEST_SENT),
+    requestSent: !!sentOf(REVIEW_REQUEST_SENT), linkSent: linkRead.sent,
     notNowUntil: (lastOf(REVIEW_NOT_NOW) || {}).body_text || null, today
   });
   const thank = thankYouStateFor({ reviewedMark, matchedReview, thanked });
@@ -307,7 +310,7 @@ function stateFor(order, f, { today, actor }) {
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
   else if (review.reviewed_by) hold = 'ALREADY_REVIEWED';
   else if (!checkInDone) pending = STEPS.FOLLOW_UP;
-  else if (review.stage === STAGES.REQUEST_DUE) pending = STEPS.REVIEW_REQUEST;
+  else if (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.LINK_ALREADY_SENT) pending = STEPS.REVIEW_REQUEST;
   else hold = review.stage;                                          // sent, declined, not now
   if (pending === STEPS.THANK_YOU) step = pending;                  // owed once, whatever the delivery's age
   else if (pending) {
@@ -318,13 +321,19 @@ function stateFor(order, f, { today, actor }) {
   }
 
   const when = deliveredWhen(deliveredDate, today);
-  const text = step === STEPS.FOLLOW_UP
+  const linkAlreadySent = step === STEPS.REVIEW_REQUEST && review.stage === STAGES.LINK_ALREADY_SENT;
+  const text = linkAlreadySent ? null : step === STEPS.FOLLOW_UP
     ? followUpText({ order, actor, deliveredDate, today, driverFirstName: driverFirst, stacked })
     : (step === STEPS.REVIEW_REQUEST ? reviewRequestText()
       : (step === STEPS.THANK_YOU ? thankYouText(order.customer_name, actor, order.title) : null));
 
-  const inPersonSays = inPersonContext(driverReview, { driverFirstName: confirmed ? driverFirst : null,
-    whenWords: when && when !== 'today' ? when : null });
+  /* WHEN THE LINK WENT: the day the driver texted it (its own stamp, else when HSF heard), said the usual way. */
+  const linkDay = linkRead.at ? businessDate(Date.parse(linkRead.at)) : null;
+  const linkWhen = linkDay ? deliveredWhen(linkDay, today) : null;
+  const inPersonSays = review.stage === STAGES.LINK_ALREADY_SENT
+    ? linkSentContext({ driverFirstName: confirmed ? driverFirst : null, whenWords: linkWhen || (when && when !== 'today' ? when : null) })
+    : inPersonContext(driverReview, { driverFirstName: confirmed ? driverFirst : null,
+        whenWords: when && when !== 'today' ? when : null });
   const w = attribution ? deliveredByWords(attribution) : null;
 
   return {
@@ -341,6 +350,8 @@ function stateFor(order, f, { today, actor }) {
     delivered_by: attribution, delivered_by_words: w, driver_first_name: driverFirst,
     service, stacked,
     in_person: inPersonRead(driverReview), in_person_says: inPersonSays,
+    /* The driver already texted the review link: no ask is prepared, only ALREADY REVIEWED / NOT NOW. */
+    link_already_sent: linkAlreadySent, link_sent_at: linkRead.sent ? linkRead.at : null,
     /* THE WORDS */
     text, last_name_needed: step !== STEPS.REVIEW_REQUEST && !nameOk,
     /* STATES */

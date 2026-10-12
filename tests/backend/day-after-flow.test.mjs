@@ -385,6 +385,69 @@ console.log('\n== the driver asking in person is context, never a block ==');
   eq('declined at the door: not asked', itemOf(q, declined).length, 0);
 }
 
+/* =================================================================== the review link the driver already sent */
+console.log('\n== the driver already texted the review link: no second ask, only ALREADY REVIEWED / NOT NOW (S-12) ==');
+{
+  const { raw, db } = world();
+  const TUE = '2031-05-20';
+  const qr = delivery(raw, { name: 'Quinn Readyqr', review: { outcome: 'ASKED', detail: '' } });                 // THEY'RE READY, QR shown
+  const scanned = delivery(raw, { name: 'Sam Scanned', review: { outcome: 'ASKED', detail: 'SCANNED' } });
+  const nophone = delivery(raw, { name: 'Nora Nophone', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });  // DIDN'T HAVE THEIR PHONE: link texted
+  const absent = delivery(raw, { name: 'Abe Absent', review: { outcome: 'ASKED', detail: '', link_sent_at: SAT + 'T20:30:00.000Z' } });   // the absent thank-you carried the link
+  const unsent = delivery(raw, { name: 'Una Unsent', review: { outcome: 'ASKED', detail: 'NEEDS_LINK', link_sent: false } });             // the driver says it did not go
+  const declined = delivery(raw, { name: 'Dee Declined', review: { outcome: 'ASKED', detail: 'NO_COMMIT' } });
+  const unknownDriver = delivery(raw, { name: 'Ula Unknown', completeAt: null, review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+
+  /* The check-in comes first, for everybody; the link only changes the review step after it. */
+  const q0 = await queue(db, 'BRAY', MON);
+  eq('the check-in is still due for the customer the driver sent the link to (the link changes only the review step)',
+    [itemOf(q0, nophone).map((i) => i.type), itemOf(q0, nophone).map((i) => !!i.draft)], [['FOLLOW_UP'], [true]]);
+  for (const id of [qr, scanned, nophone, absent, unsent, declined, unknownDriver]) await send(db, 'BRAY', id, 'FOLLOW_UP_SENT', 'x');
+  const q = await queue(db, 'BRAY', TUE);
+
+  for (const [label, id] of [['ready, QR shown', qr], ['scanned on the spot', scanned], ['the driver said they would, then un-sent it', unsent]]) {
+    const it = itemOf(q, id)[0];
+    ok(label + ': NOT a sent link, the request is still offered with its words', it && it.type === 'REVIEW_REQUEST' && !it.link_already_sent && !!it.draft, it);
+  }
+  eq('asked but declined at the door: not asked (unchanged)', itemOf(q, declined).length, 0);
+
+  const nop = itemOf(q, nophone)[0];
+  ok('did not have their phone, link texted: the review request is not due again, no words are prepared', nop && nop.type === 'REVIEW_REQUEST' && nop.link_already_sent === true && !nop.draft && !nop.auto_draft, nop);
+  eq('   the context says who sent it and when', nop.in_person_says, 'Review link already sent by Silas on Saturday.');
+  ok('   and it is not blocked, has no text button and no phone-or-name fix', !nop.blocked_reason && !nop.primary, { b: nop.blocked_reason, p: nop.primary });
+  eq('   the order sheet says the same', (await call(orderApi, 'Get', db, { path: '/orders/' + nophone, params: { orderId: nophone } })).data.follow_up.review_state, 'LINK_ALREADY_SENT');
+
+  const abs = itemOf(q, absent)[0];
+  ok('an absent-customer thank-you that carried the link (the driver stamped it): a sent link', abs && abs.link_already_sent === true && !abs.draft, abs);
+  eq('   said on the day the driver stamped', abs.in_person_says, 'Review link already sent by Silas on Saturday.');
+
+  const unk = itemOf(q, unknownDriver)[0];
+  ok('a delivery the app never saw: the driver is not named', unk && unk.link_already_sent === true && /^Review link already sent by the driver /.test(unk.in_person_says), unk && unk.in_person_says);
+
+  /* The yesterday wording. */
+  {
+    const { raw: r2, db: d2 } = world();
+    const y = delivery(r2, { name: 'Yves Yesterday', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+    await send(d2, 'BRAY', y, 'FOLLOW_UP_SENT', 'x');
+    eq('   (check-in done) the review step on Sunday', itemOf(await queue(d2, 'BRAY', SUN), y).map((i) => i.in_person_says), ['Review link already sent by Silas yesterday.']);
+  }
+
+  /* The two things that are left: ALREADY REVIEWED stops it and makes one thank-you due; NOT NOW holds it until tomorrow. */
+  await call(commsApi, 'Post', db, { path: '/comms', who: 'BRAY', body: { order_id: nophone, review: 'NOT_NOW', as_of: TUE } });
+  eq('NOT NOW holds it for today', itemOf(await queue(db, 'BRAY', TUE), nophone).length, 0);
+  const back = itemOf(await queue(db, 'BRAY', '2031-05-21'), nophone)[0];
+  ok('   and it comes back tomorrow, still with nothing to send', back && back.link_already_sent && !back.draft, back);
+  await call(commsApi, 'Post', db, { path: '/comms', who: 'BRAY', body: { order_id: nophone, review: 'ALREADY_REVIEWED' } });
+  const afterReviewed = itemOf(await queue(db, 'BRAY', '2031-05-21'), nophone);
+  ok('ALREADY REVIEWED: the request is gone and one thank-you is owed instead', afterReviewed.length === 1 && afterReviewed[0].type === 'THANK_YOU', afterReviewed.map((i) => i.type));
+
+  /* A person who already recorded the request as sent keeps the older stage (REQUEST_SENT outranks the driver's link). */
+  const both = delivery(raw, { name: 'Bo Both', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+  await send(db, 'BRAY', both, 'FOLLOW_UP_SENT', 'x');
+  await send(db, 'BRAY', both, 'REVIEW_REQUEST_SENT', 'x');
+  eq('a request HSF already recorded as sent is simply done', itemOf(await queue(db, 'BRAY', TUE), both).length, 0);
+}
+
 /* =================================================================== states: skip, snooze, not now */
 console.log('\n== states: SKIPPED, SNOOZED (until tomorrow), NOT NOW, and the window ==');
 {

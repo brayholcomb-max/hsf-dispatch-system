@@ -234,6 +234,56 @@ console.log('\n== 3. the figure is the fee sheet’s, never a second calculation
   ok('the confirmation code has no fee arithmetic of its own (no rate, no recommendation call)', !/per_minute|round_to|recommendDeliveryFee/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), null);
 }
 
+/* ============================================================================ 3b. A PRICE SET BY HAND */
+console.log('\n== 3b. a price set by hand: a FINAL TOTAL already has the fee in it, a base price does not ==');
+{
+  const w = world();
+  const items2 = [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }];   // two loads: the fee is $35
+  const sheet = async (id) => (await w.call(distanceGet, 'GET', '/api/operator/distance')).data.orders.find((o) => o.order_id === id);
+  const totalOf = (t) => { const m = /so your total would be \$([\d,.]+)\. Does that/.exec(t || ''); return m ? Math.round(Number(m[1].replace(/,/g, '')) * 100) : null; };
+
+  /* NORMAL: the amount due is the wood; the fee goes on top ($404 + $35). */
+  const normal = w.order('Norma Normal', { items: items2, due: 40400 });
+  await w.measure(normal, 51);
+  const an = await w.ackFor(normal); const sn = await sheet(normal);
+  eq('a normal order: the total is the amount due plus the fee', [an.ack_fee.fee_cents, an.ack_fee.total_cents, totalOf(an.suggested_text)], [3500, 43900, 43900]);
+  eq('  the fee sheet says the same figure and the same words', [sn.proposed_total_cents, totalOf(sn.fee_text)], [43900, 43900]);
+
+  /* HAND-SET FINAL TOTAL that already includes the fee: the total IS that figure, nothing is added. Set before the drive
+     was measured, and set after it (the measurement's snapshot of the wood is then stale). */
+  const fin = w.order('Fiona Final', { items: items2, due: 40400, extra: { amount_override_cents: 42000, pricing_treatment: 'FINAL_TOTAL' } });
+  await w.measure(fin, 51);
+  const af = await w.ackFor(fin); const sf = await sheet(fin);
+  eq('a hand-set FINAL TOTAL of $420 (fee inside): the confirmation says $420, not $455', [af.ack_fee.fee_cents, af.ack_fee.total_cents, totalOf(af.suggested_text)], [3500, 42000, 42000]);
+  eq('  the fee sheet agrees: the total, the text and the line under it', [sf.proposed_total_cents, totalOf(sf.fee_text), /set by hand with the fee included: \$420\.00/.test(sf.total_line || '')], [42000, 42000, true]);
+  eq('  and the fee itself is unchanged by it', [sf.recommended_fee_cents], [3500]);
+
+  const later = w.order('Lena Later', { items: items2, due: 40400 });
+  await w.measure(later, 51);                                       // measured at $404 ...
+  w.raw.prepare(`UPDATE orders SET amount_override_cents = 41000, pricing_treatment = 'FINAL_TOTAL' WHERE id = ?`).run(later);   // ... then a final total is set by hand
+  const al = await w.ackFor(later);
+  eq('a FINAL TOTAL set after the drive was measured: the confirmation says that figure ($410), not the old snapshot plus the fee', [al.ack_fee.total_cents, totalOf(al.suggested_text)], [41000, 41000]);
+
+  /* HAND-SET PRICE THAT EXCLUDES THE FEE (a base price, or an override nobody classified): the price plus the fee. */
+  const base = w.order('Bea Base', { items: items2, due: 40400, extra: { amount_override_cents: 38000, pricing_treatment: 'BASE_PRICE' } });
+  await w.measure(base, 51);
+  const ab = await w.ackFor(base); const sb = await sheet(base);
+  eq('a hand-set BASE price of $380: the confirmation says $380 + $35 = $415', [ab.ack_fee.total_cents, totalOf(ab.suggested_text)], [41500, 41500]);
+  eq('  the fee sheet agrees', [sb.proposed_total_cents, totalOf(sb.fee_text)], [41500, 41500]);
+  const legacy = w.order('Lee Legacy', { items: items2, due: 40400, extra: { amount_override_cents: 38000 } });
+  await w.measure(legacy, 51);
+  eq('an override nobody classified is the wood, as before: $380 + $35 = $415', (await w.ackFor(legacy)).ack_fee.total_cents, 41500);
+
+  /* A FINAL TOTAL with no price known cannot happen (an override is a price); a $0 final total is still a price. */
+  const comp = w.order('Cy Comped', { items: items2, due: 40400, extra: { amount_override_cents: 0, pricing_treatment: 'FINAL_TOTAL' } });
+  await w.measure(comp, 51);
+  eq('a final total of $0 says $0, not the fee', (await w.ackFor(comp)).ack_fee.total_cents, 0);
+
+  /* ONE CALCULATION: the confirmation and the sheet draw the total from the same helper. */
+  const src = readFileSync(join(ROOT, 'functions/_lib/ack-context.mjs'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  ok('the confirmation code does not add the fee itself', !/\+\s*(fee|figures\.fee_cents)|total\s*=.*\+/.test(src), null);
+}
+
 /* ============================================================================ 4. ONE TASK */
 console.log('\n== 4. one task: the separate fee card is folded into the unsent confirmation ==');
 let folded;

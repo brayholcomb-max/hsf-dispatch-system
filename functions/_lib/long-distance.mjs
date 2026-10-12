@@ -202,7 +202,7 @@ export function feeSentence(shown) {
   return parts.length ? parts.join('. ') + '.' : null;
 }
 
-export function feePresentation({ state, feeCents = null, subtotalCents = null, priceKnown = false } = {}) {
+export function feePresentation({ state, feeCents = null, subtotalCents = null, priceKnown = false, feeIncluded = false } = {}) {
   const s = String(state || 'LOCAL').toUpperCase();
   if (s === 'LOCAL' || s === 'UNCHECKED' || s === 'NOT_MEASURED') return { fee_line: null, total_line: null };
   if (s === 'FEE_WAIVED') return { fee_line: 'LONG-DISTANCE FEE: waived', total_line: null };
@@ -214,8 +214,10 @@ export function feePresentation({ state, feeCents = null, subtotalCents = null, 
   const fee_line = s === 'FEE_ACCEPTED'
     ? 'LONG-DISTANCE FEE: ' + fee + ' (agreed)'
     : 'LONG-DISTANCE FEE: ' + fee + ' (suggested, not agreed yet)';
+  /* A price set by hand as the FINAL TOTAL already has the fee in it: the total is that price, nothing is added. */
   const total_line = priceKnown && subtotalCents !== null && subtotalCents !== undefined
-    ? 'Order total with the fee: ' + money(Number(subtotalCents) + Number(feeCents))
+    ? (feeIncluded ? 'Order total, set by hand with the fee included: ' + money(Number(subtotalCents))
+      : 'Order total with the fee: ' + money(Number(subtotalCents) + Number(feeCents)))
     : 'The order price is not set yet, so there is no order total';
   return { fee_line, total_line };
 }

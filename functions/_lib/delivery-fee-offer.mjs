@@ -50,22 +50,41 @@ export async function openFeeQuote(db, orderId, distanceQuoteId) {
   return q && !q.outcome ? q : null;
 }
 
+/* A PRICE SET BY HAND CAN BE THE WHOLE BILL (operator-release-b-3, integration forecast S-10). Money authority records
+   the kind of a hand-set price in `orders.pricing_treatment`: 'FINAL_TOTAL' means the override is what the customer pays,
+   the long-distance fee already inside it; anything else (BASE_PRICE, an unclassified legacy override, no override) is the
+   wood, and the fee goes on top. The fee text and the confirmation must never add the fee to a price that already has it. */
+export function overrideIncludesFee(order) {
+  const o = order || {};
+  return String(o.pricing_treatment || '').toUpperCase().trim() === 'FINAL_TOTAL' &&
+    o.amount_override_cents !== null && o.amount_override_cents !== undefined;
+}
+
+/* THE ONE TOTAL: the wood plus the fee, or, for a price set by hand as the final total, that price. Null when the wood
+   has no price or there is no fee. */
+export function totalWithFee(order, subtotal, fee) {
+  if (fee === null || fee === undefined || subtotal === null || subtotal === undefined) return null;
+  return overrideIncludesFee(order) ? Number(order.amount_override_cents) : Number(subtotal) + Number(fee);
+}
+
 /* THE FIGURES THE TEXT TO THE CUSTOMER CARRIES: the fee and the total. One rule, used by the fee sheet's
    draft (GET /api/operator/distance) and by the confirmation text: a fee text already put to the customer
    for this measurement keeps the quoted figure; otherwise it is the policy's recommendation. The total is
-   the wood plus the fee, and exists only when the wood has a price. */
-export function feeTextFigures({ rec, sent = null, subtotal = null, priceKnown = false }) {
+   the wood plus the fee (or the hand-set final total, which already has the fee), and exists only when the wood
+   has a price. `order` is passed so a final total is recognised. */
+export function feeTextFigures({ rec, sent = null, subtotal = null, priceKnown = false, order = null }) {
   const recFee = rec && rec.fee_cents !== null && rec.fee_cents !== undefined ? rec.fee_cents : null;
   const fee = sent ? Number(sent.quoted_fee_cents) : recFee;
-  const total = priceKnown && subtotal !== null && subtotal !== undefined && fee !== null ? Number(subtotal) + fee : null;
-  return { fee_cents: fee, total_cents: total, recommended_fee_cents: recFee };
+  const total = priceKnown ? totalWithFee(order, subtotal, fee) : null;
+  return { fee_cents: fee, total_cents: total, recommended_fee_cents: recFee, includes_fee: overrideIncludesFee(order) };
 }
 
-/* The wood's price the fee text is stated against: the measurement's own snapshot (the price when the drive was
-   measured), else the order as it is now. The fee sheet and the confirmation both read it here. */
+/* The wood's price the fee text is stated against. A price a person has set by hand NOW is the price the customer is
+   told (the drive may have been measured before it was set). Otherwise the measurement's own snapshot (the price when
+   the drive was measured), else the order as it is now. The fee sheet and the confirmation both read it here. */
 export function quoteSubtotal(order, dq) {
-  if (dq && dq.subtotal_cents !== null && dq.subtotal_cents !== undefined) return Number(dq.subtotal_cents);
   const o = order || {};
   if (o.amount_override_cents !== null && o.amount_override_cents !== undefined) return Number(o.amount_override_cents);
+  if (dq && dq.subtotal_cents !== null && dq.subtotal_cents !== undefined) return Number(dq.subtotal_cents);
   return o.amount_due_cents === null || o.amount_due_cents === undefined ? null : Number(o.amount_due_cents);
 }

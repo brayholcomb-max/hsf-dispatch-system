@@ -30,7 +30,7 @@ import { readItems } from '../../_lib/order-items.mjs';
 import { readPolicy, normalizePolicy, orderJe, tripsFor, recommendDeliveryFee }
   from '../../_lib/delivery-fee-policy.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
-import { tripsForOrder, offerFor, latestFeeQuote, feeTextFigures, quoteSubtotal } from '../../_lib/delivery-fee-offer.mjs';
+import { tripsForOrder, offerFor, latestFeeQuote, feeTextFigures, quoteSubtotal, totalWithFee, overrideIncludesFee } from '../../_lib/delivery-fee-offer.mjs';
 import { foldedFeeOrders } from '../../_lib/ack-context.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
@@ -195,7 +195,7 @@ export async function raiseDistanceObligations(db) {
   await refreshLegacyProposals(db).catch(() => 0);
   const { results: waiting = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.title, o.package, o.custom_pieces, o.distance_state, o.amount_due_cents,
-            o.amount_override_cents,
+            o.amount_override_cents, o.pricing_treatment,
             q.id AS dq_id, q.proposed_fee_cents, q.subtotal_cents, q.road_minutes, q.road_miles,
             q.policy_json, q.expected_trips, q.order_je
        FROM orders o
@@ -226,8 +226,7 @@ export async function raiseDistanceObligations(db) {
     const fee = offer.rec.fee_cents;
     const last = await latestFeeQuote(db, w.id, w.dq_id);
     const sent = last && !last.outcome ? last : null;
-    const subtotal = w.subtotal_cents === null || w.subtotal_cents === undefined
-      ? subtotalOf(w) : Number(w.subtotal_cents);
+    const subtotal = quoteSubtotal(w, w);
     const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: w.amount_override_cents });
     const mins = offer.rec.minutes;
     const tail = mins + ' min one way' + (offer.trips > 1 ? ' \u00b7 ' + offer.trips + ' trips' : '') +
@@ -252,7 +251,7 @@ export async function raiseDistanceObligations(db) {
       specs.push({
         type: 'LONG_DISTANCE_PRICE_REQUIRED', entityType: 'order', entityId: w.id, urgency: 'HIGH',
         summary: 'Text ' + shortFirstLast(w.customer_name) + ' the long-distance fee: ' + feeWords(fee) +
-          (priceKnown && subtotal !== null ? ' (total ' + feeWords(subtotal + fee) + ')' : ''),
+          (priceKnown && subtotal !== null ? ' (total ' + feeWords(totalWithFee(w, subtotal, fee)) + ')' : ''),
         detail: tail
       });
     }
@@ -295,7 +294,7 @@ export const onRequestGet = handler(async (context) => {
 
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id AS order_id, o.customer_name, o.title, o.address, o.phone, o.distance_state,
-            o.distance_fee_cents, o.amount_due_cents, o.amount_override_cents,
+            o.distance_fee_cents, o.amount_due_cents, o.amount_override_cents, o.pricing_treatment,
             o.package, o.custom_pieces, o.service,
             o.requested_date, o.planned_date,
             q.id AS dq_id, q.quote_version, q.road_minutes, q.road_miles, q.excess_minutes,
@@ -330,12 +329,12 @@ export const onRequestGet = handler(async (context) => {
     const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: r.amount_override_cents });
     const recFee = rec && rec.fee_cents !== null ? rec.fee_cents : null;
     const knownTotal = (priceKnown && subtotal !== null && r.proposed_fee_cents !== null && r.proposed_fee_cents !== undefined)
-      ? subtotal + Number(r.proposed_fee_cents) : null;
+      ? totalWithFee(r, subtotal, Number(r.proposed_fee_cents)) : null;
     const shown = feePresentation({ state: r.distance_state,
       feeCents: r.distance_state === 'FEE_ACCEPTED' ? r.distance_fee_cents : r.proposed_fee_cents,
-      subtotalCents: subtotal, priceKnown });
+      subtotalCents: subtotal, priceKnown, feeIncluded: overrideIncludesFee(r) });
     /* The confirmation text (acknowledgment.mjs) takes these two numbers from the same function. */
-    const { fee_cents: textFee, total_cents: textTotal } = feeTextFigures({ rec, sent, subtotal, priceKnown });
+    const { fee_cents: textFee, total_cents: textTotal } = feeTextFigures({ rec, sent, subtotal, priceKnown, order: r });
     const settled = isSettled(r.distance_state);
     const phase = settled ? 'DONE' : unmeasured ? 'ADDRESS' : (sent ? 'WAITING' : (last ? 'CLOSED' : 'TEXT'));
     orders.push({
@@ -439,7 +438,7 @@ export const onRequestPost = handler(async (context) => {
   if (!orderId) return badRequest('order_id is required');
 
   const order = await db.prepare(
-    `SELECT id, customer_name, title, address, amount_due_cents, amount_override_cents,
+    `SELECT id, customer_name, title, address, amount_due_cents, amount_override_cents, pricing_treatment,
             distance_state, distance_fee_cents, order_status
        FROM orders WHERE id = ?`).bind(orderId).first();
   if (!order) return notFound('No such order');
@@ -497,14 +496,15 @@ export const onRequestPost = handler(async (context) => {
       customer_message: customerFeeText({
         surchargeCents: quote.surcharge_cents,
         /* No known price, no total in the text (PL-3). */
-        totalCents: quote.total_cents === undefined || !priceKnown ? null : quote.total_cents,
+        totalCents: quote.total_cents === undefined || !priceKnown ? null
+          : totalWithFee(order, subtotal, quote.surcharge_cents),
         customerName: order.customer_name, title: order.title, actor: actor && actor.identity
       }),
       last_name_needed: !who,
       last_name_words: who ? null : LAST_NAME_NEEDED_WORDS,
       price_known: priceKnown,
       ...feePresentation({ state: quote.state, feeCents: quote.surcharge_cents,
-        subtotalCents: subtotal, priceKnown }),
+        subtotalCents: subtotal, priceKnown, feeIncluded: overrideIncludesFee(order) }),
       road_available: road.available, road_reason: road.reason || null
     });
   }
