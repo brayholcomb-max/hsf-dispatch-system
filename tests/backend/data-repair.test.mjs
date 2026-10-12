@@ -26,7 +26,7 @@ import { moneyNeeds } from '../../functions/_lib/money-truth.mjs';
 import { factsStatement, barnArrivalOf, shiftEvidence } from '../../functions/_lib/shift-evidence.mjs';
 import { dayMoney } from '../../functions/_lib/day-money.mjs';
 import { loadEventDaySql } from '../../functions/_lib/day-association.mjs';
-import { recordPayment } from '../../functions/_lib/comp-payments.mjs';
+import { recordPayment, payTruth } from '../../functions/_lib/comp-payments.mjs';
 import * as repairApi from '../../functions/api/operator/data-repair.js';
 import * as officeApi from '../../functions/api/operator/back-office.js';
 
@@ -407,7 +407,7 @@ console.log('\n== D. PARTIAL DRIVER PAY ==');
   };
   const pay = (body) => call(officeApi.onRequestPost, '/api/operator/back-office', { pay: body });
   const comp = (id) => raw.prepare(`SELECT paid_cents, payment_status, paid_at, paid_method FROM employee_compensation WHERE id = ?`).get(id);
-  const rows = (id) => raw.prepare(`SELECT id, amount_cents, method, note, write_key, source, entered_by FROM employee_compensation_payments WHERE compensation_id = ? ORDER BY rowid`).all(id);
+  const rows = (id) => raw.prepare(`SELECT id, amount_cents, method, note, write_key, source, entered_by, paid_at FROM employee_compensation_payments WHERE compensation_id = ? ORDER BY rowid`).all(id);
   work('a', 'drv_a', DAY_OLD, 450, 12000);
 
   let r = await call(officeApi.onRequestGet, '/api/operator/back-office?view=pay-truth&compensation_id=cmp_a');
@@ -513,15 +513,39 @@ console.log('\n== D. PARTIAL DRIVER PAY ==');
   ok('16. two payments racing for the last $60.00: one lands, the other is refused, nothing is paid twice', landed === 1 && comp('cmp_d').paid_cents === 12000 && rows('cmp_d').length === 2,
     { statuses: racers.map((x) => x.status), paid: comp('cmp_d').paid_cents, rows: rows('cmp_d').length });
 
-  /* MIGRATION BACKFILL: a row paid before payments were itemized gets one PRE_ITEMIZED payment */
-  work('e', 'drv_a', addDays(TODAY, -50), 450, 12000, { paid_cents: 6000, paid_at: DAY_OLD, paid_method: 'VENMO', payment_status: 'PARTIAL' });
+  /* HISTORY NEEDS NO BACKFILL (operator-release-b-2). Migration 0092 is schema only. A record paid before payments were
+     itemized has paid_cents and no payment row; it reads correctly, and the first further payment itemizes the earlier amount
+     itself, in the same batch, as one PRE_ITEMIZED row. */
   const mig = readFileSync(join(ROOT, 'migrations', '0092_data_repair.sql'), 'utf8');
-  const backfill = mig.slice(mig.indexOf('INSERT INTO employee_compensation_payments'), mig.indexOf('-- 0059 froze'));
-  raw.exec(backfill);
-  eq('17. the migration backfill itemizes a payment made before it (one PRE_ITEMIZED row), and is safe to run twice',
-    (raw.exec(backfill), rows('cmp_e').map((x) => [x.amount_cents, x.source])), [[6000, 'PRE_ITEMIZED']]);
+  ok('17. migration 0092 writes no rows: no INSERT or UPDATE statement outside its triggers', !/^\s*(INSERT|UPDATE|DELETE)\b/im.test(mig.replace(/CREATE TRIGGER[\s\S]*?\nEND;/g, '')), null);
+  work('e', 'drv_a', addDays(TODAY, -50), 450, 12000, { paid_cents: 6000, paid_at: DAY_OLD, paid_method: 'VENMO', payment_status: 'PARTIAL' });
+  eq('    a record paid before payments were itemized has no payment row', rows('cmp_e').length, 0);
+  const truthE = await payTruth(db, 'cmp_e');
+  eq('    and reads PART PAID from paid_cents: $60.00 of $120.00, $60.00 owed', [truthE.state_words, truthE.paid_cents, truthE.remaining_cents, truthE.unitemized_cents], ['PART PAID', 6000, 6000, 6000]);
   r = await pay({ compensation_id: 'cmp_e', method: 'CASH', amount: '60', write_key: 'pay-key-0401' });
-  ok('    and the part-payment made before this release can be completed', r.status === 200 && r.data.status === 'PAID' && comp('cmp_e').paid_cents === 12000, r.data);
+  ok('    the part-payment made before this release can be completed WITHOUT any backfill', r.status === 200 && r.data.status === 'PAID' && comp('cmp_e').paid_cents === 12000, r.data);
+  eq('    it itemized the earlier amount first, then the new payment: two rows summing to what was owed',
+    rows('cmp_e').map((x) => [x.amount_cents, x.source]), [[6000, 'PRE_ITEMIZED'], [6000, 'PAYMENT']]);
+  eq('    and nothing is left un-itemized', (await payTruth(db, 'cmp_e')).unitemized_cents, 0);
+  r = await pay({ compensation_id: 'cmp_e', method: 'CASH', amount: '1', write_key: 'pay-key-0402' });
+  ok('    paid in full: another payment is refused', r.status === 409 && r.error.code === 'ALREADY_PAID_IN_FULL' && rows('cmp_e').length === 2, r.body);
+
+  /* THE OPTIONAL SCRIPT (scripts/backfill-0092-pay-payments.sql), run as written against the real schema */
+  const script = readFileSync(join(ROOT, 'scripts', 'backfill-0092-pay-payments.sql'), 'utf8');
+  work('g', 'drv_a', addDays(TODAY, -49), 450, 12000, { paid_cents: 12000, paid_at: DAY_OLD, paid_method: 'CASH', payment_status: 'PAID' });
+  work('h', 'drv_a', addDays(TODAY, -48), 300, 8000);   // never paid: must get no row
+  const before = raw.prepare(`SELECT id, paid_cents, owed_cents, payment_status, updated_at FROM employee_compensation ORDER BY id`).all();
+  raw.exec(script);
+  eq('17b. the optional script itemizes a record paid before 0092 as one PRE_ITEMIZED row, with the record’s own date and method',
+    rows('cmp_g').map((x) => [x.amount_cents, x.source, x.method, x.paid_at]), [[12000, 'PRE_ITEMIZED', 'CASH', DAY_OLD]]);
+  eq('     a record never paid gets no row', rows('cmp_h').length, 0);
+  eq('     a record the code already itemized is not itemized again', rows('cmp_e').map((x) => x.source), ['PRE_ITEMIZED', 'PAYMENT']);
+  const n1 = raw.prepare(`SELECT COUNT(*) AS n FROM employee_compensation_payments`).get().n;
+  raw.exec(script);
+  eq('     run twice, it writes nothing the second time', raw.prepare(`SELECT COUNT(*) AS n FROM employee_compensation_payments`).get().n, n1);
+  eq('     and it changes no pay record', raw.prepare(`SELECT id, paid_cents, owed_cents, payment_status, updated_at FROM employee_compensation ORDER BY id`).all(), before);
+  eq('     every paid record now has its payments summing to paid_cents',
+    raw.prepare(`SELECT c.id FROM employee_compensation c JOIN (SELECT compensation_id, SUM(amount_cents) AS s FROM employee_compensation_payments GROUP BY compensation_id) p ON p.compensation_id = c.id WHERE c.paid_cents IS NOT NULL AND c.paid_cents <> p.s`).all(), []);
 
   /* THE DAY'S PAY LINE READS PART PAID */
   ins(raw, 'routes', { id: 'rte_pay', route_date: DAY_OLD, driver_id: 'drv_a', status: 'APPROVED', data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });

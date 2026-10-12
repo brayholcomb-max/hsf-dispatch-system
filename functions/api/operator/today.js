@@ -1354,7 +1354,7 @@ export const onRequestGet = handler(async (context) => {
     /* A CARD A NOTIFICATION OPENS MUST BE ON THE SCREEN IT OPENS (notify-lyle-1). A driver who has
        not left, or whose truck blocks his route: bounded by the drivers on the day, and each one is
        something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
-       so it sorts to the top and is never the card the cap reaches; the set stays at ten.) */
+       so it sorts to the top and is never the card the cap reaches; the set is ten here and eleven with the day-after line below.) */
     'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
     /* THE DAY-AFTER LINE ALWAYS APPEARS (day-after-1). One card for the whole category, however many
        deliveries are owed a text, so it is bounded; routine and last in its severity, it was exactly the kind of

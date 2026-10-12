@@ -36,8 +36,23 @@ const DAY = businessToday();
 const YESTERDAY = addDays(DAY, -1);
 const OLD = addDays(DAY, -14);
 const PAST = '2026-10-03';
-const NOW = Date.now();
 const DAY_START = Date.parse(businessDayRange(DAY).startIso);
+/* THE FIXTURE NEEDS A MORNING OF TODAY'S CLOCK (operator-release-b-2). Phone writes use the real clock and the server refuses a
+   phone time later than its own, so every tap in the timeline below has to be in the past and still inside today. In the first
+   ~18 minutes after midnight New York there is no such room: the compressed morning collapses onto one instant, taps are
+   re-stamped at the server's time and pay is never derived (found 2026-10-12 as "shift-evidence failing after midnight";
+   reproduced on origin/main e5d1bab3 with a shifted clock, so it is not a product regression). The suite therefore waits until
+   the day has 21 minutes on the clock and says so, instead of reporting a failure that is only the time of day. */
+const MIN_ROOM_MIN = 21;
+{
+  const roomMin = (Date.now() - DAY_START) / 60000;
+  if (roomMin >= 0 && roomMin < MIN_ROOM_MIN) {
+    const waitMs = Math.ceil((MIN_ROOM_MIN - roomMin) * 60000) + 1000;
+    console.log('WAITING ' + Math.round(waitMs / 1000) + ' s: it is ' + roomMin.toFixed(1) + ' min after midnight New York and this suite needs ' + MIN_ROOM_MIN + ' (not a failure)');
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+}
+const NOW = Date.now();
 /* Room on today's clock for a whole morning, compressed when this runs just after midnight. */
 const SPAN = Math.max(20, Math.min(300, Math.floor((NOW - DAY_START) / 60000) - 3));
 const at = (minAgo) => new Date(Math.max(DAY_START + 60000, NOW - Math.round(minAgo) * 60000)).toISOString();

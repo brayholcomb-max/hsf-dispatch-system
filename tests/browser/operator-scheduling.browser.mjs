@@ -230,7 +230,10 @@ try {
   console.log('\n== A: 5 orders, 2 drivers, no suggest step ==');
   {
     const a1 = await makeDriver('ZZ UI SchA1', { capacity: 4, date: dateA });
-    await makeDriver('ZZ UI SchA2', { capacity: 4, date: dateA });
+    const a2 = await makeDriver('ZZ UI SchA2', { capacity: 4, date: dateA });
+    /* The TEAM is the roster's preferred drivers, and the group text has a first step only when there is a team (or the day is
+       short). These two are the team for day A, so ASK DRIVERS below has a step to show. */
+    for (const t of [a1, a2]) await api('/api/operator/roster', { body: { driver_id: t.id, preferred_group: true } });
     for (const l of ['A1', 'A2', 'A3', 'A4', 'A5']) {
       await makeOrder(dateA, l, [{ package: 'JUNIOR', quantity: 1 }]);
     }
@@ -821,7 +824,8 @@ try {
         /* SCOPED TO THE SHEET THIS BLOCK IS ABOUT (5.0H.55). */
         yes: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="YES"]').length : 0,
         no: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NO"]').length : 0,
-        unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="PENDING"]').length : 0,
+        /* availability-truth-1 (contract): the third button is NOT ASKED (response NOT_ASKED), no longer PENDING. */
+        unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NOT_ASKED"]').length : 0,
         askBtn: !!document.querySelector('#sheetBody [data-act="outreach-open"]'),
         saysThisDay: /THIS day only/i.test(text),
         /* Rows outside the "everybody else" disclosure: what a person sees. */
@@ -835,7 +839,7 @@ try {
       });
     })()`));
     ok('the availability list opens', av.open, av);
-    ok('  with AVAILABLE / NOT AVAILABLE / UNKNOWN per driver',
+    ok('  with CAN DRIVE / CAN\u2019T DRIVE / NOT ASKED per driver',
       av.yes > 0 && av.no === av.yes && av.unknown === av.yes, av);
     ok('  and the list is the people in play, not the whole roster',
       av.inPlayRows > 0 && av.inPlayRows <= 40,

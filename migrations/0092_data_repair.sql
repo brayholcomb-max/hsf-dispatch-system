@@ -12,7 +12,9 @@
 --                                         touched; the override says which day and route it belongs to.
 --   D  employee_compensation_payments     every payment to a driver is its own row. employee_compensation
 --                                         .paid_cents stays the running total, so every existing reader
---                                         keeps working.
+--                                         keeps working. THIS MIGRATION WRITES NO ROWS (see D below): the
+--                                         one-time itemization of history is the optional, owner-approved
+--                                         scripts/backfill-0092-pay-payments.sql.
 --
 -- A (move a past sale) needs no new table: it writes economic_corrections and audit_log rows.
 --
@@ -20,6 +22,8 @@
 -- the same batch as the row), and every table here refuses UPDATE and DELETE.
 --
 -- Rollback: drop the three tables; restore employee_comp_payment_is_final from 0059.
+--
+-- SCHEMA ONLY (operator-release-b-2). Applying this migration changes no existing row and writes no money row.
 
 -- ---------------------------------------------------------------------------------------------
 -- B. TIP CORRECTIONS (and the settlement of a balance a correction leaves)
@@ -103,9 +107,12 @@ BEGIN SELECT RAISE(ABORT, 'day_association_overrides is append-only: an override
 -- the pay-readiness check read the same number they always did.
 --
 --   source PAYMENT        recorded through MARK PAID
---   source PRE_ITEMIZED   a payment recorded before payments were itemized (backfilled below, one per
---                         compensation row that already had paid_cents), so sum(payments) = paid_cents
---                         holds for every row from the first day.
+--   source PRE_ITEMIZED   a payment recorded before payments were itemized: one row per compensation row that
+--                         already had paid_cents, so sum(payments) = paid_cents. NOT WRITTEN HERE. The code
+--                         itemizes such a record itself, in the same batch, the first time a further payment is
+--                         recorded on it (comp-payments.mjs), and reads it from paid_cents until then. Writing
+--                         every historical row at once is scripts/backfill-0092-pay-payments.sql, run only if
+--                         the owner approves it.
 -- ---------------------------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS employee_compensation_payments (
   id               TEXT PRIMARY KEY,
@@ -139,16 +146,6 @@ WHEN EXISTS (SELECT 1 FROM employee_compensation_payments p WHERE p.compensation
        WHERE p.compensation_id = NEW.compensation_id) + NEW.amount_cents
      > (SELECT c.owed_cents FROM employee_compensation c WHERE c.id = NEW.compensation_id)
 BEGIN SELECT RAISE(ABORT, 'OVERPAY: that payment is more than is still owed'); END;
-
--- Payments made before this migration: one PRE_ITEMIZED row per row that already had paid_cents and no itemized
--- payment yet (so it is safe to run again: a row that has any payment row is never itemized a second time).
-INSERT INTO employee_compensation_payments
-  (id, compensation_id, driver_id, amount_cents, paid_at, method, note, write_key, source, entered_by, created_at)
-SELECT 'cpay_pre_' || c.id, c.id, c.driver_id, c.paid_cents, c.paid_at, c.paid_method, c.paid_note, NULL,
-       'PRE_ITEMIZED', COALESCE(c.verified_by, c.entered_by, 'SYSTEM'), COALESCE(c.updated_at, c.created_at)
-  FROM employee_compensation c
- WHERE c.paid_cents IS NOT NULL AND c.paid_cents > 0
-   AND NOT EXISTS (SELECT 1 FROM employee_compensation_payments x WHERE x.compensation_id = c.id);
 
 -- 0059 froze paid_cents / paid_at / paid_method for ever once set. That stays true, with ONE exception:
 -- the figure may rise to exactly the sum of the itemized payments (a later payment row must exist first),

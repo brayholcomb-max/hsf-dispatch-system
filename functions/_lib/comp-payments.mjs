@@ -21,6 +21,8 @@
  *   nothing says whether it is a retry or a second payment; the sheet always sends a key.
  *   employee_compensation.paid_cents stays the running total, written in the same batch as the payment
  *   row, so every reader (people-to-pay, day money, pay readiness) keeps reading one number.
+ *   A payment recorded before this existed (paid_cents set, no payment row) needs no backfill: the next payment itemizes it
+ *   first, in the same batch (recordPayment). payTruth reads such a record from paid_cents either way.
  *   No pay policy is decided here. */
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
@@ -240,6 +242,23 @@ export async function recordPayment(db, input, actor) {
   const oldPaid = t.state === 'NOT_PAID' ? -1 : t.paid_cents;
   const status = p.full ? 'PAID' : 'PARTIAL';
   const stmts = [];
+  /* A PAYMENT MADE BEFORE PAYMENTS WERE ITEMIZED IS ITEMIZED HERE, IN THE SAME BATCH (operator-release-b-2). Migration 0092 no
+     longer backfills history (the optional scripts/backfill-0092-pay-payments.sql does), so a record whose earlier payment is
+     only in paid_cents has no payment row yet, and 0092's guard on paid_cents wants paid_cents to equal the sum of the rows.
+     The earlier amount becomes one PRE_ITEMIZED row (the very row, id and values, the script writes), then the new payment
+     follows it. Same batch, so both land or neither; a second writer finds paid_cents moved and writes nothing. */
+  const preCents = payId ? Math.max(0, Number(t.paid_cents || 0) - t.payments.reduce((n, x) => n + Number(x.amount_cents || 0), 0)) : 0;
+  if (payId && preCents > 0) {
+    stmts.push(db.prepare(
+      `INSERT INTO employee_compensation_payments
+         (id, compensation_id, driver_id, amount_cents, paid_at, method, note, write_key, source, entered_by, created_at)
+       SELECT 'cpay_pre_' || c.id, c.id, c.driver_id, ?, c.paid_at, c.paid_method, c.paid_note, NULL,
+              'PRE_ITEMIZED', COALESCE(c.verified_by, c.entered_by, 'SYSTEM'), COALESCE(c.updated_at, c.created_at)
+         FROM employee_compensation c
+        WHERE c.id = ? AND c.status = 'RECORDED' AND COALESCE(c.paid_cents, -1) = ?
+          AND NOT EXISTS (SELECT 1 FROM employee_compensation_payments x WHERE x.id = 'cpay_pre_' || c.id)`
+    ).bind(preCents, t.compensation_id, oldPaid));
+  }
   if (payId) {
     stmts.push(db.prepare(
       `INSERT INTO employee_compensation_payments (id, compensation_id, driver_id, amount_cents, paid_at, method, note, write_key, source, entered_by, created_at)
@@ -285,7 +304,7 @@ export async function recordPayment(db, input, actor) {
       message: over ? 'That is more than is still owed (' + money(fresh ? fresh.remaining_cents : 0) + '). Nothing was recorded.' : 'Nothing was recorded: ' + String((err && err.message) || err).slice(0, 160),
       ...(fresh ? { still_owed_cents: fresh.remaining_cents } : {}) } } };
   }
-  const applied = (payId ? res[1] : res[0]).meta.changes;
+  const applied = res[(preCents > 0 ? 1 : 0) + (payId ? 1 : 0)].meta.changes;   // the UPDATE follows the (optional) PRE_ITEMIZED row and the payment row
   if (!applied) {
     const fresh = await payTruth(db, t.compensation_id);
     return { status: 409, body: { ok: false, error: { code: 'CHANGED_UNDERNEATH', message: 'This pay record changed while you were confirming. Nothing was recorded. It now reads ' +

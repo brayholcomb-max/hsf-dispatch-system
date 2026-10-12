@@ -416,8 +416,11 @@ ok('  never on page load',
   !/^\s*Notification\.requestPermission\(\)/m.test(opJs), 'a bare requestPermission call exists');
 ok('  it explains the iPhone Home Screen requirement rather than failing silently',
   /Home Screen app/.test(opJs), null);
-ok('  and says the notification carries no customer detail',
-  /No customer[\s\S]{0,80}name, no number, no amount/.test(opJs), null);
+/* notify-deeplink-1 (owner 2026-10-11) changed this on purpose: the notification says who it is about by FIRST name (or the
+   recorded Mr./Ms. + last name), because a lock screen that says "something needs you" is not a task. What it never carries is
+   the sensitive detail: no phone number, no address, no amount. */
+ok('  and says what the notification carries: a first name, and never a number, an address or an amount',
+  /names the driver or the customer by first name[\s\S]{0,160}never a phone number, an address or an amount/.test(opJs), null);
 ok('  while making clear the work stays on TODAY either way',
   /stays on TODAY/.test(opJs), null);
 

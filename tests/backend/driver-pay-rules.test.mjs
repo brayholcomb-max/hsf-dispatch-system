@@ -415,5 +415,92 @@ console.log('\n== tips: the driver’s money, never revenue or expense ==');
     [martha.m.position.contribution_cents], [none.m.position.contribution_cents]);
 }
 
+/* ======================================================================================== ONE DAY, EVERY CATEGORY (operator-release-b-2)
+ * Regression proof that no category contaminates another. One driver, one closed day:
+ *   LABOR     told 7:00 AM at the barn, the official end 2:30 PM: 7.5 h x $16 = $120.00
+ *   REVIEW    a 5-star review from that driver's customer: its OWN $5.00 line
+ *   REFERRAL  a Junior this driver referred, delivered: its OWN $30.00 line
+ *   TIP A     a $20 cash tip he kept: not owed, not revenue, not expense
+ *   TIP B     a $5 tip HSF received by Zelle: owed to him, not revenue, not expense
+ * and each total must be exact: labor $120.00, review bonus $5.00, referral $30.00, tips owed $5.00, cash kept $20.00,
+ * HSF collected two deliveries at $295.00 = $590.00 and nothing else counts as revenue. */
+console.log('\n== one day with every category: each total exact, nothing bleeds into another ==');
+{
+  const { raw, db } = world();
+  const D = '2031-06-28';   // June is EDT: 7:00 AM Georgia = 11:00Z, 2:30 PM = 18:30Z
+  /* Delivery A: Kathryn's order, paid in cash, the driver kept a $20 cash tip. */
+  const a = driverDay(raw, { id: 'rte_all', driver: 'drv_warrick', date: D, depart: z(D, '12:00'), close: z(D, '18:30') });
+  packet(raw, D, 'Drivers, Sat Jun 28.\nWarrick: at the barn 7:00 AM, out 8:00 AM. Loads 1st.');
+  raw.prepare(`UPDATE orders SET customer_name = 'Kathryn Hillingham', phone = '(555) 440-1001' WHERE id = ?`).run(a.order);
+  ins(raw, 'completion_events', { event_id: 'ev_all', route_stop_id: a.stop, event_type: 'COMPLETE', event_payload_json: '{}',
+    client_created_at: z(D, '15:00'), server_received_at: z(D, '15:00') });
+  ins(raw, 'payment_status', { route_stop_id: a.stop, method: 'CASH', verified_amount_cents: 29500, tip_cents: 2000,
+    reconciliation_status: 'VERIFIED', updated_at: ts });
+  ins(raw, 'revenue_entries', { id: 'rev_all_a', occurred_date: D, amount_cents: 29500, received_cents: 29500, status: 'RECEIVED',
+    payment_method: 'CASH', source_type: 'APP_DELIVERY', source_ref: 'stop:' + a.stop, order_id: a.order, route_stop_id: a.stop,
+    driver_id: 'drv_warrick', data_mode: 'PRODUCTION', tip_cents: null, difference_cents: 0, difference_class: null, created_at: ts, updated_at: ts });
+  /* Delivery B: a Junior THIS driver referred, paid by Zelle with $5 over the price (a tip HSF received). */
+  ins(raw, 'orders', { id: 'ord_all_b', customer_name: 'Referred Customer', canonical_key: 'ck_all_b', package: 'JUNIOR', service: 'STACKED',
+    order_status: 'COMPLETED', amount_due_cents: 29500, preferred_driver_id: 'drv_warrick', preferred_driver_note: 'Referred by Warrick',
+    created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
+  ins(raw, 'order_items', { id: 'oi_all_b', order_id: 'ord_all_b', package: 'JUNIOR', quantity: 1, seq: 1, created_at: ts, updated_at: ts });
+  ins(raw, 'route_stops', { id: 'stp_all_b', route_id: 'rte_all', order_id: 'ord_all_b', stop_sequence: 2, status: 'COMPLETE', created_at: ts, updated_at: ts });
+  ins(raw, 'payment_status', { route_stop_id: 'stp_all_b', method: 'ZELLE', verified_amount_cents: 30000, tip_cents: 500,
+    reconciliation_status: 'VERIFIED', updated_at: ts });
+  ins(raw, 'revenue_entries', { id: 'rev_all_b', occurred_date: D, amount_cents: 29500, received_cents: 29500, status: 'RECEIVED',
+    payment_method: 'ZELLE', source_type: 'APP_DELIVERY', source_ref: 'stop:stp_all_b', order_id: 'ord_all_b', route_stop_id: 'stp_all_b',
+    driver_id: 'drv_warrick', data_mode: 'PRODUCTION', tip_cents: 500, difference_cents: 0, difference_class: null, created_at: ts, updated_at: ts });
+  /* The 5-star review from Kathryn (delivery A's customer), confirmed by a person, through the real bonus path. */
+  const rv = newId('rev'), mt = newId('mat');
+  ins(raw, 'review_events', { id: rv, source: 'GOOGLE', reviewer_name: 'Kathryn Morland', normalized_name: 'kathrynmoseley', rating: 5,
+    review_text: null, review_date: '2031-06-29', review_date_basis: 'REAL', imported_at: ts });
+  ins(raw, 'review_matches', { id: mt, review_event_id: rv, order_id: a.order, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: ts });
+  const bonus = await createBonus(db, rowOf(raw, mt), { newId, now: ts });
+  eq('the 5-star review pays the driver who delivered it, $5.00', [bonus.created, bonus.decision.driver_id, bonus.decision.amount_cents], [true, 'drv_warrick', 500]);
+
+  await pay(db, 'rte_all');
+  const w = workOf(raw, 'rte_all');
+  const c = compOf(raw, w.id);
+  eq('LABOR: told 7:00 AM to the official 2:30 PM end is 7.5 h x $16 = $120.00', [w.minutes, c.base_cents], [450, 12000]);
+  eq('  the pay record holds labor, then $35 of bonus (review $5 + referral $30), and owes exactly $155.00 (no tip anywhere in it)',
+    [c.base_cents, c.bonus_cents, c.adjustment_cents, c.owed_cents], [12000, 3500, 0, 15500]);
+  eq('  the ledger holds the one referral, $30.00', raw.prepare(`SELECT order_id, amount_cents FROM driver_referral_bonuses`).all().map((r) => [r.order_id, r.amount_cents]), [['ord_all_b', 3000]]);
+
+  const m = await dayMoney(db, D, {});
+  const line = m.drivers.find((d) => d.driver_id === 'drv_warrick');
+  eq('the day line keeps them apart: labor $120.00, review bonus $5.00, referral $30.00',
+    [line.base_cents, line.bonus_cents, line.referral_bonus_cents, line.referral_bonus_label], [12000, 500, 3000, 'Referral bonus']);
+  eq('  HSF owes him $155.00 in pay; the day’s totals carry labor, review and referral each once',
+    [line.owed_cents, m.costs.labor_cents, m.costs.bonus_cents, m.costs.referral_bonus_cents, m.costs.known_total_cents], [15500, 12000, 500, 3000, 15500]);
+  eq('TIPS: $25.00 recorded, $5.00 reached HSF (owed to him, outside his pay), $20.00 is cash he kept (owed to nobody)',
+    [line.tips_kept_cents, line.tips_hsf_holds_cents, line.tips_cash_kept_cents], [2500, 500, 2000]);
+  eq('  shown as "kept by driver (cash)"', line.tips_words, '$20.00 kept by driver (cash)');
+  eq('  no expense row exists for any tip', raw.prepare(`SELECT COUNT(*) AS n FROM expenses`).get().n, 0);
+  eq('  and no tip is inside a cost: known costs are pay only', m.costs.known_total_cents, 12000 + 500 + 3000);
+  const rev = await revenueTotals(db, {});
+  eq('REVENUE: two $295.00 deliveries = $590.00 collected; the $5.00 tip is beside it, the cash tip is not here at all',
+    [rev.collected_cents, rev.tips_cents], [59000, 500]);
+  const byDrv = await moneyByDriver(db, D);
+  eq('  the per-driver expected figure is the two prices, not a cent of tip', byDrv.totals.expected_cents, 59000);
+  ok('  the pay text names the review, the referral and the tip HSF holds',
+    /Referral bonus: \$30\.00/.test(line.pay_text || '') && /\$5\.00/.test(line.pay_text || '') && /Tip money HSF received for you: \$5\.00/.test(line.pay_text || ''), line.pay_text);
+}
+
+/* KATHRYN RULE: referral bonuses start with deliveries on 2026-10-11. The owner decides whether they reach back. */
+console.log('\n== referral start date: the first paid delivery day is 2026-10-11 ==');
+{
+  eq('the constant is the owner’s date', REFERRAL_BONUS_FROM, '2026-10-11');
+  for (const [day, expected] of [['2026-10-10', 0], ['2026-10-11', 1]]) {
+    const { raw, db } = world();
+    ins(raw, 'routes', { id: 'rte_b', route_date: day, driver_id: 'drv_warrick', status: 'APPROVED', version: 1, created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
+    ins(raw, 'orders', { id: 'ord_b', customer_name: 'Boundary', canonical_key: 'ck_b', package: 'JUNIOR', service: 'STACKED', order_status: 'COMPLETED',
+      amount_due_cents: 29500, preferred_driver_id: 'drv_silas', created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
+    ins(raw, 'order_items', { id: 'oi_b', order_id: 'ord_b', package: 'JUNIOR', quantity: 1, seq: 1, created_at: ts, updated_at: ts });
+    ins(raw, 'route_stops', { id: 'stp_b', route_id: 'rte_b', order_id: 'ord_b', stop_sequence: 1, status: 'COMPLETE', created_at: ts, updated_at: ts });
+    eq('a Junior delivered ' + day + (expected ? ' is paid $30.00' : ' is not paid by machinery'),
+      [await recordReferralBonuses(db, { now: ts }), raw.prepare(`SELECT COUNT(*) AS n FROM driver_referral_bonuses`).get().n], [expected, expected]);
+  }
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

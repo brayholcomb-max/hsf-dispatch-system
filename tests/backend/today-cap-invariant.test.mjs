@@ -146,7 +146,11 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      members.includes('OBLIGATION_DAY_REVIEW'), members);
   ok('  and the promise-at-risk card still cannot either',
      members.includes('PROMISE_AT_RISK'), members);
-  ok('  the set stays small enough to mean something', members.length <= 10, members.length);
+  /* Eleven since day-after-1 (fb954ea8): OBLIGATION_CUSTOMER_FOLLOW_UP, one card for the whole day-after category, which
+     the owner wants always on TODAY. Every member is bounded, and RESCUE_LIMIT below still caps the rescue. A twelfth is a
+     decision to make out loud, not a number to bump. */
+  ok('  the set stays small enough to mean something', members.length <= 11, members.length);
+  ok('  and the one that made it eleven is the single day-after line', members.includes('OBLIGATION_CUSTOMER_FOLLOW_UP'), members);
   ok('  and every rescue is still bounded by a limit',
      /RESCUE_LIMIT\s*=\s*\d+/.test(SRC) && /\.slice\(0, RESCUE_LIMIT\)/.test(SRC), null);
 }

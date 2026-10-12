@@ -212,7 +212,13 @@ const ENTITIES = {
      back from an export is one nobody can audit. */
   tip_corrections: 'SELECT * FROM tip_corrections ORDER BY created_at DESC',
   day_association_overrides: 'SELECT * FROM day_association_overrides ORDER BY created_at DESC',
-  employee_compensation_payments: 'SELECT * FROM employee_compensation_payments ORDER BY created_at DESC'
+  employee_compensation_payments: 'SELECT * FROM employee_compensation_payments ORDER BY created_at DESC',
+  /* operator-release-b-2 (0094, 0097): business data, exported with rows so a backup or an audit never reads a confident
+     zero. day_packets holds the drafted and SENT driver group text (it is what pay start is read from); the equipment
+     rows say who used HSF's wheelbarrow or strap; driver_referral_bonuses is the once-per-order referral ledger. */
+  day_packets: 'SELECT * FROM day_packets ORDER BY delivery_date, generated_at, id',
+  day_packet_equipment: 'SELECT * FROM day_packet_equipment ORDER BY delivery_date, driver_id',
+  driver_referral_bonuses: 'SELECT * FROM driver_referral_bonuses ORDER BY created_at, id'
 };
 
 function toCsv(rows) {

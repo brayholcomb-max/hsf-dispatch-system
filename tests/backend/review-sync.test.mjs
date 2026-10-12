@@ -323,8 +323,9 @@ ok('a matched reviewer with a phone is offered', !!dueB,
 if (dueB) {
   ok('with the owner’s wording', /Thank you so much for taking the time to leave us a review/.test(dueB.suggested_text));
   ok('and the crew mention', /our high school crew/.test(dueB.suggested_text));
-  /* owner rule 2026-10-06: no title recorded -> first name, never a guessed Mr./Ms. */
-  ok('addressed by first name when no title is recorded, never a guessed Mr.', /^Hi Zz,/.test(dueB.suggested_text) && !/^Hi M[rs]\./.test(dueB.suggested_text),
+  /* OWNER RULE 2026-10-08: a reviewer has no recorded title, so HSF never guesses Mr./Ms.: the first
+     name (the fixture's first word is the marker "ZZ"). */
+  ok('addressed by first name, never a guessed Mr.', /^Hi ZZ, /.test(dueB.suggested_text) && !/Mr\.|Ms\./.test(dueB.suggested_text),
      dueB.suggested_text.slice(0, 20));
   eq('it is a thank-you, not a follow-up', dueB.kind, 'THANK_YOU');
 }

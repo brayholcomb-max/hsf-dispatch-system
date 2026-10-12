@@ -225,8 +225,10 @@ let orderA, orderB, orderC;
     /received your online order|order came through/i.test(draft));
   ok('and it schedules nothing at all',
     !/(saturday|day[ -]before(?! your order)|\beta\b|work for you|time window)/i.test(draft), draft);
-  ok('the three approved wordings are all offered',
-    (preview.data.card && preview.data.card.variants || []).length === 3);
+  /* Owner 2026-10-08 (owner-review-train-3): "ONE version only, no variations". The three wordings are gone; the one
+     draft that is offered is RECOMMENDED (acknowledgment.test.mjs holds the same rule). */
+  const ackVariants = (preview.data.card && preview.data.card.variants) || [];
+  ok('exactly one acknowledgment wording is offered, RECOMMENDED', ackVariants.length === 1 && ackVariants[0].id === 'RECOMMENDED', ackVariants.map((v) => v.id));
   eq('and it is labelled a draft, not a message',
     preview.data.card && preview.data.card.heading, 'SUGGESTED DRAFT');
 

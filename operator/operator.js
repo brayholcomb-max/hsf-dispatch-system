@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.2';
 
   var state = {
     screen: 'today',
@@ -2353,6 +2353,8 @@
     else if ((gr.everyone.recipients || []).length && (gr.team.recipients || []).length) {
       out += '<p class="sub" data-round-note="EVERYONE">If the day is still short after the team answers, EVERYONE ELSE appears here.</p>';
     }
+    /* NEITHER STEP IS OFFERED: say so, rather than leave a sheet that looks broken. */
+    if (!out) out = '<p class="sub" data-round-note="NONE">No group text to send right now. It appears here when some drivers are marked as your team, or when the day is short.</p>';
     return out;
   }
   /* ONE LINE AT THE TOP: can this day be driven at all, before anyone runs the planner. */
@@ -9286,7 +9288,9 @@
     var act = t.getAttribute('data-act');
     var id = t.getAttribute('data-id');
 
-    var key = act + '|' + (id || '');
+    /* The double-tap guard is per CONTROL. Answer buttons carry the driver in data-driver, not data-id, so two different
+       drivers' answers tapped within 350 ms used to share one key and the second tap was silently dropped. */
+    var key = act + '|' + (id || t.getAttribute('data-driver') || '');
     var now = Date.now();
     if (key === lastOpTap.key && now - lastOpTap.at < 350) { e.preventDefault(); return; }
     lastOpTap = { key: key, at: now };

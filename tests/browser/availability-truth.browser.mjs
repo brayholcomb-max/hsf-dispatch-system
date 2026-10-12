@@ -107,18 +107,23 @@ try {
   const labels = await js(`[].slice.call(document.querySelectorAll('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]')).map(function(b){return b.textContent.trim();})`);
   ok('the card offers CAN DRIVE, CAN’T DRIVE, MAYBE, NOT ASKED', JSON.stringify(labels) === JSON.stringify(['CAN DRIVE', 'CAN’T DRIVE', 'MAYBE', 'NOT ASKED']), labels);
 
+  /* A tap that lands while the sheet is repainting after the previous save is lost; the suite waits for the repaint and
+     taps again if it was (the product still takes ONE tap: the second is the test's, not the owner's). */
+  const tapWant = async (resp, want) => { for (let i = 0; i < 3; i++) { await wait(900); await tap(resp); if (await dbIs(want, 5000)) return true; } return false; };
   for (const [w, h] of [[390, 844], [320, 568]]) {
     await chrome.setViewport(w, h); await wait(400);
-    await tap('NOT_ASKED'); await wait(900);
-    await tap('YES');
+    /* WAIT ON STATE, NOT ON TIME. The two taps used to be 900 ms apart; when the first save was slow (a cold server, a busy
+       machine) the second tap's save could reach the server FIRST and the late NOT ASKED overwrote it ("NOT_ASKED|||" instead
+       of YES, seen 2026-10-12). Now the first save must be in the database and the card repainted before the next tap. */
+    await tap('NOT_ASKED');
+    await dbIs('NOT_ASKED|||', 20000);
+    await waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}][data-response="NOT_ASKED"]');return !!b&&b.classList.contains('btn--dark');})()`, 15000);
+    await tapWant('YES', 'YES|||OWNER');
     ok(w + ': one tap on CAN DRIVE reads CAN DRIVE, all day', await waitFor(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-driver=${JSON.stringify(who)}]');var t=b?b.closest('.rowcard').innerText:'';return /CAN DRIVE/.test(t)&&/All day/.test(t);})()`));
     ok(w + ': stored as YES with no hours invented, by the OWNER', await dbIs('YES|||OWNER'), dbRow());
     await noOverflow(w + ' CAN DRIVE');
     await clearOfNav(w + ' CAN DRIVE');
     await chrome.screenshot('at-owner-can-drive-' + w);
-    /* A tap that lands while the sheet is repainting after the previous save is lost; the suite waits for the repaint and
-       taps again if it was (the product still takes ONE tap: the second is the test's, not the owner's). */
-    const tapWant = async (resp, want) => { for (let i = 0; i < 3; i++) { await wait(900); await tap(resp); if (await dbIs(want, 5000)) return true; } return false; };
     ok(w + ': CAN\u2019T DRIVE is one tap and carries no hours', await tapWant('NO', 'NO|||OWNER') && await cardHas('/CAN.T DRIVE/'), dbRow());
     ok(w + ': MAYBE is one tap', await tapWant('MAYBE', 'MAYBE|||OWNER') && await cardHas('/MAYBE/'), dbRow());
   }
