@@ -86,6 +86,7 @@ try {
       ok(tag + '   no "Asked" line yet; the new action is quiet', !!c0 && c0.asked === null && c0.buttons.some((b) => b.act === 'nopkg-outside' && b.quiet), c0);
       await js(`(function(){ var b = document.querySelector('[data-act="nopkg-copy"][data-id="${A.id}"]'); if (b) b.click(); return 1; })()`);
       ok(tag + ' COPY TEXT records the question: "Asked just now ... Waiting on their answer."', await waitFor(`[].some.call(document.querySelectorAll('[data-no-package-asked]'), function (e) { return /Asked just now.*Waiting on their answer\\./.test(e.textContent); })`, 20000));
+      ok(tag + '   once asked, the sent words are not on the card (orders-condensed-1)', await js(`![].some.call(document.querySelectorAll('#needsBody .exc'), function (c) { return c.textContent.indexOf(${JSON.stringify(A.first)}) !== -1 && c.querySelector('[data-no-package-text]'); })`));
       const c1 = await cardInfo(A);
       ok(tag + '   TEXT AGAIN is demoted (quiet), TEXT is no longer the primary action, no FOLLOW UP yet',
         !!c1 && c1.buttons.some((b) => b.label === 'TEXT AGAIN' && b.quiet && !b.primary) && !c1.buttons.some((b) => /^TEXT (?!AGAIN)[A-Z]+$/.test(b.label)) && !c1.buttons.some((b) => b.label === 'FOLLOW UP'), c1);
@@ -127,7 +128,7 @@ try {
         else { var b = JSON.parse(o.body || '{}'); b.now_ms = ${NOW}; o = Object.assign({}, o, { body: JSON.stringify(b) }); } }
       return window.__realFetch.call(window, url, o); }; return 1; })()`);
   await goToday(); await openMore();
-  ok('two days on: the card for Dorian offers FOLLOW UP as the primary action', await waitFor(`[].some.call(document.querySelectorAll('#needsBody .exc'), function (c) { return c.textContent.indexOf('Dorian') !== -1 && c.querySelector('[data-act="nopkg-follow"].btn--primary'); })`, 40000));
+  ok('two days on: the card for Dorian offers FOLLOW UP as its first action (primary-styled when it leads TODAY; TODAY quiets the cards that do not)', await waitFor(`[].some.call(document.querySelectorAll('#needsBody .exc'), function (c) { var first = c.querySelector('.rowcard-actions button, .rowcard-actions a'); return c.textContent.indexOf('Dorian') !== -1 && first && first.getAttribute('data-act') === 'nopkg-follow'; })`, 40000), await cardInfo(A));
   await chrome.screenshot('npw-followup-390');
   await js(`(function(){ var b = document.querySelector('[data-act="nopkg-follow"][data-id="${A.id}"]'); if (b) b.click(); return 1; })()`);
   ok('FOLLOW UP opens the two-step Google Voice sheet', await waitFor(`document.getElementById('gvSheet')`, 15000));

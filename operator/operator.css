@@ -574,7 +574,7 @@ img, table, pre, textarea { max-width: 100%; }
 .msgq-chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 0.25rem; }
 .msgq-chips .btn { margin: 0; flex: 1 1 auto; }
 .card--waiting .wait-row { margin-top: 0.625rem; }
-.wait-row .wait-what, .wait-row .wait-fu { overflow-wrap: anywhere; }
+.wait-row .wait-what { overflow-wrap: anywhere; }
 .wait-row .wait-more { margin-top: 0.5rem; }
 .wait-row .rowcard-actions { flex-wrap: wrap; }
 .wait-row a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
@@ -3336,8 +3336,7 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .namepick .namepick-btn { min-height: 4.5rem; font-size: 1.5rem; letter-spacing: 0.06em; width: 100%; margin: 0;
   background: #fff; border: 0.125rem solid var(--ink); }
 
-/* ============================================================================================
-   owner-review-train-3 (2026-10-08). rem only, so large text grows everything and nothing sits sideways at 320 pixels wide.
+/* =====================================================================================   owner-review-train-3 (2026-10-08). rem only, so large text grows everything and nothing sits sideways at 320 pixels wide.
    ============================================================================================ */
 
 /* THE HEADER: a back button, the name of the app, ONE small Menu button. The menu holds who is signed in,
@@ -3525,3 +3524,15 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .dro-recips dd { overflow-wrap: anywhere; }
 .gv-list { list-style: none; margin: .5rem 0; padding: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .gv-list li { padding: .25rem 0; }
+/* ORDERS CARDS SHOW WHAT STILL NEEDS SENDING (orders-condensed-1, 5.0H.106.14). One compact row: what is owed,
+   and its action. A text that has been sent is not on the card at all; the order sheet keeps the history,
+   collapsed. rem sizes only. */
+.rowcard-owed {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 0.5rem; margin-top: 0.5rem;
+}
+.rowcard-owed__what { flex: 1 1 7rem; min-width: 0; font-size: 0.875rem; font-weight: 700; overflow-wrap: anywhere; }
+.rowcard-owed .btn { flex: 0 0 auto; width: auto; margin: 0; }
+.sentlog-item { margin-top: 0.5rem; padding-left: 0.625rem; border-left: 0.1875rem solid var(--line); }
+.sentlog-item .sub { margin: 0; }
+.sentlog-body { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }

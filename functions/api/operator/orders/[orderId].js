@@ -25,6 +25,7 @@ import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
 import { storableTitle, nameTruth } from '../../../_lib/customer-name.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
+import { businessLocalTime } from '../../../_lib/acknowledgment.mjs';
 import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } from '../../../_lib/no-package.mjs';
 
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
@@ -142,7 +143,22 @@ export const onRequestGet = handler(async (context) => {
   const noPackage = hasNoPackage(order) && !sheetItems.length &&
     NO_PACKAGE_OPEN_STATUSES.includes(String(order.order_status || '').toUpperCase());
 
-  return ok({ order, pricing: pricingView, delivery_record: deliveryRecord,
+  /* EVERY TEXT THAT HAS GONE OUT FOR THIS ORDER (orders-condensed-1). The ORDERS list no longer prints
+     sent texts (they stopped mattering once sent); the order sheet keeps the whole history, oldest first,
+     collapsed. Read-only: the same communication_events rows the acknowledgment and day-before records
+     already write. A failed read is an empty history, never a failed sheet. */
+  const sentTexts = await db.prepare(
+    `SELECT id, type, channel, body_text, actor_id, occurred_at
+       FROM communication_events
+      WHERE order_id = ? AND status = 'SENT' AND type <> 'WAIT_RESOLVED'
+      ORDER BY occurred_at, created_at LIMIT 50`
+  ).bind(order.id).all().then((r) => (r.results || []).map((c) => ({
+    id: c.id, type: c.type, channel: c.channel || 'SMS', body_text: c.body_text || null,
+    sent_by: c.actor_id || null, sent_at: c.occurred_at,
+    sent_display: businessLocalTime(c.occurred_at) + ' BY ' + (c.actor_id || 'operator')
+  }))).catch(() => []);
+
+  return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
     no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
     no_package_fill_hint: noPackage && fillHint(order),
     items: sheetItems, items_summary: pricingView.items_summary,

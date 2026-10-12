@@ -161,6 +161,8 @@ try {
     const far = rows && rows.find((r) => r.id === FAR.id), loc = rows && rows.find((r) => r.id === LOCAL.id);
     ok(tag + ' the WAITING ON CUSTOMERS filter lists the far customer: who, what, when it went out', !!far && /Waiting on: Fee answer \(\$20\) and Time window/.test(far.text) && /sent just now|sent \d+ (minutes?|hours?) ago/.test(far.text), [far, lastDump]);
     ok(tag + '   and the local customer whose confirmation asked for a time', !!loc && /Waiting on: Time window/.test(loc.text), loc);
+    ok(tag + '   each row is ONE status line: no sent words, no draft, in the list (the order sheet holds the history)',
+      !!far && !!loc && [far, loc].every((r) => !/Thank you|Hi Mr|Because your address|Just reply|Would .* work/.test(r.text)) && (await js(`document.querySelectorAll('#main .wait-row .wait-fu, #main .wait-row blockquote, #main .wait-row textarea').length`)) === 0, [far && far.text, loc && loc.text]);
     ok(tag + '   no FOLLOW UP yet (it is too soon)', !!far && !!loc && !far.buttons.includes('FOLLOW UP') && !loc.buttons.includes('FOLLOW UP'), [far && far.buttons, loc && loc.buttons]);
     ok(tag + '   the chip carries the count', (await js(`document.getElementById('msgqWaitChip').innerText`)).indexOf('WAITING ON CUSTOMERS · ') === 0);
     const g = await geo();

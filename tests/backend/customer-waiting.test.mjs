@@ -24,6 +24,7 @@ import { followUpText } from '../../functions/_lib/customer-follow-up.mjs';
 import { draftFor as reorderDraft } from '../../functions/_lib/repeat-revenue.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
 import { businessToday, addDays, businessInstant } from '../../functions/_lib/business-date.mjs';
+import * as orderApi from '../../functions/api/operator/orders/[orderId].js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -347,6 +348,18 @@ console.log('\n== C2. the follow-up rules (the numbers) ==');
   eq('after two: CALL THEM, no follow-up words, no third', [cr.follow_up.state, cr.follow_up.label, cr.follow_up.draft, cr.follow_up.words], ['CALL_THEM', 'CALL THEM', null, 'Nudged 2 times. Call them.']);
   eq('  a third nudge is refused', (await w.call(waitingApi, 'POST', '/api/operator/waiting', { action: 'NUDGED', order_id: far1, kind: 'FEE' })).status, 400);
   ok('  (the row stays in the box until they answer)', !!(await w.rowOf(far1, Date.now())));
+  /* THE ORDER SHEET KEEPS THE HISTORY; LISTS NEVER PRINT IT (orders-condensed-1, owner 2026-10-12) */
+  {
+    const gotOrder = await w.call({ onRequestGet: orderApi.onRequestGet }, 'GET', '/api/operator/orders/' + far1, null, LYLE_T, { orderId: far1 });
+    const kinds = ((gotOrder.data || {}).sent_texts || []).map((t) => t.type);
+    eq('the order sheet\u2019s "Texts already sent" has the fee confirmation and both follow-ups', kinds.slice().sort(), ['ACK_SENT', 'WAIT_NUDGE_FEE_SENT', 'WAIT_NUDGE_FEE_SENT']);
+    const rowNow = await w.rowOf(far1, Date.now() + 500 * HOUR);
+    ok('the waiting box row carries no sent words at all: it is a status, never the text (what, when, follow-up state)',
+      !/Thank|Hi Mr|Because your address|Just reply/.test(JSON.stringify({ ...rowNow, follow_up: { ...rowNow.follow_up, draft: null } })), rowNow);
+    await w.call(waitingApi, 'POST', '/api/operator/waiting', { action: 'RESOLVE', order_id: far1, kind: 'FEE', note: 'phoned' });
+    const again = await w.call({ onRequestGet: orderApi.onRequestGet }, 'GET', '/api/operator/orders/' + far1, null, LYLE_T, { orderId: far1 });
+    ok('a "they answered another way" note is not listed as a sent text', !((again.data || {}).sent_texts || []).some((t) => t.type === 'WAIT_RESOLVED'));
+  }
   /* NEW DAY: the near rule uses the PROPOSED day */
   const nd = w.order('Martha Rimm', { status: 'ACKNOWLEDGED', day: addDays(today, 3) });
   await w.call(newDayApi, 'POST', '/api/operator/new-day', { action: 'SENT', order_id: nd, date: addDays(today, 2) });

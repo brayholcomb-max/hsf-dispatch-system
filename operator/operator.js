@@ -1415,16 +1415,15 @@
      from NEW. Evidence means a record, or it means nothing. */
   function ackBlock(o) {
     var ack = o.acknowledgment || {};
-    if (ack.sent) {
-      /* The whole record, visibly: when, who, HOW (the channel — sent_display
-         already names a non-SMS channel itself), and the exact words. Evidence
-         a screenshot can carry. */
-      return '<p class="statusline okline">' +
-        esc(ack.sent_display || 'Acknowledged') +
-        (ack.channel === 'SMS' ? ' \u00b7 SMS' : '') +
-        (ack.sent_body ? '<br><span class="sub">\u201c' + esc(ack.sent_body) + '\u201d</span>' : '') +
-        '</p>';
-    }
+    /* A SENT TEXT IS HISTORY, NOT A TASK (orders-condensed-1, 5.0H.106.14; owner 2026-10-12: "take out
+       the text that have been previously sent when people look through orders, takes up too much space
+       and it doesnt matter once it is sent ... the main things that matters is what needs to be sent").
+
+       The list card used to carry the whole record here, a green "SENT [time] BY [who] · SMS" block with
+       the exact words, on every acknowledged order. Evidence is kept, not hidden away: the server still
+       holds the record, and OPEN shows every sent text in the order sheet (sentHistoryHtml). The card
+       itself says nothing about a text that has gone, and no replacement line either. */
+    if (ack.sent) return '';
     if (String(o.order_status || '').toUpperCase() !== 'NEW') return '';
     /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1): there is nothing to confirm
        yet. The TODAY card asks the customer what they want; this order is not a normal order. */
@@ -1433,14 +1432,41 @@
         '<br><span class="sub">There is nothing to confirm yet. Ask what they want (TODAY has the text), ' +
         'then add the package or the custom line here.</span></p>';
     }
-    return '<div style="margin-top:8px">' +
+    /* WHAT STILL NEEDS SENDING, IN ONE LINE: what is owed, and the existing action. The draft's words are
+       one tap away (the button opens them); they are not printed on the card. */
+    return '<div class="rowcard-owed" data-owed="ack">' +
       (o.phone_ok === false
-        ? '<span class="pill pill--bad">PHONE NEEDED</span> ' +
-          '<span class="sub">No number, so there is nothing to send. Add one, or use ' +
-          'ALREADY HANDLED on TODAY.</span>'
-        : btnHtml('ACKNOWLEDGE ORDER', 'ack', o.id, 'btn--primary btn--sm')) +
-      /* No explanation under it (owner 2026-10-08, "lumpy, maybe not needed"): the button says what it does and the draft opens for a read. */
+        ? '<span class="rowcard-owed__what"><span class="pill pill--bad">PHONE NEEDED</span> No number, nothing to send.</span>'
+        : '<span class="rowcard-owed__what">Confirmation text to send</span>' +
+          btnHtml('ACKNOWLEDGE', 'ack', o.id, 'btn--primary btn--sm')) +
       '</div>';
+  }
+
+  /* EVERY TEXT ALREADY SENT FOR AN ORDER, in the order sheet and nowhere on a list (orders-condensed-1).
+     Collapsed: it is a record to look up, not a thing to do. `texts` is the server's own communication
+     history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
+  var SENT_KIND_WORDS = {
+    ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
+    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you',
+    CUSTOMER_UPDATE_SENT: 'Customer update',
+    NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
+    WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
+    WAIT_NUDGE_ADDRESS_SENT: 'Follow-up (address)', WAIT_NUDGE_PACKAGE_SENT: 'Follow-up (package)'
+  };
+  function sentHistoryHtml(texts) {
+    texts = texts || [];
+    if (!texts.length) return '';
+    return '<details class="det sentlog" data-sent-history>' +
+      '<summary>Texts already sent \u00b7 ' + texts.length + '</summary>' +
+      texts.map(function (t) {
+        var kind = SENT_KIND_WORDS[String(t.type || '')] || String(t.type || 'Text').replace(/_/g, ' ').toLowerCase();
+        return '<div class="sentlog-item">' +
+          '<p class="sub"><strong>' + esc(kind) + '</strong> \u00b7 SENT ' + esc(t.sent_display || '') +
+            (t.channel && t.channel !== 'SMS' ? ' \u00b7 ' + esc(t.channel) : ' \u00b7 SMS') + '</p>' +
+          (t.body_text ? '<p class="sentlog-body">\u201c' + esc(t.body_text) + '\u201d</p>' : '') +
+        '</div>';
+      }).join('') +
+    '</details>';
   }
 
   /* ---------- TODAY: the default home ---------- */
@@ -3789,7 +3815,8 @@
       var asked = nx.asked || null;
       var fuState = asked && asked.follow_up ? asked.follow_up.state : null;
       var firstUp = esc(String(nx.customer_first_name || 'THEM').toUpperCase());
-      var textBlock = nx.body_text
+      /* An owed text is on the card; once the question has gone out (asked) the words are history and are not shown (orders-condensed-1). */
+      var textBlock = nx.body_text && !asked
         ? '<blockquote class="cardtext" data-no-package-text style="margin:8px 0;padding:8px 10px;border-left:3px solid var(--line,#999);white-space:pre-wrap;">' +
             esc(nx.body_text) + '</blockquote>'
         : '';
@@ -5186,6 +5213,7 @@
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+        sentHistoryHtml(d.sent_texts) +
 
         /* THE RARE ONE, KEPT RARE.
 
@@ -13884,9 +13912,10 @@
       '<p class="rowcard-title"><strong>' + esc(r.display_name) + '</strong> ' +
         (fu.state === 'DUE' ? '<span class="pill pill--warn">FOLLOW-UP DUE</span>' : '') +
         (fu.state === 'CALL_THEM' ? '<span class="pill pill--bad">CALL THEM</span>' : '') + '</p>' +
+      /* ONE LINE: what we are waiting on, when it went out, and when the next follow-up is due. Never the words that were sent
+         (orders-condensed-1, owner 2026-10-12: lists show what still needs doing, never sent history; the order sheet keeps it). */
       '<p class="rowcard-meta wait-what">Waiting on: ' + esc(r.what) + ' · sent ' + esc(r.asked_ago) +
-        (r.asked_by ? ' by ' + esc(msgqWho(r.asked_by)) : '') + '</p>' +
-      (fu.words ? '<p class="rowcard-meta wait-fu">' + esc(fu.words) + '</p>' : '') +
+        (r.asked_by ? ' by ' + esc(msgqWho(r.asked_by)) : '') + (fu.words ? ' · ' + esc(fu.words) : '') + '</p>' +
       '<div class="rowcard-actions">' + primary +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="wait-more" data-id="' + esc(r.order_id) + '" aria-expanded="false">MORE</button>' +
       '</div>' +
