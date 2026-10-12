@@ -23,6 +23,7 @@ import { dayMoney } from '../../functions/_lib/day-money.mjs';
 import { tipSplit } from '../../functions/_lib/tip-truth.mjs';
 import { revenueTotals } from '../../functions/_lib/revenue.mjs';
 import { moneyByDriver } from '../../functions/_lib/money-by-driver.mjs';
+import { dayReview } from '../../functions/_lib/day-review.mjs';
 import { onRequestPost as reviewsPost } from '../../functions/api/operator/reviews.js';
 
 let failures = 0, passes = 0;
@@ -485,6 +486,11 @@ console.log('\n== one day with every category: each total exact, nothing bleeds 
   eq('  the day review says which tip is which: $5.00 HSF holds for him, $20.00 he kept in cash',
     [byDrv.drivers[0].tips_hsf_holds_cents, byDrv.drivers[0].tips_cash_kept_cents, byDrv.drivers[0].display.tips_hsf_holds, byDrv.drivers[0].display.tips_cash_kept],
     [500, 2000, '$5.00', '$20.00']);
+  const review = await dayReview(db, D);
+  const rl = review.drivers.find((d) => d.driver_id === 'drv_warrick');
+  eq('  the DAY REVIEW sheet gets the same split: labor, review, referral, and $5.00 HSF holds vs $20.00 kept in cash',
+    [rl.display.hourly_pay, rl.display.review_bonus, rl.display.referral_bonus, rl.display.tips_hsf_holds, rl.display.tips_cash_kept, rl.tips_hsf_holds_cents, rl.tips_cash_kept_cents],
+    ['$120.00', '$5.00', '$30.00', '$5.00', '$20.00', 500, 2000]);
   ok('  the pay text names the review, the referral and the tip HSF holds',
     /Referral bonus: \$30\.00/.test(line.pay_text || '') && /\$5\.00/.test(line.pay_text || '') && /Tip money HSF received for you: \$5\.00/.test(line.pay_text || ''), line.pay_text);
 }

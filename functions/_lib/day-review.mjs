@@ -220,6 +220,9 @@ export async function dayReview(db, date) {
 
       /* the driver's own money, never mixed in with HSF's */
       tips_cents: m.tips_cents,
+      /* ... and which part of it HSF received (owed to him) and which part he kept in cash (operator-release-b-2) */
+      tips_hsf_holds_cents: m.tips_hsf_holds_cents || 0,
+      tips_cash_kept_cents: m.tips_cash_kept_cents || 0,
 
       /* what HSF owes them */
       paid_minutes: minutes,
@@ -248,6 +251,8 @@ export async function dayReview(db, date) {
         cash_unreported: money(out ? out.unreported_cents : 0),
         customers_still_owing: money(m.outstanding_cents),
         tips: money(m.tips_cents),
+        tips_hsf_holds: money(m.tips_hsf_holds_cents || 0),
+        tips_cash_kept: money(m.tips_cash_kept_cents || 0),
         hourly_pay: pay ? money(pay.base_cents) : null,
         review_bonus: money(bonusCents),
         referral_bonus: money(referralCents),
