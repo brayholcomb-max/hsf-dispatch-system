@@ -154,8 +154,11 @@ console.log('\n== addressing a customer: a recorded title + last name, else the 
      last name is never invented. See customer-name.test.mjs. */
   eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mrs' }).greeting, 'Mrs. Jones');
   /* OWNER RULE 2026-10-08: no recorded title means the first name, never a guessed Mr. */
-  eq('  no title means the first name, never a guessed Mr.',
-     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Jeffrey');
+  /* OWNER RULE 2026-10-12 (final): an OBVIOUS first name earns Mr./Ms. + the surname; any other name is the first name. */
+  eq('  no title, an obvious first name: Mr. + the surname',
+     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Mr. Jones');
+  eq('  no title, an ambiguous first name: the first name, never a guessed Mr.',
+     addressCustomer({ customer_name: 'Jordan Jones' }).greeting, 'Jordan');
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
   eq('  a first name alone: greeted by the first name, no title, no invented surname',
      addressCustomer({ customer_name: 'Jeffrey' }).greeting, 'Jeffrey');

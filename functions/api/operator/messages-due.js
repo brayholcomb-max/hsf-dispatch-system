@@ -164,6 +164,7 @@ export const onRequestPost = handler(async (context) => {
     });
     if (rec.conflict) return badRequest(rec.error, { conflict: true });
     if (rec.no_phone) return badRequest(rec.error, { no_phone: true });
+    if (rec.no_package) return badRequest(rec.error, { no_package: true });
     return ok({
       recorded: !!rec.recorded, already: !!rec.already, raced: !!rec.raced,
       communication_id: rec.communication_id, type,

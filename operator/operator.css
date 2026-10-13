@@ -1932,3 +1932,16 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
   white-space: normal; overflow-wrap: anywhere;
 }
 .ref-banner, .ref-line { margin: 0.25rem 0 0.5rem; }
+
+/* ORDERS CARDS SHOW WHAT STILL NEEDS SENDING (orders-condensed-1, 5.0H.106.14). One compact row: what is owed,
+   and its action. A text that has been sent is not on the card at all; the order sheet keeps the history,
+   collapsed. rem sizes only. */
+.rowcard-owed {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 0.5rem; margin-top: 0.5rem;
+}
+.rowcard-owed__what { flex: 1 1 7rem; min-width: 0; font-size: 0.875rem; font-weight: 700; overflow-wrap: anywhere; }
+.rowcard-owed .btn { flex: 0 0 auto; width: auto; margin: 0; }
+.sentlog-item { margin-top: 0.5rem; padding-left: 0.625rem; border-left: 3px solid var(--line); }
+.sentlog-item .sub { margin: 0; }
+.sentlog-body { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }

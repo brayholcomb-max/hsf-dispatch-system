@@ -33,6 +33,7 @@
    use. Keep the four in lockstep. */
 
 import { planningCapacityOf } from './trucks.mjs';
+import { hasNoPackage, NO_PACKAGE_WORDS } from './no-package.mjs';
 
 export const CATEGORIES = [
   'READY_FOR_THIS_DATE', 'ALREADY_ON_THIS_DATE', 'ON_ANOTHER_DATE',
@@ -95,6 +96,13 @@ export async function categorizeOrders(db, date, { includeClosed = false } = {})
     }
     if (!open) continue;
 
+    /* AN ORDER WITH NO PACKAGE IS NOT A PLAN CANDIDATE (intake-no-package-1). It has no price and no
+       load, so the planner must not invent either. It waits where a person looks, with the one action. */
+    if (!o.items_summary && !o.live_route_id && hasNoPackage(o)) {
+      buckets.NEEDS_SOURCE_REVIEW.push({ ...entry, no_package: true,
+        action: NO_PACKAGE_WORDS + ': ask the customer what they want, then add the package or the custom line on ORDERS. It is in no plan until then.' });
+      continue;
+    }
     if (o.review_count > 0) {
       buckets.NEEDS_SOURCE_REVIEW.push({ ...entry,
         action: 'Resolve the duplicate/source review on ORDERS before planning.' });

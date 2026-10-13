@@ -66,6 +66,7 @@ export const onRequestPost = handler(async (context) => {
      service had just refused. One service, one refusal shape, both doors. */
   if (rec.conflict) return badRequest(rec.error, { conflict: true });
   if (rec.no_phone) return badRequest(rec.error, { no_phone: true });
+  if (rec.no_package) return badRequest(rec.error, { no_package: true });
 
   const updated = await db.prepare(`SELECT order_status FROM orders WHERE id = ?`)
     .bind(orderId).first();

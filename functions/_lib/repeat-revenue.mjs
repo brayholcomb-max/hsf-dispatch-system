@@ -40,7 +40,7 @@
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
-import { customerSalutation, normalizeTitle, withoutEmDash, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerSalutation, normalizeTitle, properFirstName, withoutEmDash, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const POLICY = {
@@ -355,15 +355,22 @@ const oneCase = (w) => (w === w.toLowerCase() || w === w.toUpperCase()
    first name, and an identity whose surname the importer could not stand behind may be greeted by
    a one-word first name but never by a surname read out of a longer name. */
 export function salutationFor(o) {
-  /* A confirmed surname is used only with a title somebody RECORDED. With none, HSF never guesses Mr.
-     or Ms. (owner rule 2026-10-08, customer-name.mjs): the customer is greeted by the first name the
-     order has, or LAST NAME NEEDED when it has none. */
-  const bySurname = (s) => (normalizeTitle(o.title)
-    ? customerSalutation(normalizeTitle(o.title) + ' ' + oneCase(String(s).trim()))
-    : customerSalutation(o.customer_name));
+  /* A confirmed surname is used with a title somebody RECORDED, or with the Mr./Ms. an obviously gendered
+     first name earns (owner rule 2026-10-12, customer-name.mjs). Any other first name stays the first
+     name alone, or LAST NAME NEEDED when the order has none. */
+  const bySurname = (s) => {
+    if (normalizeTitle(o.title)) return customerSalutation(normalizeTitle(o.title) + ' ' + oneCase(String(s).trim()));
+    const base = customerSalutation(o.customer_name);
+    return base.ok && base.firstNameOnly && !base.lastName && !base.title
+      ? customerSalutation(base.salutation + ' ' + oneCase(String(s).trim()))
+      : base;
+  };
   if (o.name_from === 'IDENTITY') {
     if (Number(o.surname_missing || 0) || !o.surname) {
       const first = customerSalutation(o.customer_name, { title: o.title });
+      /* A title read from the first name needs a surname HSF stands behind; this identity has none, so
+         it is greeted by the first name alone. */
+      if (first.ok && first.inferred) return customerSalutation(properFirstName(o.customer_name));
       return first.ok && first.firstNameOnly ? first : customerSalutation('');
     }
     const own = customerSalutation(o.customer_name, { title: o.title });
@@ -384,8 +391,9 @@ export function salutationFor(o) {
      surname known                                "Hi Mr. Smith"   (a stored title is kept)
      first name only, stored Mr.                  "Hey Mr. Cassius"
      first name only, stored Ms. / Mrs. / Miss    "Hey Ms. Nancy"
-     first name only, no reliable title           "Hey Nancy"      (never a guessed title, never a
-                                                                    gender read from a first name)
+     first name only, no reliable title           "Hey Nancy"      (a first name with no surname is never
+                                                                    given a title; surname + obvious first
+                                                                    name is "Hi Mr. Smith", 2026-10-12)
      nothing usable                               null             (LAST NAME NEEDED, no draft)
    Only a title somebody STORED counts (the order's title, or one typed into the name); a Dr. or
    anything else on a first name reads as the first name alone. */

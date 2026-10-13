@@ -263,7 +263,9 @@ console.log('\n== the words, with nothing to go on ==');
   const t = followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, senderName: 'Lyle' });
   ok('  with a last name and a RECORDED Mr. it greets them as Mr. + last name', /^Hi Mr\. Jones, /.test(t), t);
   const tNo = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
-  ok('  with a last name and NO recorded title it is the first name, never a guessed Mr.', /^Hi Jeffrey, /.test(tNo) && !/Mr\.|Jones/.test(tNo), tNo);
+  ok('  with a last name and NO recorded title, an OBVIOUS first name is Mr. + last name (owner 2026-10-12)', /^Hi Mr\. Jones, /.test(tNo) && !/Jeffrey/.test(tNo), tNo);
+  const tAmb = followUpText({ order: { customer_name: 'Jordan Jones' }, senderName: 'Lyle' });
+  ok('  with a last name, NO recorded title and an ambiguous first name it is the first name, never a guessed Mr.', /^Hi Jordan, /.test(tAmb) && !/Mr\.|Jones/.test(tAmb), tAmb);
   /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
   ok('  and it is signed by whoever is sending it', /\nThanks,\nLyle$/.test(t), t.slice(-30));
   ok('  with no em dash anywhere in it', !/—/.test(t), t);

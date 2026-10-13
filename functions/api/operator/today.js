@@ -8,7 +8,7 @@
 
      GET ?date=YYYY-MM-DD  (defaults to today) */
 
-import { handler, ok, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
 import { backOfficeNeeds } from '../../_lib/back-office.mjs';
@@ -40,6 +40,7 @@ import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
+import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -86,7 +87,11 @@ export const onRequestGet = handler(async (context) => {
      load cannot pile up identical cards. It raises and closes only its own type,
      so it runs beside the derivation rather than after it. */
   const distanceP = raiseDistanceObligations(db).catch(() => { /* never blocks the screen */ });
-  await deriveObligations(db, { date });
+  /* TEST CONTROLS ONLY: a fixture order is seconds old, and the NO_PACKAGE card waits a few minutes for the
+     website's complete twin row (no-package.mjs). The override exists only where HSF_TEST_CONTROLS is set. */
+  const settleParam = new URL(context.request.url).searchParams.get('no_package_settle_minutes');
+  await deriveObligations(db, testControlsEnabled(context.env) && /^\d{1,4}$/.test(String(settleParam || ''))
+    ? { date, noPackageSettleMinutes: Number(settleParam) } : { date });
   await distanceP;
   /* STAFFING FOLLOWS THE DAY (CR1): recomputed in the background only if what it
      depends on changed. See staffing-refresh.mjs. It gets the plain binding: a
@@ -326,6 +331,25 @@ export const onRequestGet = handler(async (context) => {
         : !r.n ? 'TEXT' : (r.last_outcome ? 'CLOSED' : 'WAITING');
       n.fee_first_name = properFirstName(r.customer_name);
     } catch { /* the card still draws, with the text action */ }
+  }
+
+  /* AN ORDER WITH NO PACKAGE (intake-no-package-1): the card carries the ready text, built for whoever is
+     signed in (the sender line comes from sender-identity.mjs), the customer's number, and whether their own
+     note suggests Fill My Space. Nothing is set from any of it. */
+  for (const n of needs.filter((x) => x.obligation_type === 'NO_PACKAGE' && x.entity_id)) {
+    try {
+      const o = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(n.entity_id).first();
+      if (!o) continue;
+      const digits = String(o.phone || '').replace(/\D/g, '');
+      n.order_id = o.id;
+      n.customer_first_name = properFirstName(o.customer_name);
+      n.phone = o.phone || null;
+      n.phone_ok = digits.length >= 10;
+      n.fill_hint = hasNoPackage(o) && fillHint(o);
+      n.body_text = n.phone_ok ? noPackageText(o, actor) : null;
+      n.recommended_action = n.body_text ? null
+        : (n.phone_ok ? 'Add their name to the order, then the text is ready.' : 'No usable phone number. Add one to the order, or call.');
+    } catch { /* the card still draws, with the order action */ }
   }
 
   if (needs.some((n) => n.obligation_type === 'DAY_STAFFING')) {

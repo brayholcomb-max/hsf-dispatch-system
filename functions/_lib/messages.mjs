@@ -8,6 +8,7 @@
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
 import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
+import { hasNoPackage } from './no-package.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
@@ -39,8 +40,8 @@ const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there'
 const customerFirst = (full) => properFirstName(full) || 'there';
 
 /* What a card says when the name on the order cannot be addressed as Mr. + last name. */
-const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers as Mr. and their ' +
-  'last name, and this order does not have one. Add it to the order, then send.';
+const LAST_NAME_WORDS_WHY = LAST_NAME_NEEDED_WORDS + '. HSF texts customers by title and last name (or ' +
+  'by first name when the name is unclear), and this order has no usable name. Add it to the order, then send.';
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
 
 function windowPhrase(order) {
@@ -152,6 +153,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
   const { results: unacked = [] } = await pre.unacked;
 
   for (const o of unacked) {
+    /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1). Lyle gets one NO_PACKAGE card
+       that asks what the customer wants; the acknowledgment comes back once the order has a package. */
+    if (hasNoPackage(o)) continue;
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;

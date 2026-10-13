@@ -500,7 +500,10 @@ try {
   ok('and the exact body that was sent',
     !!(ackedOrder && ackedOrder.acknowledgment.sent_body));
 
-  /* And ORDERS renders it after a reload — the state Harlan sees tomorrow. */
+  /* And ORDERS renders it after a reload — the state Harlan sees tomorrow. orders-condensed-1 (5.0H.106.14,
+     owner 2026-10-12): a text that has been sent is NOT drawn on the list card ("it doesnt matter once it is
+     sent"); the evidence (time, who, channel, exact words) is one tap away in the order sheet, which is where
+     this flow now proves it. */
   await chrome.goto(API + '/operator/');
   await recordRequests();
   const rendered = JSON.parse(await chrome.eval(`(function(){
@@ -513,42 +516,33 @@ try {
         var cards = Array.prototype.slice.call(document.querySelectorAll('.rowcard, .ordercard'));
         var card = cards.filter(function(c){ return c.textContent.indexOf(${JSON.stringify(ackName)}) !== -1; })[0];
         var line = card && card.querySelector('.statusline.okline');
-        r(JSON.stringify({ shown: line ? line.textContent.trim().slice(0,80) : null,
-          stillHasButton: !!(card && card.querySelector('[data-act="ack"]')) }));
+        r(JSON.stringify({ found: !!card, shown: line ? line.textContent.trim().slice(0,80) : null,
+          stillHasButton: !!(card && card.querySelector('[data-act="ack"]')),
+          open: card ? (card.querySelector('[data-act="order-edit"]') ? true : false) : false }));
       }, 2500);
     }, 1800);});
   })()`));
-  ok('ORDERS shows SENT … BY … after a reload',
-    /^SENT .* BY /.test(rendered.shown || ''), rendered);
+  ok('ORDERS shows no SENT … BY … block after a reload (sent texts are not drawn on the list)',
+    rendered.found && rendered.shown === null, rendered);
   ok('and the send button is gone', rendered.stillHasButton === false, rendered);
 
-  /* THE SCREENSHOT MUST SHOW THE EVIDENCE, NOT THE TOP OF THE PAGE. 5.0H.5's
-     flow4 screenshot showed the search box and the first card's headline —
-     the test claimed evidence a reader could not see. Scroll the acknowledged
-     card into the middle of the viewport first. */
-  await chrome.eval(`(function(){
+  /* THE EVIDENCE IS IN THE ORDER SHEET: OPEN, then the collapsed "Texts already sent". */
+  const sheetEvidence = JSON.parse(await chrome.eval(`(function(){
     var cards = Array.prototype.slice.call(document.querySelectorAll('.rowcard, .ordercard'));
     var card = cards.filter(function(c){ return c.textContent.indexOf(${JSON.stringify(ackName)}) !== -1; })[0];
-    if (card) card.scrollIntoView({ block: 'center' });
-    return 1;
-  })()`);
-  await new Promise((r) => setTimeout(r, 400));
-  const evidenceShot = JSON.parse(await chrome.eval(`(function(){
-    var cards = Array.prototype.slice.call(document.querySelectorAll('.rowcard, .ordercard'));
-    var card = cards.filter(function(c){ return c.textContent.indexOf(${JSON.stringify(ackName)}) !== -1; })[0];
-    var line = card ? card.querySelector('.statusline.okline') : null;
-    var box = line ? line.getBoundingClientRect() : null;
-    return JSON.stringify({
-      text: line ? line.textContent.trim() : null,
-      onScreen: !!(box && box.top >= 0 && box.bottom <= window.innerHeight)
-    });
+    card.querySelector('[data-act="order-edit"]').click();
+    return new Promise(function(r){ setTimeout(function(){
+      var d = document.querySelector('#sheetBody details[data-sent-history]');
+      if (d) { d.open = true; d.scrollIntoView({ block: 'center' }); }
+      r(JSON.stringify({ text: d ? d.textContent.trim() : null }));
+    }, 2500); });
   })()`));
-  ok('the evidence line is inside the viewport for the screenshot',
-    evidenceShot.onScreen === true, evidenceShot);
-  ok('and carries time, operator, channel and the body',
-    /^SENT .+ BY .+ · SMS/.test(evidenceShot.text || '') && /\u201c|“/.test(evidenceShot.text || ''),
-    evidenceShot.text);
+  ok('the order sheet carries time, operator, channel and the body of the sent text',
+    /SENT .+ BY .+ · SMS/.test(sheetEvidence.text || '') && /\u201c|“/.test(sheetEvidence.text || ''),
+    sheetEvidence.text);
+  await new Promise((r) => setTimeout(r, 400));
   artifacts.push(await chrome.screenshot('flow4-orders-evidence'));
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-sheet-cancel]'); if (b) b.click(); return 1; })()`);
 
   /* ======================================================================
      FLOW 4b — the failure paths, driven from the shipped page

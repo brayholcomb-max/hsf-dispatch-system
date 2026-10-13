@@ -40,8 +40,11 @@
    Payment: UNPAID; the route carries the payment HSF recorded (if any). (v68 and v69 are used on other branches.)
    v71: 4.20.6 - livefix-2: the Driver service worker leaves /privacy(.html) and /support(.html) to the network
    (App Store Connect links to them); the public driver name list shows first name + last initial only.
-   (v53-v64 are left free for parked branches.) */
-self.HSF_CACHE = 'hsf-driver-v71';
+   v73: 4.20.7 - owner rule 2026-10-12 (supersedes the 10/9 "never infer"): no recorded title and an
+   OBVIOUS first name is "Mr. Mercer" / "Ms. Rimm"; any other name is the first name.
+   v74: 4.20.8 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73); no behaviour change of its own.
+   (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
+self.HSF_CACHE = 'hsf-driver-v74';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.11';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.14';
 
   var state = {
     screen: 'today',
@@ -968,8 +968,9 @@
           (o.needs_review ? '<span class="pill pill--warn">DUPLICATE REVIEW</span>' : '') +
           (o.source_count > 1 ? '<span class="pill">' + o.source_count + ' SOURCES</span>' : '') +
           (!o.address ? '<span class="pill pill--bad">NO ADDRESS</span>' : '') +
+          (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span>' : '') +
         '</div>' +
-        '<p class="sub">' + esc([o.package || 'PACKAGE?', o.service || 'SERVICE?'].join(' · ')) +
+        '<p class="sub">' + esc([o.package || (o.no_package ? 'NO PACKAGE CHOSEN' : 'PACKAGE?'), o.service || 'SERVICE?'].join(' · ')) +
           (o.amount_due_display ? ' · $' + esc(o.amount_due_display) : '') + '</p>' +
         (timing ? '<p class="sub">Requested: ' + esc(timing) + '</p>' : '') +
         '<p class="sub">' + esc(o.address || '—') + '</p>' +
@@ -999,25 +1000,55 @@
      from NEW. Evidence means a record, or it means nothing. */
   function ackBlock(o) {
     var ack = o.acknowledgment || {};
-    if (ack.sent) {
-      /* The whole record, visibly: when, who, HOW (the channel — sent_display
-         already names a non-SMS channel itself), and the exact words. Evidence
-         a screenshot can carry. */
-      return '<p class="statusline okline">' +
-        esc(ack.sent_display || 'Acknowledged') +
-        (ack.channel === 'SMS' ? ' \u00b7 SMS' : '') +
-        (ack.sent_body ? '<br><span class="sub">\u201c' + esc(ack.sent_body) + '\u201d</span>' : '') +
-        '</p>';
-    }
+    /* A SENT TEXT IS HISTORY, NOT A TASK (orders-condensed-1, 5.0H.106.14; owner 2026-10-12: "take out
+       the text that have been previously sent when people look through orders, takes up too much space
+       and it doesnt matter once it is sent ... the main things that matters is what needs to be sent").
+
+       The list card used to carry the whole record here, a green "SENT [time] BY [who] · SMS" block with
+       the exact words, on every acknowledged order. Evidence is kept, not hidden away: the server still
+       holds the record, and OPEN shows every sent text in the order sheet (sentHistoryHtml). The card
+       itself says nothing about a text that has gone, and no replacement line either. */
+    if (ack.sent) return '';
     if (String(o.order_status || '').toUpperCase() !== 'NEW') return '';
-    return '<div style="margin-top:8px">' +
+    /* NO PLAIN THANK-YOU FOR AN ORDER WITH NO PACKAGE (intake-no-package-1): there is nothing to confirm
+       yet. The TODAY card asks the customer what they want; this order is not a normal order. */
+    if (o.no_package) {
+      return '<p class="statusline errline" data-no-package-ack style="margin-top:8px"><strong>NO PACKAGE CHOSEN</strong>' +
+        '<br><span class="sub">There is nothing to confirm yet. Ask what they want (TODAY has the text), ' +
+        'then add the package or the custom line here.</span></p>';
+    }
+    /* WHAT STILL NEEDS SENDING, IN ONE LINE: what is owed, and the existing action. The draft's words are
+       one tap away (the button opens them); they are not printed on the card. */
+    return '<div class="rowcard-owed" data-owed="ack">' +
       (o.phone_ok === false
-        ? '<span class="pill pill--bad">PHONE NEEDED</span> ' +
-          '<span class="sub">No number, so there is nothing to send. Add one, or use ' +
-          'ALREADY HANDLED on TODAY.</span>'
-        : btnHtml('ACKNOWLEDGE \u2014 SUGGESTED DRAFT', 'ack', o.id, 'btn--primary btn--sm')) +
-      '<span class="sub" style="margin-left:8px">Confirms you received the order. It does not schedule anything.</span>' +
+        ? '<span class="rowcard-owed__what"><span class="pill pill--bad">PHONE NEEDED</span> No number, nothing to send.</span>'
+        : '<span class="rowcard-owed__what">Confirmation text to send</span>' +
+          btnHtml('ACKNOWLEDGE', 'ack', o.id, 'btn--primary btn--sm')) +
       '</div>';
+  }
+
+  /* EVERY TEXT ALREADY SENT FOR AN ORDER, in the order sheet and nowhere on a list (orders-condensed-1).
+     Collapsed: it is a record to look up, not a thing to do. `texts` is the server's own communication
+     history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
+  var SENT_KIND_WORDS = {
+    ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
+    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you',
+    CUSTOMER_UPDATE_SENT: 'Customer update'
+  };
+  function sentHistoryHtml(texts) {
+    texts = texts || [];
+    if (!texts.length) return '';
+    return '<details class="det sentlog" data-sent-history>' +
+      '<summary>Texts already sent \u00b7 ' + texts.length + '</summary>' +
+      texts.map(function (t) {
+        var kind = SENT_KIND_WORDS[String(t.type || '')] || String(t.type || 'Text').replace(/_/g, ' ').toLowerCase();
+        return '<div class="sentlog-item">' +
+          '<p class="sub"><strong>' + esc(kind) + '</strong> \u00b7 SENT ' + esc(t.sent_display || '') +
+            (t.channel && t.channel !== 'SMS' ? ' \u00b7 ' + esc(t.channel) : ' \u00b7 SMS') + '</p>' +
+          (t.body_text ? '<p class="sentlog-body">\u201c' + esc(t.body_text) + '\u201d</p>' : '') +
+        '</div>';
+      }).join('') +
+    '</details>';
   }
 
   /* ---------- TODAY: the default home ---------- */
@@ -2512,6 +2543,22 @@
           '<button type="button" class="btn btn--primary" data-act="go-routes" ' +
             'data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>' +
         '</div>';
+    } else if (nx.obligation_type === 'NO_PACKAGE') {
+      /* AN ORDER WITH NO PACKAGE (intake-no-package-1). The ready text is on the card; the fix is the
+         ordinary order edit, and the card clears itself when the order has a package. */
+      actions = (nx.body_text
+          ? '<blockquote class="cardtext" data-no-package-text style="margin:8px 0;padding:8px 10px;border-left:3px solid var(--line,#999);white-space:pre-wrap;">' +
+              esc(nx.body_text) + '</blockquote>'
+          : '') +
+        '<div class="rowcard-actions">' +
+          (nx.body_text
+            ? '<button type="button" class="btn btn--primary" data-act="nopkg-sms" data-id="' + esc(nx.entity_id) + '">TEXT ' +
+                esc(String(nx.customer_first_name || 'THEM').toUpperCase()) + '</button>' +
+              '<button type="button" class="btn btn--dark" data-act="nopkg-copy" data-id="' + esc(nx.entity_id) + '">COPY TEXT</button>'
+            : '') +
+          '<button type="button" class="btn ' + (nx.body_text ? 'btn--quiet btn--sm' : 'btn--primary') + '" data-act="order-edit" data-id="' +
+            esc(nx.entity_id) + '">OPEN THIS ORDER</button>' +
+        '</div>';
     } else if (nx.obligation_type === 'REFERRER_NOT_DRIVING') {
       /* A REFERRED CUSTOMER WHOSE REFERRER IS NOT DRIVING (owner, 10/8). One action: open that day's
          drivers, to ask him. The override ("deliver without him") lives on the day itself. */
@@ -3121,7 +3168,8 @@
         (o.is_service_recovery_fulfilment
           ? ' data-act="recovery-open" data-id="' + esc(o.service_recovery_id) + '"' : '') + '>' +
       '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Unnamed') + '</strong>' +
-        '<span>' + (o.is_service_recovery_fulfilment
+        '<span>' + (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span> ' : '') +
+        (o.is_service_recovery_fulfilment
           ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
           : esc(money)) + '</span></div>' +
       (referrals[o.id] ? '<p class="rowcard-meta">' + refBadge(o.id) + '</p>' : '') +
@@ -3132,7 +3180,7 @@
       '<p class="rowcard-meta">' +
         /* WORDS A PERSON USES (5.0H.49C). "JUNIOR · STACKED · for 2181-06-09 ·
            NEW" was three enums and an ISO date on a customer's row. */
-        [o.items_summary || humanPackage(o.package), o.service ? String(o.service).toLowerCase() : '',
+        [o.items_summary || humanPackage(o.package) || (o.no_package ? 'no package' : ''), o.service ? String(o.service).toLowerCase() : '',
          when ? shortDay(when) : '',
          o.order_status && o.order_status !== 'NEW' ? String(o.order_status).toLowerCase() : '']
           .filter(Boolean).map(esc).join(' · ') +
@@ -3765,6 +3813,15 @@
        * review" are one thought. When something blocks the ask the reason is named, rather than
        * the button quietly vanishing. */
       var attribution = '';
+      /* NO PACKAGE CHOSEN (intake-no-package-1): said first, in the sheet where it is fixed. Choosing the
+         package (or Custom) below and saving is the fix; the TODAY card clears by itself. */
+      if (d.no_package) {
+        attribution += '<div class="note note--warn" data-no-package-banner><strong>' + esc(d.no_package_words || 'NO PACKAGE CHOSEN') + '</strong>' +
+          '<p class="sub">This order came through without a package, so it has no price and cannot be planned. ' +
+          'Ask what they want, then pick the package (or Custom) below and save.' +
+          (d.no_package_fill_hint ? ' Their note mentions filling a space, so Fill My Space may be what they want. Ask first: nothing has been set.' : '') +
+          '</p></div>';
+      }
       if (d.delivered_by_words && (finished ||
           (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
         attribution +=
@@ -3905,6 +3962,7 @@
         (finished ? fieldHtml('o_reason', 'Reason for this correction (required)', '') : '') +
         '<p class="sub">Source: ' + esc(o.source_type || 'manual') +
           (d.assignment ? ' · on the ' + esc(d.assignment.route_date) + ' route' : '') + '</p>' +
+        sentHistoryHtml(d.sent_texts) +
 
         /* THE RARE ONE, KEPT RARE.
 
@@ -7740,7 +7798,7 @@
   var READ_ONLY_ACTS = {
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'fee-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'fee-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1 };
 
@@ -7956,6 +8014,7 @@
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
+    if (act === 'nopkg-copy' || act === 'nopkg-sms') return noPackageSend(id, act === 'nopkg-sms');
     if (act === 'fee-copy') return feeCopy();
     if (act === 'fee-sms') return feeSms();
     if (act === 'fee-different') return openFeeDifferentSheet(id);
@@ -11618,6 +11677,18 @@
     var box = el('fee_msg');
     return box ? box.value : feeSheet.text;
   }
+  /* The NO_PACKAGE card's text, from the TODAY response that is on screen. Copy first, so if Messages
+     drops the body the words are one paste away (the same rule as every other text card). Sends nothing. */
+  function noPackageSend(orderId, openMessages) {
+    var needs = (state.todayData && state.todayData.needs_you) || [];
+    var nx = needs.filter(function (n) { return n.obligation_type === 'NO_PACKAGE' && n.entity_id === orderId; })[0];
+    if (!nx || !nx.body_text) { toast('That text is not ready. Open the order.'); return; }
+    if (!openMessages) { copyText(nx.body_text, 'Copied. Send it to them yourself.'); return; }
+    var href = feeSmsHref({ phone: nx.phone }, nx.body_text);
+    if (!href) { copyText(nx.body_text, 'No usable number on this order. Copied instead.'); return; }
+    try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(nx.body_text); } catch (e) { /* the draft carries it */ }
+    try { window.location.href = href; } catch (e2) { toast('Could not open Messages. The text is copied.'); }
+  }
   function feeCopy() {
     var text = feeCurrentText();
     if (!text) return;
@@ -13701,11 +13772,12 @@
   }
 
   /* CUSTOMER LAST NAME NEEDED (FIELD RELIABILITY SPRINT 1). Every customer text is addressed
-     Mr. + last name; when the order has none the server drafts nothing and says so, and every
+     by title + last name (Mr./Ms. read from an obvious first name, else the first name); when
+     the order has no usable name the server drafts nothing and says so, and every
      screen that would have shown the draft says this instead. One sentence, so they agree. */
   function lastNameNeededWords() {
-    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers as Mr. and their last name, and this ' +
-      'order does not have one. Add it to the order, then send.';
+    return 'CUSTOMER LAST NAME NEEDED. HSF texts customers by title and last name (or by first name ' +
+      'when the name is unclear), and this order has no usable name. Add it to the order, then send.';
   }
 
   /* THE WINDOW IN THE WORDS ON THE SCREEN (FIELD RELIABILITY SPRINT 1).
