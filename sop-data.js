@@ -74,7 +74,7 @@ HSF.PACKAGE_META = {
    those once, as the departure list, and draws only the items without one here,
    so a driver no longer confirms fuel, straps or the shirt twice in a morning. */
 HSF.START_CHECKLIST = [
-  { id: 'shaven',    stage: 'pre', text: 'Clean-shaven and customer-ready' },
+  { id: 'shaven',    stage: 'pre', text: 'Clean-shaven, no piercings, and customer-ready' },
   { id: 'tank',      stage: 'pre', departure: 'FUEL', text: 'Full tank of gas' },
   { id: 'phone',     stage: 'pre', departure: 'PHONE', text: 'Charged phone' },
   { id: 'charger',   stage: 'pre', departure: 'PHONE', text: 'Phone charger' },
@@ -565,7 +565,7 @@ HSF.REFERENCE = [
     tags: 'start checklist equipment strap blower broom shirt find my location load offline resources',
     body: [
       { t: 'ul', v: [
-        'Arrive clean-shaven and customer-ready with a full tank, charged phone, charger, water, YOUR OWN gloves, proper footwear, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, and one working cleanup tool: leaf blower OR broom. Bring weather gear as needed, and your own flashlight only if the route may run before sunrise-plus-30-minutes or after sunset.',
+        'Arrive clean-shaven, with no piercings, and customer-ready with a full tank, charged phone, charger, water, YOUR OWN gloves, proper footwear, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, and one working cleanup tool: leaf blower OR broom. Bring weather gear as needed, and your own flashlight only if the route may run before sunrise-plus-30-minutes or after sunset.',
         'At the barn the Operator hands each working driver ONE HSF shirt and ONE HSF moisture meter. Confirm both are physically in hand before departure, keep that assigned meter for the full route, and return both after the shift. Shirt on; no visible earbuds around customers; no gum while interacting with customers.',
         'Share your live location with the operator’s designated phone in Apple Find My using “Until End of Day.” This is required for the shift.',
         'In Settings, run PREPARE FOR OFFLINE USE and CHECK OFFLINE RESOURCES: all six field resources (Freshman, Sophomore, and Junior package photos, plus the Google review, Venmo, and Zelle QRs) must show on your phone with no signal.',
@@ -855,7 +855,7 @@ HSF.REFERENCE = [
         'Comfortable shorts/pants, layers, hats, rain gear, and work-appropriate clothing are fine.',
         'No visible earbuds around customers.',
         'Do not chew gum while interacting with customers.',
-        'Required (yours to bring): truck with full tank, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, YOUR OWN gloves, proper footwear, charged phone, charger, water, weather gear, and one working cleanup tool: leaf blower OR broom. Arrive clean-shaven and customer-ready. Without your strap and cleanup tool, you do not leave on the route.',
+        'Required (yours to bring): truck with full tank, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, YOUR OWN gloves, proper footwear, charged phone, charger, water, weather gear, and one working cleanup tool: leaf blower OR broom. Arrive clean-shaven, with no piercings, and customer-ready. Without your strap and cleanup tool, you do not leave on the route.',
         'Bring YOUR OWN flashlight only when the Operator-coordinated route starts before about 30 minutes after sunrise or may continue after sunset. Normal daylight routes do not need one.'
       ] }
     ]

@@ -35,8 +35,10 @@
    ("Good morning, Martha."), never "Mr." (the Driver copy now matches the server).
    v73: 4.20.7 - owner rule 2026-10-12 (supersedes the 10/9 "never infer"): no recorded title and an
    OBVIOUS first name is "Mr. Mercer" / "Ms. Rimm"; any other name is the first name.
+   v74: 4.20.8 - owner 2026-10-13: the before-barn checklist item is "Clean-shaven, no piercings, and
+   customer-ready" (and the SOP text says so).
    (v53-v64 are left free for parked branches; v66-v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v73';
+self.HSF_CACHE = 'hsf-driver-v74';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
