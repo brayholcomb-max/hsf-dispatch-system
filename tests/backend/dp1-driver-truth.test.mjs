@@ -74,6 +74,8 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   ok('  every required server item a person answers is one of them', humanRequired.every((k) => covered.has(k)), humanRequired);
   const left = sop.START_CHECKLIST.filter((i) => !i.departure && ['photos', 'reviewqr', 'venmoqr', 'zelle'].indexOf(i.id) === -1).map((i) => i.id);
   eq('what the phone still asks on its own is only what the server has no item for', left, ['shaven', 'load']);
+  const shaven = sop.START_CHECKLIST.filter((i) => i.id === 'shaven')[0] || {};
+  ok('the grooming item says no piercings (owner 2026-10-13)', /clean-shaven/i.test(shaven.text || '') && /no piercings/i.test(shaven.text || ''), shaven.text);
 }
 
 console.log('\n== one departure ==');

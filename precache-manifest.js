@@ -42,9 +42,12 @@
    (App Store Connect links to them); the public driver name list shows first name + last initial only.
    v73: 4.20.7 - owner rule 2026-10-12 (supersedes the 10/9 "never infer"): no recorded title and an
    OBVIOUS first name is "Mr. Mercer" / "Ms. Rimm"; any other name is the first name.
-   v74: 4.20.8 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73); no behaviour change of its own.
+   v74: 4.20.8 - owner 2026-10-13 (main): the before-barn checklist item is "Clean-shaven, no piercings, and
+   customer-ready" (and the SOP text says so).
+   v75: 4.20.9 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73) and no-piercings
+   checklist (v74); no behaviour change of its own.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v74';
+self.HSF_CACHE = 'hsf-driver-v75';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
