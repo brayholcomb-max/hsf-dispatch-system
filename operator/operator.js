@@ -18,7 +18,7 @@
   'use strict';
 
 
-  var OPERATOR_BUILD = 'Operator 5.0H.106.14';
+  var OPERATOR_BUILD = 'Operator 5.0H.106.15';
 
   var state = {
     screen: 'today',
@@ -2948,8 +2948,8 @@
     }
     var approved = o.state === 'APPROVED';
     return '<div class="rowcard" data-rr="' + esc(o.id) + '" data-rrstate="' + esc(o.state) + '">' + head +
-      '<p class="rowcard-meta">Last purchase: ' + esc(o.last_purchase_month || '') + ' · ' + esc(o.package || '') + '</p>' +
-      '<p class="rowcard-meta">Suggest: ' + esc(o.suggested_package_words || '') + '</p>' +
+      /* OWNER 10/13: no past package and no size suggestion on the card; ask the customer instead. */
+      '<p class="rowcard-meta">Last purchase: ' + esc(o.last_purchase_month || '') + '</p>' +
       '<p class="rowcard-meta rr-reason">Why: ' + esc(o.reason || '') + '</p>' +
       (o.draft
         ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +

@@ -307,10 +307,10 @@ ok('  a RECORDED Mr.: the text says "Mr." and the last name, never the first nam
 ok('  the row names the customer as Mr. + last name', a && a.customer === 'Mr. Rrsmith' + stamp, a && a.customer);
 ok('  the text has no em dash and promises no discount', a && !/—/.test(a.draft) && !/discount|%|off\b/i.test(a.draft));
 ok('  and ends with the website on its own last line', a && a.draft.split('\n').pop() === 'Order anytime at highschoolfirewood.com', a && a.draft);
-ok('  and says why, in words', a && a.why.some((w) => /Last order: Junior/.test(w)) && a.why.some((w) => /due 14 days before Oct 15, when they ordered last season/.test(w)), a && a.why);
+ok('  and says why, in words', a && a.why.some((w) => /^Last order: Oct 2032$/.test(w)) && !a.why.some((w) => /Junior|Sophomore|Freshman|Senior/.test(w)) && a.why.some((w) => /due 14 days before Oct 15, when they ordered last season/.test(w)), a && a.why);
 eq('  last purchase month, package and the suggested package (same as last)',
   a && [a.last_purchase_month, a.package, a.suggested_package_words], ['Oct 2032', 'Junior', 'Junior (same as last time)']);
-ok('  and the reason eligible, in words', a && /^Paid for a Junior in Oct 2032, in the app\. Last season they ordered around Oct 15; due from 14 days before that \(Oct 1\), and they have not ordered again this season\. Clear to ask: nothing owed, no open order or service issue, no stop request/.test(a.reason), a && a.reason);
+ok('  and the reason eligible, in words', a && /^Paid for firewood in Oct 2032, in the app\. Last season they ordered around Oct 15; due from 14 days before that \(Oct 1\), and they have not ordered again this season\. Clear to ask: nothing owed, no open order or service issue, no stop request/.test(a.reason), a && a.reason);
 eq('  it waits for the owner: ELIGIBLE, not approved', a && a.state, 'ELIGIBLE');
 ok('a customer with no usable name (no first name, no surname) is offered with no draft: LAST NAME NEEDED',
   !!b && b.draft === null && /LAST NAME NEEDED/.test(b.blocker || '') && b.customer === null, b);

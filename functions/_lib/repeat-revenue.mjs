@@ -313,7 +313,8 @@ export const suggestedPackage = (o) => (PKG[o.last_package] && o.last_package !=
 
 export function whyWords(o) {
   return [
-    'Last order: ' + packageWords(o.last_package) + ', ' + monthYear(o.last_paid_date),
+    /* OWNER 10/13: the past package is not shown; last season's package read wrong for customers. Month only. */
+    'Last order: ' + monthYear(o.last_paid_date),
     o.seasons_bought > 1 ? 'Bought in ' + o.seasons_bought + ' seasons' : (o.paid_orders > 1 ? o.paid_orders + ' orders' : 'One order so far'),
     o.trigger_model === 'ANNIVERSARY'
       ? 'Timing: due 14 days before ' + (o.anniversary_date ? monthDay(o.anniversary_date) : 'the date') + ', when they ordered last season'
@@ -335,7 +336,8 @@ export function reasonWords(o) {
       '; due from 14 days before that' + (o.anniversary_date ? ' (' + monthDay(addDays(o.anniversary_date, -POLICY.anniversary_lead_days)) + ')' : '') +
       ', and they have not ordered again this season.'
     : o.days_since_last + ' days since their last delivery.';
-  return 'Paid for ' + (o.last_package === 'UNKNOWN' ? 'firewood' : 'a ' + packageWords(o.last_package)) + ' in ' +
+  /* OWNER 10/13: no package words here (last season's package read wrong); 'firewood' only. */
+  return 'Paid for firewood in ' +
     monthYear(o.last_paid_date) + ', ' + proof + '. ' + timing + ' Clear to ask: nothing owed, no open order or ' +
     'service issue, no stop request, bought within 18 months, not asked this season.';
 }
