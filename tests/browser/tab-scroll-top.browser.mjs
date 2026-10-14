@@ -154,6 +154,8 @@ try {
     if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var toggle = document.getElementById('bootstrapToggle');
     if (toggle) toggle.click();
+    /* The new-order confirmations (the cards that carry a link key) are Bray's since release B (ASKS_AND_TEXTS), so the device enrols as Bray. */
+    var who = document.getElementById('identitySel'); if (who) who.value = 'BRAY';
     document.getElementById('deviceLabel').value = 'Tab Scroll ' + ${stamp};
     document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
@@ -225,6 +227,8 @@ try {
 
   /* A TODAY card link (#card=<key>): TODAY opens, finds the card and focuses it. */
   ok('today is drawn to pick a card', await arrive('today'));
+  /* owner-review-train-3: TODAY shows one item; the cards are behind "N more things", opened as a person would to pick one. */
+  await js(`(function(){ var b=document.querySelector('#main [data-act="today-more"]'); if(b) b.click(); return !!b; })()`);
   await waitFor(`document.querySelector('#main [data-card]')`, 30000);
   const card = await js(`(function(){
     var FOCUS = ${JSON.stringify(['go-routes', 'fix-truck', 'order-edit', 'more-open', 'outreach-open', 'go-reorders', 'go-now', 'go-activity'])};

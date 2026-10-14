@@ -75,6 +75,12 @@ async function buildDay(day, tag, { local = false } = {}) {
   let nearId = null;
   if (local) { const near = await mk('Near', '12 Barn Lane ' + tag + ', Ball Ground, GA 30107'); nearId = near.data && near.data.order_id; }
   const q = await call('/api/operator/distance', { body: { order_id: farId }, headers: ROAD_60 });
+  /* operator-release-b-3 (owner 2026-10-12): while a far order's CONFIRMATION is unsent, the confirmation carries the fee and the
+     separate fee text is folded into it. This suite is about the SEPARATE fee text (TEXT <FIRST>), the path for an order confirmed
+     before its drive was known, so the far order is confirmed by phone first (ALREADY HANDLED), as delivery-fee-texts does. */
+  const ack = await call('/api/operator/messages-due', { body: { order_id: farId, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL',
+    note: 'phoned the customer', idempotency_key: 'arr-ack-' + farId } });
+  if (ack.status !== 200) console.log('   (could not mark ' + tag + ' far order confirmed: ' + JSON.stringify(ack.data).slice(0, 200) + ')');
   return { day, driverId, farId, nearId, farName: 'ZZ ARR ' + tag + ' Far ' + stamp,
     ok: !!driverId && truck && truck.status === 200 && yes.status === 200 && !!farId && (!local || !!nearId) &&
       q.status === 200 && q.data && q.data.state === 'AWAITING_DISTANCE_FEE_APPROVAL' };

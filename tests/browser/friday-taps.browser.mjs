@@ -101,7 +101,7 @@ try {
   await chrome.goto(API + '/operator/'); await sleep(1500);
   await js(`(function(){var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-      var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
+      var s=document.getElementById('identitySel');if(s)s.value='BRAY';  /* the day-before customer texts are Bray's (owner 2026-10-11) */
       document.getElementById('deviceLabel').value='FT '+Date.now();document.getElementById('newPin').value='3131';
       document.getElementById('secretInput').value=${JSON.stringify(OP)};document.getElementById('enrollBtn').click();}
     return 1;})()`);

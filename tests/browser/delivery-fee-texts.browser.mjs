@@ -264,8 +264,10 @@ try {
   await waitFor(async () => { const c = await cardOf('Quillan'); return c && /Waiting on Quillan about the \$20 fee/.test(c) ? c : null; }, 40);
   const wc = await cardOf('Quillan');
   ok('TODAY now reads "Waiting on Quillan about the $20 fee" with ONE main action that opens the sheet', !!wc && /Waiting on Quillan about the \$20 fee/.test(wc) && /WHAT DID QUILLAN SAY/.test(wc) && !/SAID YES|SAID NO|NO ANSWER|TEXT QUILLAN/.test(wc), wc);
+  /* every card also carries the small "..." task menu (SNOOZE x3, RESOLVE, DON'T ASK AGAIN: notify-deeplink-1), five buttons
+     that are not the card's action; the count is of the card's own buttons. */
   const mains = await js(`(function(){ var all = Array.prototype.filter.call(document.querySelectorAll('#main .exc'), function (e) { return /Waiting on Quillan/.test(e.innerText); });
-    return JSON.stringify(all.map(function (e) { return { mains: e.querySelectorAll('[data-main="1"]').length, buttons: e.querySelectorAll('button').length, act: (e.querySelector('[data-main="1"]') || {}).getAttribute ? e.querySelector('[data-main="1"]').getAttribute('data-act') : null }; })); })()`);
+    return JSON.stringify(all.map(function (e) { return { mains: e.querySelectorAll('[data-main="1"]').length, buttons: e.querySelectorAll('button:not([data-act^="task-"])').length, act: (e.querySelector('[data-main="1"]') || {}).getAttribute ? e.querySelector('[data-main="1"]').getAttribute('data-act') : null }; })); })()`);
   const mm = JSON.parse(mains || '[]')[0];
   ok('  one data-main action, and it is fee-text-open (opens the sheet, records nothing)', !!mm && mm.mains === 1 && mm.act === 'fee-text-open' && mm.buttons === 1, mm);
   /* A TAP ON THE HEADLINE opens the sheet and records nothing (today-focus rule). */

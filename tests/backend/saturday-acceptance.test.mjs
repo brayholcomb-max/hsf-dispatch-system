@@ -84,6 +84,14 @@ const intake = await req('/api/intake/bridge', { token: BRIDGE, body: {
 eq('the bridge takes the website row', intake.status, 200, intake.data);
 eq('  as exactly one new order', intake.data && intake.data.new_orders, 1, intake.data);
 let orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+/* ORDERS lists only what is still owed (owner list rule 2026-10-12), so once a stop is COMPLETE its order has left
+   /api/operator/orders. The order itself is still there by id, with the same fields, so the steps that run after
+   the day is delivered read each order by id instead of looking for it in the list. */
+const ordersById = async () => {
+  const out = [];
+  for (const id of ORDERS) { const r = await req('/api/operator/orders/' + id); const o = r.data && (r.data.order || r.data); if (o && o.id) out.push(o); }
+  return out;
+};
 const online = orderList.find((o) => o.customer_name === ONLINE_NAME) || null;
 ok('the order is in Operator', !!online, { name: ONLINE_NAME });
 const ONLINE = online && online.id;
@@ -396,7 +404,7 @@ console.log('\n== step 15: orders completed, one charge each, reported is not re
   const ords = (await rows('orders')).filter((o) => ORDERS.includes(o.id));
   eq('every order is COMPLETED', ords.filter((o) => o.order_status === 'COMPLETED').length, 6, ords.map((o) => o.order_status));
   const rev = (await rows('revenue_entries')).filter((r) => r.status !== 'VOID');
-  orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+  orderList = await ordersById();
   for (const id of ORDERS) {
     const mine = rev.filter((r) => r.order_id === id || r.source_key === 'HSF-ORDER-' + id);
     const due = Number((orderList.find((o) => o.id === id) || {}).amount_due_cents);
@@ -443,7 +451,7 @@ console.log('\n== step 17: the day after is due the next Georgia day, not before
 /* ======================================================================== */
 console.log('\n== step 18: Revenue Track lines to add (a helper, never a write) ==');
 {
-  orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+  orderList = await ordersById();
   const prev = await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, rows: [] } });
   eq('the preview is a dry run that writes nothing external', prev.data && [prev.status, prev.data.dry_run, prev.data.wrote_external], [200, true, false]);
   const plan = (prev.data && prev.data.plan) || [];

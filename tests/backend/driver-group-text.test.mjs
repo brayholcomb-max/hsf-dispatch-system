@@ -62,7 +62,9 @@ ok('the view carries the group round', !!v.group_round && !!v.group_round.team &
 {
   const t = v.group_round.team;
   eq('  the team is the preferred drivers who are active (Paxton is inactive, Warrick and Ian are not team)', only(t.recipients).sort(), [lowell, bowman, colby].sort());
-  ok('  each recipient has a name and a number', t.recipients.every((r) => r.name && r.phone), t.recipients.slice(0, 2));
+  /* Of this suite's own drivers: other suites on a shared database leave preferred-group drivers with no number, and the list
+     says "no number on file" for them on purpose, so the whole roster is not this suite's to assert about. */
+  ok('  each recipient has a name and a number', t.recipients.filter((r) => mine.includes(r.driver_id)).every((r) => r.name && r.phone), t.recipients.slice(0, 2));
   ok('  one finished message to the team, no first name in it', /^Hi team, can you drive \w+day \d+\/\d+\? Reply YES \(all day\), YES with your hours, or NO\. Tell me if you have to be done by a certain time\.$/.test(t.message), t.message);
   ok('  no em dash', !/—/.test(t.message));
   eq('  nothing is sent yet', t.sent, false);

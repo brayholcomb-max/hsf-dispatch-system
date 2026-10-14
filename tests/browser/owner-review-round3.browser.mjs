@@ -79,7 +79,9 @@ console.log('\n== ORDERS: the title row, ACKNOWLEDGE with no lump, and DELETE ==
     return JSON.stringify({ add: r(a), seg: r(s), chips: f ? r(f) : null, bar: r(tb), sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }); })()`).then(JSON.parse);
   ok('+ Add by hand has its own space: at least 16px below the filters, 44px tall, inside the screen', g.add.top - g.seg.bottom >= 16 && g.add.h >= 44 && g.add.right <= g.vw && g.sw <= g.vw + 1, g);
   const row = await js(`(function(){ var b=document.querySelector('[data-act="order-edit"][data-id="${DEL}"]'); var r=b.closest('.rowcard'); return JSON.stringify({ text: r.innerText.replace(/\\s+/g,' '), ack: !!r.querySelector('[data-act="ack"]') }); })()`).then(JSON.parse);
-  ok('ACKNOWLEDGE is there, and nothing under it says "does not schedule anything"', row.ack && !/does not schedule/i.test(row.text) && /ACKNOWLEDGE ORDER/.test(row.text), row);
+  /* orders-condensed-1 (5.0H.106.14, on main) made the ORDERS row one compact line, "Confirmation text to send" with its button ACKNOWLEDGE;
+   the TODAY card's title is still ACKNOWLEDGE ORDER. The row is read for the button and the line. */
+ok('ACKNOWLEDGE is there, and nothing under it says "does not schedule anything"', row.ack && !/does not schedule/i.test(row.text) && /Confirmation text to send/.test(row.text) && /ACKNOWLEDGE/.test(row.text), row);
   await js(`document.querySelector('[data-act="order-edit"][data-id="${DEL}"]').click()`);
   ok('the order sheet opens', await waitFor(`document.querySelector('#opSheet [data-act="delete-order"]')`, 15000));
   ok('an order still being reviewed offers DELETE THIS ORDER', true);

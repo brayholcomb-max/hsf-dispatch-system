@@ -31,6 +31,8 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 }
 const stamp = Date.now();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/* Does this dev server carry a street-map key? (booleans only; the value is never read.) */
+const KEYED = JSON.stringify((await api('/api/operator/system-status')).data || {}).indexOf('"browser_key_present":true') !== -1;
 
 /* ---- two drivers, each with a small truck, and six geocoded orders on a day that is provably empty; a
    second day with an order that has NO place on file ---- */
@@ -163,35 +165,44 @@ console.log('\n== the plan on a map, above its stops ==');
 {
   await js(`(function(){var b=document.querySelector('#wsPlan [data-act="open-review"]');if(b&&!b.disabled)b.click();return !!b;})()`);
   ok('the review opens', await waitFor(`document.querySelector('#reviewRoutes .route')`, 40000));
-  ok('the map is there from the start with no street-map key: a drawn map above the route list',
-    await waitFor(`${vis('#mapCard')} && ${vis('#mapStatic svg')} && (document.getElementById('mapCard').compareDocumentPosition(document.getElementById('reviewRoutes')) & Node.DOCUMENT_POSITION_FOLLOWING)`, 30000));
-  const m = await js(`(function(){ var svg=document.querySelector('#mapStatic svg'); var stops=[].slice.call(svg.querySelectorAll('.smap-stop'));
-    var nums=stops.map(function(g){ return Number((g.querySelector('text')||{}).textContent); }).sort(function(a,b){return a-b;});
-    var colours={}; stops.forEach(function(g){ colours[g.getAttribute('data-driver')] = g.querySelector('circle').getAttribute('fill'); });
-    var listStops=[].slice.call(document.querySelectorAll('#reviewRoutes .ev--stop')).length;
-    var expect=[]; [].slice.call(document.querySelectorAll('#reviewRoutes .route')).forEach(function(r){ var k=r.querySelectorAll('.ev--stop').length; for (var i=1;i<=k;i++) expect.push(i); });
-    expect.sort(function(a,b){return a-b;});
-    var lines=svg.querySelectorAll('line, polyline, path').length;
-    var key=[].slice.call(document.querySelectorAll('#mapStatic .smap-key')).map(function(k){ return k.textContent.trim(); });
-    var card=document.getElementById('mapCard').getBoundingClientRect(), sv=svg.getBoundingClientRect();
-    return { pins: stops.length, nums: nums, expect: expect, drivers: Object.keys(colours).length, distinct: new Set(Object.values(colours)).size, barn: !!svg.querySelector('.smap-barn'), listStops: listStops, lines: lines, key: key,
-      full: Math.round(sv.width) >= Math.round(card.width) - 40, sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }; })()`);
-  ok('one numbered pin for every stop on the list, numbered as the list numbers them (1, 2, 3 for each driver)', m.pins === 6 && m.listStops === 6 && JSON.stringify(m.nums) === JSON.stringify(m.expect), m);
-  ok('  one colour per driver (each driver on the plan has their own)', m.drivers >= 1 && m.distinct === m.drivers, m);
-  ok('  the barn is on it (a B) and the key names each driver', m.barn && m.key.length >= m.drivers, m);
-  ok('  no lines between the pins (a straight line is not a road)', m.lines === 0, m);
-  ok('  it is the full width of its card and nothing scrolls sideways', m.full && m.sw <= m.vw + 1, m);
-  await js(`window.scrollTo(0, document.getElementById('mapCard').getBoundingClientRect().top + window.scrollY - 80)`); await wait(300);
-  await chrome.screenshot('r2-plan-map-390');
-  await chrome.setViewport(320, 700); await wait(400);
-  const m2 = await js(`(function(){ var sv=document.querySelector('#mapStatic svg').getBoundingClientRect(); return { svgW: Math.round(sv.width), sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }; })()`);
-  ok('at 320 it folds to the width of the screen and nothing scrolls sideways', m2.svgW <= m2.vw && m2.sw <= m2.vw + 1, m2);
-  await js(`window.scrollTo(0, document.getElementById('mapCard').getBoundingClientRect().top + window.scrollY - 80)`); await wait(300);
-  await chrome.screenshot('r2-plan-map-320');
-  await chrome.setViewport(390, 844); await wait(300);
-  ok('HIDE MAP puts it away and the route list stays', await (async () => { await js(`document.querySelector('#reviewTools [data-act="review-map"]').click()`); return waitFor(`!${vis('#mapCard')} && document.querySelector('#reviewRoutes .route') && /^\\s*MAP\\s*$/.test(document.querySelector('#reviewTools [data-act="review-map"]').textContent)`, 8000); })());
-  ok('  and MAP brings it back', await (async () => { await wait(600); /* the app ignores a second tap on the same control within 350 ms */ await js(`document.querySelector('#reviewTools [data-act="review-map"]').click()`); return waitFor(`${vis('#mapStatic svg')}`, 40000); })(),
-    await js(`JSON.stringify({ hidden: document.getElementById('mapCard').hidden, btn: document.querySelector('#reviewTools [data-act="review-map"]').textContent, st: !!document.getElementById('mapStatic'), attr: document.body.getAttribute('data-hsf-map'), body: document.getElementById('mapBody').innerHTML.slice(0,120) })`));
+  /* The drawn stops map is what the app shows when the dev server has NO street-map key. The release gate's dev server carries one
+     (the map suites need it), and then the app shows the real map or its honest "unavailable" line instead, so the drawn-map assertions
+     below are about the keyless server only; with a key, this suite asserts that the route list is intact and nothing scrolls sideways. */
+  if (KEYED) {
+    console.log('   (this dev server has a street-map key: the drawn stops map is not used; its assertions are skipped)');
+    const k = await js(`JSON.stringify({ routes: document.querySelectorAll('#reviewRoutes .route').length, stops: document.querySelectorAll('#reviewRoutes .ev--stop').length, sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth })`).then(JSON.parse);
+    ok('with a street-map key the plan review still lists every route and stop, and nothing scrolls sideways', k.routes >= 1 && k.stops === 6 && k.sw <= k.vw + 1, k);
+  } else {
+    ok('the map is there from the start with no street-map key: a drawn map above the route list',
+      await waitFor(`${vis('#mapCard')} && ${vis('#mapStatic svg')} && (document.getElementById('mapCard').compareDocumentPosition(document.getElementById('reviewRoutes')) & Node.DOCUMENT_POSITION_FOLLOWING)`, 30000));
+    const m = await js(`(function(){ var svg=document.querySelector('#mapStatic svg'); var stops=[].slice.call(svg.querySelectorAll('.smap-stop'));
+      var nums=stops.map(function(g){ return Number((g.querySelector('text')||{}).textContent); }).sort(function(a,b){return a-b;});
+      var colours={}; stops.forEach(function(g){ colours[g.getAttribute('data-driver')] = g.querySelector('circle').getAttribute('fill'); });
+      var listStops=[].slice.call(document.querySelectorAll('#reviewRoutes .ev--stop')).length;
+      var expect=[]; [].slice.call(document.querySelectorAll('#reviewRoutes .route')).forEach(function(r){ var k=r.querySelectorAll('.ev--stop').length; for (var i=1;i<=k;i++) expect.push(i); });
+      expect.sort(function(a,b){return a-b;});
+      var lines=svg.querySelectorAll('line, polyline, path').length;
+      var key=[].slice.call(document.querySelectorAll('#mapStatic .smap-key')).map(function(k){ return k.textContent.trim(); });
+      var card=document.getElementById('mapCard').getBoundingClientRect(), sv=svg.getBoundingClientRect();
+      return { pins: stops.length, nums: nums, expect: expect, drivers: Object.keys(colours).length, distinct: new Set(Object.values(colours)).size, barn: !!svg.querySelector('.smap-barn'), listStops: listStops, lines: lines, key: key,
+        full: Math.round(sv.width) >= Math.round(card.width) - 40, sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }; })()`);
+    ok('one numbered pin for every stop on the list, numbered as the list numbers them (1, 2, 3 for each driver)', m.pins === 6 && m.listStops === 6 && JSON.stringify(m.nums) === JSON.stringify(m.expect), m);
+    ok('  one colour per driver (each driver on the plan has their own)', m.drivers >= 1 && m.distinct === m.drivers, m);
+    ok('  the barn is on it (a B) and the key names each driver', m.barn && m.key.length >= m.drivers, m);
+    ok('  no lines between the pins (a straight line is not a road)', m.lines === 0, m);
+    ok('  it is the full width of its card and nothing scrolls sideways', m.full && m.sw <= m.vw + 1, m);
+    await js(`window.scrollTo(0, document.getElementById('mapCard').getBoundingClientRect().top + window.scrollY - 80)`); await wait(300);
+    await chrome.screenshot('r2-plan-map-390');
+    await chrome.setViewport(320, 700); await wait(400);
+    const m2 = await js(`(function(){ var sv=document.querySelector('#mapStatic svg').getBoundingClientRect(); return { svgW: Math.round(sv.width), sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }; })()`);
+    ok('at 320 it folds to the width of the screen and nothing scrolls sideways', m2.svgW <= m2.vw && m2.sw <= m2.vw + 1, m2);
+    await js(`window.scrollTo(0, document.getElementById('mapCard').getBoundingClientRect().top + window.scrollY - 80)`); await wait(300);
+    await chrome.screenshot('r2-plan-map-320');
+    await chrome.setViewport(390, 844); await wait(300);
+    ok('HIDE MAP puts it away and the route list stays', await (async () => { await js(`document.querySelector('#reviewTools [data-act="review-map"]').click()`); return waitFor(`!${vis('#mapCard')} && document.querySelector('#reviewRoutes .route') && /^\\s*MAP\\s*$/.test(document.querySelector('#reviewTools [data-act="review-map"]').textContent)`, 8000); })());
+    ok('  and MAP brings it back', await (async () => { await wait(600); /* the app ignores a second tap on the same control within 350 ms */ await js(`document.querySelector('#reviewTools [data-act="review-map"]').click()`); return waitFor(`${vis('#mapStatic svg')}`, 40000); })(),
+      await js(`JSON.stringify({ hidden: document.getElementById('mapCard').hidden, btn: document.querySelector('#reviewTools [data-act="review-map"]').textContent, st: !!document.getElementById('mapStatic'), attr: document.body.getAttribute('data-hsf-map'), body: document.getElementById('mapBody').innerHTML.slice(0,120) })`));
+  }
   ok('Back (header) returns to the day, then to TODAY', await (async () => {
     await js(`document.getElementById('backBtn').click()`);
     const day1 = await waitFor(`document.getElementById('routeDate') && !document.getElementById('reviewRoutes')`, 8000);
@@ -206,7 +217,8 @@ console.log('\n== a day with nothing placed on file draws no map, and the plan d
   await js(`(function(){var b=document.querySelector('#wsPlan [data-act="open-review"]');if(b&&!b.disabled)b.click();return !!b;})()`);
   ok('its review opens', await waitFor(`document.querySelector('#reviewRoutes .route, #reviewRoutes .plan-big')`, 40000));
   await wait(2500);
-  ok('no map card, no "unavailable" notice, no empty box', await js(`!(document.getElementById('mapCard') && !document.getElementById('mapCard').hidden) && !document.getElementById('mapStatic')`));
+  /* With a street-map key the card is the real map's (or its honest unavailable line), which the map suites own; this is the keyless contract. */
+  if (!KEYED) ok('no map card, no "unavailable" notice, no empty box', await js(`!(document.getElementById('mapCard') && !document.getElementById('mapCard').hidden) && !document.getElementById('mapStatic')`));
 }
 
 chrome.close();

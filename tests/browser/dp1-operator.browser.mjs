@@ -132,7 +132,8 @@ async function openAs(identity) {
       window.__dp1Today = (window.__dp1Today || 0) + (/\\/api\\/operator\\/today\\?/.test(String(u)) ? 1 : 0); return f.call(this, u, o); };
     return 1; })()`);
 }
-await openAs('OPERATOR');
+/* Asking drivers and the staffing step are Bray's (owner 2026-10-11, ASKS_AND_TEXTS; release B), so sections 1 and 15 run as Bray. */
+await openAs('BRAY');
 const goToday = async (focus) => {
   await js(`(function(){ window.__dp1Focus = ${JSON.stringify(focus || '')}; document.querySelector('.tab[data-screen="money"]').click();
     document.querySelector('.tab[data-screen="today"]').click(); return 1; })()`);
@@ -214,7 +215,7 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: NOCAR, 
 const sd = await decide();
 const crew = ((sd.data || {}).staffing || {}).crew_truck_needed || [];
 ok('setup: the answer counts the truckless driver as needed by the crew’s plan', crew.some((x) => x.driver_id === NOCAR), crew);
-ok('TODAY pinned to the staffing day (Lyle: drivers are his step)', await goToday(DAY));
+ok('TODAY pinned to the staffing day (Bray: drivers are his step)', await goToday(DAY));
 const truckCard = await js(`(function(){var c=document.querySelector('#cycleBody .card--cycle'); var b=c&&c.querySelector('button.btn--primary');
   return { head: (c.querySelector('.cycle-head')||{}).textContent, btn: b && b.textContent, act: b && b.getAttribute('data-act'), id: b && b.getAttribute('data-id') }; })()`);
 ok('15. the day card says he has no truck to plan with, and offers to add it (not READY)',

@@ -208,7 +208,7 @@ try {
      keeps its card on the list. Either way it is one card, with the sticker and one action. */
   ok('the card for a referrer who is not driving appears, with the sticker and one action',
     await waitFor(`(function(){ var cs = [].slice.call(document.querySelectorAll('#main .exc')).filter(function (c) { return c.textContent.indexOf('Refaway') !== -1 || c.textContent.indexOf('Referred by Sam') !== -1 && /not driving|isn.t driving/.test(c.textContent); });
-      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button').length === 1 && cs[0].textContent.indexOf('Referred by Sam') !== -1; })()`, 40000));
+      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button:not([data-act^="task-"])').length === 1 && cs[0].textContent.indexOf('Referred by Sam') !== -1; })()`, 40000));
   ok('and the day card itself, when the referral is what blocks the day, carries the sticker on its head',
     await js(`(function(){ var c = document.querySelector('.card--cycle'); if (!c) return true; var h = c.querySelector('.cycle-head');
       return !/NOT DRIVING/i.test(h ? h.textContent : '') || !!c.querySelector('.ref-line .ref-sticker'); })()`));

@@ -41,7 +41,9 @@ const base = (over = {}) => ({
   closeout: { unfinished: 0 }, money: null, settlement: null, ...over });
 const colin = (phase, extra = {}) => ({ order_id: 'ord_colin', first_name: 'Colin', phase, fee_cents: 2000, road_minutes: 51, outcome: null, ...extra });
 const feeFacts = (row) => base({ orders: { n: 5, acks_owed: [], unpriced: [], fee_open: [], fee_rows: [row] } });
-const cyc = (f, today = FRI) => dayCycle(f, { viewer: 'OPERATOR', today });
+/* The customer texts are Bray's step (owner 2026-10-11, ASKS_AND_TEXTS; release B): for Lyle that state reads "Waiting on Bray" with no
+   button, so that state is read as Bray. Every other state in this table is Lyle's. */
+const cyc = (f, today = FRI, viewer = 'OPERATOR') => dayCycle(f, { viewer, today });
 
 const STATES = [
   { name: 'FEE TO TEXT', facts: feeFacts(colin('TEXT')), word: 'BLOCKERS', at: 0, head: 'TEXT COLIN THE FEE · $20', button: 'TEXT COLIN' },
@@ -51,14 +53,14 @@ const STATES = [
   { name: 'NO RESPONSE', facts: feeFacts(colin('NO_RESPONSE', { outcome: 'NO_RESPONSE' })), word: 'BLOCKERS', at: 0, head: 'NO ANSWER FROM COLIN', button: 'OPEN THE ORDER' },
   { name: 'READY TO SEND', facts: base({ routes: { n: 2, approved: 0, stops: 5, terminal: 0, closed: 0, departed: 0, reapprove_open: false }, preflight: { blockers: 0 } }),
     word: 'READY TO SEND', at: 1, head: 'ROUTES READY TO SEND', button: 'REVIEW & SEND' },
-  { name: 'CUSTOMER TEXTS', facts: base({ texts: { known: true, owed: 5 } }), word: 'CUSTOMER TEXTS', at: 2, head: 'CUSTOMER TEXTS 5 READY', button: 'REVIEW' },
+  { name: 'CUSTOMER TEXTS', viewer: 'BRAY', facts: base({ texts: { known: true, owed: 5 } }), word: 'CUSTOMER TEXTS', at: 2, head: 'CUSTOMER TEXTS 5 READY', button: 'REVIEW' },
   { name: 'DRIVER & LYLE TEXTS', facts: base({ packet: { state: 'NOT_SENT', all_sent: false, kinds: { DRIVER_GROUP: 'NOT_SENT', LYLE: 'NOT_SENT' } } }),
     word: 'DRIVER & LYLE TEXTS', at: 3, head: 'DRIVER & LYLE TEXTS READY', button: 'OPEN THE TEXTS' },
   { name: 'DRIVER & LYLE TEXTS, stale', facts: base({ packet: { state: 'STALE_NEW_PLAN', all_sent: false, kinds: { DRIVER_GROUP: 'STALE_NEW_PLAN', LYLE: 'SENT' } } }),
     word: 'DRIVER & LYLE TEXTS', at: 3, head: 'TEXTS STALE, NEW PLAN', button: 'OPEN THE TEXTS' },
   { name: 'SATURDAY READY', facts: base(), word: 'SATURDAY READY', at: 4, head: 'SATURDAY READY', button: null }
 ];
-const CYCLES = STATES.map((s) => ({ ...s, cycle: cyc(s.facts) }));
+const CYCLES = STATES.map((s) => ({ ...s, cycle: cyc(s.facts, FRI, s.viewer) }));
 const PLAN = dayPlanLines({ assignments: [
   { driver_id: 'b', driver_name: 'Wren Hale', starts_at_barn: '8:15 AM', finishes: '12:05 PM', load_segments: [{ segment: 1, is_reload: false, at_home_base: true, loading_starts: '8:15 AM', leaves_barn: '8:35 AM', back_at_barn: '12:05 PM' }] },
   { driver_id: 'a', driver_name: 'ZZ Lowell Ashby', starts_at_barn: '7:30 AM', finishes: '1:40 PM', load_segments: [

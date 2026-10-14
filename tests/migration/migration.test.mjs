@@ -385,6 +385,9 @@ console.log('\n== 0089 applies after 0090 (out of name order), and the schema co
   eq('  and changes no existing row (shift facts, orders)', snap(), before);
   let again = null; try { apply(T, '0089_customer_message_edits.sql'); } catch (e) { again = String(e.message).slice(0, 300); }
   ok('  re-running 0089 is harmless', again === null, again);
+  /* Migrations written after 0090 (0092, 0093 ... ) are applied in name order on top, the way a deploy applies them:
+     "the same schema as the clean in-order build" is a statement about the whole chain, so it is read at the chain's end. */
+  for (const f of MIGRATIONS.filter((m) => m > '0090_shift_events.sql')) apply(T, f);
   const shape = (db) => sql(db, "SELECT group_concat(type || ':' || name, ',') FROM (SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name)");
   const outOfOrder = shape(T), inOrder = shape(CLEAN);
   ok('  the schema is the clean in-order build\'s (' + inOrder.split(',').length + ' tables, indexes and triggers, by name)',
