@@ -269,7 +269,7 @@ console.log('\n== the comment and the code now agree ==');
 
 console.log('\n== the privacy policy and support page are never answered with the app (livefix-2) ==');
 {
-  const w = loadWorker({ cacheName: 'hsf-driver-v75', fetchImpl: netMissing([]) });
+  const w = loadWorker({ cacheName: 'hsf-driver-v76', fetchImpl: netMissing([]) });
   const nav = (path) => {
     let responded = false;
     w.listeners.fetch({ request: { method: 'GET', mode: 'navigate', url: 'https://sop-20i.pages.dev' + path },
@@ -284,14 +284,14 @@ console.log('\n== the privacy policy and support page are never answered with th
   eq('  and a page that only starts with the word does too', nav('/privacy-old.html'), true);
 }
 
-console.log('\n== the release markers agree (Driver 4.20.9 / hsf-driver-v75) ==');
+console.log('\n== the release markers agree (Driver 4.20.10 / hsf-driver-v76) ==');
 {
   const sw = readFileSync(join(ROOT, 'service-worker.js'), 'utf8');
   const man = readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8');
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('the manifest names v75', /self\.HSF_CACHE = 'hsf-driver-v75'/.test(man));
-  ok('the worker marker says 4.20.9 / v75', /Driver build 4\.20\.9 \/ hsf-driver-v75/.test(sw));
-  ok('the app says 4.20.9', /var APP_BUILD = 'Driver build 4\.20\.9'/.test(app));
+  ok('the manifest names v76', /self\.HSF_CACHE = 'hsf-driver-v76'/.test(man));
+  ok('the worker marker says 4.20.10 / v76', /Driver build 4\.20\.10 \/ hsf-driver-v76/.test(sw));
+  ok('the app says 4.20.10', /var APP_BUILD = 'Driver build 4\.20\.10'/.test(app));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
