@@ -109,8 +109,8 @@ try {
   ok('  with last season customer on it, as Mr. + last name', card.row && card.who === 'Mr. ' + last, card);
   ok('  never by the first name', card.firstName === false, card);
   ok('  last purchase month and package, suggested package, and why, in words',
-    /Last purchase: [A-Z][a-z]{2} \d{4} \u00b7 Junior/.test(card.meta) && /Suggest: Junior \(same as last time\)/.test(card.meta) &&
-    /Why: Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
+    /Last purchase: [A-Z][a-z]{2} \d{4}/.test(card.meta) && !/Suggest:|same as last time|\u00b7 (Junior|Sophomore|Freshman|Senior)/.test(card.meta) &&
+    /Why: Paid for firewood in [A-Z][a-z]{2} \d{4}, in the app\. /.test(card.meta), card.meta);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
   ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && card.wrap === 'pre-wrap', { text: card.text, wrap: card.wrap });
   ok('  the owner chooses: COPY TEXT (one tap), SKIP, HOLD; nothing marked sent yet', card.copyApprove && card.approve && card.skip && card.hold && !card.copy && !card.sent, card);
