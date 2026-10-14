@@ -94,7 +94,7 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
   var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-    var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
+    var s=document.getElementById('identitySel');if(s)s.value='BRAY';
     document.getElementById('deviceLabel').value='DVR '+Date.now();document.getElementById('newPin').value='3131';
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
   return 1;})()`);
@@ -130,6 +130,12 @@ const text = await js(`(function(){var b=${sel};if(!b)return '';
 ok('  and it says which day and what it is for',
    /review/i.test(text) && /deliver/i.test(text), text);
 
+/* BRAY'S TODAY SHOWS ONE ITEM AT A TIME (owner-review-train-3): when something else leads, the day to close out is one tap away on
+   "N more things". The day review is Bray's now (close-out, owner 2026-10-12), so open that page if it is not the lead. */
+if (!(await js(`(function(){var b=${sel};var r=b&&b.getBoundingClientRect();return !!(r&&r.height>0);})()`))) {
+  await js(`(function(){var m=document.querySelector('[data-act="today-more"]');if(m)m.click();})()`); await wait(500);
+}
+ok('  (the card is on the lead page or the one-tap "more" page)', await js(`(function(){var b=${sel};var r=b&&b.getBoundingClientRect();return !!(r&&r.height>0);})()`));
 for (const w of [320, 375, 390, 430]) {
   await chrome.setViewport(w, 844); await wait(350);
   const L = await js(`(function(){var b=${sel};var r=b.getBoundingClientRect();
@@ -147,26 +153,21 @@ await js(`document.documentElement.style.fontSize=''`); await wait(300);
 /* OPENING IT. One tap, and the money is on the screen. */
 await js(`${sel}.click()`);
 ok('the review opens', await waitFor(`document.querySelector('.sheet-backdrop, #opSheet')`, 20000));
+await waitFor(`document.querySelector('#sheetBody .co-step[data-step="customers"]')`, 20000);
 const sheet = await js(`(function(){var s=document.querySelector('#opSheet, .sheet-backdrop');return s?(s.innerText||''):'';})()`);
-ok('  it leads with HSF’s money, not a customer checklist', /HSF/i.test(sheet), sheet.slice(0, 300));
-ok('  it names the driver and what he is owed', /ZZ DayRev/.test(sheet) && /Pay by Venmo|owed/i.test(sheet), sheet.slice(0, 600));
-ok('  the tip is shown as the driver’s and kept out of HSF money',
-   /\$15\.00/.test(sheet) && /keeps/i.test(sheet), sheet.slice(0, 800));
-ok('  and there is one way to finish it', /CONFIRM SETTLEMENT/i.test(sheet), sheet.slice(-400));
+/* THE DAY REVIEW IS THE DAY CLOSE-OUT NOW (owner 2026-10-12): five steps, one at a time, Bray's. */
+ok('  it opens the close-out on CUSTOMERS, with its five steps',
+   /CUSTOMERS[\s\S]*CASH[\s\S]*DRIVERS[\s\S]*REVIEWS[\s\S]*CLOSE/.test(sheet), sheet.slice(0, 300));
+ok('  it names the customer and the cash, with the tip kept apart from revenue',
+   /ZZ DayRev Cust/.test(sheet) && /\$109\.00/.test(sheet) && /not revenue/i.test(sheet), sheet.slice(0, 800));
 await chrome.screenshot('day-review-390');
-
-/* CONFIRMING IT, the way the owner would. */
-await js(`(function(){var b=[].slice.call(document.querySelectorAll('button')).filter(function(x){
-  return /CONFIRM SETTLEMENT/i.test(x.textContent||'');})[0]; if(b)b.click(); return !!b;})()`);
-ok('the day settles', await waitFor(`!document.querySelector('[data-act="day-review"][data-date="${PAST}"]')`, 25000));
-
-/* AND STAYS SETTLED. A reload is the exact path the owner said brought tasks back. */
-await chrome.goto(API + '/operator/');
-await wait(2500);
-await waitFor(`!document.getElementById('tabs').hidden`, 60000);
-await wait(1500);
-ok('reopening the app does not bring it back',
-   !(await js(`!!document.querySelector('[data-act="day-review"][data-date="${PAST}"]')`)));
+ok('  nothing is wrong yet that the first step could fix, and it is not a long page of everything',
+   (await js(`document.querySelectorAll('#sheetBody .co-card').length`)) === 0);
+/* Day is not closed out here: this suite only proves the day is SEEN and OPENS. Closing is day-closeout-owner. */
+const closeCheck = await js(`(function(){var b=[].slice.call(document.querySelectorAll('#sheetBody [data-act="co-step"]')).filter(function(x){return x.getAttribute('data-step')==='close';})[0];if(b)b.click();return !!b;})()`);
+ok('  and CLOSE is a step, where the day cannot close while cash is not confirmed',
+   closeCheck && await waitFor(`document.querySelector('#sheetBody [data-act="co-close"][disabled]')`, 15000));
+await js(`(function(){var c=document.querySelector('[data-sheet-cancel]');if(c)c.click();})()`);
 
 await chrome.close();
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

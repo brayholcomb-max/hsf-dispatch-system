@@ -202,7 +202,7 @@ export function feeSentence(shown) {
   return parts.length ? parts.join('. ') + '.' : null;
 }
 
-export function feePresentation({ state, feeCents = null, subtotalCents = null, priceKnown = false } = {}) {
+export function feePresentation({ state, feeCents = null, subtotalCents = null, priceKnown = false, feeIncluded = false } = {}) {
   const s = String(state || 'LOCAL').toUpperCase();
   if (s === 'LOCAL' || s === 'UNCHECKED' || s === 'NOT_MEASURED') return { fee_line: null, total_line: null };
   if (s === 'FEE_WAIVED') return { fee_line: 'LONG-DISTANCE FEE: waived', total_line: null };
@@ -214,8 +214,10 @@ export function feePresentation({ state, feeCents = null, subtotalCents = null, 
   const fee_line = s === 'FEE_ACCEPTED'
     ? 'LONG-DISTANCE FEE: ' + fee + ' (agreed)'
     : 'LONG-DISTANCE FEE: ' + fee + ' (suggested, not agreed yet)';
+  /* A price set by hand as the FINAL TOTAL already has the fee in it: the total is that price, nothing is added. */
   const total_line = priceKnown && subtotalCents !== null && subtotalCents !== undefined
-    ? 'Order total with the fee: ' + money(Number(subtotalCents) + Number(feeCents))
+    ? (feeIncluded ? 'Order total, set by hand with the fee included: ' + money(Number(subtotalCents))
+      : 'Order total with the fee: ' + money(Number(subtotalCents) + Number(feeCents)))
     : 'The order price is not set yet, so there is no order total';
   return { fee_line, total_line };
 }
@@ -243,6 +245,26 @@ export function customerFeeText({ surchargeCents, totalCents, customerName, titl
   return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
 }
 
+/* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
+export function feeSaid(c) {
+  return Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c);
+}
+
+/* THE FEE SENTENCE, ONE COPY (operator-release-b-3). The sentence the fee sheet's text carries after the
+   greeting and the sender, word for word, and the sentence the order confirmation carries: the same
+   figure in the same words, so a customer who is told the fee in the confirmation is told exactly what the
+   fee text would have told them. `total` is null when the wood has no price yet, and then no total is said. */
+export function feeQuoteSentence({ feeCents, totalCents = null }) {
+  if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
+  const totalPart = totalCents === null || totalCents === undefined
+    ? '' : ', so your total would be ' + feeSaid(totalCents);
+  return 'Because your address is more than a ' + FREE_MINUTES + '-minute drive from our barn, delivery to you has a ' + feeSaid(feeCents) +
+    ' long-distance delivery fee' + totalPart + '. Does that work for you? ' +
+    'Just reply YES and we will get you on the schedule.';
+}
+/* The sentence as it appears inside any text (for the copy check and for "did the sent text carry the fee"). */
+export const FEE_SENTENCE_RE = /Because your address is more than a \d+-minute drive from our barn, [^?]*\? Just reply YES and we will get you on the schedule\./;
+
 /* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1). The fee in it is the POLICY's figure (or the
    quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
    customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer
@@ -250,17 +272,11 @@ export function customerFeeText({ surchargeCents, totalCents, customerName, titl
    `total` is null when the wood has no price yet, and then the text says no total rather than
    inventing one. */
 export function feeQuoteText({ feeCents, totalCents = null, customerName, title = null, actor = null }) {
-  if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
+  const sentence = feeQuoteSentence({ feeCents, totalCents });
+  if (!sentence) return null;
   const who = salutationOrNull(customerName, { title });
   if (!who) return null;
-  /* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
-  const said = (c) => (Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c));
-  const totalPart = totalCents === null || totalCents === undefined
-    ? '' : ', so your total would be ' + said(totalCents);
-  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) +
-    ' Because your address is more than a ' + FREE_MINUTES + '-minute drive from our barn, delivery to you has a ' + said(feeCents) +
-    ' long-distance delivery fee' + totalPart + '. Does that work for you? ' +
-    'Just reply YES and we will get you on the schedule.');
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + sentence);
 }
 
 /* ---------------------------------------------------------------------------

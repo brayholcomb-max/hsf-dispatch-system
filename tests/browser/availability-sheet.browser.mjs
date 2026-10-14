@@ -121,14 +121,16 @@ try {
         .map(function(b){ return b.getAttribute('data-response'); }),
       hoursShown: !!(card && card.querySelector('.avl-hours'))
     }); })()`));
-  eq('1. a driver card offers can drive, maybe, can’t and not asked',
-    answers.responses.sort(), ['MAYBE', 'NO', 'PENDING', 'YES']);
+  eq('1. a driver card offers can drive, can’t drive, maybe and not asked',
+    answers.responses.sort(), ['MAYBE', 'NO', 'NOT_ASKED', 'YES']);
   ok('2. and a driver nobody has asked gets no scheduling controls at all',
     answers.hoursShown === false, answers);
 
   /* ---- 2. SAYING YES REVEALS THE HOURS, AND BOTH ARE OPTIONAL ---- */
   await js(`(function(){var b=document.querySelector('#opSheet [data-act="avail-set"][data-response="YES"][data-driver=${JSON.stringify(driver)}]');if(b)b.click();return !!b;})()`);
-  ok('3. saying CAN DRIVE brings up the hours', await waitFor(`document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]')`));
+  ok('3. saying CAN DRIVE brings up Limited hours (behind a fold: one tap is the whole day)', await waitFor(`document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]')`));
+  ok('   and the driver now reads CAN DRIVE, all day', await waitFor(`/CAN DRIVE/.test(document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]').closest('.rowcard').innerText) && /All day/.test(document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]').closest('.rowcard').innerText)`));
+  await js(`(function(){var d=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]').closest('details');if(d)d.open=true;return 1;})()`);
 
   const fields = JSON.parse(await js(`(function(){
     var box = document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]');
@@ -138,7 +140,7 @@ try {
     return JSON.stringify({ from: !!from, by: !!by, labels: lab, saveHidden: !!(save && save.hidden) }); })()`));
   ok('4. there are two time fields, not one', fields.from && fields.by, fields);
   eq('5. labelled as the two different constraints they are',
-    fields.labels, ['Available from', 'Must be done by']);
+    fields.labels, ['Available from', 'Must leave by']);
   ok('6. and no SAVE shouts at him before he has changed anything', fields.saveHidden, fields);
 
   /* ---- 3. THE OWNER'S SCREENSHOT DEFECT: MEASURED, NOT ASSUMED ---- */
@@ -201,7 +203,7 @@ try {
   const readable = JSON.parse(await js(`(function(){
     var card = document.querySelector('#opSheet [data-hours-for=${JSON.stringify(driver)}]').closest('.rowcard');
     var t = card.innerText;
-    return JSON.stringify({ name: t.length > 0, from: /Available from/.test(t), by: /Must be done by/.test(t),
+    return JSON.stringify({ name: t.length > 0, from: /Available from/.test(t), by: /Must leave by/.test(t),
       status: /CAN DRIVE|MAYBE|CAN.T|NOT ASKED/.test(t),
       cancel: !!document.querySelector('#opSheet [data-sheet-cancel]') }); })()`));
   ok('10. the driver, his status, both labels and Cancel are all still there at 200%',

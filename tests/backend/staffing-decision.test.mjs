@@ -156,7 +156,7 @@ console.log('\n== H/G. a driver says YES, then the other says NO ==');
   const cards = raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'DAY_STAFFING' AND completed_at IS NULL`).all();
   eq('  ONE staffing card, however many times it is looked at', cards.length, 1);
   ok('  in words, with who to ask', /FIND 1 MORE DRIVER/.test(cards[0].summary), cards[0]);
-  eq('  it is Lyle’s', ownerOf({ type: 'OBLIGATION_DAY_STAFFING' }).owner, 'OPERATOR');
+  eq('  it is Bray’s (owner rule 2026-10-11: a short day is solved by asking drivers; was Lyle’s)', ownerOf({ type: 'OBLIGATION_DAY_STAFFING' }).owner, 'BRAY');
   yes(raw, b);
   d = await decideDay(db);
   await syncStaffingObligations(db, d);

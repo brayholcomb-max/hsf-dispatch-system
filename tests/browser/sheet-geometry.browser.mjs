@@ -10,7 +10,7 @@
  *   C  drivers to contact      outreach-open       (async body, static Done)
  *   D  add revenue             add-revenue         (money form, sticky SAVE)
  *   E  long-distance price     distance-open       (a message, a select, a note, sticky SAVE)
- *   F  fee text                 fee-text-open       (the drafted text, COPY, OPEN MESSAGES, I SENT IT)
+ *   F  fee text                 fee-text-open       (the drafted text, COPY, OPEN GOOGLE VOICE, I SENT IT)
  *
  * at 320 / 375 / 390 / 430 wide, at 100% and 200% text, and with the keyboard up (390x430: what
  * is left of a phone above a software keyboard; Chrome cannot open one). For each:
@@ -114,6 +114,11 @@ const far = await api('/api/operator/orders', {
 const FAR_ORDER = far.data && far.data.order_id;
 ok('fixture: an order waiting on a long-distance price exists',
    !!FAR_ORDER && far.data.distance && far.data.distance.needs_decision, far.data && far.data.distance);
+/* operator-release-b-3 (owner 2026-10-12): while a far order's confirmation is unsent it carries the fee and the separate fee text is
+   folded into it. The F-fee-text sheet below is the SEPARATE fee text (the path for an order confirmed before its drive was known), so
+   this order is confirmed by phone first, as that happens in the field. */
+await api('/api/operator/messages-due', { body: { order_id: FAR_ORDER, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL',
+  note: 'phoned the customer', idempotency_key: 'sheetgeo-ack-' + stamp } });
 
 /* Drivers, so the availability and outreach sheets have rows. */
 for (const n of ['Quillfeather', 'Arlowhitcombe', 'Birchleyworth']) {
@@ -167,7 +172,7 @@ const SHEETS = [
     ready: `!!document.querySelector('#opSheet #r_amount') || document.querySelectorAll('#opSheet #sheetBody input').length >= 3` },
   { key: 'E-distance-price', open: () => click('distance-open', { 'data-id': FAR_ORDER }),
     ready: `!!document.querySelector('#opSheet #dq_answer')` },
-  /* delivery-fee-economics-1: the sheet Lyle actually opens now: the drafted fee text, COPY, OPEN MESSAGES,
+  /* delivery-fee-economics-1: the sheet Lyle actually opens now: the drafted fee text, COPY, OPEN GOOGLE VOICE,
      I SENT IT, and the quiet "Different fee (Bray)" link. The old price sheet above stays reachable. */
   { key: 'F-fee-text', open: () => click('fee-text-open', { 'data-id': FAR_ORDER }),
     ready: `!!document.querySelector('#opSheet #fee_msg')` }

@@ -65,8 +65,8 @@ await sync();
 {
   const e = active('DRIVER_REQUIRED');
   eq('one DRIVER_REQUIRED', e.length, 1);
-  eq('  ACTION_REQUIRED, category DRIVER_REQUIRED, Lyle’s', [e[0].severity, e[0].push_category, e[0].owner],
-     ['ACTION_REQUIRED', 'DRIVER_REQUIRED', 'OPERATOR']);
+  eq('  ACTION_REQUIRED, category DRIVER_REQUIRED, Bray’s (he asks the drivers; owner rule 2026-10-11)', [e[0].severity, e[0].push_category, e[0].owner],
+     ['ACTION_REQUIRED', 'DRIVER_REQUIRED', 'BRAY']);
 }
 await raiseMany(db, [{ type: 'DAY_STAFFING', entityType: 'delivery_day', entityId: addDays(today, 20), urgency: 'HIGH',
   summary: 'ONE MORE DRIVER NEEDED' }]);
@@ -96,16 +96,17 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
        .map((x) => [x.delivered, x.rounds, x.attempted, x.last_attempt_at, x.e]),
      [[0, 0, 0, null, 'NOT_CONFIGURED']]);
   const r = await pushNow();
-  eq('once Lyle’s phone is subscribed, the fresh shortage buzzes Lyle — once', [r.length, pushes.length], [1, 1]);
-  ok('  to Lyle’s phone, not Bray’s', /lyle$/.test(pushes[0]), pushes);
+  eq('once the phones are subscribed, the fresh shortage buzzes Bray — once', [r.length, pushes.length], [1, 1]);
+  ok('  to Bray’s phone, not Lyle’s (he asks the drivers)', /bray$/.test(pushes[0]), pushes);
   const again = await pushNow();
   eq('  the same state again: no second buzz', [again.length, pushes.length], [0, 1]);
-  const lock = await latestPushFor(db, 'https://web.push.apple.com/lyle', { now: clock });
-  ok('  the lock screen says a category and a day, never a person',
-     /^HSF: A driver is still needed for /.test(lock.body) && !/Pat|Smith/.test(lock.body), lock);
-  /* notify-lyle-1: the exact TODAY card (the staffing obligation), with the day as the fallback. */
-  ok('  and opens that card on TODAY, with the day as the fallback',
-     /^\/operator\/#card=obl%3A[^&]+&open=day%3A/.test(lock.url) && lock.url.endsWith(encodeURIComponent('day:' + soon)), lock.url);
+  const lock = await latestPushFor(db, 'https://web.push.apple.com/bray', { now: clock });
+  ok('  the lock screen says what happened and the one thing to do, never a phone, address or amount',
+     /^A driver is needed /.test(lock.title) && /Tap to see who is free/.test(lock.body) && !/Pat|Smith|\$|\d{3}-/.test(lock.title + lock.body), lock);
+  /* notify-deeplink-1: the day, at who is available, carrying its own alert id and the task it points to. */
+  ok('  and opens that day at who is available, with the alert id and the staffing task in the address',
+     /^\/operator\/#to=routes&date=[\d-]+&open=avail&card=obl%3A[^&]+&task=obl%3A[^&]+&ev=oev_/.test(lock.url) &&
+     lock.url.indexOf('date=' + soon) !== -1, lock.url);
 }
 
 console.log('\n== 4. the shortage resolves, and comes back ==');
@@ -141,7 +142,11 @@ console.log('\n== 7. history stays visible ==');
   const repair = feed.find((e) => e.event_type === 'ROUTE_REPAIR_NEEDS_APPROVAL');
   ok('the resolved repair is still in the feed, as history', repair && repair.active === false, repair);
   ok('  in words, not a database name', repair && repair.words === 'New plan needs you', repair && repair.words);
-  ok('  and active items that need a person come first', feed.findIndex((e) => e.active && e.action_required) === 0, feed.map((e) => e.event_type));
+  /* The new-order alert is the order confirmation, which is Lyle's again (owner 2026-10-12; Release B had given it to Bray), so it leads
+     HIS feed and is not on Bray's. */
+  const brayFeed = await eventFeed(db, { identity: 'BRAY' });
+  ok('  and active items that need a person come first (Lyle’s feed, where the new-order confirmation lives)', feed.findIndex((e) => e.active && e.action_required) === 0 &&
+    feed.some((e) => e.event_type === 'NEW_ORDER') && !brayFeed.some((e) => e.event_type === 'NEW_ORDER'), [feed.map((e) => e.event_type), brayFeed.map((e) => e.event_type)]);
   ok('  Bray’s work is not on Lyle’s feed', !feed.some((e) => e.owner === 'BRAY'), feed.map((e) => e.owner));
 }
 

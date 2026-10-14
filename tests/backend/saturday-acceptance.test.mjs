@@ -17,7 +17,7 @@
  *    5 a plan a person can read           15 orders COMPLETED, one charge each, reported
  *    6 MAKE FIRST is honoured                is not verified
  *    7 COUNT / NO COUNT on the loads      16 pay review is waiting for Bray (not paid)
- *    8 approval                           17 the 24h follow-up is due after 24h, not before
+ *    8 approval                           17 the day-after is due the next Georgia day, not before
  *    9 the phone holds the approved order 18 Revenue Track preview: one ADD per order
  *   10 readiness                          19 the fallback packet is the approved day
  *
@@ -84,6 +84,14 @@ const intake = await req('/api/intake/bridge', { token: BRIDGE, body: {
 eq('the bridge takes the website row', intake.status, 200, intake.data);
 eq('  as exactly one new order', intake.data && intake.data.new_orders, 1, intake.data);
 let orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+/* ORDERS lists only what is still owed (owner list rule 2026-10-12), so once a stop is COMPLETE its order has left
+   /api/operator/orders. The order itself is still there by id, with the same fields, so the steps that run after
+   the day is delivered read each order by id instead of looking for it in the list. */
+const ordersById = async () => {
+  const out = [];
+  for (const id of ORDERS) { const r = await req('/api/operator/orders/' + id); const o = r.data && (r.data.order || r.data); if (o && o.id) out.push(o); }
+  return out;
+};
 const online = orderList.find((o) => o.customer_name === ONLINE_NAME) || null;
 ok('the order is in Operator', !!online, { name: ONLINE_NAME });
 const ONLINE = online && online.id;
@@ -108,15 +116,14 @@ for (let i = 1; i < 6; i++) {
 eq('six customers are booked for the day', ORDERS.length, 6);
 
 /* ======================================================================== */
-console.log('\n== step 2: an acknowledgement draft exists, to the customer by first name (no title recorded, so none guessed) ==');
+console.log('\n== step 2: an acknowledgement draft exists, to the customer as Mr. + last name ==');
 {
   const pv = ONLINE ? await req('/api/operator/orders/' + ONLINE + '/acknowledge', { body: { preview: true } }) : { status: 0, data: null };
   eq('the draft is offered', pv.status, 200, pv.data);
   const card = (pv.data && pv.data.card) || {};
   const rec = (card.variants || []).find((v) => v.id === 'RECOMMENDED');
-  /* OWNER RULE 2026-10-08: a website row records no title, so HSF never guesses Mr./Ms.: the first
-     name. The fixture's first word is the marker "ZZ" (and its last is a numeric stamp, not a name). */
-  ok('  it greets the customer by first name, with no guessed title', !!rec && rec.text.indexOf('Hi ZZ,') === 0 && !/Mr\.|Online/.test(rec.text), rec && rec.text);
+  /* owner rule 2026-10-06: the fixture records no title, so the greeting is the first name, never a guessed Mr./Ms. */
+  ok('  it greets the customer by first name (no title recorded), never a guessed Mr.', !!rec && rec.text.indexOf('Hi ZZ,') === 0, rec && rec.text);
   eq('  addressed to the customer\'s number', card.phone, online && online.phone);
   eq('  and nothing has been sent yet', !!card.sent, false);
   const due = ((await req('/api/operator/messages-due')).data || {}).due || [];
@@ -277,8 +284,14 @@ for (const [driverId, p] of PHONE) {
 console.log('\n== step 11: loading, with COUNT where the plan says COUNT ==');
 /* The follow-up clock (step 17) runs on each stop's COMPLETE time, so half the
    stops are finished "26 hours ago" and half "23 hours ago", in sequence. */
-const T_EARLY = Date.now() - 27 * HOUR, T_LATE = Date.now() - 23.5 * HOUR;
-const CASH = new Set(), NO_PAY = new Set(), EARLY = new Set(), LATE = new Set();
+/* The day-after clock (step 17, day-after-1) is the next GEORGIA calendar day after each stop's COMPLETE, so half the stops
+   are finished yesterday (due now) and half earlier today (not yet): never "26 hours" and "23 hours", which fall on either
+   side of midnight depending on when the suite runs. */
+const { businessDayRange, businessToday: bizToday } = await import('../../functions/_lib/business-date.mjs');
+const DAY_START = Date.parse(businessDayRange(bizToday()).startIso);
+const T_EARLY = DAY_START - 12 * HOUR;                                      // yesterday afternoon, Georgia
+const T_LATE = Math.max(DAY_START + 60000, Date.now() - 100 * 60000);       // earlier today, Georgia
+const CASH = new Set(), NO_PAY = new Set(), EARLY = new Set(), LATE = new Set(), EARLY_ORD = new Set(), LATE_ORD = new Set();
 let stopIndex = 0;
 const depart = async (drv, routeId) => {
   let dep = await req('/api/driver/readiness', { token: drv.token, body: { date: DAY, action: 'DEPART', route_id: routeId } });
@@ -324,6 +337,7 @@ for (const [driverId, p] of PHONE) {
       const at = (m) => new Date(base + m * 60000).toISOString();
       const cash = stopIndex % 2 === 0;
       (early ? EARLY : LATE).add(s.stop_id);
+      (early ? EARLY_ORD : LATE_ORD).add(s.order_id);
       (cash ? CASH : NO_PAY).add(s.order_id);
       stopIndex++;
       const post = (type, tm, payload = {}) => req('/api/driver/events', { token: drv.token, body: {
@@ -390,7 +404,7 @@ console.log('\n== step 15: orders completed, one charge each, reported is not re
   const ords = (await rows('orders')).filter((o) => ORDERS.includes(o.id));
   eq('every order is COMPLETED', ords.filter((o) => o.order_status === 'COMPLETED').length, 6, ords.map((o) => o.order_status));
   const rev = (await rows('revenue_entries')).filter((r) => r.status !== 'VOID');
-  orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+  orderList = await ordersById();
   for (const id of ORDERS) {
     const mine = rev.filter((r) => r.order_id === id || r.source_key === 'HSF-ORDER-' + id);
     const due = Number((orderList.find((o) => o.id === id) || {}).amount_due_cents);
@@ -424,20 +438,20 @@ console.log('\n== step 16: pay review is waiting for Bray, and nobody is paid ==
 }
 
 /* ======================================================================== */
-console.log('\n== step 17: the 24-hour follow-up is due after 24 hours, not before ==');
+console.log('\n== step 17: the day after is due the next Georgia day, not before ==');
 {
-  const due = ((await req('/api/operator/messages-due')).data || {}).due || [];
-  const fu = (stopId) => due.filter((d) => d.kind === 'FOLLOW_UP' && d.route_stop_id === stopId);
-  for (const id of EARLY) eq('  a stop completed ~26h ago owes exactly one check-in, not marked late',
-    fu(id).map((d) => d.late_confirmation), [false]);
-  for (const id of LATE) eq('  a stop completed ~23h ago owes nothing yet', fu(id).length, 0);
-  ok('  both sides of the boundary were exercised', EARLY.size > 0 && LATE.size > 0, { early: EARLY.size, late: LATE.size });
+  const due = ((await req('/api/operator/messages?type=DAY_AFTER')).data || {}).items || [];
+  const fu = (orderId) => due.filter((d) => d.type === 'FOLLOW_UP' && d.order_id === orderId);
+  for (const id of EARLY_ORD) eq('  a stop completed yesterday owes exactly one check-in, not marked late',
+    fu(id).map((d) => d.overdue_words), ['']);
+  for (const id of LATE_ORD) eq('  a stop completed earlier today owes nothing yet', fu(id).length, 0);
+  ok('  both sides of the boundary were exercised', EARLY_ORD.size > 0 && LATE_ORD.size > 0, { early: EARLY_ORD.size, late: LATE_ORD.size });
 }
 
 /* ======================================================================== */
 console.log('\n== step 18: Revenue Track lines to add (a helper, never a write) ==');
 {
-  orderList = ((await req('/api/operator/orders')).data || {}).orders || [];
+  orderList = await ordersById();
   const prev = await req('/api/operator/money-truth', { body: { action: 'TRACKER_PREVIEW', from: DAY, rows: [] } });
   eq('the preview is a dry run that writes nothing external', prev.data && [prev.status, prev.data.dry_run, prev.data.wrote_external], [200, true, false]);
   const plan = (prev.data && prev.data.plan) || [];

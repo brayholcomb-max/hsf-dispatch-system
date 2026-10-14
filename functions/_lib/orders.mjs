@@ -11,6 +11,8 @@ import { itemsSummary, isFillMySpace } from './order-items.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { commitmentInterval } from './commitments.mjs';
+import { storableTitle } from './customer-name.mjs';
+import { carriedTitle } from './title-carryover.mjs';
 
 /* THE DELIVERY WINDOW ON A PAYLOAD, CHECKED ONCE (5.0H.58, Phase 2).
 
@@ -58,7 +60,8 @@ function fieldsFromPayload(p) {
     /* 5.0C first-class fields. */
     custom_pieces: (p.custom_pieces === undefined || p.custom_pieces === null || p.custom_pieces === '')
       ? null : Math.round(Number(p.custom_pieces)),
-    title: p.title || null,
+    /* Mr., Ms. or nothing (owner rule 2026-10-06); anything else is not a title HSF stores. */
+    title: storableTitle(p.title).value,
     requested_date: p.requested_date || null,
     planned_date: p.planned_date || null,
     payment_preference: p.payment_preference ? String(p.payment_preference).toUpperCase().trim() : null,
@@ -341,6 +344,15 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
      For a replay the order id is already known and fixed, so one call is
      correct. A NEW import mints a fresh id per attempt, so its extras are
      rebuilt inside the loop from a pure builder. */
+  /* A KNOWN TITLE CARRIES ONLY THROUGH A CONFIRMED IDENTITY (owner 2026-10-06, title-carryover.mjs):
+     a NEW order with no title of its own takes the one its confirmed canonical customer recorded, and
+     nothing otherwise. The audit row says where it came from. */
+  let titleCarry = null;
+  if (verdict.decision === 'NEW' && !fields.title) {
+    titleCarry = await carriedTitle(db, fields).catch(() => null);
+    if (titleCarry && titleCarry.title) fields.title = titleCarry.title;
+  }
+
   const replayExtras = (extra && verdict.decision !== 'NEW')
     ? await extra({ orderId, decision: verdict.decision })
     : null;
@@ -426,7 +438,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       actorType: actor.type, actorId: actor.id,
       action: 'ORDER_IMPORT_' + verdict.decision,
       entityType: 'order', entityId: candidateOrderId,
-      after: { raw_id: rawId, source_type: sourceType, source_key: sourceKey, reason: verdict.reason }
+      after: { raw_id: rawId, source_type: sourceType, source_key: sourceKey, reason: verdict.reason,
+        ...(titleCarry && titleCarry.title ? { title_carried: titleCarry.title, title_from_identity: titleCarry.identity_id } : {}) }
     }));
 
     if (extra) {

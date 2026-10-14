@@ -26,7 +26,8 @@
  * PUSH IS RARE. Only the categories in PUSH below, only on a transition INTO them, and only once per
  * subject per category for ever (the `notification_sends` ledger, 5.0H.64). Escalating to a worse
  * category may push again; the same state re-derived, a routine follow-up, an INFO event or a
- * resolved one never does. The lock-screen sentence is a constant per category, never a customer.
+ * resolved one never does. What a push says is notify-target.mjs (notify-deeplink-1): what happened,
+ * to whom (a driver's or a customer's first name), and the one thing to do.
  *
  * NOTHING HERE TEXTS A CUSTOMER OR A DRIVER. A customer update is PREPARED (promise-risk.mjs) for
  * Bray or Lyle to send from their own phone.
@@ -40,7 +41,9 @@ import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, level
 import { clockWords } from './delivery-window.mjs';
 import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
-import { readRules, decide, recipientsFor, deepLinkFor } from './notify-rules.mjs';
+import { readRules, decide, recipientsFor, cardKeyFor } from './notify-rules.mjs';
+import { snoozedTasks, SUPPRESS_PREFIX, suppressKey } from './task-actions.mjs';
+import { PUSH_KINDS, isPushKind, notificationFor, loadFacts, targetFor, notifyUrl, shortDay } from './notify-target.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
 import { reorderEvent } from './reorder-notify.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
@@ -48,35 +51,12 @@ import { readPolicy } from './delivery-fee-policy.mjs';
 export const SEVERITY = { INFO: 'INFO', ATTENTION: 'ATTENTION', ACTION_REQUIRED: 'ACTION_REQUIRED', URGENT: 'URGENT' };
 const SEV_RANK = { INFO: 0, ATTENTION: 1, ACTION_REQUIRED: 2, URGENT: 3 };
 
-/* THE PUSH SET. Everything not named here is feed-only. The sentence is the whole lock-screen
-   message: a category and at most a day, never a person. */
-export const PUSH = {
-  DRIVER_REQUIRED: 'A driver is still needed for {day}.',
-  PROMISE_TIGHT: 'A delivery is close to the end of its promised window.',
-  PROMISE_URGENT: 'A delivery is about to run past its promised window.',
-  PROMISE_MISS: 'A delivery is projected to miss its promised window. Open TODAY.',
-  REPAIR_APPROVAL: 'A new plan for {day} is ready and needs your approval.',
-  DRIVER_DROPPED: 'A driver dropped out with deliveries still to go.',
-  SYSTEM_FAILURE: 'New orders are not arriving on their own. Order sync is off.',
-  /* DO1: somebody HSF had confirmed real work with changed plans, this week. Time-sensitive: the
-     day may now be short. Routine outreach (who to ask, soft asks, answers) never buzzes. */
-  COMMITTED_DRIVER_CHANGED: 'A driver who confirmed work for {day} changed plans. Open TODAY.',
-  /* NOTIFY LYLE (notify-lyle-1): the rest of what cannot wait for TODAY. Still a kind and at most a
-     day or a time — never a person, an address or an amount. */
-  ROUTE_NOT_STARTED: 'A driver has not left the barn and was due to by now. Open TODAY.',
-  ROUTE_NO_SHOW: 'A driver is 45 minutes past the planned start and has not left. Call them.',
-  DRIVER_TRUCK_CHANGE: 'A driver is bringing a different truck for {day}. Their route waits until you set it up.',
-  DRIVER_NEEDS_TRUCK: 'A driver has no truck on file and cannot take a route.',
-  CUSTOMER_COMPLAINT: 'A customer reported a problem. Open TODAY.',
-  LONG_DISTANCE_UNPRICED: 'A delivery on the {day} route still has no long-distance fee decided.',
-  /* delivery-fee-economics-1: constant sentences, no name and no amount. */
-  LONG_DISTANCE_QUOTE_NEEDED: 'A long-distance customer needs a fee text.',
-  LONG_DISTANCE_NO_ANSWER: 'A long-distance customer has not answered the fee text in a day.',
-  PAYMENT_MISMATCH: 'A payment does not match what was due. Open MONEY.',
-  /* ops-lane-1 (owner 2026-10-05): to Lyle AND Bray, once an evening at most. A count, never a
-     customer. */
-  REORDER_DUE: '{count} due for a reorder text. Open ORDERS.'
-};
+/* THE PUSH SET. Everything not named here is feed-only. The words of each kind (a title that says
+   what happened and to whom, and a body that says the one thing to do) and the place a tap goes
+   are in notify-target.mjs (WORDS / targetFor / notifyUrl): one module, so a push and a feed row of
+   the same alert can never disagree. DRIVER_TRUCK_CHANGE and DRIVER_NEEDS_TRUCK were removed
+   (notify-deeplink-1): nothing in the code raised either of them. */
+export const PUSH = Object.fromEntries(PUSH_KINDS.map((k) => [k, true]));
 /* A shortage three weeks out is a job for this week, not an interruption. */
 export const STAFFING_PUSH_WITHIN_DAYS = 7;
 /* A push that could not be sent when it was due is not sent hours later. */
@@ -91,20 +71,14 @@ export const SYNC_COALESCE_SECONDS = 15;
    notifier (PUSH_FOLLOW_UPS), and in the release notes, rather than quietly removed. */
 export const FEED_ONLY_BY_DECISION = ['CUSTOMER_FOLLOW_UP', 'MATCH_REVIEWER', 'THANK_REVIEWER'];
 
-const shortDay = (iso) => {
-  const d = new Date(String(iso) + 'T12:00:00Z');
-  return isNaN(d) ? String(iso || '')
-    : d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
-};
+/* An EXAMPLE of what a kind says, for the owner's settings screen ("What buzzes"). The names are
+   sample names; a real alert names the real driver or customer. */
 export function pushSentence(category, ev = {}) {
-  const t = PUSH[category];
-  if (!t) return null;
-  /* {count}: how many past customers are due (REORDER_DUE), from the event or its summary. */
-  const n = Number.isFinite(Number(ev.count)) && ev.count !== null && ev.count !== undefined ? Number(ev.count)
-    : (/^(\d+) past customers? /.exec(String(ev.summary || '')) || [])[1];
-  const count = n === undefined || n === null || n === '' ? 'Past customers are'
-    : (Number(n) === 1 ? '1 past customer is' : Number(n) + ' past customers are');
-  return 'HSF: ' + t.replace('{day}', ev.delivery_date ? shortDay(ev.delivery_date) : 'the day').replace('{count}', count);
+  if (!isPushKind(category)) return null;
+  const n = notificationFor({ push_category: category, event_type: ev.event_type || category, delivery_date: ev.delivery_date || null,
+    summary: ev.summary || '', count: ev.count, subject_id: ev.subject_id || 'sample' },
+    { who: 'Mr. Smith', driverFirst: 'Silas', minutes: '51', feeText: '$20', today: ev.today || undefined, excType: ev.excType });
+  return n ? n.title + '. ' + n.body : null;
 }
 const ownerFor = (cardType) => ownerOf({ type: cardType }).owner;
 /* One line a person reads: dates as days ("Sat Sep 26", never 2026-09-26) and a card's shouted
@@ -158,28 +132,24 @@ function obligationEvent(o, today, ctx = {}) {
          for this week; once the driver has the route, the driver is about to collect a price nobody
          set. The level changes when the day is sent, which is what makes that moment news. */
       const sentDay = ctx.ldSent ? ctx.ldSent.get(o.id) : null;
+      /* THE DRIVE COULD NOT BE MEASURED (address not found): said, not silent. When the address is fixed and
+         measured, the level changes and the fee-needed alert follows. */
+      if (ctx.ldUnmeasured && ctx.ldUnmeasured.has(o.id) && !sentDay) {
+        return { ...base, event_type: 'LONG_DISTANCE_FEE_DECISION', severity: 'ACTION_REQUIRED', action_required: 1,
+          open_screen: 'today', level: 'UNMEASURED', push_category: 'LONG_DISTANCE_UNMEASURED' };
+      }
       return { ...base, event_type: 'LONG_DISTANCE_FEE_DECISION', severity: 'ACTION_REQUIRED', action_required: 1,
         open_screen: 'today', delivery_date: sentDay || null, level: sentDay ? 'SENT' : u,
         push_category: sentDay ? 'LONG_DISTANCE_UNPRICED'
           : (ctx.ldNeedsText && ctx.ldNeedsText.has(o.id) ? 'LONG_DISTANCE_QUOTE_NEEDED' : null) };
     }
-    /* A DRIVER'S TRUCK NOTICE (driver-simplify-1): the route cannot start on the phone until Lyle
-       sets the truck up, so it is his, now. */
-    case 'DRIVER_TRUCK_CHANGE': {
-      const d = /:(\d{4}-\d{2}-\d{2})$/.exec(String(o.entity_id || ''));
-      return { ...base, delivery_date: d ? d[1] : null, event_type: 'DRIVER_TRUCK_CHANGE', severity: 'ACTION_REQUIRED',
-        action_required: 1, open_screen: d ? 'day:' + d[1] : 'today', push_category: 'DRIVER_TRUCK_CHANGE' };
-    }
-    case 'DRIVER_NEEDS_TRUCK':
-      return { ...base, event_type: 'DRIVER_NEEDS_TRUCK', severity: 'ACTION_REQUIRED', action_required: 1,
-        open_screen: 'today', push_category: 'DRIVER_NEEDS_TRUCK' };
     case 'DAY_REVIEW':
       return { ...base, delivery_date: day, event_type: 'PRIOR_DAY_REVIEW_DUE', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
     case 'ORDER_CORRECTION_PROPOSED':
       return { ...base, event_type: 'DRIVER_CORRECTION_PROPOSED', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today' };
     case 'REVIEW_SERVICE_FOLLOW_UP':
       return { ...base, event_type: 'CUSTOMER_ISSUE', severity: 'ACTION_REQUIRED', action_required: 1, open_screen: 'today',
-        push_category: 'CUSTOMER_COMPLAINT' };
+        push_category: 'REVIEW_LOW' };
     case 'VERIFY_PAYMENT':
       return { ...base, event_type: 'PAYMENT_TO_VERIFY', severity: 'ATTENTION', open_screen: 'money' };
     case 'FOLLOW_UP_UNPAID':
@@ -222,7 +192,7 @@ async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, ldTextRows, ldNoAnswer] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
@@ -284,10 +254,28 @@ async function deriveDesired(db, { today, now }) {
           AND o.distance_state IN ('AWAITING_DISTANCE_FEE_APPROVAL', 'MANUAL_QUOTE_REQUIRED')
           AND o.order_status NOT IN ('CANCELED', 'VOID', 'COMPLETED') AND o.archived_at IS NULL
           AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'`,
-      new Date(Date.parse(now) - (await noAnswerHours(db)) * 3600000).toISOString())
+      new Date(Date.parse(now) - (await noAnswerHours(db)) * 3600000).toISOString()),
+    /* The morning day-after aggregate, once the notifier has raised it (day-after-notify.mjs): kept
+       consistent by any sync, created only by the notifier's scheduled pass. */
+    q(`SELECT * FROM operator_events WHERE state_key = ? AND resolved_at IS NULL`, DAY_AFTER_STATE + today),
+    /* An order whose address the map could not find: the obligation exists, the drive is unknown. */
+    q(`SELECT b.id AS obligation_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
+        WHERE b.type = 'LONG_DISTANCE_PRICE_REQUIRED' AND b.entity_type = 'order' AND b.completed_at IS NULL
+          AND o.distance_state = 'NEEDS_REVIEW' AND o.order_status NOT IN ('CANCELED', 'VOID', 'COMPLETED')
+          AND o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'`),
+    /* An order the map would not measure at all (it is off or not answering): nobody has looked, and the
+       order might be far away. No obligation exists for this state, so the alert stands on the order. */
+    q(`SELECT o.id AS order_id, o.customer_name, COALESCE(d.created_at, o.created_at) AS at
+         FROM orders o LEFT JOIN order_distance_quotes d ON d.id = (SELECT id FROM order_distance_quotes d2
+                         WHERE d2.order_id = o.id ORDER BY d2.quote_version DESC LIMIT 1)
+        WHERE o.distance_state = 'UNCHECKED' AND o.order_status NOT IN ('CANCELED', 'VOID', 'COMPLETED')
+          AND o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND COALESCE(o.pre_cutover, 0) = 0
+          AND TRIM(COALESCE(o.address, '')) <> '' AND COALESCE(o.planned_date, o.requested_date, '9999') >= ?
+          AND COALESCE(d.created_at, o.created_at) >= ?`, today, new Date(Date.parse(now) - 2 * 86400000).toISOString())
   ]);
   const ldNeedsText = new Set(ldTextRows.map((r) => r.obligation_id));
   const ldSent = new Map(ldSentRows.map((r) => [r.obligation_id, r.route_date]));
+  const ldUnmeasured = new Set(ldUnmeasuredRows.map((r) => r.obligation_id));
 
   const active = new Map();
   const put = (ev) => {
@@ -295,12 +283,13 @@ async function deriveDesired(db, { today, now }) {
     active.set(ev.state_key, { ...ev, dedupe_key: ev.state_key + '#' + lvl });
   };
   for (const o of obls) {
-    const ev = obligationEvent(o, today, { ldSent, ldNeedsText });
+    const ev = obligationEvent(o, today, { ldSent, ldNeedsText, ldUnmeasured });
     if (!ev) continue;
     /* A staffing card is one state per day, whatever its level; everything else is its own
        obligation. The obligation id is the identity: a new one after a close is a new state. */
     ev.state_key = o.type === 'DAY_STAFFING' ? 'STAFFING:' + o.entity_id : 'OBL:' + o.id;
     ev.occurred_at = o.created_at;
+    ev.task_suppress = suppressKey(o.type, o.entity_type, o.entity_id);
     put(ev);
   }
   for (const r of dropped) {
@@ -331,6 +320,18 @@ async function deriveDesired(db, { today, now }) {
       occurred_at: new Date(Date.parse(r.quoted_at) + noAnswerMs).toISOString(),
       level: 'WAITING', state_key: 'LDNA:' + r.quote_id, push_category: 'LONG_DISTANCE_NO_ANSWER' });
   }
+  for (const r of uncheckedRows) {
+    put({ source: 'DISTANCE', event_type: 'DISTANCE_NOT_MEASURED', severity: 'ACTION_REQUIRED', action_required: 1,
+      subject_type: 'order', subject_id: r.order_id, delivery_date: null, owner: ownerFor('OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED'),
+      open_screen: 'today', level: 'UNMEASURED', occurred_at: r.at, state_key: 'DIST:' + r.order_id,
+      summary: 'The drive to ' + (String(r.customer_name || 'a customer').split(' ')[0]) + '\u2019s order could not be measured. Check the address.',
+      push_category: 'LONG_DISTANCE_UNMEASURED' });
+  }
+  for (const r of dayAfterRows) {
+    put({ source: 'DAY_AFTER', event_type: 'DAY_AFTER_READY', severity: r.severity, action_required: r.action_required,
+      subject_type: r.subject_type, subject_id: r.subject_id, delivery_date: null, owner: r.owner, open_screen: 'today',
+      level: 'READY', summary: r.summary, occurred_at: r.occurred_at, state_key: r.state_key, push_category: r.push_category });
+  }
   /* REORDER OPPORTUNITIES DUE (ops-lane-1): one evening reminder to Lyle and Bray. */
   {
     const rr = await reorderEvent(db, { today, now, rules: await readRules(db) }).catch(() => null);
@@ -343,14 +344,14 @@ async function deriveDesired(db, { today, now }) {
       delivery_date: e.route_date || null, owner: ownerFor('PROBLEM_' + e.type), open_screen: money ? 'money' : 'today',
       summary: money ? 'A payment does not match what was due'
         : (e.type === 'DAMAGE' ? 'Damage or a safety issue was reported at a delivery' : 'A customer complaint was reported at a delivery'),
-      occurred_at: e.created_at, state_key: 'EXC:' + e.id,
+      occurred_at: e.created_at, state_key: 'EXC:' + e.id, task_suppress: SUPPRESS_PREFIX + 'exception|' + e.id,
       push_category: money ? 'PAYMENT_MISMATCH' : 'CUSTOMER_COMPLAINT' });
   }
   for (const s of recovery) {
     put({ source: 'RECOVERY', event_type: 'CUSTOMER_ISSUE', severity: 'ATTENTION', action_required: 1,
       subject_type: 'service_recovery', subject_id: s.id, owner: ownerFor('SERVICE_RECOVERY_DUE'),
       open_screen: 'today', summary: 'A customer is owed a make-up delivery', occurred_at: s.created_at,
-      state_key: 'RECOVERY:' + s.id });
+      state_key: 'RECOVERY:' + s.id, push_category: 'CUSTOMER_ISSUE_OPEN' });
   }
   for (const c of cash) {
     put({ source: 'CUSTODY', event_type: 'BUSINESS_CASH_OUTSTANDING', severity: 'ATTENTION',
@@ -425,6 +426,9 @@ async function deriveDesired(db, { today, now }) {
 
 /* ------------------------------------------------------------------ applying a desired set */
 
+/* The state key of the morning day-after aggregate (one per Eastern day). */
+export const DAY_AFTER_STATE = 'DAYAFTER:';
+
 const insertEvent = (db, ev, ts, { resolved = false } = {}) => db.prepare(
   `INSERT OR IGNORE INTO operator_events
      (id, event_type, severity, action_required, occurred_at, subject_type, subject_id, delivery_date, owner,
@@ -435,6 +439,90 @@ const insertEvent = (db, ev, ts, { resolved = false } = {}) => db.prepare(
   ev.subject_type, String(ev.subject_id), ev.delivery_date || null, ev.owner || null, String(ev.summary).slice(0, 300),
   ev.open_screen || null, ev.state_key, ev.dedupe_key, ev.level || null, ev.obligation_id || null, ev.source,
   resolved ? (ev.occurred_at || ts) : null, resolved ? 'HISTORY' : null, ev.push_category || null, ts);
+
+/* Write one new active event (used by the notifier's day-after pass). Returns it with its dedupe key. */
+export async function recordEvent(db, ev, ts = nowIso()) {
+  const full = { ...ev, dedupe_key: ev.state_key + '#' + (ev.level || 'ON') };
+  await insertEvent(db, full, ts).run();
+  return full;
+}
+
+/* A PERSON'S SNOOZE AND DON'T ASK AGAIN REACH THE FEED AND THE PUSH (task-actions.mjs, release B).
+ * Until now they only hid a card on TODAY: a snoozed task still wrote its feed row and still buzzed the
+ * phone. The occurrence is the one task (obl:/exc:/stop:/drop:/late: card key) or, for DON'T ASK AGAIN,
+ * the one type on the one entity.
+ *
+ *   SNOOZED      the event is HELD: no new row is written, a defined escalation to a worse level waits too
+ *                (the row already there is left exactly as it is), and nothing is pushed. When the snooze
+ *                runs out the next sync derives it again and it is written and pushed like any new alert.
+ *   DON'T ASK    never derived for that occurrence, so never written and never pushed. (The occurrence is
+ *                closed, so a row it had resolves in the usual way.) Another entity of the same type, or
+ *                the same entity under another type, is untouched.
+ * Only events still DESIRED are held: if the truth behind a snoozed row cleared, the row resolves. */
+export async function holdsFor(db, events, nowMs) {
+  const list = [...events];
+  const snoozed = new Set(), suppressed = new Set(), returned = new Map();
+  if (!list.length) return { snoozed, suppressed, returned };
+  const sn = await snoozedTasks(db, nowMs).catch(() => new Map());
+  /* A snooze that has just run out: the alert returns AT that moment, so it is news again and can buzz once. */
+  const { results: snRows = [] } = await db.prepare(`SELECT key, value_json FROM operator_settings WHERE key LIKE 'task_snooze:%'`)
+    .all().catch(() => ({ results: [] }));
+  const ended = new Map();
+  for (const r of snRows) {
+    let v = null; try { v = JSON.parse(r.value_json); } catch { v = null; }
+    if (v && v.until && Date.parse(v.until) <= nowMs) ended.set(String(r.key).slice('task_snooze:'.length), v.until);
+  }
+  let sup = new Set();
+  if (list.some((e) => e.task_suppress)) {
+    const { results = [] } = await db.prepare(`SELECT key FROM operator_settings WHERE key LIKE ?`)
+      .bind(SUPPRESS_PREFIX + '%').all().catch(() => ({ results: [] }));
+    sup = new Set(results.map((r) => r.key));
+  }
+  for (const e of list) {
+    const ck = cardKeyFor(e);
+    if (ck && sn.has(ck)) snoozed.add(e.state_key);
+    else if (ck && ended.has(ck)) returned.set(e.state_key, ended.get(ck));
+    if (e.task_suppress && sup.has(e.task_suppress)) suppressed.add(e.state_key);
+  }
+  return { snoozed, suppressed, returned };
+}
+async function holdDesired(db, desired, activeRows, now) {
+  const { snoozed, suppressed, returned } = await holdsFor(db, desired.values(), Date.parse(now));
+  /* An alert that was held and is written for the first time now happened when the snooze ended. */
+  if (returned.size) {
+    const have = new Set(activeRows.map((r) => r.state_key));
+    for (const [k, until] of returned) {
+      const ev = desired.get(k);
+      if (ev && !have.has(k) && Date.parse(until) > Date.parse(ev.occurred_at || 0)) ev.occurred_at = until;
+    }
+  }
+  if (!snoozed.size && !suppressed.size) return activeRows;
+  for (const k of snoozed) desired.delete(k);
+  for (const k of suppressed) desired.delete(k);
+  return activeRows.filter((r) => !snoozed.has(r.state_key));
+}
+
+/* The same two questions for events that already exist and are about to be pushed (an alert written before
+   the person tapped SNOOZE or DON'T ASK AGAIN must not buzz after it). */
+async function heldAtDispatch(db, evs, nowMs) {
+  const sn = await snoozedTasks(db, nowMs).catch(() => new Map());
+  const { results: supRows = [] } = await db.prepare(`SELECT key FROM operator_settings WHERE key LIKE ?`)
+    .bind(SUPPRESS_PREFIX + '%').all().catch(() => ({ results: [] }));
+  const sup = new Set(supRows.map((r) => r.key));
+  if (!sn.size && !sup.size) return new Set();
+  const held = new Set();
+  for (const ev of evs) {
+    const ck = cardKeyFor(ev);
+    if (ck && sn.has(ck)) { held.add(ev.dedupe_key); continue; }
+    if (!sup.size) continue;
+    if (ev.source === 'EXCEPTION' && sup.has(SUPPRESS_PREFIX + 'exception|' + ev.subject_id)) { held.add(ev.dedupe_key); continue; }
+    if (ev.obligation_id) {
+      const o = await db.prepare(`SELECT type, entity_type, entity_id FROM operator_obligations WHERE id = ?`).bind(ev.obligation_id).first().catch(() => null);
+      if (o && sup.has(suppressKey(o.type, o.entity_type, o.entity_id))) held.add(ev.dedupe_key);
+    }
+  }
+  return held;
+}
 
 /* Diff `desired` (Map state_key → event) against the ACTIVE rows of the given sources and write the
    difference in one batch. Returns the rows that became active (for push). */
@@ -449,6 +537,12 @@ async function applyDesired(db, desired, activeRows, { info = [], ts = nowIso() 
          names, a stop's minutes), and the one line keeps up with them. */
       if (want.summary && want.summary !== row.summary) {
         stmts.push(db.prepare(`UPDATE operator_events SET summary = ? WHERE id = ?`).bind(String(want.summary).slice(0, 300), row.id));
+      }
+      /* WHOSE IT IS follows the ownership map (task-ownership.mjs), not the map as it stood when the row was
+         first written: when the owner's rules move a kind of work between Lyle and Bray, the rows still open
+         move with it on the next sync, so no one-time backfill is needed. Resolved rows keep their history. */
+      if (want.owner && want.owner !== row.owner) {
+        stmts.push(db.prepare(`UPDATE operator_events SET owner = ? WHERE id = ?`).bind(want.owner, row.id));
       }
       continue;
     }
@@ -590,7 +684,8 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
       }
     }
   }
-  const activated = await applyDesired(db, desired, activeRows, { ts: now });
+  const keptRows = await holdDesired(db, desired, activeRows, now);
+  const activated = await applyDesired(db, desired, keptRows, { ts: now });
   risks.sort((a, b) => a.slack_minutes - b.slack_minutes);
   return { risks, activated, evaluated: !!(lv && lv.is_delivery_day), policy };
 }
@@ -618,11 +713,13 @@ export async function syncOperatorEvents(db, env, { now = nowIso(), today = busi
      from evidence the database already holds — the make-up order completed — and it never
      invents a human decision: a case with no delivered fulfilment stays open. */
   const recoveriesClosed = await closeDeliveredRecoveries(db, { now }).catch(() => ({ closed: 0 }));
-  const [desired, { results: activeRows = [] }] = await Promise.all([
+  const [desired, { results: allActive = [] }] = await Promise.all([
     deriveDesired(db, { today, now }),
     db.prepare(`SELECT * FROM operator_events WHERE resolved_at IS NULL AND source <> 'PROMISE_RISK'`).all()
       .catch(() => ({ results: [] }))
   ]);
+  /* A snoozed or don't-ask-again occurrence is held back from the feed and the push (see holdsFor). */
+  const activeRows = await holdDesired(db, desired.active, allActive, now);
   const activated = await applyDesired(db, desired.active, activeRows, { info: desired.info, ts: now });
   const risk = await evaluatePromiseRisk(db, { date: today, now }).catch(() => ({ activated: [] }));
   const all = activated.concat(risk.activated || []);
@@ -675,8 +772,28 @@ async function noteUnsent(db, ev, now, why) {
     .run().catch(() => null);
 }
 
+/* THE ALERT'S OWN ID. An event just activated has no row id in hand (the row was written in a batch);
+   a push must carry the row's id, so it is read back by the dedupe key before anything is sent. */
+async function attachIds(db, evs) {
+  const need = evs.filter((e) => !e.id && e.dedupe_key);
+  if (!need.length) return;
+  for (let i = 0; i < need.length; i += 40) {
+    const part = need.slice(i, i + 40);
+    const { results = [] } = await db.prepare(
+      `SELECT id, dedupe_key FROM operator_events WHERE dedupe_key IN (${part.map(() => '?').join(',')})`)
+      .bind(...part.map((e) => e.dedupe_key)).all().catch(() => ({ results: [] }));
+    const by = new Map(results.map((r) => [r.dedupe_key, r.id]));
+    for (const e of part) if (by.has(e.dedupe_key)) e.id = by.get(e.dedupe_key);
+  }
+}
+
 export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImpl, rules = null } = {}) {
-  const due = (events || []).filter((e) => e && e.push_category && PUSH[e.push_category]);
+  let due = (events || []).filter((e) => e && e.push_category && isPushKind(e.push_category));
+  if (!due.length) return [];
+  await attachIds(db, due);
+  /* Nothing buzzes for an occurrence a person snoozed or told HSF not to ask about again. */
+  const heldOut = await heldAtDispatch(db, due, Date.parse(now));
+  if (heldOut.size) due = due.filter((e) => !heldOut.has(e.dedupe_key));
   if (!due.length) return [];
   const priv = env && env.HSF_VAPID_PRIVATE_KEY;
   /* THE OWNER'S RULES (notify-rules.mjs): which kinds buzz, who gets them, quiet hours. */
@@ -697,7 +814,8 @@ export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImp
        subscribed since gets whatever the owner's rules send to its person. */
     const subs = all.filter((x) => {
       if (!x.categories_json) return true;
-      try { return JSON.parse(x.categories_json).indexOf(ev.push_category) !== -1; } catch { return true; }
+      /* A low review used to buzz as CUSTOMER_COMPLAINT: a phone that named that kind still hears it. */
+      try { const l = JSON.parse(x.categories_json); return l.indexOf(ev.push_category) !== -1 || (ev.push_category === 'REVIEW_LOW' && l.indexOf('CUSTOMER_COMPLAINT') !== -1); } catch { return true; }
     });
     if (!subs.length) continue;
     const subjectId = String(ev.subject_id);
@@ -714,6 +832,7 @@ export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImp
         error: 'NOT_CONFIGURED', missing: 'HSF_VAPID_PRIVATE_KEY' });
       continue;
     }
+    await markClaimEpoch(db, nowMs);
     const claim = await db.prepare(
       `INSERT INTO notification_sends (id, category, subject_type, subject_id, sent_at, attempted, delivered,
                                        rounds, last_attempt_at, created_at)
@@ -773,68 +892,111 @@ export async function dispatchPending(db, env, { now = nowIso(), fetchImpl, rule
   return dispatchPushes(db, env, results, { now, fetchImpl, rules });
 }
 
-/* What the service worker shows for the newest push to this phone: a fixed sentence and where to go.
-   The phone proves which subscription it is with its own endpoint (a capability URL only the push
-   service and HSF hold); nothing about a customer is returned. The link goes to the exact TODAY card
-   (notify-rules.mjs deepLinkFor), with the screen the feed would open as the fallback. */
-export async function latestPushFor(db, endpoint, { withinMinutes = 120, now = Date.now() } = {}) {
+/* WHAT THE SERVICE WORKER SHOWS FOR THE PUSH THAT WOKE IT, and where that notification goes.
+ *
+ * HSF's pushes carry no body, so on receipt the phone asks. The phone proves which subscription it
+ * is with its own endpoint (a capability URL only the push service and HSF hold). THE ANSWER IS
+ * THAT PUSH'S OWN ALERT, NOT THE NEWEST ONE (notify-deeplink-1): each alert pushed to a phone is
+ * handed out ONCE, oldest first, and claimed for that phone (operator_settings push_claims:<sub>),
+ * so two pushes 25 seconds apart become two notifications that each say and open their own alert.
+ * The words and the address come from notify-target.mjs, the same function the feed uses.
+ *
+ * An alert whose push never reached the phone stays unclaimed for at most an hour (the push TTL).
+ * A fetch that finds nothing unclaimed gets the generic fallback, never somebody else's alert. */
+async function claimOnce(db, subId, id, now) {
+  const key = 'push_claims:' + subId;
+  for (let i = 0; i < 5; i++) {
+    const row = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`).bind(key).first().catch(() => null);
+    let cur = { ids: [] }; try { cur = row ? JSON.parse(row.value_json) : cur; } catch { cur = { ids: [] }; }
+    if (!Array.isArray(cur.ids)) cur.ids = [];
+    if (cur.ids.indexOf(id) !== -1) return false;
+    const next = JSON.stringify({ ids: cur.ids.concat([id]).slice(-60) });
+    const at = new Date(now).toISOString();
+    const res = row
+      ? await db.prepare(`UPDATE operator_settings SET value_json = ?, updated_at = ? WHERE key = ? AND value_json = ?`)
+          .bind(next, at, key, row.value_json).run().catch(() => null)
+      : await db.prepare(`INSERT OR IGNORE INTO operator_settings (key, value_json, updated_at, updated_by) VALUES (?, ?, ?, 'SYSTEM:push')`)
+          .bind(key, next, at).run().catch(() => null);
+    if (res && res.meta && res.meta.changes) return true;
+  }
+  return false;
+}
+/* THE FIRST PUSH THIS CODE SENT, remembered. An alert pushed before then was shown by the older
+   service worker and was never claimed; it must not be handed out again to a later push. Until a push
+   has been sent by this code there is nothing to hand out but the hour window. */
+async function markClaimEpoch(db, now) {
+  const at = new Date(now).toISOString();
+  await db.prepare(`INSERT OR IGNORE INTO operator_settings (key, value_json, updated_at, updated_by) VALUES ('push_claim_epoch', ?, ?, 'SYSTEM:push')`)
+    .bind(JSON.stringify(at), at).run().catch(() => null);
+}
+async function readClaimEpoch(db) {
+  const r = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'push_claim_epoch'`).first().catch(() => null);
+  try { return r ? (Date.parse(JSON.parse(r.value_json)) || 0) : 0; } catch { return 0; }
+}
+
+export async function latestPushFor(db, endpoint, { withinMinutes = 60, now = Date.now() } = {}) {
   if (!endpoint) return null;
-  const sub = await db.prepare(`SELECT identity FROM push_subscriptions WHERE endpoint = ? AND active = 1`)
+  const sub = await db.prepare(`SELECT id, identity FROM push_subscriptions WHERE endpoint = ? AND active = 1`)
     .bind(String(endpoint)).first().catch(() => null);
   if (!sub) return null;
   const rules = await readRules(db);
-  const { results: recentPushed = [] } = await db.prepare(
-    `SELECT id, push_category, delivery_date, open_screen, pushed_at, owner, obligation_id, subject_type, subject_id, source,
-            summary
-       FROM operator_events
-      WHERE pushed_at IS NOT NULL AND pushed_at >= ?
-      ORDER BY pushed_at DESC LIMIT 20`)
-    .bind(new Date(now - withinMinutes * 60000).toISOString()).all().catch(() => ({ results: [] }));
-  /* The newest alert that went to THIS person — by the owner's rules, or (if the rules changed
-     since) because the card is theirs. */
-  const ev = recentPushed.find((r) => recipientsFor(rules, r.push_category, r.owner).includes(sub.identity)) ||
-    recentPushed.find((r) => r.owner === sub.identity) || null;
-  /* A TEST from MORE → Notifications, if it is the newest thing sent to this owner. */
-  const t = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'push_test_last'`)
-    .first().catch(() => null);
+  const epoch = await readClaimEpoch(db);
+  const floor = Math.max(now - withinMinutes * 60000, epoch);
+  const { results: pushed = [] } = await db.prepare(
+    `SELECT * FROM operator_events WHERE pushed_at IS NOT NULL AND pushed_at >= ? ORDER BY pushed_at ASC LIMIT 60`)
+    .bind(new Date(floor).toISOString()).all().catch(() => ({ results: [] }));
+  /* The alerts that went to THIS person — by the owner's rules, or (if the rules changed since)
+     because the card is theirs. */
+  const mine = pushed.filter((r) => recipientsFor(rules, r.push_category, r.owner).includes(sub.identity) || r.owner === sub.identity);
+  /* A TEST from MORE -> Notifications joins the same line, in the order it was sent. */
+  const t = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'push_test_last'`).first().catch(() => null);
   let test = null; try { test = t ? JSON.parse(t.value_json) : null; } catch { test = null; }
+  const line = mine.map((r) => ({ at: String(r.pushed_at), ev: r }));
   if (test && test.at && (!test.identity || test.identity === sub.identity || test.identity === 'ADMIN') &&
-      Date.parse(test.at) >= now - 5 * 60000 && (!ev || String(test.at) > String(ev.pushed_at))) {
-    return { title: 'High School Firewood', body: NOTIFICATION_TEXT, tag: 'hsf-test', url: '/operator/#today' };
+      Date.parse(test.at) >= now - 5 * 60000) line.push({ at: String(test.at), test });
+  line.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0));
+  for (const item of line) {
+    if (item.test) {
+      if (await claimOnce(db, sub.id, 'test:' + item.test.at, now)) {
+        return { title: 'High School Firewood', body: NOTIFICATION_TEXT, tag: 'hsf-test', url: '/operator/#today',
+          notification_id: 'test:' + item.test.at, task_id: null, target: { screen: 'today' } };
+      }
+      continue;
+    }
+    if (await claimOnce(db, sub.id, item.ev.id, now)) {
+      const facts = (await loadFacts(db, [item.ev], { now })).get(item.ev.id) || {};
+      return notificationFor(item.ev, facts);
+    }
   }
-  /* THE NOTIFIER THAT IS LIVE TODAY STILL SENDS ONE KIND OF PUSH (the day-after follow-up, 5.0H.64)
-     until it is redeployed with this release's code. If its send is the newest, say what it was
-     about rather than something newer it was not. */
-  const fu = await db.prepare(
-    `SELECT sent_at FROM notification_sends WHERE category = 'CUSTOMER_FOLLOW_UP_DUE' AND delivered > 0
-      ORDER BY sent_at DESC LIMIT 1`).first().catch(() => null);
-  if (fu && fu.sent_at && Date.parse(fu.sent_at) >= now - withinMinutes * 60000 &&
-      (!ev || String(fu.sent_at) > String(ev.pushed_at))) {
-    return { title: 'High School Firewood', body: 'HSF: a customer follow-up is due', tag: 'hsf-followup',
-      url: '/operator/#today' };
-  }
-  if (!ev) return null;
-  return { title: 'High School Firewood', body: pushSentence(ev.push_category, ev),
-    tag: 'hsf-' + String(ev.push_category).toLowerCase(), url: deepLinkFor(ev),
-    event_id: ev.id };
+  return null;
 }
 
 /* ------------------------------------------------------------------ the feed */
 
+/* THE FEED, WITH EACH ROW'S OWN TARGET (notify-deeplink-1). A row carries its notification_id (its
+   row id), the task it points to, and the one target and address built by notify-target.mjs, so
+   OPEN on a row goes where a push of the same alert goes. REORDER_DUE is shared: it is in Lyle's
+   feed and in Bray's (owner 2026-10-05). */
 export async function eventFeed(db, { identity = null, limit = 60, days = 14 } = {}) {
   const since = new Date(Date.now() - days * 86400000).toISOString();
   const mineOnly = identity && identity !== 'ADMIN';
   const { results = [] } = await db.prepare(
-    `SELECT id, event_type, severity, action_required, occurred_at, subject_type, subject_id, delivery_date,
-            owner, summary, open_screen, level, resolved_at, resolved_reason, push_category, pushed_at
+    `SELECT id, dedupe_key, state_key, event_type, severity, action_required, occurred_at, subject_type, subject_id,
+            delivery_date, owner, summary, open_screen, level, resolved_at, resolved_reason, push_category, pushed_at,
+            obligation_id, source
        FROM operator_events
-      WHERE (occurred_at >= ? OR resolved_at IS NULL)` + (mineOnly ? ` AND (owner = ? OR owner IS NULL)` : '') + `
+      WHERE (occurred_at >= ? OR resolved_at IS NULL)` + (mineOnly ? ` AND (owner = ? OR owner IS NULL OR event_type = 'REORDER_DUE')` : '') + `
       ORDER BY CASE WHEN resolved_at IS NULL AND action_required = 1 THEN 0 ELSE 1 END,
                occurred_at DESC
       LIMIT ?`).bind(since, ...(mineOnly ? [identity] : []), limit).all().catch(() => ({ results: [] }));
-  return results.map((r) => ({ ...r, active: !r.resolved_at, action_required: !!r.action_required,
-    words: (r.level && RISK_WORDS[r.level] && /PROMISE/.test(r.event_type)) ? RISK_WORDS[r.level]
-      : (EVENT_WORDS[r.event_type] || String(r.event_type).replace(/_/g, ' ').toLowerCase()) }));
+  const facts = await loadFacts(db, results).catch(() => new Map());
+  return results.map((r) => {
+    const target = targetFor(r, facts.get(r.id) || {});
+    return { ...r, active: !r.resolved_at, action_required: !!r.action_required,
+      notification_id: r.id, task_id: target.task_id || null, target, url: notifyUrl(target),
+      words: (r.level && RISK_WORDS[r.level] && /PROMISE/.test(r.event_type)) ? RISK_WORDS[r.level]
+        : (EVENT_WORDS[r.event_type] || String(r.event_type).replace(/_/g, ' ').toLowerCase()) };
+  });
 }
 
 /* A promise's label says how close it is, not only that it is close. */
@@ -867,12 +1029,11 @@ export const EVENT_WORDS = {
   SYSTEM_FAILURE: 'Order sync off',
   PLANNER_FAILURE: 'Staffing answer failed',
   ROUTE_NOT_STARTED: 'Driver has not left',
-  DRIVER_TRUCK_CHANGE: 'Different truck',
-  DRIVER_NEEDS_TRUCK: 'No truck on file',
   CUSTOMER_COMPLAINT: 'Customer complaint',
   PAYMENT_MISMATCH: 'Payment does not match',
   REORDER_DUE: 'Reorder texts due',
   LONG_DISTANCE_NO_ANSWER: 'No answer to the fee text',
+  DISTANCE_NOT_MEASURED: 'Drive not measured',
   DRIVER_OUTREACH_NEEDED: 'Drivers to contact',
   COMMITTED_SHIFT_AT_RISK: 'Confirmed shift changed',
   COMMITTED_DRIVER_CHANGED: 'Confirmed driver changed plans',

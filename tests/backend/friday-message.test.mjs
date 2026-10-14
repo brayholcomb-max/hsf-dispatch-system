@@ -256,6 +256,24 @@ console.log('\n== a change they could act on raises exactly one ==');
          u[0].suggested_text);
     }
 
+    /* THE CARD ON TODAY AND THE ROW IN THE QUEUE (owner C1, 2026-10-09): one TODAY card for Lyle with the update text ready,
+       and the shared queue's TEXT THE UPDATE row; opening Google Voice from either never records anything (the client's two-step
+       sheet is proved in the browser suites), so nothing is written here. */
+    if (u[0]) {
+      const td = await req('/api/operator/today');
+      const cards = ((td.data && td.data.needs_you) || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_UPDATE' && n.order_id === u[0].order_id);
+      const hidden = Number((td.data && td.data.needs_more) || 0) + Number((td.data && td.data.needs_more_reminders) || 0);
+      if (cards.length || !hidden) {
+        eq('exactly one TODAY card for the change', cards.length, 1);
+        ok('  it says the delivery changed, by name', /THEIR DELIVERY CHANGED/.test(cards[0] && cards[0].title), cards[0] && cards[0].title);
+        ok('  and carries the update text, ready', cards[0] && cards[0].suggested_text === u[0].suggested_text, cards[0]);
+        eq('  of the message type the send records', cards[0] && cards[0].message_type, 'DAY_BEFORE_UPDATE_SENT');
+      }
+      const q = await req('/api/operator/messages');
+      const row = ((q.data && q.data.items) || []).find((i) => i.order_id === u[0].order_id && i.type === 'DAY_BEFORE_UPDATE');
+      ok('the queue has it with the TEXT THE UPDATE button', row && row.primary && row.primary.label === 'TEXT THE UPDATE', row);
+    }
+
     /* REPEATED REPLANS CONVERGE. */
     await req('/api/test/nudge-arrival', { method: 'POST', body: {
       route_stop_id: SENT.route_stop_id, planned_arrival_min: outside + 20 } });

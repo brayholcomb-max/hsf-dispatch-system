@@ -267,15 +267,23 @@ if (onScreen) {
     if (/Truck capacity may be off/i.test(bs[i].innerText)) { bs[i].scrollIntoView({block:'center'}); return 1; } } return 0;})()`);
   await wait(300);
   await chrome.screenshot('p2r-op-truck-concern-390');
-  await js(`(function(){var bs=document.querySelectorAll('[data-act="more-open"][data-id="drivers"]');
-    for (var i=0;i<bs.length;i++){ var t=bs[i].closest('.exc'); if (t && /Truck capacity may be off/i.test(t.innerText)) { bs[i].click(); return 1; } }
-    return 0;})()`);
-} else {
+  /* SINCE owner-review-train-2 (c82a7494) the card for a truck somebody drives opens THAT DRIVER'S TRUCK SHEET ("SAY WHAT IT CAN
+     CARRY"), not the list: one tap to the thing to do. A truck nobody drives still opens Drivers & Trucks. The list, where the truck
+     explains itself, is one more tap away from the menu. */
+  const opened = await js(`(function(){var bs=document.querySelectorAll('.exc [data-act="fix-truck"], .exc [data-act="more-open"][data-id="drivers"]');
+    for (var i=0;i<bs.length;i++){ var t=bs[i].closest('.exc'); if (t && /Truck capacity may be off/i.test(t.innerText)) { bs[i].click(); return bs[i].getAttribute('data-act'); } }
+    return '';})()`);
+  ok('the card has ONE way in, and it opens the driver\u2019s truck sheet', opened === 'fix-truck' &&
+    await waitFor(`document.getElementById('opSheet') && !document.getElementById('opSheet').hidden && /truck/i.test(document.getElementById('opSheet').innerText)`, 20000), opened);
+  await js(`(function(){var c=document.querySelector('[data-sheet-cancel]'); if(c)c.click(); return 1;})()`);
+  await wait(600);
+}
+{
   await js(`(function(){var m=document.getElementById('moreBtn'); if(m)m.click(); return 1;})()`);
   await wait(900);
   await js(`(function(){var e=document.querySelector('[data-act="more-open"][data-id="drivers"]'); if(e)e.click(); return 1;})()`);
 }
-ok('the card opens Drivers & Trucks', await waitFor(`document.querySelectorAll('[data-truck-learning]').length > 0`, 30000));
+ok('Drivers & Trucks opens from the menu', await waitFor(`document.querySelectorAll('[data-truck-learning]').length > 0`, 30000));
 {
   const w = await js(`(function(){var n=document.querySelectorAll('[data-truck-learning]');
     for (var i=0;i<n.length;i++){ var c=n[i].closest('.rowcard'); if (c && /Zzcorr Execdriver/.test(c.innerText)) return c.innerText; }

@@ -2,8 +2,9 @@
 
      GET                       → every day HSF is working that he can answer for
      GET  ?date=YYYY-MM-DD     → one day
-     POST { date, answer: YES|MAYBE|NO, start, end, end_is_hard, note }
-                               → his answer
+     POST { date, answer: YES|MAYBE|NO  (or state: CAN_DRIVE|MAYBE|CANNOT_DRIVE), start, end, end_is_hard, note }
+                               → his answer. YES is CAN_DRIVE and PLANS; MAYBE is shown, never planned.
+                                 The response carries the contract state (availability-state.mjs).
 
    WHAT THIS IS NOT. It is not a second availability system. The write goes through the same
    recorded-answer path the Operator's own screen uses, into the same row, read by the same
@@ -69,6 +70,7 @@ export const onRequestPost = handler(async (context) => {
       driverId: who.driverId,
       date: String(body.date || ''),
       answer: body.answer,
+      state: body.state,
       start: body.start,
       end: body.end,
       end_is_hard: body.end_is_hard === undefined ? null : body.end_is_hard,
@@ -91,7 +93,7 @@ export const onRequestPost = handler(async (context) => {
   const repair = {};
   await repairInBackground(context, result.date,
     result.answer === 'YES' ? 'DRIVER_HOURS_CHANGED' : 'DRIVER_WITHDREW', who.driverId, repair);
-  const staffingJob = refreshStaffingInBackground(context, db);
+  const staffingJob = refreshStaffingInBackground(context, db, { coalesce: 3, include: [result.date], only: result.date });
   /* A DRIVER WHO DROPS OUT IS WHAT LYLE MOST NEEDS TO HEAR (notify-lyle-1). The event sync that
      sends that buzz runs AFTER the repair and the staffing answer, never beside a solve (OCP1). */
   eventsInBackground(context, db, { after: Promise.all([repair.job || null, staffingJob]) });

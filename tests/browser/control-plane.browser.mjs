@@ -32,7 +32,7 @@ const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q
 const lit = (s) => (s === null || s === undefined) ? 'NULL' : "'" + String(s).replace(/'/g, "''") + "'";
 
 /* The business clock, the one the live forecast uses. */
-const TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const TODAY = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
 const nowMin = (() => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
   .formatToParts(new Date()); return Number(p.find((x) => x.type === 'hour').value) * 60 + Number(p.find((x) => x.type === 'minute').value); })();
 const clock = (m) => { m = ((m % 1440) + 1440) % 1440; const h = Math.floor(m / 60), mm = m % 60;
@@ -159,9 +159,15 @@ ok('TODAY paints the urgent strip', await waitFor(`document.querySelectorAll('#u
 
 console.log('\n== what Lyle sees, in order ==');
 {
+  /* ONLY THE SECTIONS THAT ARE ON THE SCREEN. Since today-focus-1 / owner-review-train-3, TODAY shows only what needs a person,
+     so the day and what-changed sections sit inside the closed "Recent changes" fold and are not rendered at all. A section that is
+     not rendered has no position (it read as 0 and failed an order it is not part of). The order of the ones that are rendered is
+     the contract. */
   const order = await js(`(function(){var ids=['urgentBody','needsBody','stageBody','activityBody'];
-    return ids.map(function(i){var n=document.getElementById(i);return n?n.getBoundingClientRect().top+window.scrollY:-1;});})()`);
-  ok('urgent, then what needs me, then the day, then what changed', order.every((v, i) => i === 0 || v >= order[i - 1]), order);
+    return ids.map(function(i){var n=document.getElementById(i);
+      return n && n.getClientRects().length ? n.getBoundingClientRect().top + window.scrollY : -1;});})()`);
+  const shown = order.filter((v) => v >= 0);
+  ok('urgent, then what needs me, then the day, then what changed (the sections that are shown)', shown.length >= 2 && shown.every((v, i) => i === 0 || v >= shown[i - 1]), order);
   ok('exactly one red card on the screen, and it holds only urgent things', await js(`(function(){
     var red=document.querySelectorAll('.card--urgent'); if(red.length!==1) return false;
     return Array.prototype.every.call(red[0].querySelectorAll('.exc'), function(x){return /exc--(urgent|miss)|exc(?!--risk)/.test(x.className);});})()`));

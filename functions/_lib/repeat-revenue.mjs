@@ -40,7 +40,7 @@
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
-import { customerSalutation, normalizeTitle, properFirstName, withoutEmDash, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { customerNameParts, greetingFromParts, withoutEmDash, LAST_NAME_NEEDED_WORDS, NAME_REQUIRED } from './customer-name.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 
 export const POLICY = {
@@ -342,72 +342,35 @@ export function reasonWords(o) {
     'service issue, no stop request, bought within 18 months, not asked this season.';
 }
 
-/* "Mr. Smith" (or a title somebody recorded), never invented; a first name only when no surname is known.
-   The app's own customer record: its name, parsed by the one salutation rule.
-   A linked identity (migration 0083): the SURNAME the owner confirmed. An identity flagged
-   surname_missing is LAST NAME NEEDED even when its name has two words: the importer found no
-   surname it could stand behind, so none is read out of the name here either. */
+/* THE REORDER GREETING USES THE ONE NAME RULE (customer-name.mjs, owner rule 2026-10-06).
+   The app's own customer record: its name and recorded title. A linked identity (migration 0083):
+   the SURNAME the owner confirmed, and no surname at all when the importer flagged surname_missing.
+   An identity carries no title, so an identity customer is greeted by first name unless the anchor
+   order recorded Mr. or Ms. Nothing is inferred: no "Mr." default, no title read from a first name. */
 /* The importer stores surnames lower-cased (a match key). The spelling a customer reads comes from
    their own name when it carries that surname; a surname typed in one case is title-cased. */
 const oneCase = (w) => (w === w.toLowerCase() || w === w.toUpperCase()
   ? w.toLowerCase().replace(/(^|[\s\-'\u2019])([a-z])/g, (m, p, c) => p + c.toUpperCase()) : w);
-/* A FIRST NAME ONLY WHEN NO SURNAME IS KNOWN (owner rule 2026-10-03, "Miss Nancy", in
-   customer-name.mjs). Since that rule, customerSalutation answers a one-word name with the first
-   name (ok, firstNameOnly, lastName null). Here a surname the owner confirmed always wins over a
-   first name, and an identity whose surname the importer could not stand behind may be greeted by
-   a one-word first name but never by a surname read out of a longer name. */
 export function salutationFor(o) {
-  /* A confirmed surname is used with a title somebody RECORDED, or with the Mr./Ms. an obviously gendered
-     first name earns (owner rule 2026-10-12, customer-name.mjs). Any other first name stays the first
-     name alone, or LAST NAME NEEDED when the order has none. */
-  const bySurname = (s) => {
-    if (normalizeTitle(o.title)) return customerSalutation(normalizeTitle(o.title) + ' ' + oneCase(String(s).trim()));
-    const base = customerSalutation(o.customer_name);
-    return base.ok && base.firstNameOnly && !base.lastName && !base.title
-      ? customerSalutation(base.salutation + ' ' + oneCase(String(s).trim()))
-      : base;
-  };
-  if (o.name_from === 'IDENTITY') {
-    if (Number(o.surname_missing || 0) || !o.surname) {
-      const first = customerSalutation(o.customer_name, { title: o.title });
-      /* A title read from the first name needs a surname HSF stands behind; this identity has none, so
-         it is greeted by the first name alone. */
-      if (first.ok && first.inferred) return customerSalutation(properFirstName(o.customer_name));
-      return first.ok && first.firstNameOnly ? first : customerSalutation('');
+  const parts = customerNameParts(o && o.customer_name, { title: o && o.title });
+  if (o && o.name_from === 'IDENTITY') {
+    if (Number(o.surname_missing || 0) || !o.surname) parts.last_name = null;
+    else if (!parts.last_name || parts.last_name.toLowerCase() !== String(o.surname).trim().toLowerCase()) {
+      parts.last_name = oneCase(String(o.surname).trim());
     }
-    const own = customerSalutation(o.customer_name, { title: o.title });
-    if (own.ok && own.lastName && own.lastName.toLowerCase() === String(o.surname).trim().toLowerCase()) return own;
-    return bySurname(o.surname);
+  } else if (o && !parts.last_name && o.surname) {
+    parts.last_name = oneCase(String(o.surname).trim());
   }
-  const sal = customerSalutation(o.customer_name, { title: o.title });
-  if (sal.ok && !sal.firstNameOnly) return sal;
-  if (o.surname) {
-    const alt = bySurname(o.surname);
-    if (alt.ok) return alt;
-  }
-  return sal;
+  return greetingFromParts(parts);
 }
 
-/* THE REORDER GREETING (owner 2026-10-05; REORDER TEXTS ONLY, by the owner's decision the same
-   night: every other customer template keeps live main's customer-name.mjs behavior unchanged).
-     surname known                                "Hi Mr. Smith"   (a stored title is kept)
-     first name only, stored Mr.                  "Hey Mr. Cassius"
-     first name only, stored Ms. / Mrs. / Miss    "Hey Ms. Nancy"
-     first name only, no reliable title           "Hey Nancy"      (a first name with no surname is never
-                                                                    given a title; surname + obvious first
-                                                                    name is "Hi Mr. Smith", 2026-10-12)
-     nothing usable                               null             (LAST NAME NEEDED, no draft)
-   Only a title somebody STORED counts (the order's title, or one typed into the name); a Dr. or
-   anything else on a first name reads as the first name alone. */
+/* THE REORDER OPENER: "Hi " + the canonical greeting (owner 2026-10-06), the same opener as every
+   other owner-generated draft: "Hi Mr. Smith", "Hi Nancy". Nothing usable is CUSTOMER NAME REQUIRED
+   (null, no draft). */
 export function reorderGreeting(o) {
   const sal = salutationFor(o);
   if (!sal.ok || !sal.salutation) return null;
-  if (!sal.firstNameOnly) return { greeting: 'Hi ' + sal.salutation, who: sal.salutation };
-  const first = String(sal.salutation).replace(/^(Mr\.|Mrs\.|Ms\.|Miss|Dr\.)\s+/, '');
-  const stored = normalizeTitle(o && o.title) || normalizeTitle(String((o && o.customer_name) || '').trim().split(/\s+/)[0]);
-  const t = stored === 'Mr.' ? 'Mr.' : (['Mrs.', 'Ms.', 'Miss'].includes(stored) ? 'Ms.' : null);
-  const who = t ? t + ' ' + first : first;
-  return { greeting: 'Hey ' + who, who };
+  return { greeting: 'Hi ' + sal.salutation, who: sal.salutation };
 }
 
 /* EVERY REORDER TEXT ENDS WITH THE WEBSITE, ON ITS OWN LAST LINE (owner 2026-10-08), so a past
@@ -419,7 +382,7 @@ const withWebsite = (body) => withoutEmDash(body) + '\n\n' + REORDER_WEBSITE_LIN
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */
 export function draftFor(o, actor) {
   const g = reorderGreeting(o);
-  if (!g) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
+  if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
   const middle = o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
     : 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.';
@@ -429,7 +392,7 @@ export function draftFor(o, actor) {
 /* The one follow-up. Same greeting and sender rule, no discount, no pressure. */
 export function followUpDraftFor(o, actor) {
   const g = reorderGreeting(o);
-  if (!g) return { ok: false, blocker: 'LAST_NAME_NEEDED', words: LAST_NAME_NEEDED_WORDS };
+  if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
   return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) +
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }

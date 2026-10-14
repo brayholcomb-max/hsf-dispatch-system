@@ -122,7 +122,8 @@ try {
   await chrome.screenshot('no-package-today-390');
   await click('[data-act="nopkg-copy"]');
   await wait(600);
-  ok('COPY TEXT answers (a toast, no crash)', await js(`document.body.textContent.indexOf('Copied') !== -1 || document.body.textContent.indexOf('Could not copy') !== -1`));
+  /* COPY TEXT now also records the question as asked (5.0H.120.8), and that toast follows the copy one. */
+  ok('COPY TEXT answers (a toast, no crash)', await js(`document.body.textContent.indexOf('Copied') !== -1 || document.body.textContent.indexOf('Could not copy') !== -1 || document.body.textContent.indexOf('Recorded: asked') !== -1`));
 
   console.log('\n== ORDERS: not a normal order ==');
   await click('#tabs [data-screen="orders"]');

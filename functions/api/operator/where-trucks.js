@@ -23,6 +23,8 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import { liveEta, etaClock } from '../../_lib/live-eta.mjs';
 import { mapsMode } from '../../_lib/geo-adapter.mjs';
 import { basemapFor } from './route-map.js';
+import { committedPlan } from '../../_lib/committed-plan.mjs';
+import { dayPlanLines } from '../../_lib/day-cycle.mjs';
 
 /* How often the screen asks again while it is open. Matches the driving cadence (45 s) closely
    enough that a moving truck visibly moves, and costs nothing when nobody is looking. */
@@ -51,6 +53,11 @@ export const onRequestGet = handler(async (context) => {
   const providers = [...new Set(drivers.map((d) => d.provider).filter((p) => p && p !== 'NONE'))];
 
   const nextDay = drivers.length ? null : await nextDeliveryAfter(db, date);
+  /* The delivery morning in the sent plan's own words (owner-review-train-3): who comes first, who reloads,
+     who leaves when, who returns when. Read from the plan as sent; empty when nothing is sent. */
+  const dayPlan = date === businessToday()
+    ? await committedPlan(db, date).then((p) => (p ? dayPlanLines(p) : [])).catch(() => [])
+    : [];
 
   return ok({
     delivery_date: date,
@@ -60,6 +67,7 @@ export const onRequestGet = handler(async (context) => {
     refresh_seconds: REFRESH_SECONDS,
     basemap: basemapFor(context.env),
     drivers,
+    day_plan: dayPlan,
     counts: {
       drivers: drivers.length,
       live: drivers.filter((d) => d.seen.live).length,

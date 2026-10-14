@@ -23,6 +23,11 @@
  *
  * Every assertion reads the server too (plan envelope, export API), never only the screen.
  *
+ * Q3 (approve-send-truth-1, 5.0H.107) moved the contract this reads: the blocker is shown BEFORE the
+ * tap (asserted now, it was a NOTE), a refusal is the send bar's NOT SENT with the blocker list and a
+ * FIX button beside each reason (not "FIX:" text in #approveState), APPROVE & SEND stays demoted under
+ * the list while blocked, and the success is one message (asserted now, it was defect A34).
+ *
  *   node tests/browser/approve-refusal-retry.browser.mjs        (API=http://127.0.0.1:8788)
  */
 import { Chrome } from './_chrome.mjs';
@@ -70,6 +75,12 @@ async function buildDay(day, tag, { local = false } = {}) {
   let nearId = null;
   if (local) { const near = await mk('Near', '12 Barn Lane ' + tag + ', Ball Ground, GA 30107'); nearId = near.data && near.data.order_id; }
   const q = await call('/api/operator/distance', { body: { order_id: farId }, headers: ROAD_60 });
+  /* operator-release-b-3 (owner 2026-10-12): while a far order's CONFIRMATION is unsent, the confirmation carries the fee and the
+     separate fee text is folded into it. This suite is about the SEPARATE fee text (TEXT <FIRST>), the path for an order confirmed
+     before its drive was known, so the far order is confirmed by phone first (ALREADY HANDLED), as delivery-fee-texts does. */
+  const ack = await call('/api/operator/messages-due', { body: { order_id: farId, type: 'ACK_SENT', action: 'ALREADY_HANDLED', channel: 'CALL',
+    note: 'phoned the customer', idempotency_key: 'arr-ack-' + farId } });
+  if (ack.status !== 200) console.log('   (could not mark ' + tag + ' far order confirmed: ' + JSON.stringify(ack.data).slice(0, 200) + ')');
   return { day, driverId, farId, nearId, farName: 'ZZ ARR ' + tag + ' Far ' + stamp,
     ok: !!driverId && truck && truck.status === 200 && yes.status === 200 && !!farId && (!local || !!nearId) &&
       q.status === 200 && q.data && q.data.state === 'AWAITING_DISTANCE_FEE_APPROVAL' };
@@ -159,16 +170,18 @@ async function openDay(date) {
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
   return waitFor(`document.getElementById('planRegion') && document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(date)} && document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big')`, 60000);
 }
+/* Q3 (5.0H.107): a blocked day keeps APPROVE & SEND, demoted, under the blocker list at the top of
+   the review (#sendPanel); a ready day has it in the send bar. Either way it is on the review. */
 async function openReview() {
   await click('[data-act="open-review"]');
-  return waitFor(`document.querySelector('#reviewRoutes .route') && document.querySelector('#reviewBar [data-act="approve-all"]')`, 30000);
+  return waitFor(`document.querySelector('#reviewRoutes .route') && document.querySelector('#main [data-act="approve-all"]')`, 30000);
 }
 async function tapApproveAndConfirm() {
   await js(`(function(){var c=document.getElementById('orderChecked');if(c&&!c.checked)c.click();return 1;})()`);
   /* A person scrolls to the button before tapping it; the refusal is judged where they are looking. */
-  await js(`(function(){var b=document.querySelector('#reviewBar [data-act="approve-all"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
+  await js(`(function(){var b=document.querySelector('#main [data-act="approve-all"]');if(b)b.scrollIntoView({block:'center'});return 1;})()`);
   await wait(300);
-  await click('#reviewBar [data-act="approve-all"]');
+  await click('#main [data-act="approve-all"]');
   const asked = await waitFor(`document.querySelector('[data-yes]')`, 10000);
   await click('[data-yes]');
   return asked;
@@ -184,43 +197,46 @@ async function priceThroughToday(orderId) {
   const sheet = await waitFor(`document.getElementById('fee_msg') && document.querySelector('[data-sheet-ok]')`, 15000);
   const choice = await js(`(document.querySelector('[data-sheet-ok]')||{}).innerText||null`);
   await click('[data-sheet-ok]');
-  const waiting = await waitFor(`document.querySelector('[data-act="fee-outcome"][data-id=${JSON.stringify(orderId)}][data-outcome="ACCEPTED"]')`, 20000);
+  /* owner-review-train-3: the waiting card has ONE main action that opens the sheet (WHAT DID <NAME> SAY);
+     the five answers are in that sheet, never on the card. */
+  await waitFor(`/WHAT DID/.test((document.querySelector('#main [data-act="fee-text-open"][data-id=${JSON.stringify(orderId)}]')||{}).innerText||'')`, 20000);
+  await click(`#main [data-act="fee-text-open"][data-id="${orderId}"]`);
+  const waiting = await waitFor(`document.querySelector('#opSheet [data-act="fee-outcome"][data-id=${JSON.stringify(orderId)}][data-outcome="ACCEPTED"]')`, 20000);
   /* A HIDDEN TOAST KEEPS ITS TEXT (operator.js toast() only sets `hidden`). Day A records the same
      answer, so on Day B the wait below matched Day A's leftover words before Day B's POST had
      answered, and the server was read too early. The toast is written only in the POST's .then, after
      the server committed, so clearing it first makes the wait mean "this answer was recorded". */
   const leftover = await js(`(function(){var t=document.getElementById('toast');var s=t?t.textContent:'';if(t)t.textContent='';return s;})()`);
   if (leftover) note('toast text left over from an earlier action, cleared before SAID YES', leftover);
-  await click(`[data-act="fee-outcome"][data-id="${orderId}"][data-outcome="ACCEPTED"]`);
+  await click(`#opSheet [data-act="fee-outcome"][data-id="${orderId}"][data-outcome="ACCEPTED"]`);
   const toasted = await waitFor(`/Recorded: they said yes/.test((document.getElementById('toast')||{}).textContent||'')`, 15000);
   return { card, sheet, choice, waiting, toasted };
 }
 const posts = () => js(`JSON.stringify(window.__arr ? window.__arr.posts : [])`).then((s) => JSON.parse(s || '[]'));
 const timeline = () => js(`JSON.stringify(window.__arr ? window.__arr.timeline : [])`).then((s) => JSON.parse(s || '[]'));
 
-/* What the refusal says, row by row, and whether a person can actually see it. */
+/* What the refusal says, blocker by blocker, and whether a person can actually see it (Q3: the send
+   bar says NOT SENT with the next blocker and its FIX; the list at the top says every blocker, who
+   acts and its FIX). */
 const refusalOnScreen = () => js(`(function(){
-  var s = document.getElementById('approveState');
-  if (!s || s.hidden) return null;
+  var bar = document.getElementById('reviewBar');
   var vis = function (n) { var r = n.getBoundingClientRect(); return n.offsetParent !== null && r.width > 2 && r.height > 2; };
-  /* ON SCREEN means inside the viewport and not under the fixed tab bar: the top-most element at the
-     line's centre is the line itself. */
   var seen = function (n) { var r = n.getBoundingClientRect(); if (!vis(n)) return false;
     var x = r.left + Math.min(r.width / 2, 40), y = r.top + r.height / 2;
     if (y < 0 || y > window.innerHeight) return false;
     var top = document.elementFromPoint(x, y); return !!top && (top === n || n.contains(top)); };
-  var rows = [].slice.call(s.querySelectorAll('[data-approve-problem]')).map(function (r) {
-    var b = r.getBoundingClientRect(), tb = document.querySelector('.tabs');
-    var at = document.elementFromPoint(b.left + Math.min(b.width / 2, 40), b.top + b.height / 2);
-    return { kind: r.getAttribute('data-approve-problem'), text: r.textContent, visible: vis(r), onScreen: seen(r),
-      geo: { top: Math.round(b.top), bottom: Math.round(b.bottom), viewport: window.innerHeight, scrollY: Math.round(window.scrollY), scrollMax: Math.round(document.documentElement.scrollHeight - window.innerHeight), barPos: getComputedStyle(document.getElementById('reviewBar')).position, barBottom: document.getElementById('reviewBar').style.bottom, barRect: [Math.round(document.getElementById('reviewBar').getBoundingClientRect().top), Math.round(document.getElementById('reviewBar').getBoundingClientRect().bottom)],
-        tabsTop: tb ? Math.round(tb.getBoundingClientRect().top) : null,
-        under: at ? (at.tagName + '.' + String(at.className || '').split(' ')[0]) : null } }; });
-  var btn = document.querySelector('#reviewBar [data-act="approve-all"]');
-  return { cls: s.className, head: (s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.textContent : ''),
-    all: s.textContent, visible: vis(s), rows: rows, buttonsInside: s.querySelectorAll('button').length,
-    approveBtn: btn ? { text: btn.textContent, disabled: btn.disabled } : null,
-    barText: (document.getElementById('reviewBar') || {}).textContent || '',
+  var rows = [].slice.call(document.querySelectorAll('#sendPanel [data-send-blocker]')).map(function (r) {
+    var f = r.querySelector('[data-send-fix]');
+    return { kind: r.getAttribute('data-send-blocker'), text: (r.querySelector('.sendfix-what') || r).textContent,
+      fix: f ? { label: f.textContent, act: f.getAttribute('data-act'), id: f.getAttribute('data-id') } : null }; });
+  var barFix = bar && bar.querySelector('[data-send-fix]');
+  var btn = document.querySelector('#main [data-act="approve-all"]');
+  return { state: bar ? bar.getAttribute('data-send-state') : null,
+    head: ((bar && bar.querySelector('[data-send-head]')) || {}).textContent || '',
+    rows: rows, barFix: barFix ? { label: barFix.textContent, act: barFix.getAttribute('data-act'), id: barFix.getAttribute('data-id'),
+      onScreen: seen(barFix), primary: /btn--primary/.test(barFix.className) } : null,
+    approveBtn: btn ? { text: btn.textContent, disabled: btn.disabled, primary: /btn--primary/.test(btn.className) } : null,
+    barText: (bar || {}).textContent || '',
     allGood: /all good/i.test((document.getElementById('main') || document.body).textContent) };
 })()`);
 
@@ -237,39 +253,37 @@ let hashA0 = null, keyA0 = null, envRetryA = null;
     .some((a) => a.stops.some((s) => s.order_id === A.farId)), env0.plan && env0.plan.assignments);
   ok('the day opens', await openDay(DAY_A));
   ok('review opens with APPROVE & SEND on offer', await openReview());
-  const pre = await js(`(function(){var b=document.getElementById('reviewBar');return {bar:(b||{}).textContent||'',
-    allGood:/all good/i.test(document.getElementById('main').textContent)};})()`);
-  /* Logged, not asserted: HSF_CHANGES_NEEDED item 8 (readiness is not checked before the button) is
-     a separate open item, not what 2229939 changed. */
-  note('before the tap the review bar offers the send with no blocker named', pre);
+  const pre = await refusalOnScreen();
+  /* Q3 S4 (HSF_CHANGES_NEEDED item 8): readiness IS checked before the button now. */
+  ok('before the tap the review already says what blocks the send, with its FIX',
+     pre && pre.state === 'BLOCKED' && pre.head === '1 THING TO FIX' && pre.barFix && pre.barFix.label === 'FIX PRICE' &&
+     pre.barFix.act === 'distance-open' && pre.barFix.id === A.farId && pre.barFix.primary, pre);
+  ok('  and nothing says "all good" while the server would refuse', pre && pre.allGood === false, pre);
   await chrome.screenshot('arr-a-before-tap');
   const commitsBefore = await commitCount();
 
-  ok('APPROVE & SEND asks once', await tapApproveAndConfirm());
-  ok('the refusal arrives on screen', await waitFor(`(function(){var s=document.getElementById('approveState');return s&&!s.hidden&&/errline/.test(s.className)&&s.querySelector('[data-approve-problem]');})()`, 60000),
-     await text('#approveState'));
+  ok('APPROVE & SEND (demoted, still there) asks once', await tapApproveAndConfirm());
+  ok('the refusal arrives on screen: NOT SENT', await waitFor(`(function(){var b=document.getElementById('reviewBar');return b&&b.getAttribute('data-send-state')==='NOT_SENT'&&document.querySelector('#sendPanel [data-send-blocker]');})()`, 60000),
+     await text('#reviewBar'));
   const r = await refusalOnScreen();
   await chrome.screenshot('arr-a-refused');
   console.log('   on screen: ' + JSON.stringify({ head: r && r.head, rows: r && r.rows.map((x) => x.text) }));
-  eq('the headline says NOT approved and that nothing was changed', r && r.head,
-     'NOT approved: This plan cannot be approved as it stands. Nothing was changed.');
+  eq('the head says NOT SENT and how many things to fix', r && r.head, 'NOT SENT · 1 THING TO FIX');
   const ld = r && r.rows.find((x) => x.kind === 'LONG_DISTANCE_PRICE_REQUIRED');
   ok('the real reason is its own line: the far delivery, by name, with the price not settled',
      !!ld && ld.text.indexOf(A.farName + ' is outside the normal delivery area and the price of getting there has not been settled.') !== -1, r && r.rows);
-  ok('  and the line carries its FIX: the LONG-DISTANCE PRICE REQUIRED card on TODAY',
-     !!ld && / FIX: Open the LONG-DISTANCE PRICE REQUIRED card on TODAY: send the customer the fee, or waive it with a reason\.$/.test(ld.text), ld);
-  ok('  and it is on screen where the owner tapped: in the viewport, not under the tab bar', !!ld && ld.visible && ld.onScreen && r.visible, ld && ld.geo);
+  ok('  and the line carries its FIX as a button: FIX PRICE on that order (owner rule A30)',
+     !!ld && ld.fix && ld.fix.label === 'FIX PRICE' && ld.fix.act === 'distance-open' && ld.fix.id === A.farId, ld);
+  ok('  and the FIX is on screen where the owner tapped: the send bar, above the tab bar', r && r.barFix && r.barFix.onScreen && r.barFix.primary, r && r.barFix);
   eq('  only that reason is listed (the server sent one problem)', r && r.rows.map((x) => x.kind), ['LONG_DISTANCE_PRICE_REQUIRED']);
-  ok('the screen claims no success: errline, no okline, no Sent line, no "Approved"',
-     r && /errline/.test(r.cls) && !/okline/.test(r.cls) && !/Sent —|Approved —|ALREADY APPROVED/.test(r.barText), r && r.barText);
-  ok('  and the button is APPROVE & SEND again, enabled, not APPROVED', r && r.approveBtn &&
-     /APPROVE\s*&\s*SEND/.test(r.approveBtn.text) && !r.approveBtn.disabled, r && r.approveBtn);
-  note('"all good" text anywhere on the day while refused (Customer promises line; only drawn for time promises)', r && r.allGood);
-  note('buttons inside the refusal (2229939 adds FIX text, not a FIX button; owner rule A30 still open)', r && r.buttonsInside);
+  ok('the screen claims no success: no Sent line, no "Approved"',
+     r && !/Sent —|Approved —|ALREADY APPROVED/.test(r.barText), r && r.barText);
+  ok('  and APPROVE & SEND is still there, enabled, demoted under the list', r && r.approveBtn &&
+     /APPROVE\s*&\s*SEND/.test(r.approveBtn.text) && !r.approveBtn.disabled && !r.approveBtn.primary, r && r.approveBtn);
   await wait(6000);
   const later = await refusalOnScreen();
   ok('six seconds later the reasons are still there (the plan is no longer repainted over them)',
-     !!later && later.rows.some((x) => x.kind === 'LONG_DISTANCE_PRICE_REQUIRED' && x.visible && x.onScreen), later && later.rows.map((x) => x.geo));
+     !!later && later.state === 'NOT_SENT' && later.rows.some((x) => x.kind === 'LONG_DISTANCE_PRICE_REQUIRED') && later.barFix && later.barFix.onScreen, later);
 
   const p = await posts();
   const first = p.filter((x) => x.date === DAY_A)[0] || {};
@@ -319,8 +333,8 @@ console.log('\n== 126280c: the next tap is a new attempt, checked again, and the
      !!keyA0 && second.key === keyA0.replace(/:0$/, ':1'), { first: keyA0, second: second.key });
   ok('  and the server evaluated it afresh: 200, not a replay of the refusal', second.status === 200 && !second.replayed && second.version === 1, second);
   const bar = await text('#reviewBar');
-  eq('the final screen says Sent with the version', bar, 'Sent — the drivers have version 1.');
-  ok('  and no refusal is left on screen', !/NOT approved|PREFLIGHT_FAILED/.test(await js(`document.getElementById('main').textContent`)));
+  ok('the final screen says Sent with the version, the time and the driver', /^Sent — the drivers have version 1\.\s*Sent at \d{1,2}:\d{2} (AM|PM)( on [^.]+)? to [A-Z]{2,4}\.$/.test(bar || ''), bar);
+  ok('  and no refusal is left on screen', !/NOT approved|NOT SENT|PREFLIGHT_FAILED/.test(await js(`document.getElementById('main').textContent`)));
   const env = await plan(DAY_A);
   eq('the server: the day is approved', env.day_approved, true);
   ok('  its last COMMITTED commit is version 1 under the retry\'s key', env.last_commit && env.last_commit.status === 'COMMITTED' &&
@@ -328,7 +342,7 @@ console.log('\n== 126280c: the next tap is a new attempt, checked again, and the
   const rts = await routesOn(DAY_A);
   ok('  and the export shows every route for the day APPROVED', rts.length >= 1 && rts.every((x) => x.status === 'APPROVED'), rts.map((x) => x.status));
 
-  /* ONE OUTCOME OR TWO (defect A34, HSF_CHANGES_NEEDED item 5). Logged, not fixed here. */
+  /* ONE OUTCOME (defect A34, HSF_CHANGES_NEEDED item 5): fixed in Q3, so asserted now. */
   const tl = await timeline();
   const shown = [];
   for (const s of tl) {
@@ -337,8 +351,7 @@ console.log('\n== 126280c: the next tap is a new attempt, checked again, and the
     if (s.sentLine) shown.push('bar: ' + s.sentLine);
   }
   const distinct = shown.filter((x, i) => shown.indexOf(x) === i);
-  note('success messages the owner saw, in order (' + distinct.length + ')', distinct);
-  note('DOUBLE SUCCESS NOTIFICATION ' + (distinct.length > 1 ? 'STILL OCCURS' : 'not observed'), { count: distinct.length });
+  eq('exactly one success message, and it is the server\'s SENT', distinct, ['bar: Sent — the drivers have version 1.']);
 }
 
 /* ======================================================================== DAY B */
@@ -347,7 +360,7 @@ console.log('\n== 126280c after the app is reopened between the refusal and the 
   ok('day B opens', await openDay(DAY_B));
   ok('review opens', await openReview());
   ok('APPROVE & SEND asks once', await tapApproveAndConfirm());
-  ok('refused, with its reason on screen', await waitFor(`document.querySelector('#approveState [data-approve-problem="LONG_DISTANCE_PRICE_REQUIRED"]')`, 60000), await text('#approveState'));
+  ok('refused, with its reason and FIX on screen', await waitFor(`document.getElementById('reviewBar').getAttribute('data-send-state') === 'NOT_SENT' && document.querySelector('#sendPanel [data-send-blocker="LONG_DISTANCE_PRICE_REQUIRED"] [data-send-fix]')`, 60000), await text('#reviewBar'));
   const keyB0 = ((await posts()).filter((x) => x.date === DAY_B)[0] || {}).key;
   /* REGRESSION (send-proof): the refusal's next attempt number is kept where a reopened app finds it. */
   eq('the refusal\'s next attempt is stored on the phone, not only in memory',
@@ -362,8 +375,7 @@ console.log('\n== 126280c after the app is reopened between the refusal and the 
   ok('review opens', await openReview());
   ok('APPROVE & SEND asks once', await tapApproveAndConfirm());
   const settled = await waitFor(`(function(){var b=document.getElementById('reviewBar');var t=(b||{}).textContent||'';
-    var s=document.getElementById('approveState');
-    return /Sent — the drivers have version/.test(t) || (s && !s.hidden && /errline/.test(s.className));})()`, 60000);
+    return /Sent — the drivers have version/.test(t) || (b && b.getAttribute('data-send-state') === 'NOT_SENT');})()`, 60000);
   await wait(1500);
   const p = (await posts()).filter((x) => x.date === DAY_B);
   const after = p[0] || {};
@@ -373,8 +385,8 @@ console.log('\n== 126280c after the app is reopened between the refusal and the 
   ok('it is NOT the refused key replayed: a new attempt is evaluated',
      !!keyB0 && after.key !== keyB0 && !after.replayed && after.status === 200, { refused: keyB0, sent: after });
   ok('  and the day is sent on that one tap', /Sent — the drivers have version 1\./.test(await text('#reviewBar') || ''), await text('#reviewBar'));
-  ok('  the screen never shows the old PREFLIGHT_FAILED headline as the answer',
-     !/PREFLIGHT_FAILED/.test(await js(`document.getElementById('main').textContent`)));
+  ok('  the screen never shows the old refusal as the answer',
+     !/PREFLIGHT_FAILED|NOT SENT/.test(await js(`document.getElementById('main').textContent`)));
   const env = await plan(DAY_B);
   eq('the server: day B is approved', env.day_approved, true);
   const rts = await routesOn(DAY_B);

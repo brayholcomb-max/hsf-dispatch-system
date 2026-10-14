@@ -1,30 +1,34 @@
-/* P5A — THE DAY AFTER A DELIVERY (2026-09-20).
+/* THE DAY AFTER A DELIVERY, ONE DELIVERY AT A TIME (P5A 2026-09-20; one system, day-after-1 2026-10-11).
  *
- * The owner asked that every completed delivery get a copy-ready follow-up the next day, so a
- * customer hears from a person. Three things this suite exists to hold down:
+ * The owner asked that every completed delivery get a copy-ready text the next day, so a customer hears
+ * from a person. Four things this suite holds down:
  *
  *   1. HSF NEVER SENDS. The words are prepared; a person sends them and says so afterwards.
- *   2. IT IS NOT THE REVIEW ASK. A customer who had a problem is asked about the problem. The
- *      review link lives somewhere else and is separately gated.
- *   3. IT CLOSES. P1's report was stale customer-message tasks that sat for ever. Whatever
- *      reason a follow-up stops being due — sent, expired, archived, taken over by a service
- *      issue — the obligation closes.
+ *   2. THE CHECK-IN IS NOT THE REVIEW REQUEST. They are two steps of one delivery, the check-in first, and
+ *      a customer with an open issue gets neither (the case is the one thing to do about them).
+ *   3. IT CLOSES. Whatever reason a step stops being due (sent, skipped, answered, expired, archived, an
+ *      open case) it stops being offered, and the obligation closes with it.
+ *   4. THE WORDS ARE THE OWNER'S, finished, with nothing invented.
+ *
+ * The full flow (timing, sender, driver, stacked/dumped, shared truth, ranking, the review request and the
+ * thank-you) is day-after-flow.test.mjs; this suite is the per-delivery rules.
  *
  *   node tests/backend/customer-follow-up.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
-import { followUpFor, followUpsDue, followUpsSettled, followUpText, followUpTitle,
-         outcomeWords, isoDaysBefore, OUTCOMES, FOLLOW_UP_SENT, WINDOW_DAYS }
+import { followUpFor, followUpQueue, followUpsSettled, followUpText, outcomeWords, queueTitle,
+         OUTCOMES, FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, WINDOW_DAYS, STEPS }
   from '../../functions/_lib/customer-follow-up.mjs';
 import { REVIEW_LINK } from '../../functions/_lib/review-request.mjs';
+import { addDays } from '../../functions/_lib/business-date.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 350) : '')); } else { passes++; console.log('PASS ' + l); } };
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 
 const ts = '2026-09-19T12:00:00.000Z';
-const TODAY = '2026-09-20';
-const YESTERDAY = '2026-09-19';
+const TODAY = '2026-09-20';          // a Sunday
+const YESTERDAY = '2026-09-19';      // the Saturday it was delivered
 let seq = 0;
 
 function world() {
@@ -39,21 +43,19 @@ const driver = (raw, name) => {
     role: 'DRIVER', created_at: ts, updated_at: ts });
   return id;
 };
-const order = (raw, { status = 'COMPLETED', name = 'Gregory Jones', date = YESTERDAY, archived = null } = {}) => {
+const order = (raw, { status = 'COMPLETED', name = 'Gregory Jones', date = YESTERDAY, archived = null, service = 'STACKED', title = null } = {}) => {
   const id = 'ord_f' + (++seq);
-  ins(raw, 'orders', { id, canonical_key: 'fk' + seq, customer_name: name,
+  ins(raw, 'orders', { id, canonical_key: 'fk' + seq, customer_name: name, title,
     phone: '(555) 420-' + String(1000 + seq), address: (10 + seq) + ' Follow Rd, Ball Ground, GA',
-    package: 'JUNIOR', service: 'STACKED', order_status: status, requested_date: date,
+    package: 'JUNIOR', service, order_status: status, requested_date: date,
     planned_date: date, archived_at: archived,
     amount_due_cents: 29500, created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
   return id;
 };
-/* A delivery the app actually saw, on a given date. */
-const delivered = (raw, orderId, driverId, date = YESTERDAY) => {
-  /* One route per driver per day is a real constraint, so a second delivery for the same driver
-     on the same date joins the route that already exists rather than inventing a second one. */
-  const existing = raw.prepare('SELECT id FROM routes WHERE route_date = ? AND driver_id = ?')
-    .get(date, driverId);
+const rowOf = (raw, id) => raw.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+/* A delivery the app actually saw, on a given date (completed at 1:30 PM Eastern). */
+const delivered = (raw, orderId, driverId, date = YESTERDAY, payload = '{}') => {
+  const existing = raw.prepare('SELECT id FROM routes WHERE route_date = ? AND driver_id = ?').get(date, driverId);
   let rid = existing && existing.id;
   if (!rid) {
     rid = 'rte_f' + (++seq);
@@ -64,13 +66,15 @@ const delivered = (raw, orderId, driverId, date = YESTERDAY) => {
   ins(raw, 'route_stops', { id: sid, route_id: rid, order_id: orderId, stop_sequence: seq,
     status: 'COMPLETE', created_at: ts, updated_at: ts });
   ins(raw, 'completion_events', { event_id: 'ev_f' + (++seq), route_stop_id: sid,
-    event_type: 'COMPLETE', event_payload_json: '{}',
+    event_type: 'COMPLETE', event_payload_json: payload,
     client_created_at: date + 'T17:30:00.000Z', server_received_at: date + 'T17:30:00.000Z' });
+  return sid;
 };
-const comm = (raw, orderId, type, at = TODAY + 'T09:00:00.000Z') =>
+const comm = (raw, orderId, type, at = TODAY + 'T09:00:00.000Z', status = 'SENT', body = null) =>
   ins(raw, 'communication_events', { id: 'ce_f' + (++seq), order_id: orderId, type,
-    channel: 'SMS', status: 'SENT', actor_type: 'OPERATOR', actor_id: 'operator',
+    channel: 'SMS', status, body_text: body, actor_type: 'OPERATOR', actor_id: 'operator',
     occurred_at: at, created_at: at });
+const stateOf = (db, raw, id, today = TODAY, actor = 'BRAY') => followUpFor(db, rowOf(raw, id), { today, actor });
 
 console.log('\n== the day after a real delivery ==');
 {
@@ -78,27 +82,16 @@ console.log('\n== the day after a real delivery ==');
   const b = driver(raw, 'Bowman Jolliffe');
   const o = order(raw, {});
   delivered(raw, o, b);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Gregory Jones', title: 'Mr.',
-    archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
-  ok('it is owed', f.eligible === true, f);
-  eq('  with nothing blocking', f.blockers, []);
+  const f = await stateOf(db, raw, o);
+  ok('it is owed, as the check-in', f.eligible === true && f.step === STEPS.FOLLOW_UP, f);
   ok('  and the words are ready', typeof f.text === 'string' && f.text.length > 40, f.text);
-  /* A RECORDED title + last name (owner rule 2026-10-08), never the first name. */
-  ok('  addressed to them as Mr. + last name when a Mr. is recorded', f.text.startsWith('Hi Mr. Jones, ') && !f.text.includes('Jeffrey'), f.text);
-  ok('  naming the driver the app actually saw deliver it', /Bowman/.test(f.text), f.text);
-  /* CL1.1: the question is open and about the delivery. It used to ask whether everything was
-     "alright with it and ended up where you wanted it", which is two questions and a shape that
-     invites yes. */
-  ok('  asking one open question, about the delivery',
-     /how everything went/i.test(f.text), f.text);
+  ok('  addressed by the one helper (no title recorded, an obvious first name: Mr. + last name)', f.text.startsWith('Hi Mr. Jones, '), f.text);
+  ok('  naming the driver the app actually saw deliver it', /your experience with Bowman\?/.test(f.text), f.text);
+  ok('  asking about the firewood, the stacking and the driver, then what could be better',
+     /How did everything go with the firewood, the stacking, and your experience with Bowman\? Is there anything we could have done better\?$/.test(f.text), f.text);
   ok('  and mentioning no review and no link', !/review|g\.page/i.test(f.text), f.text);
-  ok('  offering to fix it', /come fix it/i.test(f.text), f.text);
-
-  /* THE LINE THAT MATTERS MOST. */
-  ok('  and it is NOT the review ask', !f.text.includes(REVIEW_LINK), f.text);
-  ok('  it never mentions a review at all', !/review/i.test(f.text), f.text);
-  ok('  and HSF sending it is stated as something it does not do',
-     /never sent by HSF/i.test(f.policy), f.policy);
+  ok('  and it is NOT the review request', !f.text.includes(REVIEW_LINK), f.text);
+  ok('  HSF sending it is stated as something it does not do', /never sent by HSF/i.test(f.policy), f.policy);
 }
 
 console.log('\n== the same afternoon is not "the day after" ==');
@@ -107,42 +100,44 @@ console.log('\n== the same afternoon is not "the day after" ==');
   const b = driver(raw, 'Bowman Jolliffe');
   const o = order(raw, { date: TODAY });
   delivered(raw, o, b, TODAY);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
-    archived_at: null, planned_date: TODAY }, { today: TODAY });
-  eq('too soon, and it says so', f.blockers, ['TOO_SOON']);
+  const f = await stateOf(db, raw, o);
+  eq('too soon, and it says so', f.hold, 'TOO_SOON');
   eq('  so it is not offered', f.eligible, false);
 }
 
-console.log('\n== a delivery nobody followed up on for three weeks ==');
+console.log('\n== an old delivery stays due and says how late; past the window it is counted, not dropped ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
-  const old = isoDaysBefore(TODAY, WINDOW_DAYS + 7);
-  const o = order(raw, { date: old });
-  delivered(raw, o, b, old);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X',
-    archived_at: null, planned_date: old }, { today: TODAY });
-  eq('the moment has passed', f.blockers, ['TOO_LATE']);
-  ok('  and it is not dressed up as still doable', f.eligible === false, f);
+  const within = addDays(TODAY, -20);
+  const oWithin = order(raw, { date: within, name: 'Wendy Within' }); delivered(raw, oWithin, b, within);
+  const f = await stateOf(db, raw, oWithin);
+  ok('three weeks old is still offered (production had real customers there)', f.eligible === true, f);
+  eq('  and says exactly how late', f.overdue_words, '19 DAYS OVERDUE');
+  ok('  with the real date in the text, never "yesterday"', /after your delivery on August 31\./.test(f.text) && !/yesterday/.test(f.text), f.text);
+  const gone = addDays(TODAY, -(WINDOW_DAYS + 4));
+  const oGone = order(raw, { date: gone, name: 'Gina Gone' }); delivered(raw, oGone, b, gone);
+  const g = await stateOf(db, raw, oGone);
+  eq('past the window it is not offered', g.eligible, false);
+  eq('  and it says why', g.hold, 'EXPIRED');
+  const q = await followUpQueue(db, { today: TODAY });
+  eq('  the queue offers only the one still in the window', q.items.map((i) => i.order_id), [oWithin]);
+  eq('  and COUNTS the one it no longer offers', q.expired_count, 1);
+  ok('  without pretending it was handled', g.sent_at === null && g.skipped_at === null, g);
 }
 
 console.log('\n== the driver is named only when the app SAW them deliver it ==');
 {
   const { raw, db } = world();
   const c = driver(raw, 'Conrad Smith');
-  const o = order(raw, {});
+  const o = order(raw, { name: 'Xavier Quinn' });
   /* On his route, no completion event: an off-app day. */
-  const rid = 'rte_fx';
-  ins(raw, 'routes', { id: rid, route_date: YESTERDAY, driver_id: c, status: 'APPROVED',
-    version: 1, created_at: ts, updated_at: ts });
-  ins(raw, 'route_stops', { id: 'stp_fx', route_id: rid, order_id: o, stop_sequence: 1,
-    status: 'PENDING', created_at: ts, updated_at: ts });
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
-    archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
+  ins(raw, 'routes', { id: 'rte_fx', route_date: YESTERDAY, driver_id: c, status: 'APPROVED', version: 1, created_at: ts, updated_at: ts });
+  ins(raw, 'route_stops', { id: 'stp_fx', route_id: 'rte_fx', order_id: o, stop_sequence: 1, status: 'PENDING', created_at: ts, updated_at: ts });
+  const f = await stateOf(db, raw, o);
   ok('it is still owed', f.eligible === true, f);
-  ok('  but the customer is never told a name HSF is not sure of',
-     !/Conrad/.test(f.text), f.text);
-  ok('  the message still works without one', /we delivered your firewood/i.test(f.text), f.text);
+  ok('  but the customer is never told a name HSF is not sure of', !/Conrad/.test(f.text), f.text);
+  ok('  the text falls back to "your delivery"', /the stacking, and your delivery\? Is there anything/.test(f.text), f.text);
   eq('  while the app itself knows it was only an assignment', f.delivered_by.basis, 'ASSIGNED_ONLY');
 }
 
@@ -153,24 +148,22 @@ console.log('\n== nobody is checked in with twice ==');
   const o = order(raw, {});
   delivered(raw, o, b);
   comm(raw, o, FOLLOW_UP_SENT);
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
-    archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
-  ok('already sent', f.blockers.includes('ALREADY_SENT'), f.blockers);
-  eq('  and not offered again', f.eligible, false);
+  const f = await stateOf(db, raw, o);
+  eq('the check-in is sent', f.check_in, 'SENT');
+  ok('  it is not offered again: the next step for the same delivery is the review request', f.step === STEPS.REVIEW_REQUEST, f.step);
   ok('  with when it went out', !!f.sent_at, f);
 }
 
-console.log('\n== somebody already fixing something is not asked if everything is fine ==');
+console.log('\n== somebody being fixed for is not asked anything ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
   const o = order(raw, {});
   delivered(raw, o, b);
-  ins(raw, 'service_recovery', { id: 'sr_f1', original_order_id: o, status: 'SCHEDULED',
-    reason: 'Short delivery', created_at: ts, updated_at: ts });
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
-    archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
-  eq('the open issue takes it over', f.blockers, ['OPEN_SERVICE_ISSUE']);
+  ins(raw, 'service_recovery', { id: 'sr_f1', original_order_id: o, status: 'SCHEDULED', reason: 'Short delivery', created_at: ts, updated_at: ts });
+  const f = await stateOf(db, raw, o);
+  eq('the open issue takes it over', f.hold, 'OPEN_SERVICE_ISSUE');
+  eq('  and nothing is offered, not even the review request', f.step, null);
 }
 
 console.log('\n== what came back is recorded, and read back ==');
@@ -181,107 +174,81 @@ console.log('\n== what came back is recorded, and read back ==');
   delivered(raw, o, b);
   comm(raw, o, FOLLOW_UP_SENT);
   comm(raw, o, OUTCOMES.ALL_GOOD, TODAY + 'T11:00:00.000Z');
-  const f = await followUpFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'Xavier Quinn',
-    archived_at: null, planned_date: YESTERDAY }, { today: TODAY });
+  const f = await stateOf(db, raw, o);
   eq('the outcome is on the order', f.outcome, OUTCOMES.ALL_GOOD);
   eq('  in words a person reads', outcomeWords(f.outcome), 'They said it was fine.');
-  eq('  and no reply is not a failure',
-     outcomeWords(OUTCOMES.NO_REPLY), 'No reply — which is normal.');
+  eq('  and no reply is not a failure', outcomeWords(OUTCOMES.NO_REPLY), 'No reply, which is normal.');
   eq('  a problem is stated plainly', outcomeWords(OUTCOMES.PROBLEM), 'They reported a problem.');
 }
 
-console.log('\n== the queue: oldest first, and only what is really owed ==');
+console.log('\n== the queue: only what is really owed ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
-  const older = isoDaysBefore(TODAY, 5);
-  const o1 = order(raw, { name: 'Alice Adams', date: older });   delivered(raw, o1, b, older);
-  const o2 = order(raw, { name: 'Bob Brown', date: YESTERDAY });  delivered(raw, o2, b, YESTERDAY);
+  const older = addDays(TODAY, -5);
+  const o1 = order(raw, { name: 'Alice Adams', date: older }); delivered(raw, o1, b, older);
+  const o2 = order(raw, { name: 'Bob Brown', date: YESTERDAY }); delivered(raw, o2, b, YESTERDAY);
   const o3 = order(raw, { name: 'Carl Cleland', date: YESTERDAY }); delivered(raw, o3, b, YESTERDAY);
-  comm(raw, o3, FOLLOW_UP_SENT);
+  comm(raw, o3, FOLLOW_UP_SENT); comm(raw, o3, 'REVIEW_REQUEST_SENT');   // both steps done
   const o4 = order(raw, { name: 'Dan Davis', status: 'CANCELED', date: YESTERDAY });
-  const o5 = order(raw, { name: 'Eve Ellis', date: YESTERDAY, archived: ts });
-  delivered(raw, o5, b, YESTERDAY);
-
-  const due = await followUpsDue(db, { today: TODAY });
-  eq('only the two that are owed', due.map((f) => f.customer_name), ['Alice Adams', 'Bob Brown']);
-  ok('  oldest first, because it is closest to being too late',
-     due[0].delivered_date < due[1].delivered_date, due.map((f) => f.delivered_date));
-  ok('  a cancelled order is never followed up on',
-     !due.some((f) => f.customer_name === 'Dan Davis'), due.map((f) => f.customer_name));
-  ok('  nor an archived one', !due.some((f) => f.customer_name === 'Eve Ellis'), due.map((f) => f.customer_name));
-  ok('  and the phone is carried so somebody can actually text them',
-     due.every((f) => !!f.phone), due.map((f) => f.phone));
+  const o5 = order(raw, { name: 'Eve Ellis', date: YESTERDAY, archived: ts }); delivered(raw, o5, b, YESTERDAY);
+  const q = await followUpQueue(db, { today: TODAY });
+  eq('only the two that are owed, the longest overdue first', q.items.map((f) => f.customer_name), ['Alice Adams', 'Bob Brown']);
+  ok('  a cancelled order is never followed up on', !q.items.some((f) => f.customer_name === 'Dan Davis'));
+  ok('  nor an archived one', !q.items.some((f) => f.customer_name === 'Eve Ellis'));
+  ok('  and the phone is carried so somebody can actually text them', q.items.every((f) => !!f.phone), q.items.map((f) => f.phone));
 }
 
-console.log('\n== an open follow-up closes for EVERY reason it stops being due ==');
+console.log('\n== an open obligation closes for EVERY reason it stops being due ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
   const stillDue = order(raw, { name: 'Alice Adams' }); delivered(raw, stillDue, b);
-  const nowSent = order(raw, { name: 'Bob Brown' });    delivered(raw, nowSent, b);
-  const tooOld = order(raw, { name: 'Carl Cleland', date: isoDaysBefore(TODAY, WINDOW_DAYS + 5) });
+  const nowDone = order(raw, { name: 'Bob Brown' });    delivered(raw, nowDone, b);
+  const tooOld = order(raw, { name: 'Carl Cleland', date: addDays(TODAY, -(WINDOW_DAYS + 5)) });
+  delivered(raw, tooOld, b, addDays(TODAY, -(WINDOW_DAYS + 5)));
   const archived = order(raw, { name: 'Eve Ellis', archived: ts });
-  comm(raw, nowSent, FOLLOW_UP_SENT);
-  for (const id of [stillDue, nowSent, tooOld, archived]) {
-    ins(raw, 'operator_obligations', { id: 'obl_f_' + id, type: 'CUSTOMER_FOLLOW_UP',
-      entity_type: 'order', entity_id: id, urgency: 'NORMAL', summary: 'x',
-      created_at: ts, data_mode: 'PRODUCTION' });
+  comm(raw, nowDone, FOLLOW_UP_SENT); comm(raw, nowDone, 'REVIEW_REQUEST_SENT');
+  for (const id of [stillDue, nowDone, tooOld, archived]) {
+    ins(raw, 'operator_obligations', { id: 'obl_f_' + id, type: 'CUSTOMER_FOLLOW_UP', entity_type: 'order', entity_id: id,
+      urgency: 'NORMAL', summary: 'x', created_at: ts, data_mode: 'PRODUCTION' });
   }
-  const due = await followUpsDue(db, { today: TODAY });
-  const settled = await followUpsSettled(db, { today: TODAY, dueOrderIds: due.map((f) => f.order_id) });
+  const q = await followUpQueue(db, { today: TODAY });
+  const settled = await followUpsSettled(db, { dueOrderIds: q.items.map((f) => f.order_id) });
   ok('the one still worth doing stays open', !settled.includes(stillDue), settled);
-  ok('  the one that was sent closes', settled.includes(nowSent), settled);
+  ok('  the one with nothing left to do closes', settled.includes(nowDone), settled);
   ok('  the one past the window closes', settled.includes(tooOld), settled);
   ok('  and the archived one closes', settled.includes(archived), settled);
-  /* THE INVARIANT ITSELF, stated once: open minus due is exactly what closes. Anything narrower
-     is how a task gets stuck in the list for ever. */
-  const dueIds = new Set(due.map((f) => f.order_id));
-  eq('nothing open is both due and closing',
-     settled.filter((id) => dueIds.has(id)), []);
+  const dueIds = new Set(q.items.map((f) => f.order_id));
+  eq('nothing open is both due and closing', settled.filter((id) => dueIds.has(id)), []);
 }
 
-console.log('\n== the card says something a person can do ==');
+console.log('\n== the card says a count a person can act on ==');
 {
-  eq('named', followUpTitle('Gregory Jones'), 'Check in with Jeffrey about yesterday');
-  ok('  and it still reads without a name',
-     /yesterday/.test(followUpTitle('')), followUpTitle(''));
-  ok('  never showing the machine name', !/CUSTOMER_FOLLOW_UP/.test(followUpTitle('Gregory Jones')));
+  eq('named', queueTitle(5), 'DAY-AFTER TEXTS: 5');
+  eq('  and none reads as none', queueTitle(0), 'DAY-AFTER TEXTS: 0');
+  ok('  never the machine name', !/CUSTOMER_FOLLOW_UP/.test(queueTitle(3)));
 }
 
 console.log('\n== the words, with nothing to go on ==');
 {
-  /* NO LAST NAME, NO DRAFT (owner rule 2026-09-25). This used to greet an unnamed customer with
-     "Hi, "; HSF now drafts nothing and the card says CUSTOMER LAST NAME NEEDED. */
-  eq('no name: no draft', followUpText({ order: {}, senderName: 'Lyle' }), null);
-  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
-  const firstOnly = followUpText({ order: { customer_name: 'Jeffrey' }, senderName: 'Lyle' });
-  ok('  a first name alone: greeted by the first name, no title, no invented surname',
-     /^Hi Jeffrey, this is High School Firewood\. /.test(String(firstOnly)), firstOnly);
+  const base = { deliveredDate: YESTERDAY, today: TODAY };
+  eq('no name: no draft', followUpText({ order: {}, ...base }), null);
+  const firstOnly = followUpText({ order: { customer_name: 'Jeffrey' }, ...base });
+  ok('  a first name alone: greeted by the first name, no title, no invented surname', /^Hi Jeffrey, this is High School Firewood\. /.test(String(firstOnly)), firstOnly);
   ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
-  eq('  an empty name: no draft (CUSTOMER LAST NAME NEEDED)', followUpText({ order: { customer_name: '' }, senderName: 'Lyle' }), null);
-  const t = followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, senderName: 'Lyle' });
-  ok('  with a last name and a RECORDED Mr. it greets them as Mr. + last name', /^Hi Mr\. Jones, /.test(t), t);
-  const tNo = followUpText({ order: { customer_name: 'Gregory Jones' }, senderName: 'Lyle' });
-  ok('  with a last name and NO recorded title, an OBVIOUS first name is Mr. + last name (owner 2026-10-12)', /^Hi Mr\. Jones, /.test(tNo) && !/Jeffrey/.test(tNo), tNo);
-  const tAmb = followUpText({ order: { customer_name: 'Jordan Jones' }, senderName: 'Lyle' });
-  ok('  with a last name, NO recorded title and an ambiguous first name it is the first name, never a guessed Mr.', /^Hi Jordan, /.test(tAmb) && !/Mr\.|Jones/.test(tAmb), tAmb);
-  /* CL1.1 (owner rule): no em dash in a customer draft, sign-off included. */
-  ok('  and it is signed by whoever is sending it', /\nThanks,\nLyle$/.test(t), t.slice(-30));
+  eq('  an empty name: no draft', followUpText({ order: { customer_name: '' }, ...base }), null);
+  const t = followUpText({ order: { customer_name: 'Gregory Jones' }, actor: 'OPERATOR', ...base });
+  ok('  with a last name and no title, an obvious first name is Mr. + last name (owner 2026-10-12)', /^Hi Mr\. Jones, /.test(t), t);
+  ok('  an ambiguous first name stays the first name', /^Hi Jordan, /.test(followUpText({ order: { customer_name: 'Jordan Jones' }, ...base })), null);
+  ok('  with a recorded Mr. it is Mr. + last name',
+     /^Hi Mr\. Jones, /.test(followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, ...base })));
+  ok('  signed in as a person, the introduction names them and no one else',
+     /this is Lyle with High School Firewood\./.test(t) && !/Bray/.test(t), t);
   ok('  with no em dash anywhere in it', !/—/.test(t), t);
-  ok('  never a hard-coded name', !/Bray/.test(t), t);
-  /* WITH NOBODY NAMED, THE TRUTHFUL SIGNATURE IS THE COMPANY (CL1).
-     This asserted that a message with no stated sender signs "Bray" — which is how every
-     follow-up the order sheet produced came out signed Bray whoever was signed in, because that
-     screen passed no sender at all. A name nobody supplied is a guess, and HSF does not guess
-     who is writing to a customer. */
-  const b = followUpText({ order: { customer_name: 'Gregory Jones' } });
-  ok('  with nobody named it signs as the company, never a guessed person',
-     /\nThanks,\nHigh School Firewood$/.test(b) && !/Bray/.test(b), b.slice(-40));
-  ok('  and the same identity opens the message', /this is High School Firewood\./.test(b), b.slice(0, 70));
-  const j = followUpText({ order: { customer_name: 'Gregory Jones' }, actor: 'OPERATOR' });
-  ok('  with a person signed in, both ends are that person',
-     /this is Lyle with High School Firewood\./.test(j) && /\nThanks,\nLyle$/.test(j), j.slice(0, 70));
+  const b = followUpText({ order: { customer_name: 'Gregory Jones' }, ...base });
+  ok('  with nobody signed in as a person it is the company, never a guessed person',
+     /this is High School Firewood\./.test(b) && !/Bray|Lyle/.test(b), b);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

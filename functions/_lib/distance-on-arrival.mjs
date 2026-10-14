@@ -24,12 +24,13 @@
 import { quoteOrder, raiseDistanceObligations } from '../api/operator/distance.js';
 import { testControlsEnabled } from './http.mjs';
 import { feeAmountWords } from './long-distance.mjs';
+import { syncOperatorEvents } from './operator-events.mjs';
 
 /* `request` is optional and read only for the same HSF_TEST_CONTROLS-gated road-minutes override
    `/api/operator/distance` itself honours (see there) — the planner's synthetic road matrix cannot
    produce two points more than ~41 minutes apart, and every interesting case here is past 45.
    Production never sets HSF_TEST_CONTROLS, so this is a no-op outside a test run. */
-export async function quoteNewOrder(env, db, orderId, request = null) {
+export async function quoteNewOrder(env, db, orderId, request = null, context = null) {
   if (!orderId) return null;
   try {
     const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
@@ -48,7 +49,18 @@ export async function quoteNewOrder(env, db, orderId, request = null) {
     await raiseDistanceObligations(db);
     /* WHAT THE PERSON WHO JUST ADDED THE ORDER IS TOLD (OS1): the drive, the suggested fee if the
        policy produces one, the state, and whether there is a decision to make. */
-    return distanceSummary(q && q.quote);
+    const summary = distanceSummary(q && q.quote);
+    /* LYLE HEARS THE MOMENT THE ORDER IS KNOWN TO NEED A FEE (notify-deeplink-1, owner 2026-10-11): the
+       customer must be told before the plan is sent, so this does not wait for the next screen to open or
+       the next fifteen-minute pass, and it is not held back by the 15-second sync throttle that a burst of
+       orders would hit. It runs after the response, the same posture as everything else here; the
+       notification ledger makes it exactly one push per order and level, whoever else syncs. A drive that
+       could not be measured (the map is off, or cannot find the address) is said too, not silent. */
+    if (context && summary && (summary.needs_decision || summary.state === 'UNCHECKED')) {
+      const job = syncOperatorEvents(db, env, { throttle: false }).catch(() => null);
+      if (typeof context.waitUntil === 'function') context.waitUntil(job);
+    }
+    return summary;
   } catch {
     /* Never lost: raiseDistanceObligations runs again on the next TODAY load, and a person can
        always open the order and press MEASURE. This call existing at all is the fix; a single

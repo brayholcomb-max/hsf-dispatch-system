@@ -26,6 +26,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { freshDb } from './_memory-db.mjs';
+import * as exportApi from '../../functions/api/operator/export.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const SRC = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
@@ -127,6 +129,35 @@ console.log('\n== "I do not know" is never reported as "zero" ==');
      /unreadable/.test(SRC) && /failed\.push\(name\)/.test(SRC), null);
   ok('  an unknown entity is still refused rather than answered',
      /Unknown entity/.test(SRC), null);
+}
+
+console.log('\n== every exported entity ANSWERS (a sort on a column the table lacks is a 500, not a zero) ==');
+{
+  /* The production sentinel found HTTP 500 for plan_revisions, practice_sessions, route_downloads and route_version_accepted: each
+     sorted by a created_at column it does not have. Nothing above runs a query, so nothing caught it. Every entity is requested through
+     the real handler against the real schema: a 200 for each, as JSON, as CSV, and in the COUNTS view. */
+  const { db } = freshDb();
+  const env = { HSF_DB: db, HSF_OPERATOR_TOKEN: 't' };
+  const get = async (qs) => exportApi.onRequestGet({ request: new Request('https://x/api/operator/export?' + qs, { headers: { Authorization: 'Bearer t' } }), env, params: {}, waitUntil: () => {} });
+  const bad = [];
+  for (const name of ENTITIES) {
+    const res = await get('entity=' + name);
+    if (res.status !== 200) bad.push(name + ' ' + res.status + ' ' + (await res.text()).slice(0, 80));
+  }
+  eq('every one of ' + ENTITIES.size + ' entities answers 200 as JSON', bad.length, 0, bad);
+  const badCsv = [];
+  for (const name of ENTITIES) {
+    const res = await get('entity=' + name + '&format=csv');
+    if (res.status !== 200) badCsv.push(name + ' ' + res.status);
+  }
+  eq('  and as CSV', badCsv.length, 0, badCsv);
+  const counts = await get('entity=COUNTS');
+  const cj = await counts.json();
+  eq('  the COUNTS view answers 200 and reports nothing unreadable', JSON.stringify([counts.status, (cj.unreadable || []).length]), '[200,0]');
+  eq('  an unknown entity is still refused, not answered with nothing', (await get('entity=not_a_table')).status, 400);
+  for (const named of ['plan_revisions', 'practice_sessions', 'route_downloads', 'route_version_accepted', 'driver_working_confirmations', 'new_day_proposals']) {
+    ok(named + ' is exported', ENTITIES.has(named), null);
+  }
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

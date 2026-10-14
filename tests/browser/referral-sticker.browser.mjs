@@ -145,12 +145,12 @@ try {
   console.log('\n== the ORDERS row ==');
   await click('#tabs [data-screen="orders"]');
   ok('the referred order is on ORDERS', await waitFor(`document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]')`, 30000));
-  const WANT = 'REFERRED BY QUINN';
+  const WANT = 'Referred by Quinn';
   ok('it carries the sticker with the first name', await waitFor(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]'); var row = b && b.closest('.rowcard'); return row && row.querySelector('.ref-sticker') && row.querySelector('.ref-sticker').textContent === ${JSON.stringify(WANT)}; })()`, 15000));
   ok('an order nobody referred has none', await js(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(ids[0])}]'); var row = b && b.closest('.rowcard'); return !!row && !row.querySelector('.ref-sticker'); })()`));
   const rowSticker = await js(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(RID)}]'); var s = b.closest('.rowcard').querySelector('.ref-sticker'); var cs = getComputedStyle(s);
-    return { fontPx: parseFloat(cs.fontSize), rem: parseFloat(getComputedStyle(document.documentElement).fontSize), bg: cs.backgroundColor }; })()`);
-  ok('  readable (at least 12px) and its own colour, not a status colour', rowSticker.fontPx >= 12 && rowSticker.bg === 'rgb(109, 40, 217)', rowSticker);
+    return { fontPx: parseFloat(cs.fontSize), rem: parseFloat(getComputedStyle(document.documentElement).fontSize), bg: cs.backgroundColor, color: cs.color, border: cs.borderTopColor, transform: cs.textTransform, weight: cs.fontWeight }; })()`);
+  ok('  readable (at least 12px), quiet: no purple, no fill, no capitals', rowSticker.fontPx >= 12 && rowSticker.bg === 'rgba(0, 0, 0, 0)' && rowSticker.transform === 'none' && Number(rowSticker.weight) < 700 && !/109, 40, 217|76, 29, 149/.test(rowSticker.bg + rowSticker.border + rowSticker.color), rowSticker);
 
   console.log('\n== the order sheet ==');
   await click('[data-act="order-edit"][data-id="' + RID + '"]');
@@ -174,9 +174,11 @@ try {
   await unlock();
   eq('the day reopens', await openDay(DATE), 'OK');
   await click('#wsPlan [data-act="open-review"]');
-  ok('REVIEW says what is wrong and offers DELIVER WITHOUT instead of APPROVE & SEND', await waitFor(`document.querySelector('[data-act="ref-override"]') && !document.querySelector('[data-act="approve-all"]')`, 40000));
+  /* The review train keeps APPROVE & SEND on the screen, demoted (one primary action is styling): blocked, quiet,
+     under the list of what to fix, and the one primary FIX is DELIVER WITHOUT. */
+  ok('REVIEW says what is wrong and offers DELIVER WITHOUT instead of a primary APPROVE & SEND', await waitFor(`document.querySelector('[data-act="ref-override"]') && (function(){ var a = document.querySelector('[data-act="approve-all"]'); return !a || (a.classList.contains('planbtn--blocked') && !a.classList.contains('btn--primary')); })()`, 40000));
   const barText = await js(`((document.querySelector('[data-act="ref-override"]') || { parentElement: document.body }).parentElement.textContent || '').replace(/\\s+/g, ' ')`);
-  ok('  naming the customer and the referrer', barText.indexOf('ZZ RefUI Referred') !== -1 && barText.indexOf('Quinn') !== -1 && /not driving/.test(barText), barText);
+  ok('  naming the customer and the referrer', barText.indexOf('ZZ RefUI Referred') !== -1 && barText.indexOf('Quinn') !== -1 && /does not put the delivery with Quinn/.test(barText) && /driving/.test(barText), barText);
   eq('  the button names him', await js(`document.querySelector('[data-act="ref-override"]').textContent`), 'DELIVER WITHOUT QUINN');
   await chrome.screenshot('referral-sticker-blocked-390');
   await chrome.setViewport(320, 640);
@@ -193,7 +195,7 @@ try {
   ok('an empty reason is refused', await waitFor(`document.querySelector('#opSheet [data-sheet-err]') && !document.querySelector('#opSheet [data-sheet-err]').hidden`, 10000));
   await js(`(function(){ var i = document.getElementById('ref_why'); i.value = 'Quinn is at camp, customer agreed to another driver'; return 1; })()`);
   await click('#opSheet [data-sheet-ok]');
-  ok('with a reason the day can be sent again', await waitFor(`document.querySelector('[data-act="approve-all"]') && !document.querySelector('[data-act="ref-override"]')`, 40000));
+  ok('with a reason the day can be sent again', await waitFor(`document.querySelector('[data-act="approve-all"]') && !document.querySelector('[data-act="ref-override"]') && !document.querySelector('[data-act="approve-all"].planbtn--blocked')`, 40000));
   const rec = (await api('/api/operator/referral-override?date=' + DATE)).data;
   ok('  and the reason was recorded', rec && rec.overrides && rec.overrides[RID] && /at camp/.test(rec.overrides[RID].reason), rec);
 
@@ -202,9 +204,14 @@ try {
   await chrome.goto(API + '/operator/');
   await wait(1800);
   await unlock();
+  /* In the review train the focus day's cards fold under the day card ("N more for this day"); a day further out
+     keeps its card on the list. Either way it is one card, with the sticker and one action. */
   ok('the card for a referrer who is not driving appears, with the sticker and one action',
-    await waitFor(`(function(){ var cs = [].slice.call(document.querySelectorAll('#needsBody .exc')).filter(function (c) { return c.textContent.indexOf('ZZ RefUI Near') !== -1 || c.textContent.indexOf('Refaway') !== -1; });
-      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button').length === 1 && cs[0].textContent.indexOf('REFERRED BY SAM') !== -1; })()`, 40000));
+    await waitFor(`(function(){ var cs = [].slice.call(document.querySelectorAll('#main .exc')).filter(function (c) { return c.textContent.indexOf('Refaway') !== -1 || c.textContent.indexOf('Referred by Sam') !== -1 && /not driving|isn.t driving/.test(c.textContent); });
+      return cs.length === 1 && cs[0].querySelector('.ref-sticker') && cs[0].querySelectorAll('button:not([data-act^="task-"])').length === 1 && cs[0].textContent.indexOf('Referred by Sam') !== -1; })()`, 40000));
+  ok('and the day card itself, when the referral is what blocks the day, carries the sticker on its head',
+    await js(`(function(){ var c = document.querySelector('.card--cycle'); if (!c) return true; var h = c.querySelector('.cycle-head');
+      return !/NOT DRIVING/i.test(h ? h.textContent : '') || !!c.querySelector('.ref-line .ref-sticker'); })()`));
   eq('nothing scrolls sideways on TODAY', (await overflow()) <= 1, true);
   await chrome.screenshot('referral-sticker-today-390');
 

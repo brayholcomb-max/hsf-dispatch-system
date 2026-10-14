@@ -29,6 +29,11 @@ const TIME = '(12\\s*noon\\b|\\bnoon\\b|\\bmidday\\b|\\d{1,2}(?::\\d{2})?(?![\\d
 const RANGE = new RegExp(
   '(\\b(?:between|from)\\s+)?' + TIME + '\\s*(?:\\band\\b|\\bto\\b|\\buntil\\b|\\btill\\b|-|\\u2013|\\u2014)\\s*' + TIME, 'gi');
 const NOT_BEFORE_A_TIME = /[A-Za-z0-9:.\/$#]/;
+/* THE CUSTOMER'S OWN TIMES ARE NOT A PROMISE (owner C2, 2026-10-09). "We know you have an appointment from
+   10:00 AM to 11:00 AM, so we will make sure to get there after it, between 11:00 AM and 12:00 PM" holds two
+   ranges that both read as "from ... to"/"between ... and"; the first is when the customer is busy. A range
+   that directly follows "you have an appointment" / "you have something" is skipped. */
+const THEIR_OWN_TIME = /\byou have (?:an appointment|something)\s*$/i;
 
 function readTime(raw) {
   const t = String(raw || '').toLowerCase().replace(/\s+/g, '');
@@ -80,6 +85,7 @@ function candidates(body) {
     const secondAt = m.index + m[0].length - m[3].length;
     re.lastIndex = m.index + 1;
     if (firstAt > 0 && NOT_BEFORE_A_TIME.test(body.charAt(firstAt - 1))) continue;
+    if (THEIR_OWN_TIME.test(body.slice(0, m.index))) continue;
     const r = readRange(m[2], m[3]);
     if (!r) continue;
     const dup = out.find((c) => c.firstAt === firstAt);

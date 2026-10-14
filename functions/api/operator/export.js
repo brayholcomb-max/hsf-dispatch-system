@@ -68,6 +68,8 @@ const ENTITIES = {
     'FROM orders o ORDER BY o.created_at',
   raw_order_sources: 'SELECT * FROM raw_order_sources ORDER BY imported_at',
   communication_events: 'SELECT * FROM communication_events ORDER BY occurred_at',
+  /* 0100: every "move to a day" text, and what the customer answered (the Waiting box reads it). */
+  new_day_proposals: 'SELECT * FROM new_day_proposals ORDER BY proposed_at',
   reorder_opportunities: 'SELECT * FROM reorder_opportunities ORDER BY created_at',
   /* delivery-fee-economics-1: every long-distance fee quote and what the customer said (the learning data). */
   delivery_fee_quotes: 'SELECT * FROM delivery_fee_quotes ORDER BY quoted_at',
@@ -183,9 +185,9 @@ const ENTITIES = {
   late_closeouts: 'SELECT * FROM late_closeouts ORDER BY created_at DESC',
   equipment_custody: 'SELECT * FROM equipment_custody ORDER BY created_at DESC',
   operator_obligations: 'SELECT * FROM operator_obligations ORDER BY created_at DESC',
-  route_downloads: 'SELECT * FROM route_downloads ORDER BY created_at DESC',
-  route_version_accepted: 'SELECT * FROM route_version_accepted ORDER BY created_at DESC',
-  practice_sessions: 'SELECT * FROM practice_sessions ORDER BY created_at DESC',
+  route_downloads: 'SELECT * FROM route_downloads ORDER BY downloaded_at DESC',
+  route_version_accepted: 'SELECT * FROM route_version_accepted ORDER BY recorded_at DESC',
+  practice_sessions: 'SELECT * FROM practice_sessions ORDER BY started_at DESC',
   truck_switches: 'SELECT * FROM truck_switches ORDER BY created_at DESC',
   driver_day_truck: 'SELECT * FROM driver_day_truck ORDER BY delivery_date DESC',
   defer_decisions: 'SELECT * FROM defer_decisions ORDER BY created_at DESC',
@@ -194,17 +196,36 @@ const ENTITIES = {
   driver_readiness: 'SELECT * FROM driver_readiness ORDER BY delivery_date DESC',
   readiness_events: 'SELECT * FROM readiness_events ORDER BY created_at DESC',
   route_stop_amendments: 'SELECT * FROM route_stop_amendments ORDER BY created_at DESC',
-  plan_revisions: 'SELECT * FROM plan_revisions ORDER BY created_at DESC',
+  plan_revisions: 'SELECT * FROM plan_revisions ORDER BY updated_at DESC',
   driver_working_confirmations:
-    'SELECT * FROM driver_working_confirmations ORDER BY created_at DESC',
+    'SELECT * FROM driver_working_confirmations ORDER BY confirmed_at DESC',
   notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
   customer_message_snapshots:
     'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC',
+  /* 0089 (customer-messaging-1): the owner's edits to a customer draft, with the draft version
+     each was written against. Customer words, exported like communication_events.body_text. */
+  customer_message_edits: 'SELECT * FROM customer_message_edits ORDER BY edited_at DESC',
   /* 5.0H.82 — money truth must be reconstructable from an export: the history
      of every change to a verified money fact, and whether each real business
      event reached the human-readable tracker. */
   economic_corrections: 'SELECT * FROM economic_corrections ORDER BY created_at DESC',
-  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC'
+  external_sync_state: 'SELECT * FROM external_sync_state ORDER BY updated_at DESC',
+  /* data-repair-1 (0092): the owner's repairs, each a row with who, when, why. A repair that cannot be read
+     back from an export is one nobody can audit. */
+  tip_corrections: 'SELECT * FROM tip_corrections ORDER BY created_at DESC',
+  day_association_overrides: 'SELECT * FROM day_association_overrides ORDER BY created_at DESC',
+  employee_compensation_payments: 'SELECT * FROM employee_compensation_payments ORDER BY created_at DESC',
+  /* operator-release-b-2 (0094, 0097): business data, exported with rows so a backup or an audit never reads a confident
+     zero. day_packets holds the drafted and SENT driver group text (it is what pay start is read from); the equipment
+     rows say who used HSF's wheelbarrow or strap; driver_referral_bonuses is the once-per-order referral ledger. */
+  day_packets: 'SELECT * FROM day_packets ORDER BY delivery_date, generated_at, id',
+  day_packet_equipment: 'SELECT * FROM day_packet_equipment ORDER BY delivery_date, driver_id',
+  driver_referral_bonuses: 'SELECT * FROM driver_referral_bonuses ORDER BY created_at, id',
+  /* operator-release-b-3 (0099): the day close-out. Who handed Lyle what cash, the official end and told start Bray set, and
+     the day's closed-out expense line; a backup that lacked them would read a confident zero for a paid day. */
+  driver_cash_handovers: 'SELECT * FROM driver_cash_handovers ORDER BY delivery_date, created_at, id',
+  day_closeout_drivers: 'SELECT * FROM day_closeout_drivers ORDER BY delivery_date, driver_id',
+  day_closeouts: 'SELECT * FROM day_closeouts ORDER BY delivery_date'
 };
 
 function toCsv(rows) {

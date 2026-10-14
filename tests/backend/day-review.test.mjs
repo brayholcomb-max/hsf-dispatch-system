@@ -152,8 +152,8 @@ console.log('\n== opening TODAY is what surfaces it — no push, no cron ==');
     (n) => n.obligation_type === 'DAY_REVIEW' && n.entity_id === PAST_A);
   ok('TODAY carries the review card', !!card, (today.data.needs_you || [])
     .filter((n) => n.obligation_type === 'DAY_REVIEW').map((n) => n.entity_id));
-  ok('  and it is the person who ran the day’s, not the back office’s',
-     !card || card.owner !== 'BRAY', card && { owner: card.owner, area: card.area });
+  ok('  and it is Bray’s: the day review became the close-out, his screen (owner 2026-10-12); Lyle keeps only the cash card',
+     !card || card.owner === 'BRAY', card && { owner: card.owner, area: card.area });
 }
 
 console.log('\n== confirming the settlement resolves it, and a refresh does not bring it back ==');
@@ -215,6 +215,28 @@ console.log('\n== two missed days queue up, oldest first ==');
   eq('  and the queue is oldest first', dates, sorted);
   ok('  with the oldest one offered as the review to do next',
      !owed.data.review || owed.data.review.date === dates[0], owed.data.review && owed.data.review.date);
+}
+
+console.log('\n== cash counted in with no custody row: the review does not say the money is accounted for (5.0H.119.1) ==');
+{
+  const stopB = sql(`SELECT s.id FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE r.route_date = ${lit(PAST_B)} LIMIT 1`);
+  const before = (await call('/api/operator/day-review?date=' + PAST_B)).data.review;
+  ok('before it is counted in, the cash is with the driver and the headline does not say accounted for',
+     !/accounted for/.test(before.money.headline), before.money.headline);
+  await call('/api/operator/money', { body: { route_stop_id: stopB, action: 'CASH_RECEIVED' } });
+  /* The production state (B1): counted as received, and nothing says where the notes are. */
+  sql(`UPDATE cash_custody SET status = 'VOID' WHERE route_stop_id = ${lit(stopB)} AND held_by_kind IN ('OWNER', 'DEPOSITED')`);
+  const r = (await call('/api/operator/day-review?date=' + PAST_B)).data.review;
+  eq('the review carries the same cash-to-bank figure as the money screen', r.money.cash_to_bank_cents,
+     (await call('/api/operator/day-money?date=' + PAST_B)).data.summary.cash_to_bank_cents);
+  eq('  and it is the counted amount', r.money.cash_to_bank_cents, 10900);
+  ok('  the headline does NOT say HSF’s money is accounted for', !/accounted for/.test(r.money.headline), r.money.headline);
+  ok('  it names the amount that is counted and not banked', /\$109\.00 of cash is counted and not banked/.test(r.money.headline), r.money.headline);
+  /* Saying "in the house" puts it on the deposit list: still money to bank, still not accounted for. */
+  const where = await call('/api/operator/money-truth', { body: { action: 'CASH_NOT_BANKED', route_stop_id: stopB, where: 'HOUSE' } });
+  ok('  answering "in the house" is accepted', where.status === 200, where.data);
+  const h = (await call('/api/operator/day-review?date=' + PAST_B)).data.review;
+  ok('  and an undeposited house is still not "accounted for"', h.money.cash_to_bank_cents === 10900 && !/accounted for/.test(h.money.headline), h.money);
 }
 
 console.log('\n== a day nobody delivered cannot be settled by a typo ==');

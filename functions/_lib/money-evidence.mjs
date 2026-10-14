@@ -25,6 +25,7 @@ import { businessToday, businessClock, businessDayOf, businessInstant } from './
 
 import { driverHourlyCents } from './back-office.mjs';
 import { factsStatement, endOfDay, ownerDayEndStatements } from './shift-evidence.mjs';
+import { loadEventRouteSql } from './day-association.mjs';
 
 /* The first delivery day the cash ledger covered in production. Cash from earlier days was settled
    before the ledger existed (it was counted in by reconciliation statements, not by a door that
@@ -83,9 +84,13 @@ function cashRow(r) {
   };
 }
 
-export async function cashNotBanked(db, { from = CASH_TRAIL_FROM } = {}) {
-  const { results = [] } = await db.prepare(CASH_ROWS_SQL + ` ORDER BY r.route_date ASC, o.customer_name ASC`)
-    .bind(from).all();
+/* ONE LIST, TWO READERS (owner-review-train-3, 5.0H.119.1): MONEY → Needs attention lists every row, and
+   the MONEY summary for one day (`dayMoney`) asks for the same rows of that delivery day with `date`.
+   Cash counted and not banked is therefore one query; the summary can never disagree with the row. */
+export async function cashNotBanked(db, { from = CASH_TRAIL_FROM, date = null } = {}) {
+  const { results = [] } = await db.prepare(CASH_ROWS_SQL + (date ? ` AND r.route_date = ?` : '') +
+    ` ORDER BY r.route_date ASC, o.customer_name ASC`)
+    .bind(...(date ? [from, date] : [from])).all();
   return results.map(cashRow).filter((r) => r.counted_cents > 0);
 }
 
@@ -191,9 +196,9 @@ async function laborCandidates(db, { routeId = null } = {}) {
             w.id AS work_id, w.minutes, w.end_at,
             cmp.id AS comp_id, cmp.owed_cents, cmp.paid_cents, cmp.payment_status, cmp.hourly_cents,
             (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.event = 'LEFT_BARN') AS last_left_at,
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.event = 'LEFT_BARN') AS last_left_at,
             (SELECT MAX(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.event IN ${RETURN_EVENTS}) AS last_return_event_at,
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.event IN ${RETURN_EVENTS}) AS last_return_event_at,
             (SELECT MAX(COALESCE(ce.client_created_at, ce.server_received_at))
                FROM completion_events ce JOIN route_stops s2 ON s2.id = ce.route_stop_id
               WHERE s2.route_id = r.id AND ce.event_type = 'COMPLETE') AS last_complete_at

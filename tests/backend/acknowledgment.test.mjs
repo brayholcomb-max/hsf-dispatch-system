@@ -27,7 +27,7 @@ function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { e
 const call = async (path, opts = {}) => {
   const res = await fetch(API + path, {
     method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json', ...(opts.headers || {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   return { status: res.status, data: await res.json().catch(() => null) };
@@ -50,8 +50,12 @@ let addrSeq = 0;
 async function makeOrder(suffix, phone) {
   const name = 'ZZ Ack ' + suffix + ' ' + tag;
   const address = (stamp + (++addrSeq) * 7) + ' Ack Way ' + suffix;
+  /* A LOCAL order: the drive is stated at 20 minutes, so no fee and no address question applies and the confirmation is the
+     plain one this suite is about (operator-release-b-3). With no road stated a dev server has no map, the order reads
+     UNCHECKED, and its confirmation asks for the address instead (tests/backend/confirmation-with-fee.test.mjs). */
   await call('/api/operator/orders', {
-    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name, title: 'Mr.',
+    headers: { 'X-HSF-Test-Road-Minutes': '20', 'X-HSF-Test-Road-Miles': '12' },
+    body: { source_key: 'ack-' + stamp + '-' + suffix, customer_name: name,
             phone, address, package: 'SOPHOMORE', service: 'STACKED',
             requested_date: '2027-01-09', source_timestamp: new Date().toISOString() }
   });
@@ -75,35 +79,34 @@ const preview = await call('/api/operator/orders/' + order.id + '/acknowledge', 
 });
 eq('the preview is returned', preview.status, 200);
 const card = preview.data.card;
-ok('there are three variants', (card.variants || []).length === 3, card.variants);
+ok('there is ONE acknowledgment draft, no variations (owner 2026-10-08)', (card.variants || []).length === 1 && card.variants[0].id === 'RECOMMENDED', card.variants);
 
 /* Word boundaries, not substrings. "delivery details" contains the letters of
    "eta", and a checker that flags the approved wording is a checker nobody
    keeps. */
 const REJECTED = [
-  /\bsaturday\b/, /\bday[ -]before\b(?! your order\b)/, /\beta\b/, /\bwe have you down\b/,
+  /\bsaturday\b/, /\bday[ -]before\b/, /\beta\b/, /\bwe have you down\b/,
   /\bwork for you\b/, /\byour driver will\b/, /\btext you again\b/,
-  /\bschedul(e|ed|ing)\b/, /\btime window\b/
+  /\bschedul(e|ed|ing)\b/, /\btime window\b/, /\bstack(ed|ing)?\b/, /\bdump(ed)?\b/, /\bcloser time\b/
 ];
 for (const v of card.variants) {
-  const lower = v.text.toLowerCase();
+  /* the sanctioned sentences (owner 2026-10-12): the promise of the day-before text and ETA, and the one question */
+  const lower = v.text.replace(/what[’']s the earliest and latest time that works for you\?/i, ' ')
+    .replace(/we[’']ll text you the day before to confirm your time window, and your driver will text you an eta the day of\./i, ' ').toLowerCase();
   const bad = REJECTED.filter((re) => re.test(lower)).map((re) => re.source);
   ok(v.id + ' promises nothing it should not', bad.length === 0, bad);
   ok(v.id + ' names High School Firewood', /high school firewood/i.test(v.text));
-  ok(v.id + ' says the order was received',
-    /received your online order|order came through/i.test(v.text));
-  ok(v.id + ' says a follow-up is coming, without saying when',
-    /follow up with delivery details|be in touch with delivery details/i.test(v.text));
-  /* A RECORDED Mr. + last name (owner rule 2026-10-08: no title is ever guessed), never the first name. */
-  ok(v.id + ' greets them as a recorded Mr. + last name', v.text.indexOf('Hi Mr. ' + Tag + ',') === 0, v.text.slice(0, 30));
+  ok(v.id + ' thanks them for the order at the start and again at the end',
+    /Thank you so much for your order/.test(v.text) && /Thanks again for choosing High School Firewood!$/.test(v.text));
+  /* The fixture's first name is the two-letter all-caps "ZZ", which keeps its case as typed (owner 2026-10-08). */
+  ok(v.id + ' greets them by first name (ZZ is initials: no title is read from it)', v.text.indexOf('Hi ZZ,') === 0 && !/\bM[rs]\./.test(v.text.slice(0, 20)), v.text.slice(0, 30));
   ok(v.id + ' has no em dash', !/\u2014/.test(v.text), v.text);
 }
 
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
-eq('the recommended variant is the owner-approved wording',
-  rec.text,
-  'Hi Mr. ' + Tag + ', this is High School Firewood. Thanks for ordering from us. ' +
-  'We received your online order and will follow up with delivery details the day before your order.');
+/* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
+ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest before the final thanks',
+  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(rec.text), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');
@@ -127,7 +130,7 @@ eq('with the check-before-sending caution', card.caution,
   'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.');
 ok('and says HSF does not send it', /HSF does not send this/.test(card.how_it_is_sent));
 ok('naming where Harlan actually sends it from',
-  /Google Voice or Messages/.test(card.how_it_is_sent));
+  /Google Voice/.test(card.how_it_is_sent) && !/Messages/.test(card.how_it_is_sent));
 eq('the action is the human-observed one', card.action, 'I SENT THIS TEXT');
 eq('the destination phone is shown', card.phone, order.phone);
 ok('with the order summary for checking against', !!card.package && !!card.service);

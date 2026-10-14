@@ -31,7 +31,10 @@ export const AREAS = {
   OPERATIONS: 'OPERATIONS',
   FINANCIAL_BACK_OFFICE: 'FINANCIAL_BACK_OFFICE',
   SYSTEM_MAINTENANCE: 'SYSTEM_MAINTENANCE',
-  DRIVER_EXECUTION: 'DRIVER_EXECUTION'
+  DRIVER_EXECUTION: 'DRIVER_EXECUTION',
+  /* ASKING AND TEXTING IS BRAY'S (owner rule 2026-10-11, operator-release-b-1): customer texting and asking
+     drivers for availability. The barn, the routes and the exceptions stay Lyle's. */
+  ASKS_AND_TEXTS: 'ASKS_AND_TEXTS'
 };
 
 /* Default owner per area. DRIVER_EXECUTION never reaches an Operator screen —
@@ -41,7 +44,8 @@ const AREA_OWNER = {
   OPERATIONS: OWNERS.LYLE,
   FINANCIAL_BACK_OFFICE: OWNERS.BRAY,
   SYSTEM_MAINTENANCE: OWNERS.BRAY,
-  DRIVER_EXECUTION: null
+  DRIVER_EXECUTION: null,
+  ASKS_AND_TEXTS: OWNERS.BRAY
 };
 
 /* ---------------------------------------------------------------------------
@@ -55,22 +59,19 @@ const AREA_OWNER = {
    --------------------------------------------------------------------------- */
 const AREA_BY_TYPE = {
   /* ---- the customer and the day: Lyle ---- */
+  /* THE CONFIRMATION TEXT FOR A NEW ORDER IS LYLE'S (owner 2026-10-12, operator-release-b-3). Release B moved it to Bray with
+     the rest of customer texting; the owner reversed that one: Lyle sends the confirmation, and for an order that needs a
+     long-distance fee the confirmation itself carries the fee ("the fee has to be addressed first"). Every other customer
+     text below stays Bray's. */
   CUSTOMER_MESSAGE_ACK: AREAS.OPERATIONS,
-  CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.OPERATIONS,
+  /* THE DAY-BEFORE CUSTOMER TEXT IS BRAY'S (owner rule 2026-10-11; was Lyle's). Customer texting is his; the route
+     it waits on (OBLIGATION_APPROVE_ROUTE below) is still Lyle's to approve. */
+  CUSTOMER_MESSAGE_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   /* TOMORROW'S CUSTOMER TIMES, WAITING ON THE ROUTE (5.0H.79F). The day-before
      texts only exist once a route is approved, so before that they were simply
      absent — Lyle saw nothing and could not know four texts were owed. This is
      the card that makes the absence visible, and approving the route is his. */
-  CUSTOMER_TIMES_WAITING: AREAS.OPERATIONS,
-  /* THE ROUTINE DAY-AFTER CHECK-IN MOVED TO BRAY (5.0H.73).
-
-     It looks like customer contact, which is Lyle's side, and the owner moved
-     it anyway — deliberately. It is quality-and-reconciliation work: a standing
-     sweep over every delivered stop, sent a day later, signed by Bray, and the
-     thing it produces is a complaint to act on rather than a decision about a
-     delivery in flight. Putting one on Lyle's screen for every delivery would
-     be the routine bookkeeping the whole split exists to keep off it. */
-  CUSTOMER_FOLLOW_UP_DUE: AREAS.FINANCIAL_BACK_OFFICE,
+  CUSTOMER_TIMES_WAITING: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_APPROVE_ROUTE: AREAS.OPERATIONS,
   OBLIGATION_REAPPROVE: AREAS.OPERATIONS,
   /* THE DAY-AFTER REVIEW IS THE PERSON WHO RAN THE DAY'S (P1, 2026-09-20).
@@ -81,12 +82,18 @@ const AREA_BY_TYPE = {
    * the app for the day-after review, and the app had nothing to say about the day he had just
    * run. That review is operational: it closes out the day, and the person who ran it is the
    * person holding the facts. The money detail inside it is still Bray's to action, and ownership
-   * has never restricted reading anything. */
-  OBLIGATION_DAY_REVIEW: AREAS.OPERATIONS,
-  /* P5A. Not to be confused with CUSTOMER_FOLLOW_UP_DUE above, which is Bray chasing money that
-     never came back. This one is somebody asking a customer whether their delivery was alright,
-     which is the part of the business Lyle runs. */
-  OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.OPERATIONS,
+   * has never restricted reading anything.
+   *
+   * DAY CLOSE-OUT (owner 2026-10-12): the day review became the close-out, which is Bray's screen (the pay, the cash, the
+   * reviews, the expense line). Lyle keeps only the cash card (CASH_HANDOVER) from it. */
+  OBLIGATION_DAY_REVIEW: AREAS.FINANCIAL_BACK_OFFICE,
+  /* DAY-AFTER TEXTS ARE BRAY'S (owner, day-after-1, 2026-10-11). The check-in, the review request and the
+     thank-you are one job, with one owner: Bray. It is quality-and-reconciliation work, sent a day later,
+     and the thing it produces is a complaint to act on rather than a decision about a delivery in flight.
+     Lyle does not carry the card on his TODAY, but he can open Customer messages (More) and send any of
+     them: the queue is one server truth keyed on the delivery, so a send by either of them clears it for
+     both, and there is never a second task for the same delivery. */
+  OBLIGATION_CUSTOMER_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
   /* P2R. A driver's correction is decided by whoever is running the day; a repair
      that needs approval is the day itself. A truck's capacity is Bray's question. */
   OBLIGATION_ORDER_CORRECTION_PROPOSED: AREAS.OPERATIONS,
@@ -94,16 +101,22 @@ const AREA_BY_TYPE = {
   OBLIGATION_TRUCK_CAPACITY_CONCERN: AREAS.FINANCIAL_BACK_OFFICE,
   /* P3 — how many drivers Saturday needs is Lyle's call; a truck nobody has measured is Bray's
      errand. Same split as everything else: the day is operations, the fleet record is back office. */
-  OBLIGATION_DAY_STAFFING: AREAS.OPERATIONS,
+  /* HOW MANY DRIVERS THE DAY NEEDS IS NOW BRAY'S TOO (owner rule 2026-10-11; was Lyle's): a short day is solved
+     by asking drivers, which is his job. */
+  OBLIGATION_DAY_STAFFING: AREAS.ASKS_AND_TEXTS,
   /* A referred customer whose referrer is not driving: the day is Lyle's. */
   OBLIGATION_REFERRER_NOT_DRIVING: AREAS.OPERATIONS,
   /* An order with no package: the customer is Lyle's to ask (intake-no-package-1). */
   OBLIGATION_NO_PACKAGE: AREAS.OPERATIONS,
   OBLIGATION_GET_TRUCK_INFO: AREAS.SYSTEM_MAINTENANCE,
-  OBLIGATION_THANK_REVIEWER: AREAS.OPERATIONS,
-  OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.OPERATIONS,
-  OBLIGATION_MATCH_REVIEWER: AREAS.OPERATIONS,
-  DRIVER_DROPPED_OUT: AREAS.OPERATIONS,
+  /* The review side of the same job (day-after-1): matching a reviewer, thanking one, and answering a poor
+     review are Bray's, like the day-after texts they belong with. */
+  OBLIGATION_THANK_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
+  OBLIGATION_MATCH_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
+  /* A DRIVER WHO DROPPED OUT IS BRAY'S (owner rule 2026-10-11; was Lyle's): he finds the replacement by asking
+     drivers. Approving the repaired route (OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL) stays Lyle's. */
+  DRIVER_DROPPED_OUT: AREAS.ASKS_AND_TEXTS,
   /* notify-lyle-1: a driver who has not left the barn by the planned time is the day itself. */
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
   /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
@@ -116,12 +129,13 @@ const AREA_BY_TYPE = {
      stages of the day are operations, so the outreach card — who to ask, the words, the answers —
      sits on Lyle's TODAY beside the staffing answer it comes from. A confirmed driver's shift
      changing is still Bray's to follow up (below). */
-  OBLIGATION_DRIVER_OUTREACH: AREAS.OPERATIONS,
-  OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
-  OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* Release B (owner rule 2026-10-11) moves it back to Bray: he asks the drivers, by one group text. */
+  OBLIGATION_DRIVER_OUTREACH: AREAS.ASKS_AND_TEXTS,
+  OBLIGATION_DRIVER_SHIFT_CHANGED: AREAS.ASKS_AND_TEXTS,
+  OBLIGATION_DRIVER_COMMITMENT_CHANGED: AREAS.ASKS_AND_TEXTS,
   DRIVER_NOT_TRAINED: AREAS.OPERATIONS,
   DRIVER_NOT_PAIRED: AREAS.OPERATIONS,
-  AVAILABILITY_GAP: AREAS.OPERATIONS,
+  AVAILABILITY_GAP: AREAS.ASKS_AND_TEXTS,
   BRING_LOAD: AREAS.OPERATIONS,
   DRIVER_CLOSEOUT_OPEN: AREAS.OPERATIONS,
   STOP_LEFT_UNFINISHED: AREAS.OPERATIONS,
@@ -168,11 +182,15 @@ const AREA_BY_TYPE = {
   /* LD-3: a custom count far from its estimate is a review of what a customer was charged
      for a delivery Lyle ran — his decision, not a reconciliation. */
   PROBLEM_CUSTOM_COUNT_DEVIATION: AREAS.OPERATIONS,
+  /* The obligation behind the confirmation text (rendered as CUSTOMER_MESSAGE_ACK on TODAY, and the NEW_ORDER feed event that
+     follows it): Lyle's, like the card (owner 2026-10-12). */
   OBLIGATION_ACKNOWLEDGE: AREAS.OPERATIONS,
-  OBLIGATION_DAY_BEFORE: AREAS.OPERATIONS,
+  OBLIGATION_DAY_BEFORE: AREAS.ASKS_AND_TEXTS,
   OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED: AREAS.OPERATIONS,
   OBLIGATION_SOURCE_ITEM_CONFLICT: AREAS.OPERATIONS,
-  CUSTOMER_MESSAGE_UPDATE: AREAS.OPERATIONS,
+  /* A CHANGED-TIME / DAY-BEFORE UPDATE TEXT IS BRAY'S TOO (owner rule 2026-10-11): the customer is told by him. The
+     replan that caused it, and its approval, stay Lyle's. */
+  CUSTOMER_MESSAGE_UPDATE: AREAS.ASKS_AND_TEXTS,
   DRIVER_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS,
 
   /* ---- the money: Bray ---- */
@@ -199,7 +217,12 @@ const AREA_BY_TYPE = {
   PROBLEM_DRIVER_EVENT_QUARANTINED: AREAS.FINANCIAL_BACK_OFFICE,
   PROBLEM_DAY_CLOSE_TIME_REFUSED: AREAS.FINANCIAL_BACK_OFFICE,
   TIP_LOOKS_WRONG: AREAS.FINANCIAL_BACK_OFFICE,
+  /* data-repair-1: a corrected tip left a balance between HSF and a driver. */
+  TIP_BALANCE_OPEN: AREAS.FINANCIAL_BACK_OFFICE,
   CASH_WITH_DRIVER: AREAS.FINANCIAL_BACK_OFFICE,
+  /* "SILAS IS BACK: CASH HE HANDED YOU?" (day close-out, owner 2026-10-12): the one card Lyle gets from the money side. He is the
+     one who took the cash; Bray can enter the same number on the close-out. */
+  CASH_HANDOVER: AREAS.OPERATIONS,
   EXPENSE_NEEDS_DETAIL: AREAS.FINANCIAL_BACK_OFFICE,
   MANUAL_RECORD_INCOMPLETE: AREAS.FINANCIAL_BACK_OFFICE,
   POSSIBLE_DUPLICATE_WORK: AREAS.FINANCIAL_BACK_OFFICE,
@@ -216,6 +239,33 @@ const AREA_BY_TYPE = {
      wait. */
   OPERATOR_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS
 };
+
+/* THE DAY CARD'S STAGES READ THEIR OWNER FROM THIS MAP (operator-release-b-1). day-cycle.mjs used to keep its own copy
+   (STAGE_OWNER), which still said Lyle for four stages whose cards had become Bray's. A stage now names the card type
+   that does its work, and its owner is that type's owner here: one map, so the two cannot disagree again. The stage
+   after the customer texts (the driver group text and Lyle's text) has no card of its own; it is the drivers-and-texts
+   job, so it takes the owner of the outreach card. */
+export const STAGE_CARD_TYPE = Object.freeze({
+  ORDERS: 'OBLIGATION_LONG_DISTANCE_PRICE_REQUIRED',        // the price / the fee / an order to decide: Lyle
+  DRIVERS_NEEDED: 'OBLIGATION_DAY_STAFFING',
+  DRIVERS_CONTACTED: 'OBLIGATION_DRIVER_OUTREACH',
+  DRIVERS_CONFIRMED: 'OBLIGATION_DRIVER_COMMITMENT_CHANGED',
+  ROUTES_READY: 'OBLIGATION_APPROVE_ROUTE',
+  CUSTOMER_TEXTS_SENT: 'CUSTOMER_MESSAGE_DAY_BEFORE',
+  DRIVER_LYLE_PACKET: 'OBLIGATION_DRIVER_OUTREACH',
+  DRIVER_PHONES_READY: 'DRIVER_PHONE_NOT_READY',
+  READY_FOR_TOMORROW: 'OBLIGATION_APPROVE_ROUTE',
+  ROUTES_COMPLETE: 'DRIVER_CLOSEOUT_OPEN',
+  MONEY_BACK: 'MONEY_MISMATCH',
+  DRIVERS_PAID: 'EMPLOYEE_OWED',
+  DAY_CLOSED: 'OBLIGATION_DAY_REVIEW'
+});
+
+/* The owner identity (OPERATOR | BRAY) of a day-card stage, from the map above and AREA_BY_TYPE. */
+export function stageOwner(stage) {
+  const type = STAGE_CARD_TYPE[String(stage || '')];
+  return type ? ownerOf({ type }).owner : OWNERS.LYLE;
+}
 
 export function areaOf(type) {
   return AREA_BY_TYPE[String(type || '')] || AREAS.OPERATIONS;
@@ -283,7 +333,9 @@ export function assignOwnership(needs) {
 /* SHARED CARDS (ops-lane-1, owner 2026-10-05): on BOTH owners' TODAY. Reorder texts are Lyle's
    and Bray's alike; whoever acts first wins, and the queue behind the card is one server table. */
 /* Referrals (owner, 10/8): a referred customer whose referrer is not driving is on both Lyle's and Bray's TODAY. */
-export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING']);
+/* A customer who has an issue (day-after-1): Bray raises it from the day-after sheet and Lyle plans the make-good,
+   so the case is on both of their TODAYs and ranks above the routine texts on each. */
+export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

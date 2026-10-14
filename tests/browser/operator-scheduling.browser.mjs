@@ -230,7 +230,10 @@ try {
   console.log('\n== A: 5 orders, 2 drivers, no suggest step ==');
   {
     const a1 = await makeDriver('ZZ UI SchA1', { capacity: 4, date: dateA });
-    await makeDriver('ZZ UI SchA2', { capacity: 4, date: dateA });
+    const a2 = await makeDriver('ZZ UI SchA2', { capacity: 4, date: dateA });
+    /* The TEAM is the roster's preferred drivers, and the group text has a first step only when there is a team (or the day is
+       short). These two are the team for day A, so ASK DRIVERS below has a step to show. */
+    for (const t of [a1, a2]) await api('/api/operator/roster', { body: { driver_id: t.id, preferred_group: true } });
     for (const l of ['A1', 'A2', 'A3', 'A4', 'A5']) {
       await makeOrder(dateA, l, [{ package: 'JUNIOR', quantity: 1 }]);
     }
@@ -821,8 +824,9 @@ try {
         /* SCOPED TO THE SHEET THIS BLOCK IS ABOUT (5.0H.55). */
         yes: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="YES"]').length : 0,
         no: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NO"]').length : 0,
-        unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="PENDING"]').length : 0,
-        askBtn: !!document.querySelector('[data-act="ask-drivers"]'),
+        /* availability-truth-1 (contract): the third button is NOT ASKED (response NOT_ASKED), no longer PENDING. */
+        unknown: sheet ? sheet.querySelectorAll('[data-act="avail-set"][data-response="NOT_ASKED"]').length : 0,
+        askBtn: !!document.querySelector('#sheetBody [data-act="outreach-open"]'),
         saysThisDay: /THIS day only/i.test(text),
         /* Rows outside the "everybody else" disclosure: what a person sees. */
         inPlayRows: (function(){
@@ -835,7 +839,7 @@ try {
       });
     })()`));
     ok('the availability list opens', av.open, av);
-    ok('  with AVAILABLE / NOT AVAILABLE / UNKNOWN per driver',
+    ok('  with CAN DRIVE / CAN\u2019T DRIVE / NOT ASKED per driver',
       av.yes > 0 && av.no === av.yes && av.unknown === av.yes, av);
     ok('  and the list is the people in play, not the whole roster',
       av.inPlayRows > 0 && av.inPlayRows <= 40,
@@ -844,25 +848,24 @@ try {
     ok('  saying it changes this day only', av.saysThisDay, av);
     artifacts.push(await chrome.screenshot('sch-availability'));
 
-    /* ASK DRIVERS must not pretend to send anything. */
+    /* ASK DRIVERS goes to the ONE group text (owner rule 2026-10-11): the drivers sheet with TEXT THE TEAM / I SENT IT.
+       The older ASK DRIVERS sheet with its own drafted message and COPY THE MESSAGE is deleted. */
     await chrome.eval(`(function(){
-      document.querySelector('[data-act="ask-drivers"]').click(); return 1; })()`);
-    await wait(1800);
+      document.querySelector('#sheetBody [data-act="outreach-open"]').click(); return 1;})()`);
+    await wait(2500);
     const ask = JSON.parse(await chrome.eval(`(function(){
       var body = document.getElementById('sheetBody');
       var text = body ? body.innerText : '';
       return JSON.stringify({
-        hasText: !!document.getElementById('askText'),
-        saysNothingSent: /Nothing is sent from here/i.test(text),
-        saysCopy: /COPY THE MESSAGE/i.test(text),
-        /* DOUBLED BACKSLASHES ON PURPOSE: inside a JS template literal a single
-           \\b is a BACKSPACE character, not a word boundary. */
-        claimsToSend: /\\bsending\\b|\\bwill send\\b|\\bsent to\\b/i.test(text)
+        oldSheet: !!document.getElementById('askText') || /COPY THE MESSAGE/i.test(text),
+        groupText: /TEXT THE (TEAM|REST)|EVERYONE/.test(text) && !!body.querySelector('[data-round]'),
+        saysNotSent: /HSF does not send these/i.test(text),
+        claimsToSend: /\\bwill send\\b|\\bsent to\\b/i.test(text)
       });
     })()`));
-    ok('ASK DRIVERS writes the words', ask.hasText, ask);
-    ok('  and says plainly that nothing is sent from here', ask.saysNothingSent, ask);
-    ok('  offering to copy them instead', ask.saysCopy, ask);
+    ok('ASK DRIVERS opens the one group text', ask.groupText, ask);
+    ok('  not the deleted ASK DRIVERS sheet with its own message', ask.oldSheet === false, ask);
+    ok('  and says plainly that HSF does not send it', ask.saysNotSent, ask);
     eq('  never claiming it sent anything', ask.claimsToSend, false);
     await chrome.eval(`(function(){
       var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);

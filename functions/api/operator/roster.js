@@ -5,6 +5,7 @@
      POST { driver_id, training_result: PASS|NEEDS_MORE, note, route_stop_id }
      POST { driver_id, preferred_group: true|false }
      POST { driver_id, training_status: READY|NEEDS_TRAINING|IN_TRAINING }
+     POST { driver_id, display_name }   RENAME a driver (operator-release-b-3): the same person, a new name
 
    Rules kept honest:
      * Nothing here invents a phone number or truck. Missing stays NULL and the
@@ -188,6 +189,45 @@ export const onRequestPost = handler(async (context) => {
       status_changed: false,
       note: 'Recorded. Training status is set by the Operator in ROSTER — a supervised result never changes it automatically.'
     });
+  }
+
+  /* --- RENAME A DRIVER (operator-release-b-3, owner 2026-10-12) ---
+
+     There was no way to change a driver's display_name: the roster import above matches BY NAME, so importing the
+     new spelling would have created a second driver with no phone, no truck and no history. This is the smallest
+     honest action: it changes the one column and nothing else.
+
+       * the id never changes, so the phone that paired to him, his routes, hours, pay and every audit row still
+         belong to him; pairing is by id, never by name
+       * a blank name is refused, and so is a name another ACTIVE driver already has (compared without regard to
+         case or extra spaces): two people the roster cannot tell apart is how a route goes to the wrong phone
+       * one audit row with the name before and after
+       * history that wrote the old name into its own text (a sent route's snapshot, a pay note) is left as it was:
+         it records what was true that day
+
+     The name goes alone: this branch does not also apply other fields in the same request. */
+  if (body.display_name !== undefined) {
+    const name = String(body.display_name === null ? '' : body.display_name).replace(/\s+/g, ' ').trim();
+    if (!name) return badRequest('A driver needs a name. Type the name to use.');
+    if (name.length > 80) return badRequest('That name is too long (80 letters at most).');
+    if (name === driver.display_name) {
+      return ok({ driver_id: driverId, display_name: driver.display_name, unchanged: true });
+    }
+    const clash = await db.prepare(
+      `SELECT id, display_name FROM drivers
+        WHERE active = 1 AND id != ? AND LOWER(TRIM(display_name)) = LOWER(?)
+        LIMIT 1`).bind(driverId, name).first();
+    if (clash) {
+      return badRequest('Another active driver is already called ' + clash.display_name +
+        '. Use a name that tells them apart (add a last initial).', { name_taken: true });
+    }
+    await db.prepare(`UPDATE drivers SET display_name = ?, updated_at = ? WHERE id = ?`).bind(name, ts, driverId).run();
+    await audit(db, {
+      actorType: 'OPERATOR', actorId: actor.identity, action: 'DRIVER_RENAMED',
+      entityType: 'driver', entityId: driverId,
+      before: { display_name: driver.display_name }, after: { display_name: name }
+    });
+    return ok({ driver_id: driverId, display_name: name, previous_display_name: driver.display_name, renamed: true });
   }
 
   /* --- preferred group membership --- */

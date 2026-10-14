@@ -210,7 +210,7 @@ const orders = [];
   for (let i = 0; i < 3; i++) {
     const r = await req('/api/operator/orders', { body: {
       source_type: 'MANUAL', source_key: 'cp2-' + stamp + '-' + i,
-      customer_name: 'Promise Customer ' + i + ' ' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used */
+      customer_name: 'Promise Customer ' + i + ' ' + stamp,
       phone: '(555) 060-' + String(runStamp + i * 7).slice(-4),
       address: AREA[i], service: 'STACKED', requested_date: DAY, expected_home: 'YES',
       source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
@@ -305,7 +305,8 @@ console.log('\n== the window in the words sent is the window HSF holds ==');
 
   ok('20. the generated draft names a window', noWin && /between .+ and .+\./.test(noWin.suggested_text || ''),
      noWin && noWin.suggested_text);
-  ok('    addressed Mr. + last name (a recorded Mr.)', noWin && /^Hi Mr\. Customer, /.test(noWin.suggested_text || ''),
+  /* owner rule 2026-10-06: no title recorded -> first name, never a guessed Mr. */
+  ok('    addressed by first name (no title recorded), never a guessed Mr.', noWin && /^Hi Promise, /.test(noWin.suggested_text || ''),
      noWin && noWin.suggested_text);
   /* Lyle widens it by hand to 7 to 3 before sending, and the client still carries the generated
      numbers: the words win. */

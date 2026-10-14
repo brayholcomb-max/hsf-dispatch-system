@@ -38,7 +38,10 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
 import { applyReferralPins } from '../../_lib/referral-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
+import { sendCheck, sendCheckSummary, testNowMs, PAST_TIMES_REFUSAL } from '../../_lib/send-check.mjs';
+import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_lib/send-outcome.mjs';
 import { crewReport } from '../../_lib/crew-intent.mjs';
+import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -480,6 +483,9 @@ export const onRequestGet = handler(async (context) => {
       plan_date_revision: await currentDateRevision(db, date, 'PRODUCTION'),
       eligible_order_ids: manualEligible,
       day_approved: (await dayApprovedState(db, date)).approved,
+      /* THE SAME CHECK THE SEND RUNS (Q3 S4), on the arrangement as it stands. */
+      send_check: manualPlan ? sendCheckSummary(await sendCheck(db, { date, assignments: manualCanonical,
+        eligible: manualEligible, manual: true, source: 'MANUAL', nowMs: testNowMs(context) }).catch(() => null)) : null,
       plan: manualPlan && Object.assign(manualPlan, {
         route_view: routeView(manualPlan, { date, travel_basis: manualPlan.travel_basis }) }),
       reason: manualPlan ? null : 'No stops have been arranged for that date yet',
@@ -732,6 +738,9 @@ export const onRequestGet = handler(async (context) => {
           /* Automatic rather than asked for, so the screen can say so instead
              of offering a button that computes what is already computed. */
           repair_was_automatic: !wantsReplan,
+          /* THE SAME CHECK THE SEND RUNS (Q3 S4), on the repair as offered. */
+          send_check: sendCheckSummary(await sendCheck(db, { date, assignments: canonical, eligible,
+            source: 'REPAIR', nowMs: testNowMs(context) }).catch(() => null)),
           crew: await sentDayCrew(db, date, { assignments: repaired.assignments, owner: repaired.owner || null }),
           missing_inputs: await committedMissingInputs(db, date),
           top_drivers: []
@@ -792,21 +801,21 @@ export const onRequestGet = handler(async (context) => {
            * answer to "and what should we do about it", which is a different
            * question and gets a different field. */
           ...(await automaticChange(db, context.env, date)),
-          last_commit: await Promise.resolve(lastCommitRow).then((r) => {
-                if (!r) return null;
-                let res = null;
-                try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch { res = null; }
-                return {
-                  idempotency_key: r.idempotency_key, status: r.status, plan_id: r.plan_id,
-                  input_hash: r.input_hash, created_at: r.created_at, created_by: r.created_by,
-                  plan_version: res && res.plan_version,
-                  routes: res && res.routes ? res.routes.length : null
-                };
-              }).catch(() => null)
+          ...(await (async () => {
+            /* ONE PERSISTENT SEND OUTCOME (Q3 S1): version, when, and to whom, from the commit. */
+            const lc = await withDriverNames(db, lastCommitView(lastCommitRow));
+            return { last_commit: lc, send_outcome: await sendOutcome(db, { date, sent: true, lastCommit: lc }) };
+          })().catch(() => ({ last_commit: null, send_outcome: null })))
         });
       }
     }
   }
+
+  /* NEVER MEASURED IS NOT LOCAL, BEFORE THE PLAN IS OFFERED (Q3 S4). The approval measures any
+     order nobody measured before it judges the day, so a far order first measured there was a
+     refusal the screen had not shown. Measured here first, before the input hash and the token, so
+     the plan on screen and the send judge the same distance. Swallowed, as at the approval. */
+  await measureUnmeasured(context.env, db, date, { request: context.request }).catch(() => null);
 
   const inputsAll = await loadInputs(db, date);
   const { std, orders, drivers, planDrivers, availability, availAll, trucks,
@@ -1116,6 +1125,12 @@ export const onRequestGet = handler(async (context) => {
     inputHash, standardsRev: std.rev, travelBasis: plan.travel_basis
   });
 
+  const lastCommit = await withDriverNames(db, lastCommitView(lastCommitRow)).catch(() => null);
+  const sendCheckView = sendCheckSummary(await sendCheck(db, { date, assignments: offered,
+    eligible: await eligibleOrderIds(db, date), source: 'OPTIMIZER', nowMs: testNowMs(context) })
+    .catch(() => null));
+  const planLedger = await notePlan(db, date, offered, { nowMs: Date.now() });
+
   return ok({
     delivery_date: date,
     plan_id: planId,
@@ -1145,16 +1160,13 @@ export const onRequestGet = handler(async (context) => {
        are evidence — but a client reconciling a lost response is asking "did my
        approval land", and handing it a rejection row answers a different
        question. */
-    last_commit: await Promise.resolve(lastCommitRow).then(function (r) {
-      if (!r) return null;
-      var res = null;
-      try { res = r.result_json ? JSON.parse(r.result_json) : null; } catch (e) { res = null; }
-      return {
-        idempotency_key: r.idempotency_key, status: r.status, plan_id: r.plan_id,
-        input_hash: r.input_hash, created_at: r.created_at, created_by: r.created_by,
-        plan_version: res && res.plan_version, routes: res && res.routes ? res.routes.length : null
-      };
-    }),
+    last_commit: lastCommit,
+    /* BLOCKERS BEFORE THE BUTTON (Q3 S4): the send's own validator, run on this plan. */
+    send_check: sendCheckView,
+    /* ONE PERSISTENT SEND OUTCOME (Q3 S1) and the plan's number and time (S5). */
+    send_outcome: await sendOutcome(db, { date, sent: false, lastCommit, inputHash,
+      fingerprint: planFingerprint, check: sendCheckView }).catch(() => null),
+    plan_ledger: planLedger,
     /* Everything the day is expected to cover. An approval that omits one of
        these is not a whole-day approval, and the server says so. */
     eligible_order_ids: await eligibleOrderIds(db, date),
@@ -1237,23 +1249,41 @@ export const onRequestPost = handler(async (context) => {
 
      A phone on a bad connection sends the request, loses the response, and the
      Operator taps again. That must return what happened the first time — not a
-     second set of route versions and a second notification to every driver. */
-  const prior = await db.prepare(
-    `SELECT * FROM plan_commits WHERE idempotency_key = ?`
-  ).bind(idempotencyKey).first();
-  if (prior) {
+     second set of route versions and a second notification to every driver.
+
+     A SUCCESS IS REPLAYED; A REFUSAL IS CHECKED AGAIN (Q3 S3, owner 2026-10-03 item 7). The server
+     used to replay whatever a key got the first time, refusals included, so after the owner fixed
+     what was wrong the same key answered PREFLIGHT_FAILED for ever. plan_commits rows are immutable
+     evidence (0017) and the key is unique, so the refused row stays and the re-check is recorded
+     under the next attempt of the same key: `<key>~1`, `<key>~2`. A COMMITTED row under any attempt
+     of the key is still the answer, so a lost success can never approve the day twice. */
+  const { results: priorRows = [] } = await db.prepare(
+    `SELECT * FROM plan_commits
+      WHERE idempotency_key = ? OR substr(idempotency_key, 1, length(?) + 1) = ? || '~'
+      ORDER BY created_at`
+  ).bind(idempotencyKey, idempotencyKey, idempotencyKey).all().catch(() => ({ results: [] }));
+  const priorCommitted = priorRows.find((r) => r.status === 'COMMITTED') || null;
+  if (priorCommitted) {
     let result = null;
-    try { result = prior.result_json ? JSON.parse(prior.result_json) : null; } catch { result = null; }
-    if (prior.status === 'COMMITTED') {
-      return ok({ ...(result || {}), replayed: true,
-        note: 'This day was already approved with that key. Nothing was changed a second time.' });
-    }
-    return badRequest(prior.reject_reason || 'That plan was already rejected.', {
-      replayed: true, status: prior.status
-    });
+    try { result = priorCommitted.result_json ? JSON.parse(priorCommitted.result_json) : null; } catch { result = null; }
+    return ok({ ...(result || {}), replayed: true,
+      note: 'This day was already approved with that key. Nothing was changed a second time.' });
   }
+  /* The key every row this attempt writes is recorded under. */
+  const attemptKey = priorRows.length ? idempotencyKey + '~' + priorRows.length : idempotencyKey;
 
   const ts = nowIso();
+  const nowMs = testNowMs(context);
+  /* A refusal row carries the blockers and the plan it judged, so a later read can tell whether
+     the refusal is about the plan on screen now (S3), never a replay of an older one. */
+  const rejectRow = (reason, extra = {}) => db.prepare(
+    `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
+       status, reject_reason, result_json, created_at, created_by)
+     VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?, ?)`
+  ).bind(newId('pcm'), date, planId, extra.input_hash || claimedHash, attemptKey, reason,
+    JSON.stringify({ fingerprint: extra.fingerprint || claimedFingerprint, blockers: extra.blockers || [],
+      ...(extra.result || {}) }),
+    ts, (actor && actor.identity) || 'operator').run();
 
   /* ---- 2. IS THIS THE PLAN THE SERVER OFFERED? ----
 
@@ -1279,15 +1309,15 @@ export const onRequestPost = handler(async (context) => {
   });
 
   if (!verified.ok) {
-    await db.prepare(
-      `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
-         status, reject_reason, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?)`
-    ).bind(newId('pcm'), date, planId, claimedHash, idempotencyKey,
-      verified.code, ts, (actor && actor.identity) || 'operator').run();
+    await rejectRow(verified.code);
 
     return badRequest(verified.message, {
       routes_changed: 0, refusal: verified.code,
+      /* Not a blocker on the day: the plan on screen is not the one HSF can send any more. The
+         phone fetches a fresh one and says so (S1). */
+      replan_required: [PLAN_REFUSALS.EXPIRED, PLAN_REFUSALS.ALREADY_USED, PLAN_REFUSALS.UNKNOWN_TOKEN]
+        .includes(verified.code) || undefined,
+      blockers: [], attempt_key: attemptKey,
       server_fingerprint: verified.server_fingerprint,
       submitted_fingerprint: verified.submitted_fingerprint
     });
@@ -1295,6 +1325,10 @@ export const onRequestPost = handler(async (context) => {
 
   /* From here the plan is the SERVER'S copy, not the caller's. */
   const authoritativeAssignments = verified.assignments;
+  const checkArgs = { date, assignments: authoritativeAssignments, eligible: verified.eligible, manual,
+    source: isRepair ? 'REPAIR' : (manual ? 'MANUAL' : 'OPTIMIZER'), nowMs,
+    /* "Materially" in the past: ten minutes, the life of the plan the screen judged with no grace. */
+    graceMin: 10, acknowledgePastTimes: body.acknowledge_past_times === true };
 
   /* ---- 2a-bis. CAPACITY FAILS CLOSED (5.0H.12, Gate 1) ----
 
@@ -1307,147 +1341,87 @@ export const onRequestPost = handler(async (context) => {
      cannot dodge it by editing what it submits. Nothing is mutated on refusal:
      the REJECTED plan_commit below is the same evidence row every other
      refusal writes, and no route, stop, download or audit-success row is
-     touched. */
+     touched. The rule itself lives in send-check.mjs (Q3), the one validator the
+     plan screen also runs. */
   {
-    const assignedDriverIds = [...new Set(
-      authoritativeAssignments.map((a) => a.driver_id || a.driverId).filter(Boolean))];
-    const truckMap = await trucksByDriver(db, { date });
-    const { results: driverRows = [] } = assignedDriverIds.length
-      ? await db.prepare(
-          `SELECT d.id, d.display_name,
-                  (SELECT response FROM driver_availability av
-                    WHERE av.driver_id = d.id AND av.delivery_date = ?) AS response,
-                  (SELECT COUNT(*) FROM driver_working_confirmations w
-                    WHERE w.driver_id = d.id AND w.delivery_date = ?
-                      AND w.data_mode = 'PRODUCTION') AS overridden
-             FROM drivers d
-            WHERE d.id IN (${assignedDriverIds.map(() => '?').join(',')})`
-        ).bind(date, date, ...assignedDriverIds).all()
-      : { results: [] };
-
-    const notReady = [];
-    for (const d of driverRows) {
-      const truck = truckMap.get(d.id) || null;
-      const r = readiness(truck);
-      const saidYes = String(d.response || '').toUpperCase() === 'YES';
-      const overridden = Number(d.overridden || 0) > 0;
-      if (!saidYes && !overridden) {
-        notReady.push({ driver_id: d.id, driver_name: d.display_name,
-          missing: 'AVAILABILITY',
-          what: d.display_name + ' has not said YES for ' + date + '.',
-          why: 'A route is a commitment to a person, not a guess about them.',
-          who: 'The Operator asks; the driver answers.',
-          action: 'ASK OR RECORD AVAILABILITY' });
-        continue;
-      }
-      if (!r.ready) {
-        notReady.push({ driver_id: d.id, driver_name: d.display_name,
-          missing: r.evidence === 'NO_TRUCK' ? 'TRUCK' : 'CAPACITY_EVIDENCE',
-          what: d.display_name + ' — ' + r.what,
-          why: r.why, who: r.who, action: r.action });
-      }
-    }
-
-    if (notReady.length) {
-      await db.prepare(
-        `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
-           status, reject_reason, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?)`
-      ).bind(newId('pcm'), date, planId, claimedHash, idempotencyKey,
-        'CAPACITY_EVIDENCE_MISSING', ts, (actor && actor.identity) || 'operator').run();
-
+    const cap = await sendCheck(db, { ...checkArgs, only: 'CAPACITY' });
+    if (!cap.ok) {
+      const full = await sendCheck(db, checkArgs);
+      await rejectRow('CAPACITY_EVIDENCE_MISSING', { blockers: full.blockers });
+      const notReady = cap.not_ready;
       return badRequest(
         'NOT APPROVED — ' + notReady.map((n) => n.driver_name).join(', ') +
         (notReady.length === 1 ? ' is' : ' are') + ' not ready for ' + date +
         '. Nothing was sent and nothing was changed.',
         { refusal: 'CAPACITY_EVIDENCE_MISSING', routes_changed: 0,
-          not_ready: notReady });
+          not_ready: notReady, blockers: full.blockers, attempt_key: attemptKey });
     }
   }
 
   /* ---- 2b. IS THE PLAN STILL BASED ON CURRENT FACTS? ---- */
   const currentHash = await computeInputHash(db, date);
   if (claimedHash !== currentHash) {
-    await db.prepare(
-      `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
-         status, reject_reason, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?)`
-    ).bind(newId('pcm'), date, planId, claimedHash, idempotencyKey,
-      'STALE_PLAN', ts, (actor && actor.identity) || 'operator').run();
+    await rejectRow('STALE_PLAN');
 
     return badRequest(
       'REPLAN REQUIRED — something changed since this plan was worked out. It might be a ' +
       'driver answering, an order being edited, or a stop already being delivered. Nothing ' +
       'was changed. Open ROUTES again to get a fresh plan.',
       { replan_required: true, expected_input_hash: claimedHash, current_input_hash: currentHash,
-        routes_changed: 0 }
+        routes_changed: 0, refusal: 'STALE_PLAN', blockers: [], attempt_key: attemptKey }
     );
   }
 
-  /* ---- 2c. DOES IT COVER THE WHOLE DAY? ----
+  /* NEVER MEASURED IS NOT LOCAL (OS1). Any order of the day whose drive nobody measured is
+     measured now, so the checks below judge a real answer: a long drive with the map on
+     blocks on its price, and the map being off gives UNCHECKED, which never blocks a Saturday.
+     Swallowed: a slow map must not turn an approval into a failure. The plan screen measures the
+     same orders before it offers a plan (Q3), so this normally finds nothing and the screen's
+     check and this one judged the same facts. */
+  await measureUnmeasured(context.env, db, date, { request: context.request });
+
+  /* ---- 2c / 3. THE WHOLE DAY, AND IS THE FINAL STATE ACCEPTABLE? Decided before any write. ----
 
      Every order eligible for this date has to appear exactly once. An approval
      that quietly leaves one out is the worst kind of failure here, because
      nothing looks wrong: no error, no warning, and one customer simply never
-     gets a delivery. */
-  const eligible = verified.eligible;
-  const submittedOrders = new Set();
-  for (const a of authoritativeAssignments) {
-    for (const st of (a.stops || [])) submittedOrders.add(String(st.order_id || ''));
-  }
-  const omitted = eligible.filter((id) => !submittedOrders.has(id));
-  /* An order that is not yet on a route for this date is a NEW addition, which
-     is the normal case for a first approval — not an error. Only a DROPPED
-     scheduled delivery is refused. */
-  const extra = [];
+     gets a delivery. Then day-commit preflight (prices, promises, trucks, work
+     already done) and, on the plan's own day, times already passed (Q3 S6). */
+  const check = await sendCheck(db, checkArgs);
 
-  if (omitted.length || extra.length) {
-    const { results: names = [] } = omitted.length
-      ? await db.prepare(
-          `SELECT id, customer_name FROM orders WHERE id IN (${omitted.map(() => '?').join(',')})`
-        ).bind(...omitted).all()
-      : { results: [] };
-
-    await db.prepare(
-      `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
-         status, reject_reason, result_json, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?, ?)`
-    ).bind(newId('pcm'), date, planId, currentHash, idempotencyKey,
-      'INCOMPLETE_DAY', JSON.stringify({ omitted, extra }), ts,
-      (actor && actor.identity) || 'operator').run();
+  if (check.omitted.length) {
+    await rejectRow('INCOMPLETE_DAY', { input_hash: currentHash, blockers: check.blockers,
+      result: { omitted: check.omitted, extra: [] } });
 
     return badRequest(
-      omitted.length
-        ? 'This is not a whole-day approval — ' + omitted.length + ' order(s) for ' + date +
-          ' are not in it: ' + names.map((n) => n.customer_name).join(', ') +
-          '. Nothing was changed. Either put them on a route or cancel them, then approve again.'
-        : 'This plan contains ' + extra.length + ' order(s) that are not eligible for ' + date +
-          '. Nothing was changed.',
-      { routes_changed: 0, omitted_order_ids: omitted, unexpected_order_ids: extra,
-        omitted_customers: names.map((n) => n.customer_name) });
+      'This is not a whole-day approval — ' + check.omitted.length + ' order(s) for ' + date +
+        ' are not in it: ' + check.omitted_customers.join(', ') +
+        '. Nothing was changed. Either put them on a route or cancel them, then approve again.',
+      { routes_changed: 0, omitted_order_ids: check.omitted, unexpected_order_ids: [],
+        omitted_customers: check.omitted_customers, refusal: 'INCOMPLETE_DAY',
+        blockers: check.blockers, attempt_key: attemptKey });
   }
 
-  /* NEVER MEASURED IS NOT LOCAL (OS1). Any order of the day whose drive nobody measured is
-     measured now, so the preflight below judges a real answer: a long drive with the map on
-     blocks on its price, and the map being off gives UNCHECKED, which never blocks a Saturday.
-     Swallowed: a slow map must not turn an approval into a failure. */
-  await measureUnmeasured(context.env, db, date, { request: context.request });
-
-  /* ---- 3. IS THE FINAL STATE ACCEPTABLE? Decided before any write. ---- */
-  const pre = await preflight(db, { date, assignments: authoritativeAssignments, manual });
-  if (!pre.ok) {
-    await db.prepare(
-      `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
-         status, reject_reason, result_json, created_at, created_by)
-       VALUES (?, ?, ?, ?, ?, 'REJECTED', ?, ?, ?, ?)`
-    ).bind(newId('pcm'), date, String(body.plan_id || ''), currentHash, idempotencyKey,
-      'PREFLIGHT_FAILED', JSON.stringify({ problems: pre.problems }), ts,
-      (actor && actor.identity) || 'operator').run();
+  if (check.problems.length) {
+    await rejectRow('PREFLIGHT_FAILED', { input_hash: currentHash, blockers: check.blockers,
+      result: { problems: check.problems } });
 
     return badRequest('This plan cannot be approved as it stands. Nothing was changed.', {
-      problems: pre.problems, warnings: pre.warnings, routes_changed: 0
+      problems: check.problems, warnings: check.warnings, routes_changed: 0,
+      refusal: 'PREFLIGHT_FAILED', blockers: check.blockers, attempt_key: attemptKey
     });
   }
+
+  if (!check.ok) {
+    /* Certification (stub) or times already passed: the same blocker list the screen showed. */
+    await rejectRow(check.refusal || 'NOT_SENDABLE', { input_hash: currentHash, blockers: check.blockers });
+    return badRequest(check.refusal === 'PAST_TIMES'
+      ? PAST_TIMES_REFUSAL
+      : 'NOT SENT — ' + check.blockers[0].what + ' Nothing was changed.', {
+      routes_changed: 0, refusal: check.refusal, blockers: check.blockers, attempt_key: attemptKey
+    });
+  }
+  const pre = { warnings: check.warnings };
 
   /* ---- 4. BUILD EVERY STATEMENT, THEN COMMIT THEM AS ONE ---- */
   const { statements, committedState, standardsRev } = await buildCommit(db, {
@@ -1471,8 +1445,24 @@ export const onRequestPost = handler(async (context) => {
       stops: r.stops.length, ok: true
     })),
     removed_stops: committedState.removed_stops.length,
-    warnings: pre.warnings
+    warnings: pre.warnings,
+    /* ONE PERSISTENT SEND OUTCOME (Q3 S1): when, and to whom, kept in the commit row itself so a
+       reload reads the same SENT the tap produced. */
+    sent_at: ts,
+    drivers: committedState.routes.map((r) => ({ driver_id: r.driver_id,
+      driver_name: (authoritativeAssignments.find((a) => String(a.driver_id) === String(r.driver_id)) || {}).driver_name || null })),
+    idempotency_key: attemptKey
   };
+  {
+    const ids = result.drivers.map((d) => d.driver_id).filter(Boolean);
+    if (ids.length) {
+      const { results: nm = [] } = await db.prepare(
+        `SELECT id, display_name FROM drivers WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()
+        .catch(() => ({ results: [] }));
+      const byId = new Map(nm.map((d) => [String(d.id), d.display_name]));
+      result.drivers = result.drivers.map((d) => ({ ...d, driver_name: byId.get(String(d.driver_id)) || d.driver_name }));
+    }
+  }
 
   /* The plan version and the commit record go in the SAME batch as the routes.
      Recording an APPROVED plan whose routes did not land is precisely the lie
@@ -1493,7 +1483,7 @@ export const onRequestPost = handler(async (context) => {
     `INSERT INTO plan_commits (id, delivery_date, plan_id, input_hash, idempotency_key,
        status, committed_state_json, result_json, statement_count, created_at, created_by)
      VALUES (?, ?, ?, ?, ?, 'COMMITTED', ?, ?, ?, ?, ?)`
-  ).bind(commitId, date, planId, currentHash, idempotencyKey,
+  ).bind(commitId, date, planId, currentHash, attemptKey,
     JSON.stringify(committedState), JSON.stringify(result), statements.length + 1, ts,
     (actor && actor.identity) || 'operator'));
 
@@ -1628,6 +1618,12 @@ export const onRequestPost = handler(async (context) => {
   }
 
   /* No audit call here: it is inside the batch above, where it belongs. */
+
+  /* THE DAY PACKET (owner-review-train-3): the day is sent, so the driver group text and Lyle's text are
+     drafted from EXACTLY this plan. Drafts only; HSF sends nothing. After the response, and never allowed to
+     fail or slow the approval: the Operator builds the same drafts on demand if this does not land. */
+  const draftPackets = ensureDayPackets(db, date, { actor, opts: { env: context.env, requestUrl: context.request.url } }).catch(() => null);
+  if (typeof context.waitUntil === 'function') context.waitUntil(draftPackets); else await draftPackets;
   return ok(result);
 });
 

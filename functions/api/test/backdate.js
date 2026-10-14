@@ -62,6 +62,17 @@ export const onRequestPost = handler(async (context) => {
         WHERE id IN (SELECT order_id FROM route_stops WHERE route_id = ?)`).bind(date, routeId).run();
     ordersMoved = Number((r && r.meta && r.meta.changes) || 0);
   }
+  /* THE COMPLETIONS TOO, WHEN ASKED (day-after-1). The day after counts from when each stop was COMPLETED, so a fixture
+     that moves a delivery into the past has to move its completion events with it (to 1:30 PM Eastern on that day).
+     Opt-in, so every older caller is unchanged. */
+  let completionsMoved = 0;
+  if (body.with_completions === true) {
+    const at = date + 'T17:30:00.000Z';
+    const r = await db.prepare(
+      `UPDATE completion_events SET client_created_at = ?, server_received_at = ?
+        WHERE route_stop_id IN (SELECT id FROM route_stops WHERE route_id = ?)`).bind(at, at, routeId).run();
+    completionsMoved = Number((r && r.meta && r.meta.changes) || 0);
+  }
   /* WHEN IT WAS APPROVED, WHEN ASKED (OS1 field lane). A departure queued at a barn with no
      signal keeps the phone's time only if it is after the route's approval, and a fixture route
      is approved seconds before the test taps. Opt-in and ISO-only, so every older caller is
@@ -73,6 +84,6 @@ export const onRequestPost = handler(async (context) => {
     approvedAt = new Date(t).toISOString();
     await db.prepare(`UPDATE routes SET approved_at = ? WHERE id = ?`).bind(approvedAt, routeId).run();
   }
-  return ok({ moved: true, route_id: routeId, from: before, to: date, orders_moved: ordersMoved,
+  return ok({ moved: true, route_id: routeId, from: before, to: date, orders_moved: ordersMoved, completions_moved: completionsMoved,
     approved_at: approvedAt });
 });

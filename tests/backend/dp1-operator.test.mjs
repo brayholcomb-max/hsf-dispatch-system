@@ -93,7 +93,8 @@ const ready = (date, over = {}) => ({
   const facts = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 1, required_more: 0,
     crew_truck_needed: [{ driver_id: 'drv_owen', name: 'ZZ Owen Brandt' }] } });
   eq('   staffingFacts carries who has no truck', facts.crew_truck_needed, [{ driver_id: 'drv_owen', name: 'ZZ Owen Brandt' }]);
-  const c = dayCycle(ready(SAT, { staffing: facts }), { viewer: LYLE, today: T });
+  /* Staffing and a driver's truck are Bray's (task-ownership.mjs), so the card is read as Bray. */
+  const c = dayCycle(ready(SAT, { staffing: facts }), { viewer: BRAY, today: T });
   eq('   the day card is NOT ready: the drivers step is the concern, before any plan',
     [c.stage, c.state, c.concern.head], ['DRIVERS_NEEDED', 'NOW', 'OWEN HAS NO TRUCK TO PLAN WITH']);
   eq('   and its one action adds his truck', [c.action && c.action.act, c.action && c.action.id], ['fix-truck', 'drv_owen']);
@@ -169,6 +170,8 @@ async function handlerWorld() {
     const { driverPaymentCustodyStatements } = await import('../../functions/_lib/cash-custody.mjs');
     ins(raw, 'drivers', { id: 'drv_cole', display_name: 'ZZ Cole Ramsey', phone: '(555) 010-0131', active: 1, role: 'DRIVER',
       training_status: 'READY', created_at: TS, updated_at: TS });
+    ins(raw, 'trucks', { id: 'trk_cole', driver_id: 'drv_cole', name: 'Truck cole', active: 1, capacity_evidence: 'OBSERVED',
+      capacity_juniors: 8, evidence_note: 'fixture', created_at: TS, updated_at: TS });
     ins(raw, 'routes', { id: 'rte_cole', route_date: D, driver_id: 'drv_cole', status: 'APPROVED', version: 1,
       approved_at: TS, data_mode: 'PRODUCTION', created_at: TS, updated_at: TS });
     for (const [i, st] of stops.entries()) {

@@ -477,7 +477,11 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
       `SELECT id, occurred_date, amount_cents, received_cents, source_type FROM revenue_entries
         WHERE status <> 'VOID' AND data_mode = 'PRODUCTION' AND order_id IS NULL
           AND covers_order_ids_json IS NULL AND amount_cents = ?
-          AND occurred_date BETWEEN date(?, '-3 days') AND date(?, '+3 days')`
+          AND occurred_date BETWEEN date(?, '-3 days') AND date(?, '+3 days')
+          /* AN OWNER WHO UNLINKED A SALE HAS ANSWERED THIS QUESTION (data-repair-1, A): it is a stand-alone
+             sale, so the same $ amount is never asked about again. */
+          AND NOT EXISTS (SELECT 1 FROM economic_corrections c
+                           WHERE c.revenue_entry_id = revenue_entries.id AND c.source = 'OWNER_UNLINK')`
     ).bind(total, h.date, h.date).all();
     for (const l of lumps) {
       questions.push({ type: 'UNLINKED_MONEY_MAY_COVER_ORDERS', entry_id: l.id, business_date: h.date,

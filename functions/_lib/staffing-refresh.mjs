@@ -29,7 +29,7 @@ import { businessToday, addDays } from './business-date.mjs';
 import { nowIso } from './db.mjs';
 import { testControlsEnabled } from './http.mjs';
 
-export const REFRESH_VERSION = 'staffing-refresh-3';   // DP1: never READY on a truck HSF cannot plan (2026-09-30)
+export const REFRESH_VERSION = 'staffing-refresh-4';   // availability-truth-1: a yes is CAN_DRIVE and plans (2026-10-08). staffing-refresh-3 was DP1: never READY on a truck HSF cannot plan
 export const HORIZON_DAYS = 21;
 /* MEASURED (CR1, local dev): one staffing decision for a 3-order day took 50–75 ms and for an
    8-order day ~550 ms; TODAY with nothing changed ~55 ms; an availability change ~10 ms. A single
@@ -150,9 +150,9 @@ export async function staleStaffingDays(db, opts = {}) {
 
 /* Recompute the stale days (nearest first, bounded) and close cards for days that have passed. */
 export async function refreshStaffing(db, env, { today = businessToday(), max = MAX_DAYS_PER_REFRESH,
-  only = null, throttle = true, include = [], force = [] } = {}) {
+  only = null, throttle = true, include = [], force = [], coalesce = COALESCE_SECONDS } = {}) {
   const out = { refreshed: [], closed_past: 0, remaining: 0, throttled: false };
-  if (throttle && !(await claimRun(db))) { out.throttled = true; return out; }
+  if (throttle && !(await claimRun(db, coalesce))) { out.throttled = true; return out; }
   const { stale, past } = await staleStaffingDays(db, { today, include, force });
   if (past.length) {
     out.closed_past = past.length;
@@ -224,7 +224,9 @@ export function storedDecision(d) {
     tightness: d.tightness ? pick(d.tightness, ['tight', 'tightest', 'says']) : null,
     resilience: d.resilience && d.resilience.recommended ? { ceiling_pct: d.resilience.ceiling_pct,
       recommended: d.resilience.recommended } : null,
-    base: d.base || null
+    base: d.base || null,
+    /* The cheap floor under the solve (day-feasibility.mjs): what is short, or READY TO PLAN. */
+    feasibility: d.feasibility || null
   };
 }
 

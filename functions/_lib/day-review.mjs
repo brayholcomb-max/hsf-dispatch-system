@@ -195,6 +195,9 @@ export async function dayReview(db, date) {
       ? { base_cents: line.base_cents, bonus_cents: line.bonus_cents, owed_cents: line.owed_cents } : null;
     const bonusCount = line ? line.bonus_count : 0;
     const bonusCents = line ? line.bonus_cents : 0;
+    /* The referral bonus is its own line beside the review bonus (driver pay rules, owner 2026-10-11). */
+    const referralCount = line ? line.referral_bonus_count || 0 : 0;
+    const referralCents = line ? line.referral_bonus_cents || 0 : 0;
     const rate = line ? line.hourly_cents : null;
     const closeHandoff = line ? line.money_handoff : null;
 
@@ -217,6 +220,9 @@ export async function dayReview(db, date) {
 
       /* the driver's own money, never mixed in with HSF's */
       tips_cents: m.tips_cents,
+      /* ... and which part of it HSF received (owed to him) and which part he kept in cash (operator-release-b-2) */
+      tips_hsf_holds_cents: m.tips_hsf_holds_cents || 0,
+      tips_cash_kept_cents: m.tips_cash_kept_cents || 0,
 
       /* what HSF owes them */
       paid_minutes: minutes,
@@ -226,6 +232,8 @@ export async function dayReview(db, date) {
       hourly_cents: rate,
       review_bonus_count: bonusCount,
       review_bonus_cents: bonusCents,
+      referral_bonus_count: referralCount,
+      referral_bonus_cents: referralCents,
       pay_recorded: !!(line && line.comp_id),
       hourly_pay_cents: pay ? pay.base_cents : null,
       adjustment_cents: line ? line.adjustment_cents : 0,
@@ -243,8 +251,11 @@ export async function dayReview(db, date) {
         cash_unreported: money(out ? out.unreported_cents : 0),
         customers_still_owing: money(m.outstanding_cents),
         tips: money(m.tips_cents),
+        tips_hsf_holds: money(m.tips_hsf_holds_cents || 0),
+        tips_cash_kept: money(m.tips_cash_kept_cents || 0),
         hourly_pay: pay ? money(pay.base_cents) : null,
         review_bonus: money(bonusCents),
+        referral_bonus: money(referralCents),
         owed: pay ? money(pay.owed_cents) : null
       }
     };
@@ -360,7 +371,12 @@ export async function dayReview(db, date) {
                              WHERE r.route_date = ?)`
   ).bind(date).all();
 
-  const allBack = cashCountedCents === 0 && cashUnreportedCents === 0 && customersOwingCents === 0;
+  /* "ALL BACK" IS THE MONEY SCREEN'S ANSWER TOO (5.0H.119.1). This used to look only at cash still with a
+     driver, so a day whose cash was counted in with no custody row (or sat in the house, undeposited) read
+     "All of HSF's money is accounted for". `money_.summary` is the one server figure for it. */
+  const toBankCents = Number((money_.summary && money_.summary.cash_to_bank_cents) || 0);
+  const allBack = cashCountedCents === 0 && cashUnreportedCents === 0 && customersOwingCents === 0 &&
+    !!(money_.summary && money_.summary.accounted_for);
 
   return {
     date,
@@ -380,6 +396,7 @@ export async function dayReview(db, date) {
       business_collected_cents: drivers.reduce((n, d) => n + d.business_collected_cents, 0),
       cash_counted_not_back_cents: cashCountedCents,
       cash_unreported_cents: cashUnreportedCents,
+      cash_to_bank_cents: toBankCents,
       customers_still_owing_cents: customersOwingCents,
       non_cash_cents: nonCashCents,
       non_cash_awaiting_cents: nonCashAwaitingCents,
@@ -389,6 +406,7 @@ export async function dayReview(db, date) {
         business_expected: money(byDriver.totals.expected_cents),
         cash_counted_not_back: money(cashCountedCents),
         cash_unreported: money(cashUnreportedCents),
+        cash_to_bank: money(toBankCents),
         customers_still_owing: money(customersOwingCents),
         non_cash: money(nonCashCents),
         non_cash_awaiting: money(nonCashAwaitingCents),
@@ -403,7 +421,9 @@ export async function dayReview(db, date) {
           : (cashUnreportedCents > 0
             ? 'Nobody recorded what was collected on some deliveries — those customers owed ' +
               money(cashUnreportedCents) + '.'
-            : money(customersOwingCents) + ' of what customers owed has not been collected.')),
+            : (customersOwingCents > 0
+              ? money(customersOwingCents) + ' of what customers owed has not been collected.'
+              : ((money_.summary && money_.summary.line) || 'Some of the money is not accounted for yet.')))),
       tips_note: 'Tips belong to the driver and are theirs to keep. They are shown so you can ' +
         'see them, and they are not part of any HSF figure here.'
     },

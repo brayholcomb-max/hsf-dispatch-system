@@ -28,7 +28,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const J = JSON.stringify;
 const api = async (path, opts = {}) => {
   const res = await fetch(API + path, { method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' },
+    headers: Object.assign({ Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' }, opts.headers || {}),
     body: opts.body ? J(opts.body) : undefined });
   return { status: res.status, data: await res.json().catch(() => null) };
 };
@@ -57,8 +57,14 @@ async function day(label, date, { cap = 2, n = 3 } = {}) {
       source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
     await api('/api/operator/assign', { body: { order_id: o.data.order_id, driver_id: driverId, date } });
   }
-  const offered = await api('/api/operator/plan?date=' + date);
-  const sent = offered.data && offered.data.plan ? await api('/api/operator/plan', { method: 'POST', body: { date, action: 'APPROVE_ALL',
+  /* The send check refuses a plan whose times have already passed (PAST_TIMES, approve-send-truth; the dev server honours the
+     test clock only through X-HSF-Test-Now). This suite books TODAY, so on the afternoon or evening of the day it would be
+     refused by the wall clock, not by anything it is testing. The plan is offered and sent at 5-6 AM Georgia time, before any
+     time on the route. */
+  const earlyToday = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) + 'T10:00:00Z';
+  const nowHdr = date === new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) ? { 'X-HSF-Test-Now': earlyToday } : {};
+  const offered = await api('/api/operator/plan?date=' + date, { headers: nowHdr });
+  const sent = offered.data && offered.data.plan ? await api('/api/operator/plan', { method: 'POST', headers: nowHdr, body: { date, action: 'APPROVE_ALL',
     plan_id: offered.data.plan_id, server_plan_token: offered.data.server_plan_token, input_hash: offered.data.input_hash,
     plan_fingerprint: offered.data.plan_fingerprint, idempotency_key: 'dpgo-' + label + stamp,
     assignments: offered.data.plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } }) : { status: 0, data: offered.data };

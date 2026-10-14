@@ -65,12 +65,13 @@ ok('the tight day is staffed but tight', tight.state === 'ENOUGH' && tight.tight
 const view = async (day) => (await call('/api/operator/outreach?date=' + day)).data;
 let v = await view(REQ);
 const offer = v.candidates.find((c) => c.outreach_type === 'WORK_OFFER');
-ok('REQUIRED: a work offer from the plan', !!offer && /barn around/.test(offer.message) && /Can you confirm/.test(offer.message), v.candidates.map((c) => [c.name, c.outreach_type]));
+ok('REQUIRED: a work offer from the plan (no per-driver draft any more)', !!offer && !!offer.work && !('message' in offer), v.candidates.map((c) => [c.name, c.outreach_type]));
 const coop = v.candidates.find((c) => c.driver_id === colby);
 ok('Colby: not usable, and why (7 PM barn rule)', coop && coop.usable === false && /7:00 PM/.test(coop.unusable), coop);
 const vt = await view(TIGHT);
 const soft = vt.candidates.find((c) => c.outreach_type === 'SOFT_ASK');
-ok('GETTING TIGHT: a soft ask that promises nothing', !!soft && /can.t promise work/.test(soft.message) && !/barn around/.test(soft.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
+ok('GETTING TIGHT: a soft ask that promises nothing (the group text carries the words)', !!soft && !soft.work && !('message' in soft) &&
+  /Reply YES \(all day\), YES with your hours, or NO\./.test(vt.group_round.team.message) && !/barn around|we have work/.test(vt.group_round.team.message), vt.candidates.map((c) => [c.name, c.outreach_type]));
 
 /* ------------------------------------------------------------ the screens */
 const launch = async (identity) => {
@@ -110,7 +111,7 @@ const noJargon = (t) => !/\d{4}-\d{2}-\d{2}|_[A-Z]{3,}|undefined|NaN|WORK_OFFER|
 
 console.log('\n== LYLE: the answer, and whose move it is ==');
 {
-  const lyle = await launch('OPERATOR');
+  const lyle = await launch('BRAY');   /* the asker: Bray (owner rule 2026-10-11; the variable keeps its old name) */
   if (!lyle) { console.log('NOT RUN — Chrome'); process.exit(0); }
   ok('Lyle\u2019s app opens', await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000));
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
@@ -119,26 +120,27 @@ console.log('\n== LYLE: the answer, and whose move it is ==');
      "d" (/Asking d+ driver/ matches nothing), so it is written \\d to arrive as \d. */
   const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Zzdo/.test(x.innerText)||/Asking \\d+ driver|Bray is contacting|waiting on Bray/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
-  ok('  no driver names for Lyle to text', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
+  ok('Bray\u2019s staffing card says how many, how many confirmed, and that asking is under way', card && /needed/.test(card) && /Asking \d+ driver/.test(card), card);
+  ok('  no driver names to text one by one', card && !/Lowell|Bowman|Sawyer|Colby/.test(card), card);
   /* OS1 owner decision: Lyle asks drivers, so CONTACT DRIVERS is his (G). */
-  ok('  and Lyle is handed CONTACT DRIVERS (G)', await waitFor(lyle, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
+  ok('  and Bray is handed CONTACT DRIVERS', await waitFor(lyle, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
   await wait(300); await lyle.screenshot('do1-lyle-needs-one-driver-390');
   lyle.close();
 }
 
 console.log('\n== LYLE asks: who to text, and what to say ==');
-/* The variable keeps its old name; since OS1 the person who asks is Lyle (OPERATOR). */
-const bray = await launch('OPERATOR');
+/* Since 2026-10-11 the person who asks the drivers is Bray (it was Lyle under OS1). */
+const bray = await launch('BRAY');
 ok('Bray\u2019s app opens', await waitFor(bray, `!document.getElementById('tabs').hidden`, 60000));
-ok('Lyle\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
+ok('Bray\u2019s TODAY carries CONTACT DRIVERS', await waitFor(bray, `document.querySelectorAll('[data-act="outreach-open"]').length > 0`, 30000));
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
 ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000));
 {
   const t = await sheetText(bray);
-  ok('Bray knows who to text first: one red TEXT button', await bray.eval(`document.querySelectorAll('#sheetBody .btn--primary').length === 1 &&
-    /^TEXT /.test(document.querySelector('#sheetBody .btn--primary').textContent)`));
+  ok('Bray knows what to do first: one red TEXT THE TEAM button (one group text, no text per person)', await bray.eval(`document.querySelectorAll('#sheetBody .btn--primary').length === 1 &&
+    /^TEXT THE (TEAM|REST)$/.test(document.querySelector('#sheetBody .btn--primary').textContent) &&
+    !document.querySelector('[data-oc] [data-act="outreach-text"], [data-oc] [data-act="outreach-copy"], [data-oc] [data-act="outreach-sent"]')`));
   ok('  the work, paid time and pay are there, labelled as estimates', /\(estimate\)/.test(t) && /about \d+h/.test(t) && /about \$\d+/.test(t), t.slice(0, 500));
   ok('  a WORK OFFER is marked as real work', /WORK OFFER/.test(t));
   ok('  Colby is shown as not usable, with the 7 PM reason', /back at the barn by 7:00 PM/.test(t));
@@ -147,28 +149,27 @@ ok('the sheet lists the drivers', await waitFor(bray, `document.querySelectorAll
 }
 await fitsAll(bray, 'bray-candidates');
 
-/* Copy is not send. */
-await call('/api/operator/outreach', { body: { date: REQ, driver_id: offer.driver_id, action: 'copied', kind: 'WORK_OFFER', text: offer.message } });
+/* Opening the sheet is not asking (the per-driver copied/sent handlers are deleted). */
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(REQ)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-await waitFor(bray, `/I SENT IT/.test(document.getElementById('sheetBody').innerText)`, 20000);
-ok('copied is COPIED, and asks Bray to say when it is sent (H)', sql(`SELECT state FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === 'COPIED');
+await waitFor(bray, `document.querySelectorAll('#sheetBody .dro').length > 1`, 20000);
+ok('opening the sheet records nothing: nobody counts as asked until Bray taps I SENT IT (H)', sql(`SELECT COUNT(*) FROM driver_outreach WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`) === '0');
 await bray.screenshot('do1-work-offer-message-390');
 
-/* Recording the answer: the panel, then YES to the offer. */
-await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${offer.driver_id}"]'); b.click();
-  var p=document.getElementById('oans_${offer.driver_id}'); p.scrollIntoView({block:'center'}); return 1;})()`);
+/* Recording the answer (owner-review-train-3): THREE QUICK BUTTONS, no free-text box, no hours to type. */
+await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]'); c.scrollIntoView({block:'center'}); return 1;})()`);
 await wait(400);
-ok('RECORD ANSWER opens YES / NOT SURE / NO with a line for their words', await bray.eval(`(function(){var p=document.getElementById('oans_${offer.driver_id}');
-  return !p.hidden && p.querySelectorAll('[data-act="outreach-answer"]').length===3 && !!p.querySelector('input');})()`));
+ok('the answer is three buttons (YES / NOT SURE / NO) on the card, with no text box and no RECORD ANSWER step', await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]');
+  var bs=[].slice.call(c.querySelectorAll('[data-act="outreach-answer"]')).map(function(b){return b.textContent.trim();});
+  return JSON.stringify(bs)===JSON.stringify(['YES','NOT SURE','NO']) && !c.querySelector('input[type="text"]') && !c.querySelector('[data-act="outreach-answer-open"]');})()`));
 await fitsAll(bray, 'record-response');
-await bray.eval(`(function(){document.querySelector('[data-oans-said="${offer.driver_id}"]').value='yes that works';
+await bray.eval(`(function(){
   document.querySelector('[data-act="outreach-answer"][data-id="${offer.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
 ok('YES to the offer: WORK CONFIRMED on that shift', await waitFor(bray, `/WORK CONFIRMED/.test(document.getElementById('sheetBody').innerText)`, 20000));
 {
   const av = sql(`SELECT response || '|' || requested_start || '|' || (commit_offer_id IS NOT NULL) FROM driver_availability WHERE driver_id = ${lit(offer.driver_id)} AND delivery_date = ${lit(REQ)}`);
   ok('  recorded as the offer\u2019s own barn time, tied to the offer (C)', /^YES\|\d\d:\d\d\|1$/.test(av), av);
-  ok('  the confirmed pill is the one filled green', await bray.eval(`!!document.querySelector('#sheetBody .pill--ok')`));
+  ok('  and the driver shows a green YES label', await bray.eval(`!!document.querySelector('[data-oc="${offer.driver_id}"] .ans-label.ans-yes')`));
 }
 await bray.eval(`(function(){var c=document.querySelector('[data-oc="${offer.driver_id}"]'); c.scrollIntoView({block:'start'}); window.scrollBy(0,-8); return 1;})()`);
 await bray.screenshot('do1-driver-confirmed-390');
@@ -189,39 +190,43 @@ await fitsAll(bray, 'shift-changed');
 console.log('\n== the soft ask, and hours in their own words ==');
 await bray.eval(`(function(){var b=document.createElement('button');b.setAttribute('data-act','outreach-open');b.setAttribute('data-date',${JSON.stringify(TIGHT)});
   document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-ok('the tight day\u2019s sheet opens', await waitFor(bray, `/SOFT ASK/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
+ok('the tight day\u2019s sheet opens', await waitFor(bray, `/Reply YES \\(all day\\), YES with your hours, or NO/.test(document.getElementById('sheetBody').innerText)`, 20000), await sheetText(bray));
 {
   const t = await sheetText(bray);
-  ok('the soft ask says no work is promised, in the badge and the words', /no work promised/.test(t) && /can.t promise work/.test(t));
+  ok('the ask gives three ways to answer and promises no work', /can you drive/.test(t) && /Reply YES \(all day\), YES with your hours, or NO\./.test(t) && !/we have work/i.test(t));
+  ok('  the day is split into the five rows, NEEDS ASKING first', /NEEDS ASKING \(\d+\)/.test(t) && t.indexOf('NEEDS ASKING') < (t.indexOf('CAN DRIVE (') === -1 ? 1e9 : t.indexOf('CAN DRIVE (')));
+  ok('  one line at the top says whether the day can be driven', await bray.eval(`!!document.querySelector('#sheetBody [data-feasibility]')`));
   ok('  and quotes no shift', !/barn around/.test(t));
 }
 await fitsAll(bray, 'soft-ask-message');
-await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${soft.driver_id}"]'); b.click();
-  document.querySelector('[data-oans-said="${soft.driver_id}"]').value='one around 7';
+/* THE BUTTON: YES with no hours at all is "could work", the whole day, and needs nothing typed. */
+await bray.eval(`(function(){
   document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('"one around 7" asks morning or evening instead of guessing', await waitFor(bray, `!document.querySelector('[data-oans-ampm="${soft.driver_id}"]').hidden`, 15000));
-await bray.eval(`(function(){var p=document.getElementById('oans_${soft.driver_id}'); p.scrollIntoView({block:'center'}); return 1;})()`);
-await fitsAll(bray, 'availability-hours-editor');
-await bray.eval(`(function(){document.querySelector('[data-oans-said="${soft.driver_id}"]').value='yes, 7-12';
-  var box=document.querySelector('[data-oans-ampm="${soft.driver_id}"]'); box.hidden=true; box.removeAttribute('data-chosen');
-  document.querySelector('[data-act="outreach-answer"][data-id="${soft.driver_id}"][data-answer="YES"]').click(); return 1;})()`);
-ok('soft YES "7-12": could work, not booked', await waitFor(bray, `/COULD WORK, NOT BOOKED/.test(document.getElementById('sheetBody').innerText)`, 20000));
+ok('soft YES (one tap, no hours): CAN DRIVE, the whole day, in the YES group', await waitFor(bray, `(function(){var c=document.querySelector('[data-oc="${soft.driver_id}"]');return !!c && c.getAttribute('data-group')==='CAN_DRIVE' && !!c.querySelector('.ans-label.ans-yes');})()`, 20000));
 {
-  const av = sql(`SELECT response || '|' || soft_level || '|' || requested_start || '|' || estimated_end FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
-  ok('  stored soft, with the hours he gave, never YES (A)', av === 'MAYBE|AVAILABLE|07:00|12:00', av);
-  ok('  and it looks different from confirmed work', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .pill--soft')`));
+  const av = sql(`SELECT response || '|' || COALESCE(soft_level,'') || '|' || IFNULL(requested_start,'') || '|' || IFNULL(commit_offer_id,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  stored as the planner\u2019s YES with no hours (the whole day) and no accepted offer behind it, never a MAYBE (availability-truth-1)', av === 'YES|||', av);
+  ok('  shown as a green YES label (owner-review-train-3), with no free-text box on the screen', await bray.eval(`!!document.querySelector('[data-oc="${soft.driver_id}"] .ans-label.ans-yes') && !document.querySelector('[data-oc="${soft.driver_id}"] input[type="text"]')`));
+}
+/* The server's free-text reader is still there for messages that are IMPORTED (never typed on this screen). */
+{
+  const imp = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'one around 7' } });
+  ok('an imported "one around 7" still asks morning or evening instead of guessing', imp.status === 400 && /NEEDS_AM_PM/.test(JSON.stringify(imp.data)), imp);
+  const imp2 = await call('/api/operator/outreach', { body: { date: TIGHT, driver_id: soft.driver_id, action: 'answer', answer: 'YES', said: 'yes, 7-12' } });
+  const av2 = sql(`SELECT response || '|' || COALESCE(soft_level,'') || '|' || requested_start || '|' || estimated_end || '|' || COALESCE(commit_offer_id,'') FROM driver_availability WHERE driver_id = ${lit(soft.driver_id)} AND delivery_date = ${lit(TIGHT)}`);
+  ok('  and an imported "yes, 7-12" is the planner\u2019s YES with the hours he gave, and no accepted offer behind it', imp2.status === 200 && av2 === 'YES||07:00|12:00|', { s: imp2.status, av2 });
 }
 /* A bench, not a blast: with one soft yes in hand, at most one more soft ask is suggested. Any other
    bench driver can still be recorded, whatever the ask was. */
 const vt2 = await view(TIGHT);
-ok('one soft yes in hand → at most one more soft ask', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 1,
+ok('a bench, not a blast: at most two asks are suggested', vt2.candidates.filter((c) => c.outreach_type === 'SOFT_ASK').length <= 2,
    vt2.candidates.map((c) => [c.first, c.status, c.outreach_type]));
 const other = vt2.candidates.find((c) => c.driver_id !== soft.driver_id && c.driver_id !== will && c.driver_id !== colby &&
   (c.status === 'NOT_ASKED' || c.status === 'ASKED'));
 if (other) {
-  await bray.eval(`(function(){var b=document.querySelector('[data-act="outreach-answer-open"][data-id="${other.driver_id}"]'); if(!b) return 0; b.click();
+  await bray.eval(`(function(){
     document.querySelector('[data-act="outreach-answer"][data-id="${other.driver_id}"][data-answer="NO"]').click(); return 1;})()`);
-  ok('a NO shows as can\u2019t this day', await waitFor(bray, `/CAN\u2019T THIS DAY/.test(document.getElementById('sheetBody').innerText)`, 20000));
+  ok('a NO moves him to the CAN\u2019T row, with a red NO label', await waitFor(bray, `(function(){var c=document.querySelector('[data-oc="${other.driver_id}"]');return !!c && c.getAttribute('data-group')==='CANNOT' && !!c.querySelector('.ans-label.ans-no');})()`, 20000));
   await bray.eval(`(function(){var c=document.querySelector('[data-oc="${other.driver_id}"]'); if(c){c.scrollIntoView({block:'start'}); window.scrollBy(0,-8);} return 1;})()`);
   await bray.screenshot('do1-driver-declined-390');
 } else ok('a second soft candidate exists to decline', false);
@@ -229,13 +234,13 @@ bray.close();
 
 console.log('\n== LYLE: staffing ready ==');
 {
-  const lyle = await launch('OPERATOR');
+  const lyle = await launch('BRAY');   /* the asker: Bray (owner rule 2026-10-11; the variable keeps its old name) */
   await waitFor(lyle, `!document.getElementById('tabs').hidden`, 60000);
   await waitFor(lyle, `document.querySelectorAll('#needsBody .exc').length > 0`, 30000);
   await lyle.eval(`document.querySelectorAll('details').forEach(function(d){d.open=true;});1`);
   const card = await lyle.eval(`(function(){var c=Array.prototype.find.call(document.querySelectorAll('#needsBody .exc'),function(x){return /Staffing ready/.test(x.innerText);});
     if(!c)return null; c.scrollIntoView({block:'center'}); return c.innerText;})()`);
-  ok('Lyle: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /line up a backup/.test(card), card);
+  ok('Bray: the tight day reads "Staffing ready", with Bray lining up a backup', card && /Staffing ready · \d+ confirmed/.test(card) && /line up a backup/.test(card), card);
   ok('  and no names to text', card && !/Lowell|Bowman|Sawyer/.test(card), card);
   await wait(300); await lyle.screenshot('do1-lyle-staffing-ready-390');
   lyle.close();

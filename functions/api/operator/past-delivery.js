@@ -31,6 +31,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { convergeLedger, economicKey } from '../../_lib/money-truth.mjs';
 import { businessDayOf } from '../../_lib/business-date.mjs';
+import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 
 function centsFrom(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -143,9 +144,12 @@ export const onRequestPost = handler(async (context) => {
   /* The order is finished, and the record says HOW it was finished. COMPLETED
      with an archive reason naming the hand entry, so nobody reading it later
      mistakes this for a delivery the app watched. */
-  await db.prepare(
-    `UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`
-  ).bind(ts, orderId).run();
+  /* A delivery made is not "waiting on" a long-distance fee nobody asked for: settled in this same batch (5.0H.120.6). */
+  await db.batch([
+    db.prepare(`UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`).bind(ts, orderId),
+    ...deliveredFeeSettleStatements(db, orderId, { ts })
+  ]);
+  await releaseSettledFeeObligations(db, [orderId]);
 
   /* The delivery is charged exactly once, paid or not (5.0H.82). */
   try { await convergeLedger(db, { actor: 'SYSTEM:past-delivery' }); }

@@ -39,6 +39,7 @@ import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mj
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents } from '../../_lib/db.mjs';
 import { convergeLedger, economicKey } from '../../_lib/money-truth.mjs';
+import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 
 /* One place, so a batch and a single record cannot drift apart. */
 function centsFrom(v) {
@@ -248,6 +249,8 @@ export const onRequestPost = handler(async (context) => {
     statements.push(db.prepare(
       `UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`
     ).bind(ts, orderId));
+    /* The day's deliveries are not "waiting on" a long-distance fee nobody asked for: settled in this same batch (5.0H.120.6). */
+    for (const st of deliveredFeeSettleStatements(db, orderId, { ts })) statements.push(st);
     /* THE STOP CLOSES WITH THE ORDER (5.0H.81E). On a day the app sent, this left
        the order COMPLETED and its stop PENDING, so the day read as unfinished
        forever. No completion EVENT is written: the learner needs none, and no
@@ -257,6 +260,7 @@ export const onRequestPost = handler(async (context) => {
         WHERE order_id = ? AND UPPER(status) = 'PENDING'`
     ).bind(ts, orderId));
     await db.batch(statements);
+    await releaseSettledFeeObligations(db, [orderId]);
 
     recorded.push({
       order_id: orderId, customer_name: order.customer_name,

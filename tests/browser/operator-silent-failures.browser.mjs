@@ -298,8 +298,10 @@ console.log('\n== B4: APPROVE & SEND never says "Nothing was approved" when it c
     { m: 'GET', re: '/api/operator/plan', id: 'check', mode: 'reject' }]);
   await click('#reviewBar [data-act="approve-all"]');
   if (await waitFor(`document.querySelector('[data-yes]')`, 10000)) await click('[data-yes]');
-  ok('1. the lost send and the failed check: the status line is shown', await waitFor(`(function(){var s=document.getElementById('approveState');return s&&!s.hidden&&/errline/.test(s.className)&&/./.test(s.textContent);})()`, 20000), await text('#approveState'));
-  const st = (await text('#approveState')) || '';
+  /* approve-send-truth-4 (owner-review-train-1): the words sit in the send bar as its note, under the server's
+     one SENT / NOT SENT head, instead of a separate status line. */
+  ok('1. the lost send and the failed check: the note is shown in the send bar', await waitFor(`(function(){var s=document.querySelector('#reviewBar [data-send-note]');return s&&/./.test(s.textContent);})()`, 20000), await text('#reviewBar [data-send-note]'));
+  const st = (await text('#reviewBar [data-send-note]')) || '';
   ok('   it says HSF could not confirm whether the day was approved', /could not confirm whether the day was approved/i.test(st), st);
   ok('   it does NOT say nothing was approved', !/Nothing was approved/i.test(st), st);
   ok('   it says the safe next step: tap APPROVE again, it cannot approve twice', /Tap APPROVE again; it cannot approve twice/.test(st), st);

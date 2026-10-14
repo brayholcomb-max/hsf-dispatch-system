@@ -33,6 +33,7 @@
  * be worth and to whom.
  */
 import { dayWorld } from './day-inputs.mjs';
+import { dayFeasibility } from './day-feasibility.mjs';
 import { effectiveWindow, windowFlagWords } from './effective-window.mjs';
 import { summarize } from './contingency.mjs';
 /* ONE LINE OF `staffing-readiness.mjs` (P3, 2026-09-20). The staged branch kept this in a
@@ -768,8 +769,10 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     const alt = options.find((o) => o.added.length && o.added.map((id) => (byId.get(id) || {}).display_name).filter(Boolean).join(' + ') === resilience.recommended.key);
     if (alt) { resilience.recommended.added = alt.added; resilience.recommended.work = workOf(alt.summary, alt.added); }
   }
+  /* THE CHEAP FLOOR UNDER ALL OF THE ABOVE (availability-truth-1): from the same inputs, no solve. */
+  const feasibility = await dayFeasibility(db, date, { inputs }).catch(() => null);
   return {
-    date, state: decision.state, confirmed: decision.confirmed,
+    date, state: decision.state, confirmed: decision.confirmed, feasibility,
     bench,
     best_added: bestAdded, fewest_added: fewestAdded,
     best_work: decision.best_option ? workOf(decision.best_option.summary, bestAdded) : {},
@@ -810,7 +813,9 @@ export function staffingObligations(decision) {
       summary: decision.words.headline + ' — ' + decision.date,
       /* WHO TO ASK IS BRAY'S (DO1): he sends driver outreach, from his own card. Lyle's card says
          where the day stands; the names stay on the outreach card. */
-      detail: decision.words.detail + ' Ask them from the driver list.' });
+      detail: decision.words.detail + ' Ask them from the driver list.' +
+        (decision.feasibility && decision.feasibility.state === 'NOT_ENOUGH_CAPACITY' && decision.feasibility.short[0]
+          ? ' ' + decision.feasibility.short[0].says : '') });
   } else if (decision && decision.state === 'ENOUGH' && (decision.crew_truck_needed || []).length) {
     /* STAFFED ON PAPER, NOT PLANNABLE (DP1): a confirmed driver the plan needs has no truck HSF can plan
        with. Never "STAFFING READY"; it blocks the plan, so it is said at the level of the day. */

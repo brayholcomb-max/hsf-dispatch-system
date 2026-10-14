@@ -30,6 +30,9 @@ import { readItems } from '../../_lib/order-items.mjs';
 import { readPolicy, normalizePolicy, orderJe, tripsFor, recommendDeliveryFee }
   from '../../_lib/delivery-fee-policy.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { tripsForOrder, offerFor, latestFeeQuote, feeTextFigures, quoteSubtotal, totalWithFee, overrideIncludesFee } from '../../_lib/delivery-fee-offer.mjs';
+import { foldedFeeOrders } from '../../_lib/ack-context.mjs';
+import { settleDeliveredFees } from '../../_lib/delivered-fee-settle.mjs';
 
 const dollars = (cents) => '$' + (Math.round(Number(cents) || 0) / 100).toFixed(2);
 
@@ -47,19 +50,6 @@ async function latestQuote(db, orderId) {
       ORDER BY quote_version DESC LIMIT 1`).bind(orderId).first();
 }
 
-/* HOW MANY TRUCK LOADS THIS ORDER IS, from its lines and the policy's trip capacity. Fails soft to
-   one trip: a fee must never be withheld because a lookup failed. */
-export async function tripsForOrder(db, order, policy) {
-  try {
-    const std = await getActiveStandards(db);
-    const items = await readItems(db, order.id);
-    const lines = items.length ? items
-      : [{ package: order.package, quantity: 1, custom_pieces: order.custom_pieces }];
-    const je = orderJe(lines, std);
-    return { je, trips: tripsFor(je, policy.trip_capacity_je) };
-  } catch { return { je: null, trips: 1 }; }
-}
-
 const shortFirstLast = (name) => {
   const w = String(name || '').replace(/\([^)]*\)/g, ' ').split(/\s+/).filter(Boolean);
   if (!w.length) return 'this customer';
@@ -74,35 +64,8 @@ const feeWords = (cents) => {
   return '$' + (c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2));
 };
 export { shortFirstLast, firstOnly, feeWords };
+export { tripsForOrder, offerFor, latestFeeQuote, openFeeQuote } from '../../_lib/delivery-fee-offer.mjs';
 
-/* THE OFFER ON A MEASURED ORDER: what the policy recommends for the quote's own measured drive.
-   A quote made under a policy keeps that policy (policy_json); a quote older than the policy
-   object has no snapshot, was never told to a customer, and is read under the policy in force. */
-export async function offerFor(db, order, dq, { livePolicy = null } = {}) {
-  const policy = livePolicy || await readPolicy(db);
-  let snap = null; try { snap = dq && dq.policy_json ? JSON.parse(dq.policy_json) : null; } catch { snap = null; }
-  const used = snap ? normalizePolicy(snap) : policy;
-  /* TRIPS FOLLOW THE ORDER AS IT IS NOW. The policy is the snapshot's, but an order edited after it was
-     measured (a second Junior added) is a different number of loads, and the fee text must say so.
-     The stored count is only the fallback when the lines cannot be read. */
-  const t = await tripsForOrder(db, order, used);
-  let trips = t.je !== null ? t.trips : (dq && dq.expected_trips ? Number(dq.expected_trips) : 1);
-  let je = t.je !== null ? t.je : (dq && dq.order_je !== null && dq.order_je !== undefined ? Number(dq.order_je) : null);
-  const rec = recommendDeliveryFee({ minutes: dq && dq.road_minutes, miles: dq && dq.road_miles, trips, policy: used });
-  return { rec, policy: used, trips, je, legacy: !snap };
-}
-
-/* The newest fee quote put to the customer for THIS measurement of the address. A re-measure is a
-   new measurement, so a text sent for the old one does not count as sent for the new one. */
-export async function latestFeeQuote(db, orderId, distanceQuoteId) {
-  return db.prepare(
-    `SELECT * FROM delivery_fee_quotes WHERE order_id = ? AND distance_quote_id = ?
-      ORDER BY quoted_at DESC, rowid DESC LIMIT 1`).bind(orderId, distanceQuoteId || '').first();
-}
-export async function openFeeQuote(db, orderId, distanceQuoteId) {
-  const q = await latestFeeQuote(db, orderId, distanceQuoteId);
-  return q && !q.outcome ? q : null;
-}
 const OUTCOME_WORDS = {
   DECLINED_FEE: 'said no to the', DECLINED_TOTAL: 'said no to the total with the',
   DECLINED_OTHER: 'said no, not about the', NO_RESPONSE: 'has not answered about the',
@@ -231,9 +194,12 @@ export async function refreshLegacyProposals(db) {
    TODAY load cannot produce a pile of identical cards. */
 export async function raiseDistanceObligations(db) {
   await refreshLegacyProposals(db).catch(() => 0);
+  /* A DELIVERED ORDER IS NOT WAITING ON A FEE (5.0H.120.6). The completion paths settle it in their own batch; this
+     catches any order that was completed some other way, and the ones already stuck, before the cards are drawn. */
+  await settleDeliveredFees(db).catch(() => null);
   const { results: waiting = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.title, o.package, o.custom_pieces, o.distance_state, o.amount_due_cents,
-            o.amount_override_cents,
+            o.amount_override_cents, o.pricing_treatment,
             q.id AS dq_id, q.proposed_fee_cents, q.subtotal_cents, q.road_minutes, q.road_miles,
             q.policy_json, q.expected_trips, q.order_je
        FROM orders o
@@ -264,8 +230,7 @@ export async function raiseDistanceObligations(db) {
     const fee = offer.rec.fee_cents;
     const last = await latestFeeQuote(db, w.id, w.dq_id);
     const sent = last && !last.outcome ? last : null;
-    const subtotal = w.subtotal_cents === null || w.subtotal_cents === undefined
-      ? subtotalOf(w) : Number(w.subtotal_cents);
+    const subtotal = quoteSubtotal(w, w);
     const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: w.amount_override_cents });
     const mins = offer.rec.minutes;
     const tail = mins + ' min one way' + (offer.trips > 1 ? ' \u00b7 ' + offer.trips + ' trips' : '') +
@@ -290,7 +255,7 @@ export async function raiseDistanceObligations(db) {
       specs.push({
         type: 'LONG_DISTANCE_PRICE_REQUIRED', entityType: 'order', entityId: w.id, urgency: 'HIGH',
         summary: 'Text ' + shortFirstLast(w.customer_name) + ' the long-distance fee: ' + feeWords(fee) +
-          (priceKnown && subtotal !== null ? ' (total ' + feeWords(subtotal + fee) + ')' : ''),
+          (priceKnown && subtotal !== null ? ' (total ' + feeWords(totalWithFee(w, subtotal, fee)) + ')' : ''),
         detail: tail
       });
     }
@@ -329,11 +294,12 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
   const db = requireDb(context.env);
   await refreshLegacyProposals(db).catch(() => 0);
+  await settleDeliveredFees(db).catch(() => null);
   const livePolicy = await readPolicy(db);
 
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id AS order_id, o.customer_name, o.title, o.address, o.phone, o.distance_state,
-            o.distance_fee_cents, o.amount_due_cents, o.amount_override_cents,
+            o.distance_fee_cents, o.amount_due_cents, o.amount_override_cents, o.pricing_treatment,
             o.package, o.custom_pieces, o.service,
             o.requested_date, o.planned_date,
             q.id AS dq_id, q.quote_version, q.road_minutes, q.road_miles, q.excess_minutes,
@@ -353,10 +319,11 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY q.road_minutes DESC`
   ).all();
 
+  /* Which of the far orders still to be told have their fee inside an UNSENT confirmation (operator-release-b-3). */
+  const foldedIds = await foldedFeeOrders(db, rows.filter((r) => r.distance_state === 'AWAITING_DISTANCE_FEE_APPROVAL').map((r) => r.order_id));
   const orders = [];
   for (const r of rows) {
-    const subtotal = r.subtotal_cents === null || r.subtotal_cents === undefined
-      ? subtotalOf(r) : Number(r.subtotal_cents);
+    const subtotal = quoteSubtotal(r, r);
     const unmeasured = r.road_minutes === null || r.road_minutes === undefined;
     const offer = unmeasured ? null : await offerFor(db, { ...r, id: r.order_id }, r, { livePolicy });
     const rec = offer ? offer.rec : null;
@@ -367,12 +334,12 @@ export const onRequestGet = handler(async (context) => {
     const priceKnown = orderPriceKnown({ subtotalCents: subtotal, overrideCents: r.amount_override_cents });
     const recFee = rec && rec.fee_cents !== null ? rec.fee_cents : null;
     const knownTotal = (priceKnown && subtotal !== null && r.proposed_fee_cents !== null && r.proposed_fee_cents !== undefined)
-      ? subtotal + Number(r.proposed_fee_cents) : null;
+      ? totalWithFee(r, subtotal, Number(r.proposed_fee_cents)) : null;
     const shown = feePresentation({ state: r.distance_state,
       feeCents: r.distance_state === 'FEE_ACCEPTED' ? r.distance_fee_cents : r.proposed_fee_cents,
-      subtotalCents: subtotal, priceKnown });
-    const textFee = sent ? sent.quoted_fee_cents : recFee;
-    const textTotal = priceKnown && subtotal !== null && textFee !== null ? subtotal + textFee : null;
+      subtotalCents: subtotal, priceKnown, feeIncluded: overrideIncludesFee(r) });
+    /* The confirmation text (acknowledgment.mjs) takes these two numbers from the same function. */
+    const { fee_cents: textFee, total_cents: textTotal } = feeTextFigures({ rec, sent, subtotal, priceKnown, order: r });
     const settled = isSettled(r.distance_state);
     const phase = settled ? 'DONE' : unmeasured ? 'ADDRESS' : (sent ? 'WAITING' : (last ? 'CLOSED' : 'TEXT'));
     orders.push({
@@ -435,6 +402,9 @@ export const onRequestGet = handler(async (context) => {
       last_name_words: salutationOrNull(r.customer_name, { title: r.title }) ? null : LAST_NAME_NEEDED_WORDS,
       /* WHETHER THE CUSTOMER WAS TOLD (OS1): an answer recorded on this quote is the customer
          having been told and having said something. Until then, nobody has recorded telling them. */
+      /* TRUE while the order's confirmation is unsent and carries the fee: the confirmation is the one thing to send, so
+         the screens do not list this order as a fee text to send, and opening its fee opens the confirmation. */
+      confirmation_unsent: foldedIds.has(r.order_id),
       customer_told: !!r.answered_at || !!sent,
       answered_as: r.answered_as, answered_at: r.answered_at,
       answered_by: r.answered_by, answered_note: r.answered_note,
@@ -445,7 +415,7 @@ export const onRequestGet = handler(async (context) => {
   return ok({
     orders,
     waiting: orders.filter((o) => !o.settled).length,
-    to_text: orders.filter((o) => o.phase === 'TEXT').length,
+    to_text: orders.filter((o) => o.phase === 'TEXT' && !o.confirmation_unsent).length,
     waiting_on_answer: orders.filter((o) => o.phase === 'WAITING').length,
     barn: '4081 Timber Ridge Road, Ball Ground, GA',
     basis: 'One-way road time and road miles from the barn, from real road data. ' +
@@ -473,7 +443,7 @@ export const onRequestPost = handler(async (context) => {
   if (!orderId) return badRequest('order_id is required');
 
   const order = await db.prepare(
-    `SELECT id, customer_name, title, address, amount_due_cents, amount_override_cents,
+    `SELECT id, customer_name, title, address, amount_due_cents, amount_override_cents, pricing_treatment,
             distance_state, distance_fee_cents, order_status
        FROM orders WHERE id = ?`).bind(orderId).first();
   if (!order) return notFound('No such order');
@@ -531,14 +501,15 @@ export const onRequestPost = handler(async (context) => {
       customer_message: customerFeeText({
         surchargeCents: quote.surcharge_cents,
         /* No known price, no total in the text (PL-3). */
-        totalCents: quote.total_cents === undefined || !priceKnown ? null : quote.total_cents,
+        totalCents: quote.total_cents === undefined || !priceKnown ? null
+          : totalWithFee(order, subtotal, quote.surcharge_cents),
         customerName: order.customer_name, title: order.title, actor: actor && actor.identity
       }),
       last_name_needed: !who,
       last_name_words: who ? null : LAST_NAME_NEEDED_WORDS,
       price_known: priceKnown,
       ...feePresentation({ state: quote.state, feeCents: quote.surcharge_cents,
-        subtotalCents: subtotal, priceKnown }),
+        subtotalCents: subtotal, priceKnown, feeIncluded: overrideIncludesFee(order) }),
       road_available: road.available, road_reason: road.reason || null
     });
   }
@@ -617,6 +588,10 @@ export async function applyDistanceAnswer(db, { order, current, answer, fee, not
     before: { state: order.distance_state, fee_cents: order.distance_fee_cents },
     after: { state, fee_cents: fee, quote_version: current.quote_version, note: note || null }
   });
+
+  /* A fee waived by hand on an order that was ALREADY DELIVERED (David P., 10/12) closes its unanswered fee text too (the sweep, narrowed
+     to this order): no view reports an unanswered quote for a delivered order. Nothing happens for an order that is not delivered. */
+  if (answer === 'WAIVED') await settleDeliveredFees(db, { orderIds: [orderId] }).catch(() => null);
 
   /* THE ANSWER IS THE ONLY HUMAN STEP (CR1, distance fee). What the customer owes,
      what the driver is told to collect on a day already sent, and an existing

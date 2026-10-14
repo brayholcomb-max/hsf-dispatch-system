@@ -81,12 +81,17 @@ export function noPackageDetail(order) {
    says "stacked". It asks, it does not assume: the Fill My Space line is the same two choices either way,
    with the customer's own hint put first when their note suggests it. Null when the customer cannot be
    addressed or has no number to text. */
+/* THE QUESTION, ONE COPY: the ready text and the follow-up (the waiting box) ask the same thing in the same words. */
+export function noPackageQuestion(order) {
+  return fillHint(order)
+    ? 'It sounds like you may want us to fill your space (we price it by what fits). Is that right, or would you rather have a specific size like a Junior?'
+    : 'Would you like us to fill your space (we price it by what fits) or a specific size like a Junior?';
+}
+
 export function noPackageText(order, actor = null) {
   const sal = customerSalutation(order && order.customer_name, { title: order && order.title });
   if (!sal.ok) return null;
-  const ask = fillHint(order)
-    ? 'It sounds like you may want us to fill your space (we price it by what fits). Is that right, or would you rather have a specific size like a Junior?'
-    : 'Would you like us to fill your space (we price it by what fits) or a specific size like a Junior?';
+  const ask = noPackageQuestion(order);
   return withoutEmDash('Hi ' + sal.salutation + ', ' + senderPhrase(actor) + ' Thank you so much for your order! ' +
     'It came through without a package selected. ' + ask + ' Thanks again!');
 }

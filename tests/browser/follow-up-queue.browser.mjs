@@ -1,4 +1,4 @@
-/* P5B — TWELVE FOLLOW-UPS, ONE CARD (2026-09-20).
+/* P5B — TWELVE FOLLOW-UPS, ONE CARD (2026-09-20; Bray's DAY-AFTER TEXTS, day-after-1).
  *
  * P5A shipped one TODAY card per delivery. Its first production load raised twelve and took the
  * screen from about 31 items to 43. The owner's rule: routine courtesy gets ONE card, an
@@ -46,7 +46,7 @@ const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
  * still considered TODAY, so yesterday's delivery came back TOO_SOON and the queue was one
  * short. HSF has been bitten by this before in dev-seed. The server's own business date is the
  * only correct starting point. */
-const BUSINESS_TODAY = (await call('/api/operator/comms?follow_ups=1')).data.today;
+const BUSINESS_TODAY = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
 const daysBefore = (n) => {
   const d = new Date(BUSINESS_TODAY + 'T00:00:00.000Z');
   d.setUTCDate(d.getUTCDate() - n);
@@ -74,7 +74,7 @@ await call('/api/operator/availability', { body: { date: DAY, driver_id: drv.dat
  * actually queries: an order, a dated route for that driver, a COMPLETE stop, and a completion
  * event. That is exactly what a delivered day leaves behind. */
 const firstOrder = await call('/api/operator/orders', { body: { source_type: 'MANUAL',
-  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used (no title is ever guessed) */
+  submission_id: 'fq-' + stamp + '-0', customer_name: 'Queuecust0 Zz' + stamp, title: 'Mr.',
   phone: '(555) 035-1000', address: '20 Queue Rd ' + stamp + ', Cumming', service: 'STACKED',
   requested_date: DAY, time_window: '8:00am-6:00pm',
   items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
@@ -103,6 +103,8 @@ const DRIVER_ID = drv.data.driver_id;
 for (let i = 1; i < N; i++) {
   const oid = 'ord_fq_' + stamp + '_' + i;
   const d = daysBefore(i + 2);
+  /* owner rule 2026-10-06: Mr. is recorded on these fixtures, so their texts greet "Mr." + surname
+     (the first word "Queuecust<n>" is not a first name, and there is no "Mr." default any more). */
   sql(`INSERT INTO orders (id, canonical_key, customer_name, title, phone, address, package, service,
         order_status, requested_date, planned_date, amount_due_cents, created_at, updated_at, data_mode)
        VALUES (${lit(oid)}, ${lit('fqk' + stamp + i)}, ${lit('Queuecust' + i + ' Zz' + stamp)}, 'Mr.',
@@ -124,6 +126,9 @@ for (let i = 1; i < N; i++) {
 /* The real one becomes yesterday's, so the newest routine follow-up is a delivery the app saw
    end to end. */
 sql(`UPDATE routes SET route_date = ${lit(daysBefore(1))} WHERE route_date = ${lit(DAY)};`);
+/* The day after counts from COMPLETE: the real delivery's completion events move to yesterday too (day-after-1). */
+sql(`UPDATE completion_events SET client_created_at = ${lit(daysBefore(1) + 'T17:30:00.000Z')}, server_received_at = ${lit(daysBefore(1) + 'T17:30:00.000Z')}
+      WHERE route_stop_id IN (SELECT id FROM route_stops WHERE order_id = ${lit(orderIds[0])});`);
 sql(`UPDATE orders SET planned_date = ${lit(daysBefore(1))}, requested_date = ${lit(daysBefore(1))}
       WHERE id = ${lit(orderIds[0])};`);
 
@@ -137,38 +142,38 @@ ok('and a backlog of ' + N + ' spread across ' + N + ' days exists', true);
 
 /* ---------------------------------------------------------------- server half */
 {
-  const q = await call('/api/operator/comms?follow_ups=1');
+  const q = (await call('/api/operator/messages?type=DAY_AFTER')).data;
   /* THIS SUITE'S ROWS (P2R-FINAL). The queue is database-wide, and earlier suites in a gate
      round legitimately leave follow-ups of their own; judging theirs made this fail on
      somebody else's fixture. The screen half compares with the server's own total. */
-  const MINE = q.data.follow_ups.filter((f) => orderIds.includes(f.order_id));
-  TOTAL = q.data.count;
+  const MINE = q.items.filter((f) => orderIds.includes(f.order_id));
+  TOTAL = q.items.length;
   /* WHICH ONES, NOT JUST HOW MANY — a count that disagrees is not diagnosable on its own. */
-  const shape = MINE.map((f) => f.days_ago + 'd:' + f.band);
+  const shape = MINE.map((f) => f.source.days_ago + 'd:' + f.source.band);
   const why = [];
   for (const id of orderIds) {
     const d = await call('/api/operator/orders/' + id);
     const f = d.data && d.data.follow_up;
-    why.push((f ? f.days_ago + 'd' : '?') + ':' + (f ? (f.eligible ? 'due' : f.blockers.join('+')) : 'none') +
+    why.push((f ? f.days_ago + 'd' : '?') + ':' + (f ? (f.eligible ? 'due' : f.hold) : 'none') +
              ':' + (d.data && d.data.order ? d.data.order.order_status : '?'));
   }
   ok('the queue holds every one of them', MINE.length === N,
      { got: MINE.length, expected: N, shape, per_order: why });
   ok('  the customer HSF had to fix something for is FIRST',
-     MINE[0].order_id === HURT, MINE[0]);
-  ok('  even though newer ones exist', MINE[0].days_ago ===
-     Math.max(...MINE.map((f) => f.days_ago)), MINE.map((f) => f.days_ago));
-  const newest = MINE[1];
-  ok('  then the newest routine one', newest.days_ago === 1, newest.days_ago);
-  ok('  whose message says yesterday', /yesterday/.test(newest.text), newest.text.slice(0, 160));
-  const oldest = MINE.find((f) => f.days_ago >= 3);
-  ok('  while a week-old one does NOT say yesterday', !/yesterday/.test(oldest.text),
-     oldest.text.slice(0, 160));
-  ok('    calling it a recent delivery instead', /recent firewood delivery/.test(oldest.text),
-     oldest.text.slice(0, 160));
+     MINE[0].order_id === HURT, MINE[0].order_id);
+  ok('  even though newer ones exist', MINE[0].source.days_ago ===
+     Math.max(...MINE.map((f) => f.source.days_ago)), MINE.map((f) => f.source.days_ago));
+  const newest = MINE.find((f) => f.source.days_ago === 1);
+  ok('  the newest routine one is yesterday\'s', !!newest, MINE.map((f) => f.source.days_ago));
+  ok('  whose message says yesterday', /after your delivery yesterday\./.test(newest.draft), newest.draft.slice(0, 200));
+  const oldest = MINE.find((f) => f.source.days_ago >= 3);
+  ok('  while an older one does NOT say yesterday', !/yesterday/.test(oldest.draft),
+     oldest.draft.slice(0, 200));
+  ok('    it says the real day instead', /after your delivery on (\w+day|[A-Z][a-z]+ \d+)\./.test(oldest.draft),
+     oldest.draft.slice(0, 200));
   ok('  every row carries who delivered it',
-     MINE.every((f) => f.delivered_by_words && f.delivered_by_words.value),
-     MINE.map((f) => f.delivered_by_words && f.delivered_by_words.label));
+     MINE.every((f) => f.source.delivered_by_words && f.source.delivered_by_words.value),
+     MINE.map((f) => f.source.delivered_by_words && f.source.delivered_by_words.label));
   ok('  and a number to send it to', MINE.every((f) => f.phone));
 }
 
@@ -186,55 +191,55 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
   var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-    var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
+    var s=document.getElementById('identitySel');if(s)s.value='BRAY';
     document.getElementById('deviceLabel').value='FQ '+Date.now();document.getElementById('newPin').value='3131';
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
   return 1;})()`);
 ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
 
 /* ------------------------------------------------- THE POINT OF THE WHOLE PASS */
-ok('TODAY carries ONE follow-up card, not ' + N,
-   await waitFor(`document.querySelectorAll('[data-act="followup-queue"]').length === 1`, 40000));
+ok('TODAY carries ONE day-after card, not ' + N,
+   await waitFor(`document.querySelectorAll('.exc [data-act="dayafter-open"]').length === 1`, 40000));
 ok('  and no per-customer follow-up card survives anywhere on it',
    await js(`document.querySelectorAll('[data-act="followup-copy"]').length === 0`));
 {
+  /* TODAY shows the first card and the rest behind "N more things"; show it the way a person would. */
   await js(`(function(){
-    var d=document.querySelector('[data-act="followup-queue"]');
-    var det=d&&d.closest('details'); if(det)det.open=true; return 1;})()`);
+    var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc');
+    if (e && e.classList.contains('today-off')) { var m=document.querySelector('[data-act="today-more"]'); if (m) m.click(); }
+    return 1;})()`);
   await wait(500);
-  const words = await js(`(function(){
-    var b=document.querySelector('[data-act="followup-queue"]');
-    if(!b) return '';
-    var n=b.parentElement;
-    for(var i=0;i<6&&n;i++){var t=(n.innerText||'').trim(); if(t.length>40) return t; n=n.parentElement;}
-    return '';})()`);
-  ok('  the card states the count', new RegExp(TOTAL + ' customer follow-ups waiting').test(words), words.slice(0, 300));
-  ok('  and how far back the oldest goes', /older, back to \d{4}-\d{2}-\d{2}/.test(words), words.slice(0, 300));
+  const words = await js(`(function(){ var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc'); return e?e.innerText:''; })()`);
+  ok('  the card states the count', new RegExp('DAY-AFTER TEXTS: ' + TOTAL).test(words), words.slice(0, 300));
+  ok('  and how many are overdue', /\d+ overdue/.test(words), words.slice(0, 300));
   ok('  and that one of them had a problem HSF fixed', /come first/.test(words), words.slice(0, 300));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('fq-today-390');
 
-/* ----------------------------------------------------------- one tap, one list */
-await js(`document.querySelector('[data-act="followup-queue"]').click()`);
-ok('one tap opens the queue', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));
+/* ----------------------------------------------------------- one tap, one customer; VIEW ALL, the list */
+await js(`document.querySelector('.exc [data-act="dayafter-open"]').click()`);
+ok('one tap opens the sheet, one customer at a time', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
+await js(`document.querySelector('#daBody [data-act="da-viewall"]').click()`);
+ok('VIEW ALL opens the whole list', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));
 {
   /* This suite's first row: rows from other suites' fixtures may sit above it. */
-  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
+  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
-  ok('  each row carries the message already written',
-     await js(`document.querySelectorAll('.fu-msg').length === ${TOTAL}`));
-  ok('  and says who delivered it', /Delivered by: Bowmanzz/.test(first), first.slice(0, 260));
-  ok('  and how long ago', /Delivered .*days ago|Delivered yesterday/.test(first), first.slice(0, 260));
-  ok('  with TEXT as the primary action',
-     await js(`!!document.querySelector('[data-act="followup-text"]')`));
+  /* customer-messaging-1 (owner rule 2026-10-06): each follow-up is one compact row and its words sit behind MORE. */
+  ok('  each row carries the message already written (behind MORE)',
+     await js(`document.querySelectorAll('[data-followup] .msgq-text').length === ${TOTAL}`));
+  ok('  and says who delivered it', /Delivered by Bowmanzz/.test(first), first.slice(0, 260));
+  ok('  and how late', /\d+ DAYS? OVERDUE|Due today/.test(first), first.slice(0, 260));
+  ok('  with TEXT as the one primary action',
+     await js(`!!document.querySelector('[data-followup] .msgq-act [data-act="msgq-text"].btn--primary')`));
   /* READ IT BEFORE YOU SEND IT. A fixed row count clipped the longer backlog wording
      mid-sentence, which is the one thing this box exists to prevent. */
-  ok('  and every message is shown in full, not clipped', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
-    for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
-    return b.length > 0;})()`));
+  ok('  and an opened message is shown in full, not clipped', await js(`(function(){
+    var row=document.querySelector('[data-followup]'); row.querySelector('[data-act="msgq-expand"]').click();
+    var b=row.querySelector('.msgq-text');
+    return !!b && b.offsetHeight > 0 && b.scrollHeight <= b.clientHeight + 2;})()`));
 }
 await chrome.screenshot('fq-queue-390');
 
@@ -244,8 +249,8 @@ await js(`(function(){
   try{Object.defineProperty(navigator,'clipboard',{configurable:true,
     value:{writeText:function(t){window.__copied.push(t);return Promise.resolve();}}});}catch(e){}
   return 1;})()`);
-const FIRST_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
-await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-copy"]').click()`);
+const FIRST_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="msgq-copy"]').click()`);
 await wait(1500);
 {
   const copied = await js(`(window.__copied||[])[0]||''`);
@@ -261,16 +266,16 @@ await wait(2500);
 {
   const after = await call('/api/operator/comms?order_id=' + FIRST_ID);
   ok('saying yes records it', (after.data.events || []).some((e) => e.type === 'FOLLOW_UP_SENT'));
-  ok('  and the list is one shorter, in place',
-     await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL - 1}`, 20000));
+  ok('  and that row is now the delivery\'s review request: still one row per delivery, in place',
+     await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL} && !document.querySelector('[data-followup="${FIRST_ID}"][data-type="FOLLOW_UP"]') && !!document.querySelector('[data-followup="${FIRST_ID}"][data-type="REVIEW_REQUEST"]')`, 20000));
   ok('  with the sent one now waiting on an answer',
      /* This suite's sent one: other suites may leave their own sent follow-ups waiting too. */
      await waitFor(`document.querySelectorAll('[data-act="followup-outcome"][data-id="${FIRST_ID}"]').length === 3`, 20000));
 }
 
 /* ------------------------------------------------- skipping keeps the reason */
-const SKIP_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
-await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="followup-skip"]').click()`);
+const SKIP_ID = await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().getAttribute('data-followup')`);
+await js(`(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})().querySelector('[data-act="msgq-skip"]').click()`);
 ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')`, 15000));
 {
   await js(`document.querySelector('[data-sheet-ok]').click()`);
@@ -298,9 +303,8 @@ ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')
   const d = await call('/api/operator/orders/' + FIRST_ID);
   ok('a reported problem is recorded on the order', d.data.follow_up.outcome === 'FOLLOW_UP_PROBLEM',
      d.data.follow_up);
-  ok('  and pauses that customer’s review ask',
-     d.data.review_request.eligible === false &&
-     d.data.review_request.blockers.includes('OPEN_SERVICE_ISSUE'), d.data.review_request);
+  ok('  and pauses that customer’s review request',
+     d.data.follow_up.step === null && d.data.follow_up.review_state === 'ISSUE_OPEN', d.data.follow_up);
   /* NOT A NOTE ON A SCREEN. It is the record that means HSF owes somebody something, with its
      money treatment left UNRESOLVED because nobody has decided yet what it costs. */
   const back = await call('/api/operator/back-office');
@@ -331,7 +335,7 @@ await chrome.screenshot('fq-queue-after-390');
   ok('  it is simply what happened', d.data.follow_up.outcome === 'FOLLOW_UP_NO_REPLY',
      d.data.follow_up);
   ok('  and it never blocks that customer being asked for a review',
-     d.data.review_request.eligible === true, d.data.review_request);
+     d.data.follow_up.step === 'REVIEW_REQUEST' && d.data.follow_up.review_state === 'REQUEST_DUE', d.data.follow_up);
 }
 
 /* ------------------------------------------- the review attribution surface */
@@ -394,10 +398,13 @@ await js(`(function(){
   return 1;})()`);
 await wait(900);
 await js(`(function(){
-  var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
+  var b=document.createElement('button'); b.setAttribute('data-act','messages-open');
   b.id='zzQsz'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-await waitFor(`document.querySelectorAll('.fu-msg').length > 0`, 20000);
-ok('the queue is open for the size sweep', await js(`document.querySelectorAll('.fu-msg').length > 0`));
+await waitFor(`document.querySelectorAll('[data-followup] .msgq-text').length > 0`, 20000);
+/* customer-messaging-1: open every follow-up row so its words are on screen for the sweep. */
+await js(`(function(){var r=document.querySelectorAll('[data-followup] [data-act="msgq-expand"]');for(var i=0;i<r.length;i++)r[i].click();return r.length;})()`);
+await wait(500);
+ok('the queue is open for the size sweep', await js(`document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text').length > 0`));
 for (const w of [320, 375, 430]) {
   await chrome.setViewport(w, 844); await wait(500);
   const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
@@ -405,7 +412,7 @@ for (const w of [320, 375, 430]) {
   /* The same message wraps to more lines on a narrower phone. A height measured at 390 and
      never recomputed clipped the last line of every one of them. */
   ok(w + 'px: every message is still shown in full', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
+    var b=document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text');
     for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
     return b.length > 0;})()`));
   await chrome.screenshot('fq-queue-' + w);
@@ -416,7 +423,7 @@ await js(`document.documentElement.style.fontSize='32px'`); await wait(700);
   const L = await js(`(function(){return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth};})()`);
   ok('200% text: still fits', L.sw <= L.vw + 1, L);
     ok('200% text: every message is still shown in full', await js(`(function(){
-    var b=document.querySelectorAll('.fu-msg');
+    var b=document.querySelectorAll('.msgq-more:not([hidden]) .msgq-text');
     for (var i=0;i<b.length;i++){ if (b[i].scrollHeight > b[i].clientHeight + 2) return false; }
     return b.length > 0;})()`));
 
@@ -446,21 +453,31 @@ for (const n of [1, 3, 4, 5, 6]) {
 {
   await js(`(function(){var b=document.querySelector('[data-act="more-back"]'); if(b)b.click(); return 1;})()`);
   await wait(800);
-  /* Skip everyone still waiting, so the queue is genuinely empty rather than merely unopened. */
-  const left = await call('/api/operator/comms?follow_ups=1');
-  for (const f of left.data.follow_ups || []) {
-    await call('/api/operator/comms', { body: { order_id: f.order_id, skip: true,
-      reason: 'Fixture cleanup — browser/follow-up-queue' } });
+  /* Deal with everyone still waiting, so the queue is genuinely empty rather than merely unopened:
+     a skipped check-in, a sent review request, a sent thank-you. */
+  const left = await call('/api/operator/messages?type=DAY_AFTER');
+  for (const f of left.data.items || []) {
+    if (f.type === 'FOLLOW_UP') {
+      await call('/api/operator/comms', { body: { order_id: f.order_id, skip: true,
+        reason: 'Fixture cleanup — browser/follow-up-queue' } });
+    }
   }
-  const now = await call('/api/operator/comms?follow_ups=1');
-  ok('the queue empties once everyone is dealt with', now.data.count === 0, now.data.count);
+  for (const f of (await call('/api/operator/messages?type=DAY_AFTER')).data.items || []) {
+    await call('/api/operator/comms', { body: { order_id: f.order_id, type: f.type === 'THANK_YOU' ? 'THANK_YOU_SENT' : 'REVIEW_REQUEST_SENT',
+      body_text: 'fixture cleanup', confirm_sent: true } });
+  }
+  const now = await call('/api/operator/messages?type=DAY_AFTER');
+  ok('the queue empties once everyone is dealt with', now.data.items.length === 0, now.data.items.length);
   await js(`(function(){var m=document.getElementById('moreBtn'); if(m&&m.textContent==='Done')m.click(); return 1;})()`);
   await wait(600);
   await js(`(function(){
-    var b=document.createElement('button'); b.setAttribute('data-act','followup-queue');
+    var b=document.createElement('button'); b.setAttribute('data-act','messages-open');
     b.id='zzQ'; document.getElementById('main').appendChild(b); b.click(); return 1;})()`);
-  ok('  and says so rather than showing a blank sheet',
-     await waitFor(`/Nobody is owed a check-in/i.test((document.getElementById('sheetBody')||{}).innerText||'')`, 20000));
+  /* customer-messaging-1: the follow-ups live in the shared customer messages; with every one dealt
+     with, the screen has no follow-up row and its summary still answers (never a blank screen). */
+  ok('  and says so rather than showing a blank screen',
+     await waitFor(`!!document.querySelector('.msgq-head') && !document.querySelector('[data-followup]') &&
+       /to handle|Nobody is owed a message/.test((document.getElementById('msgqSummary')||{}).textContent||'')`, 20000));
   await chrome.screenshot('fq-empty-390');
 }
 

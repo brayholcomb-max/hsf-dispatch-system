@@ -45,9 +45,9 @@ function ins(table, values) {
   /* 0093 (delivery-fee-economics-1) is the one deliberate exception: it records the quotes that are
      sent and what customers answered, and adds the policy snapshot to the quote store. It adds no
      column to orders and never touches amount_due_cents or the fee columns' meaning. */
-  const touches = after.filter((m) => m !== '0093_delivery_fee_quotes.sql' && /distance_fee|distance_state|order_distance_quotes/.test(
+  const touches = after.filter((m) => m !== '0093_delivery_fee_quotes.sql' && m !== '0101_fee_quote_delivered_before_answer.sql' && /distance_fee|distance_state|order_distance_quotes/.test(
     readFileSync(new URL(m, dir), 'utf8')));
-  eq('NO NEW MIGRATION for the fee: nothing after 0072 touches it (except 0093, the quote record)', touches, []);
+  eq('NO NEW MIGRATION for the fee: nothing after 0072 touches it (except 0093, the quote record, and 0101, which only adds the delivered-before-answer outcome to it)', touches, []);
 }
 
 const DAY = '2031-03-08';

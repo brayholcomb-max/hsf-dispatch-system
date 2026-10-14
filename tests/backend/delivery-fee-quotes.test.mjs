@@ -311,12 +311,13 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   };
   const mine = () => w.raw.prepare(`SELECT category, subject_id FROM notification_sends WHERE category IN ('LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER') AND delivered > 0`).all();
 
-  ok('the two kinds are in the catalogue: Lyle, default on, not urgent',
+  ok('the two kinds are in the catalogue: Lyle, default on; the fee-needed one is urgent (time-dependent), the no-answer one is not',
     ['LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER'].every((c) => { const k = NOTIFY_KINDS.find((x) => x.category === c);
-      return k && k.owner === 'OPERATOR' && k.urgent === false && defaultRules().kinds[c].on === true && defaultRules().kinds[c].to === 'OWNER'; }));
-  eq('  the lock-screen sentences are constant, with no name and no amount',
+      return k && k.owner === 'OPERATOR' && k.urgent === (c === 'LONG_DISTANCE_QUOTE_NEEDED') && defaultRules().kinds[c].on === true && defaultRules().kinds[c].to === 'OWNER'; }));
+  eq('  the words name the customer (a sample here) and the one thing to do, with no amount',
     ['LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER'].map((c) => pushSentence(c, { delivery_date: today })),
-    ['HSF: A long-distance customer needs a fee text.', 'HSF: A long-distance customer has not answered the fee text in a day.']);
+    ['Fee needed: Mr. Smith\u2019s order. 51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.',
+     'Mr. Smith hasn\u2019t answered the fee text. It has been over a day. Tap to record what they said.']);
 
   const local = w.order('loc', { minutes: 45 }); const lr = await local.measure(45, 30);
   const free = w.order('f44', { minutes: 44 }); await free.measure(44, 30);
@@ -324,18 +325,21 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   eq('  nothing is pushed for an order at 45 minutes or under', (await run()).length, 0);
   eq('  and there is no card for it', w.raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().n, 0);
 
-  const far = w.order('far', { name: 'Colin Secretname' }); await far.measure(51, 28);
+  const far = w.order('far', { name: 'Casey Secretname' }); await far.measure(51, 28);
   const pushed = await run();
   eq('measured at 51 minutes: one push, LONG_DISTANCE_QUOTE_NEEDED, to Lyle only', [pushed.length, pushed[0] && pushed[0].category, mine().length], [1, 'LONG_DISTANCE_QUOTE_NEEDED', 1]);
   ok('  to Lyle\'s phone, not Bray\'s', hits.some((h) => h.url === 'https://push.test/lyle') && !hits.some((h) => h.url === 'https://push.test/bray'));
   const obl = w.raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().id;
   const lock = await latestPushFor(w.db, 'https://push.test/lyle');
-  eq('  the lock screen is the constant sentence', lock.body, 'HSF: A long-distance customer needs a fee text.');
-  ok('  with no name and no amount', !/Colin|Secretname|\$/.test(JSON.stringify(lock)));
-  eq('  a tap opens that exact card', lock.url, '/operator/#card=' + encodeURIComponent('obl:' + obl) + '&open=today');
+  eq('  the lock screen names the customer by first name (no title on file and an unisex first name), the drive and the fee', [lock.title, lock.body],
+     ['Fee needed: Casey\u2019s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
+  ok('  with no surname', !/Secretname/.test(JSON.stringify(lock)));
+  ok('  a tap opens that order\u2019s fee sheet, carrying the task and its own alert id',
+     /^\/operator\/#to=today&open=fee&order=[^&]+&card=obl%3A[^&]+&task=obl%3A[^&]+&ev=oev_/.test(lock.url) &&
+     lock.url.indexOf(encodeURIComponent('obl:' + obl)) !== -1, lock.url);
   const body = await (await todayGet({ request: new Request('https://x/api/operator/today', { headers: { Authorization: 'Bearer t' } }), env: w.env, params: {}, waitUntil: () => {} })).json();
   const card = (body.needs_you || []).find((n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED');
-  ok('  TODAY carries that key on the card, in the TEXT phase, with the policy fee in its title', card && (card.card_keys || []).includes('obl:' + obl) && card.fee_phase === 'TEXT' && /Text Colin S\. the long-distance fee: \$20 \(total \$315\)/.test(card.title || card.summary || ''), card);
+  ok('  TODAY carries that key on the card, in the TEXT phase, with the policy fee in its title', card && (card.card_keys || []).includes('obl:' + obl) && card.fee_phase === 'TEXT' && /Text Casey S\. the long-distance fee: \$20 \(total \$315\)/.test(card.title || card.summary || ''), card);
   eq('  the card is Lyle\'s', card && card.owner, 'OPERATOR');
   for (let i = 0; i < 4; i++) await far.measure(51, 28);
   await run(); await run();
@@ -355,7 +359,7 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   eq('once the text is sent there is no new "needs a text" alert', (await run()).length, 0);
   const body2 = await (await todayGet({ request: new Request('https://x/api/operator/today', { headers: { Authorization: 'Bearer t' } }), env: w.env, params: {}, waitUntil: () => {} })).json();
   const card2 = (body2.needs_you || []).find((n) => n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.entity_id === far.id);
-  eq('  the same card now says it is waiting on the answer', [card2 && card2.fee_phase, card2 && /^Waiting on Colin about the \$20 fee$/.test(card2.title || card2.summary || '')], ['WAITING', true]);
+  eq('  the same card now says it is waiting on the answer', [card2 && card2.fee_phase, card2 && /^Waiting on Casey about the \$20 fee$/.test(card2.title || card2.summary || '')], ['WAITING', true]);
 
   /* the 24 hour nudge */
   const young = w.order('young'); await young.measure(60, 40); await sent(w, young.id);
@@ -370,15 +374,20 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
   ok('  once the outcome is recorded the nudge event resolves', w.raw.prepare(`SELECT COUNT(*) AS n FROM operator_events WHERE event_type = 'LONG_DISTANCE_NO_ANSWER' AND resolved_at IS NULL`).get().n === 0 ||
      (await run(), w.raw.prepare(`SELECT COUNT(*) AS n FROM operator_events WHERE event_type = 'LONG_DISTANCE_NO_ANSWER' AND resolved_at IS NULL`).get().n === 0));
 
-  /* quiet hours hold it (not urgent) */
+  /* the fee-needed alert is URGENT (owner 2026-10-11: the customer must hear before the plan is sent), so quiet
+     hours do not hold it; the no-answer nudge is not, and is held */
   const rules = defaultRules();
   const eastern = (date, hh, mm) => { let t = Date.parse(date + 'T12:00:00Z'); for (let i = 0; i < 3; i++) t += ((hh * 60 + mm) - businessMinutes(t)) * 60000; return t; };
   const night = eastern(today, 22, 0);
-  const ev = { push_category: 'LONG_DISTANCE_QUOTE_NEEDED', owner: 'OPERATOR', occurred_at: new Date(night).toISOString() };
-  eq('at 10 PM the alert is held for quiet hours', [decide(rules, ev, night + 5 * 60000).send, decide(rules, ev, night + 5 * 60000).reason], [false, 'QUIET_HOURS']);
+  const urgentEv = { push_category: 'LONG_DISTANCE_QUOTE_NEEDED', owner: 'OPERATOR', occurred_at: new Date(night).toISOString() };
+  eq('at 10 PM the fee-needed alert goes straight through quiet hours (urgent)', decide(rules, urgentEv, night + 5 * 60000).send, true);
+  const ev = { push_category: 'LONG_DISTANCE_NO_ANSWER', owner: 'OPERATOR', occurred_at: new Date(night).toISOString() };
+  eq('at 10 PM the no-answer nudge is held for quiet hours', [decide(rules, ev, night + 5 * 60000).send, decide(rules, ev, night + 5 * 60000).reason], [false, 'QUIET_HOURS']);
   const morning = eastern(addDays(today, 1), 7, 2);
   eq('  and goes at seven in the morning', decide(rules, ev, morning).send, true);
-  eq('  the owner can switch the kind off', decide({ ...rules, kinds: { ...rules.kinds, LONG_DISTANCE_QUOTE_NEEDED: { on: false, to: 'OWNER', through_quiet: false } } }, ev, eastern(today, 14, 0)).reason, 'OFF');
+  eq('  the owner can switch the kind off', decide({ ...rules, kinds: { ...rules.kinds, LONG_DISTANCE_QUOTE_NEEDED: { on: false, to: 'OWNER', through_quiet: false } } }, urgentEv, eastern(today, 14, 0)).reason, 'OFF');
+  eq('  and a rule saved before it was urgent (quiet-hours switch off) cannot hold it back',
+     decide({ ...rules, kinds: { ...rules.kinds, LONG_DISTANCE_QUOTE_NEEDED: { on: true, to: 'OWNER', through_quiet: false } } }, urgentEv, night + 5 * 60000).send, true);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

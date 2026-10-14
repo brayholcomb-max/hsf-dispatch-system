@@ -29,9 +29,9 @@ const DEFAULTS = {
   location: {
     raw_retention_days: null
   },
-  /* WHEN PAY STARTS (timekeeping-1). The owner's decision and nobody else's: BARN_ARRIVAL (the first barn tap of the
-     day) or ROUTE_DEPARTURE (the truck leaving). null means he has NOT chosen, and is reported that way everywhere pay
-     is reviewed; meanwhile HSF keeps paying from the departure, the rule since 5.0H.72 (shift-evidence.mjs). */
+  /* WHEN PAY STARTS (timekeeping-1; decided by the owner 2026-10-11). The rule is the barn time Bray TOLD the driver
+     (TOLD_BARN_TIME, shift-evidence.mjs + told-barn-time.mjs), and null means exactly that. An explicit BARN_ARRIVAL (the
+     first barn tap of the day) or ROUTE_DEPARTURE (the truck leaving) is only an override he may still set. */
   pay: {
     start_basis: null
   }
@@ -96,7 +96,7 @@ export const onRequestPost = handler(async (context) => {
       if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }
       const b = String(v).trim().toUpperCase();
       if (!PAY_START_BASES.includes(b)) {
-        return badRequest('start_basis must be BARN_ARRIVAL or ROUTE_DEPARTURE (or empty: not chosen)');
+        return badRequest('start_basis must be TOLD_BARN_TIME, BARN_ARRIVAL or ROUTE_DEPARTURE (or empty: the told barn time)');
       }
       merged[k] = b;
     } else if (k === 'day_before_send_by') {

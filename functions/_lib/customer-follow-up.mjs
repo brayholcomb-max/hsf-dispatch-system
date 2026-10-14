@@ -1,341 +1,504 @@
-/* THE DAY AFTER: DID THE WOOD ARRIVE ALRIGHT? (P5A, 2026-09-20)
+/* THE DAY AFTER: CHECK IN, ASK FOR A REVIEW, SAY THANK YOU (P5A 2026-09-20; one system, day-after-1 2026-10-11)
  *
- * THE ASK. For every delivery that actually happened, the next day HSF should put a
- * copy-ready follow-up in front of whoever is running the business, so a customer hears from a
- * person rather than from nobody.
+ * THE OWNER'S ASK, in one line: the day after a delivery, put a finished text in front of Bray (or
+ * Lyle) so a customer hears from a person; then, if nothing is wrong, an honest review request;
+ * and if they already reviewed, a thank-you. HSF prepares the words and the order of work. A
+ * person sends from their own phone and taps I SENT IT, and only that records anything.
  *
- * WHAT THIS IS NOT. It is not the Google review ask. That one lives in `review-request.mjs`,
- * has its own eligibility rules, and is deliberately neutral about how somebody felt. This is
- * the plainer thing that comes first: a short message asking whether the delivery was alright.
- * Keeping them separate matters — a customer who had a problem should hear "is everything
- * okay?" and must not be handed a review link in the same breath.
+ * THIS IS THE ONLY DAY-AFTER SYSTEM. It replaced a second, older one (follow-up.mjs: COMPLETE plus
+ * 24 hours, "24-HOUR CHECK-IN") that fed a list no screen reached, and the three-message review
+ * conversation. One definition of "due", one text, one record, one queue.
  *
- * WHAT IT NEVER DOES. It does not send. HSF has never sent a customer message on its own and
- * this does not start. It prepares the words; Bray or Lyle send them from their own phone and
- * say so afterwards, and only that confirmation records FOLLOW_UP_SENT.
+ * WHEN IT IS DUE: THE NEXT CALENDAR DAY, IN GEORGIA. A delivery completed any time on Saturday
+ * (3 PM, or 9 PM after the evening UTC date has already rolled to Sunday) is due on Sunday. Never
+ * completed_at + 24 hours (Saturday 3 PM would be Sunday 3 PM), never a UTC .slice(0, 10)
+ * (Saturday 9 PM ET would be due Monday). The day is businessDate(the COMPLETE instant) + 1, from
+ * business-date.mjs.
  *
- * WHY IT EXPIRES, AND WHY THAT IS NOT LAZINESS. P1's report was stale customer-message tasks
- * sitting in the list for ever. A follow-up about a delivery three weeks ago is not a task
- * anybody is going to do, and pretending otherwise is what makes a list stop being believed.
- * So the window is finite and explicit: past it, the obligation closes itself and says why.
+ * THE STEPS FOR ONE DELIVERY, in order, and only one at a time:
+ *   FOLLOW_UP        the check-in ("How did everything go ...?"). Done when it is sent, skipped, or
+ *                    the customer answered (any answer). Snoozing it holds the whole delivery until
+ *                    tomorrow.
+ *   REVIEW_REQUEST   the neutral Google request (review-request.mjs). Offered when the check-in is
+ *                    done and the delivery is eligible (review-consent.mjs). Never gated on a
+ *                    positive reply.
+ *   THANK_YOU        due once when the delivery is ALREADY REVIEWED by an Operator's mark or a
+ *                    matched review. It replaces the check-in: someone who has already reviewed is
+ *                    thanked, not quizzed.
+ * An OPEN customer issue (service_recovery) hides every step: the service-recovery card on TODAY is
+ * the one thing to do about that customer until it is resolved. Resolving it brings the review
+ * request back; it is never sent by itself.
  *
- * NO NEW TABLE, NO NEW COLUMN. The send and the outcome are both `communication_events` rows,
- * which is already the one place HSF records "this customer was told something". A problem
- * raises an ISSUE, which is already how HSF says "somebody needs to fix this" — rather than a
- * second, parallel idea of trouble that no other screen would know about.
- */
-import { businessDayRange } from './business-date.mjs';
-import { deliveredBy, deliveredByWords, BASIS } from './delivered-by.mjs';
-import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
-import { salutationOrNull, properFirstName } from './customer-name.mjs';
+ * ONE SHARED TRUTH. Everything is derived on read from communication_events (keyed by ORDER, not
+ * by who is looking), service_recovery, review_matches and the completion evidence. A send by
+ * Bray or by Lyle writes the same row, so it is gone for both. No new table, no new column.
+ *
+ * THE WINDOW. A step is offered for WINDOW_DAYS after the delivery. It was 14; production's four
+ * Saturdays since 9/19 had 27 deliveries and not one check-in recorded, and 12 of them were past
+ * 14 days, i.e. real customers a 14-day window would have dropped without a word. So an old
+ * delivery stays due and is shown as N DAYS OVERDUE, the text says when it really was ("on
+ * October 3"), and only past WINDOW_DAYS does it stop being offered. Those are counted
+ * (`expired_count`) and the sheet says so, never dropped silently. */
+import { businessDate, addDays, daysBetween, dayOfWeek, businessDayRange } from './business-date.mjs';
+import { deliveredByMany, deliveredByWords, BASIS } from './delivered-by.mjs';
+import { senderPhrase } from './sender-identity.mjs';
+import { salutationOrNull } from './customer-name.mjs';
+import { readConsent, suppressionFor } from './contact-consent.mjs';
+import { thankYouText } from './review-match.mjs';
+import { reviewRequestText } from './review-request.mjs';
+import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil, reviewLinkRead, linkSentContext,
+         REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, STAGES }
+  from './review-consent.mjs';
+
+export { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT };
 
 /* Sent by a person, confirmed by a person. */
 export const FOLLOW_UP_SENT = 'FOLLOW_UP_SENT';
 
-/* DELIBERATELY PASSED OVER, with a reason, by a person. This is not the same as never having
-   done it: the queue stops asking, and the record says who decided and why. P5B added it so the
-   12-deep historical backlog could be worked honestly instead of silently cleared. */
+/* DELIBERATELY PASSED OVER, with a reason, by a person. */
 export const FOLLOW_UP_SKIPPED = 'FOLLOW_UP_SKIPPED';
 
-/* WHAT CAME BACK. Three outcomes, because those are the three things that actually happen, and
-   the difference between them changes what HSF does next. */
+/* HELD UNTIL TOMORROW. `body_text` is the first business day it comes back (YYYY-MM-DD). */
+export const FOLLOW_UP_SNOOZED = 'FOLLOW_UP_SNOOZED';
+
+/* WHAT CAME BACK. "A PROBLEM" is CUSTOMER HAS AN ISSUE on screen and opens a service_recovery. */
 export const OUTCOMES = {
   ALL_GOOD: 'FOLLOW_UP_ALL_GOOD',     // they answered and it was fine
-  PROBLEM: 'FOLLOW_UP_PROBLEM',       // they answered and something is wrong -> an ISSUE
+  PROBLEM: 'FOLLOW_UP_PROBLEM',       // they answered and something is wrong -> a service recovery
   NO_REPLY: 'FOLLOW_UP_NO_REPLY'      // they never answered, which is normal and not a failure
 };
 const OUTCOME_TYPES = Object.values(OUTCOMES);
 
-/* A follow-up is worth doing for about a fortnight. After that the moment has passed. */
-export const WINDOW_DAYS = 14;
+export const STEPS = { FOLLOW_UP: 'FOLLOW_UP', REVIEW_REQUEST: 'REVIEW_REQUEST', THANK_YOU: 'THANK_YOU' };
 
-const dayNumber = (isoDate) => Math.floor(Date.parse(String(isoDate) + 'T00:00:00.000Z') / 86400000);
-const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || null;
+export const WINDOW_DAYS = 28;
+/* How far past the window we still COUNT what was not offered (so the number is bounded and honest). */
+export const EXPIRED_COUNT_DAYS = 56;
 
-/* HOW LATE IS THIS ONE, in words Lyle can read at a glance.
- *
- * P5B. The card used to say "yesterday" whatever the date was. With a backlog that is simply
- * false, and it also hides the thing he most needs to know before he sends: how late he is. */
-export function deliveredWords(daysAgo, deliveredDate) {
-  const n = Number(daysAgo);
-  if (!Number.isFinite(n)) return deliveredDate ? 'Delivered ' + deliveredDate : 'Delivered';
-  if (n <= 0) return 'Delivered today';
-  if (n === 1) return 'Delivered yesterday';
-  if (n < 7) return 'Delivered ' + n + ' days ago' + (deliveredDate ? ' · ' + deliveredDate : '');
-  return 'Delivered ' + deliveredDate + ' · ' + n + ' days ago';
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+  'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const firstWord = (full) => String(full || '').trim().split(/\s+/)[0] || null;
+
+/* ---------------------------------------------------------------------------
+   WHEN: pure calendar and clock arithmetic, exported so a test can pin every case
+   --------------------------------------------------------------------------- */
+
+/* THE BUSINESS DAY A DELIVERY WAS COMPLETED, from the COMPLETE instant (ms or ISO). */
+export const completeDayOf = (instant) => {
+  const ms = typeof instant === 'number' ? instant : Date.parse(String(instant || ''));
+  return Number.isFinite(ms) ? businessDate(ms) : null;
+};
+
+/* THE DAY THE DAY-AFTER IS DUE: the next Georgia calendar day after COMPLETE. */
+export const dayAfterDueDate = (completeInstant) => {
+  const d = completeDayOf(completeInstant);
+  return d ? addDays(d, 1) : null;
+};
+
+/* Is it due at this instant? (`now` is an instant; the comparison is between Georgia dates.) */
+export const isDayAfterDue = (completeInstant, now = Date.now()) => {
+  const due = dayAfterDueDate(completeInstant);
+  const today = completeDayOf(now);
+  return !!(due && today && today >= due);
+};
+
+/* "yesterday", "on Saturday" (2 to 6 days ago), "on October 3" (older). */
+export function deliveredWhen(deliveredDate, today) {
+  const n = daysBetween(deliveredDate, today);
+  if (n === null || n === undefined) return null;
+  if (n <= 0) return 'today';
+  if (n === 1) return 'yesterday';
+  if (n <= 6) return 'on ' + WEEKDAYS[dayOfWeek(deliveredDate)];
+  const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(deliveredDate));
+  return m ? 'on ' + MONTHS[Number(m[1]) - 1] + ' ' + Number(m[2]) : null;
 }
 
-/* THE WORDS.
+/* "1 DAY OVERDUE", "2 DAYS OVERDUE". Nothing at all when it is simply due. */
+export const overdueWords = (days) => {
+  const n = Number(days);
+  return Number.isFinite(n) && n >= 1 ? n + (n === 1 ? ' DAY' : ' DAYS') + ' OVERDUE' : '';
+};
+
+/* HOW LATE, on the card: "Saturday" for the header, with the overdue label when there is one. */
+export function weekdayWords(deliveredDate) {
+  const d = dayOfWeek(deliveredDate);
+  return d === null ? null : WEEKDAYS[d];
+}
+
+/* ---------------------------------------------------------------------------
+   THE WORDS
+   --------------------------------------------------------------------------- */
+
+/* THE CHECK-IN. Finished and copy-ready, no placeholder, no em dash, nothing invented:
  *
- * Short, because it is read on a phone and answered on a phone. It names the driver only when
- * the app actually saw that person deliver it — an ASSIGNED_ONLY guess put into a customer's
- * message is HSF telling somebody something it does not know. And it asks one question, so
- * there is one thing to answer. */
-export function followUpText({ order, deliveredByName = null, senderName = null, actor = null,
-                               daysAgo = 1 } = {}) {
-  /* MR. + LAST NAME (owner rule 2026-09-25). No usable last name, no draft: the caller's card
-     says CUSTOMER LAST NAME NEEDED instead of greeting somebody by a first name. */
+ *   Hi <greeting>, this is <sender> with High School Firewood. I wanted to check in after your
+ *   delivery <when>. How did everything go with the firewood<, the stacking,> and your experience
+ *   with <driver>? Is there anything we could have done better?
+ *
+ * <greeting> is the one canonical greeting (customer-name.mjs: a recorded title with the surname,
+ * else Mr./Ms. + surname for an obvious first name, else the first name). No usable name, no draft. <sender> is sender-identity.mjs
+ * (Bray, Lyle, or the company when nobody is signed in as a person). <driver> is the driver whose
+ * phone recorded the delivery, or "your delivery" when HSF does not know: never a guess. The
+ * stacking clause is said only when the delivered service was stacked. */
+export function followUpText({ order, actor = null, deliveredDate = null, today = null,
+                               driverFirstName = null, stacked = false } = {}) {
   const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
   if (!who) return null;
-  const hi = 'Hi ' + who + ', ';
-
-  /* TRUTHFUL ABOUT WHEN (P5B). The first version said "yesterday" for every follow-up, which is
-     a lie the moment there is a backlog — and P5A's first production load had twelve of them,
-     the oldest eight days old. A customer who reads "yesterday" about a delivery from last week
-     learns that HSF's messages are automated and not read, which is the opposite of the point.
-     Past the first couple of days the sentence stops claiming a day at all.
-
-     It does NOT apologise for being late. An apology for a workflow the customer never knew
-     about draws attention to a problem that was not theirs, and the owner's tone is plain. */
-  const recent = Number(daysAgo) <= 2;
-  const driver = deliveredByName ? firstName(deliveredByName) : null;
-
-  /* Two shapes, because there are two situations. Yesterday's delivery is a moment somebody
-     remembers, so the sentence names it. A delivery from last week is "your recent delivery",
-     which is true whether it was five days ago or twelve, and does not make HSF sound like it
-     has lost track of its own week. */
-  /* A SENTENCE STARTS WITH A CAPITAL. With no confirmed driver this read
-     "this is High School Firewood. we delivered your firewood yesterday" — the introduction ends
-     the sentence, so what follows begins one. */
-  /* THE FIRST MESSAGE IS A CHECK, AND NOTHING ELSE (CL1.1). It mentions no review, carries no
-     link, and asks one open question a person can answer in three words. Whatever they say back
-     is recorded as business truth; it is not a score, and it is not what decides whether HSF may
-     ask them about a review later. */
-  const opening = recent
-    ? (driver ? driver + ' dropped your firewood off yesterday'
-              : 'We delivered your firewood yesterday') +
-      '. I wanted to check in and see how everything went.'
-    : 'I wanted to check in about your recent firewood delivery' +
-      (driver ? ' that ' + driver + ' dropped off' : '') +
-      ' and see how everything went.';
-
-  /* SIGNED AND INTRODUCED BY THE SAME PERSON (CL1). The opening hard-coded the company while the
-     signature carried a name, so a check-in read "this is High School Firewood … — Bray". Both
-     ends now come from `sender-identity.mjs`, which is the one place that knows what a customer
-     may be told about who is writing. */
-  /* SIGNED WITHOUT A DASH (CL1.1, owner rule). The sign-off carried an em dash, which the owner
-     does not want anywhere in a customer draft, sign-off included. */
-  /* Somebody signs it, always: the person if HSF knows who is writing, the company otherwise.
-     A message that trails off unsigned reads like it came from a machine. */
-  const signer = senderName || customerFacingSenderName(actor) || 'High School Firewood';
-  return hi + senderPhrase(actor) + ' ' + opening + '\n\n' +
-    'If anything is not right, tell me and we will come fix it.' +
-    '\n\nThanks,\n' + signer;
+  const when = deliveredWhen(deliveredDate, today);
+  if (!when || when === 'today') return null;
+  const what = stacked ? 'the firewood, the stacking, and ' : 'the firewood and ';
+  const rest = driverFirstName ? 'your experience with ' + driverFirstName : 'your delivery';
+  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' I wanted to check in after your delivery ' + when +
+    '. How did everything go with ' + what + rest + '? Is there anything we could have done better?';
 }
 
-/* WHY A PARTICULAR ORDER IS OR IS NOT WORTH FOLLOWING UP ON.
- *
- * Every test is about the delivery, the clock, or what HSF has already said. None of them is
- * about the customer. */
-export async function followUpFor(db, order, { today, senderName = null, actor = null } = {}) {
-  if (!order || !order.id) return null;
-  const blockers = [];
+/* THE SERVICE THAT WAS ACTUALLY DELIVERED: what the driver recorded at COMPLETE when there is one
+   (a dump at the door is a dump, whatever the order said), else the order's own service. */
+export function deliveredService(order, completePayload) {
+  const p = completePayload && typeof completePayload === 'object' ? completePayload : {};
+  if (p.at_door_dump) return 'DUMPED';
+  const s = String(p.service || '').toUpperCase().trim();
+  if (s) return s;
+  return String((order && order.service) || '').toUpperCase().trim() || null;
+}
 
+/* ---------------------------------------------------------------------------
+   THE FACTS (a few flat reads, never one per order)
+   --------------------------------------------------------------------------- */
+
+const inList = (n) => new Array(n).fill('?').join(',');
+async function chunked(ids, fn, size = 40) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += size) out.push(fn(ids.slice(i, i + size)));
+  return (await Promise.all(out)).flat();
+}
+
+const instantOf = (ev) => {
+  let p = {};
+  try { p = JSON.parse(ev.payload || '{}'); } catch { p = {}; }
+  const c = p && p.completed_at;
+  const fromPayload = typeof c === 'number' ? c : (c ? Date.parse(String(c)) : NaN);
+  if (Number.isFinite(fromPayload) && fromPayload > 1e11) return fromPayload;
+  const a = Date.parse(ev.client_at || '');
+  if (Number.isFinite(a)) return a;
+  const b = Date.parse(ev.server_at || '');
+  return Number.isFinite(b) ? b : null;
+};
+const payloadOf = (ev) => { try { return JSON.parse(ev.payload || '{}') || {}; } catch { return {}; } };
+
+const COMM_TYPES = [FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, FOLLOW_UP_SNOOZED, ...OUTCOME_TYPES,
+  REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT];
+
+async function readFacts(db, orders) {
+  const ids = orders.map((o) => o.id);
+  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [] };
+  const [attribution, evs, comms, recov, matches] = await Promise.all([
+    deliveredByMany(db, ids).catch(() => new Map()),
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT s.order_id, c.event_type, c.event_payload_json AS payload, c.client_created_at AS client_at,
+              c.server_received_at AS server_at, r.route_date
+         FROM completion_events c
+         JOIN route_stops s ON s.id = c.route_stop_id
+         JOIN routes r ON r.id = s.route_id
+        WHERE s.order_id IN (${inList(part.length)}) AND c.event_type IN ('COMPLETE', 'REVIEW_STATUS')
+          AND UPPER(s.status) <> 'CANCELED' AND r.practice_session_id IS NULL
+        ORDER BY c.server_received_at ASC`).bind(...part).all().catch(() => ({ results: [] }))).results || []),
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT order_id, type, status, occurred_at, actor_id, body_text FROM communication_events
+        WHERE order_id IN (${inList(part.length)}) AND type IN (${inList(COMM_TYPES.length)})
+        ORDER BY occurred_at ASC, created_at ASC`).bind(...part, ...COMM_TYPES).all()
+      .catch(() => ({ results: [] }))).results || []),
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT original_order_id AS order_id, status FROM service_recovery
+        WHERE original_order_id IN (${inList(part.length)})`).bind(...part).all()
+      .catch(() => ({ results: [] }))).results || []),
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT m.order_id, m.review_event_id, re.rating, re.phone AS review_phone,
+              (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = m.review_event_id) AS thanked
+         FROM review_matches m JOIN review_events re ON re.id = m.review_event_id
+        WHERE m.order_id IN (${inList(part.length)}) AND m.status IN ('MATCHED', 'CONFIRMED')`).bind(...part).all()
+      .catch(() => ({ results: [] }))).results || [])
+  ]);
+  return { attribution, evs, comms, recov, matches };
+}
+
+const OPEN_NOT = ['FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED'];
+
+/* ---------------------------------------------------------------------------
+   ONE DELIVERY, ALL ITS STATES AND ITS NEXT STEP
+   --------------------------------------------------------------------------- */
+
+function stateFor(order, f, { today, actor }) {
+  const id = order.id;
+  const blockers = [];
   if (String(order.order_status || '').toUpperCase() !== 'COMPLETED') blockers.push('NOT_DELIVERED_YET');
   if (order.archived_at) blockers.push('ARCHIVED');
 
-  /* EVERY FACT ABOUT THIS ORDER IS ASKED FOR AT ONCE (OCP1). These five reads do not depend on
-     each other, and awaiting them one by one cost TODAY ~75 sequential D1 round trips on
-     production's 13 candidate orders — ~3.4 s of a 7.8 s screen. Asked together they travel as
-     one batch when the caller's binding coalesces (see d1-coalesce.mjs), and still in parallel
-     when it does not. The rules below are unchanged. */
-  const [attribution, sent, skipped, openRecovery, outcome] = await Promise.all([
-    deliveredBy(db, order.id).catch(() => null),
-    db.prepare(
-      `SELECT id, occurred_at FROM communication_events
-        WHERE order_id = ? AND type = ? AND status = 'SENT'
-        ORDER BY occurred_at DESC LIMIT 1`).bind(order.id, FOLLOW_UP_SENT).first().catch(() => null),
-    /* PASSED OVER ON PURPOSE. A skip is a decision somebody made and it is kept as one — the
-       queue stops offering it, and the reason stays readable. It is not "done" and it is not
-       "never happened". */
-    db.prepare(
-      `SELECT id, occurred_at, body_text FROM communication_events
-        WHERE order_id = ? AND type = ? ORDER BY occurred_at DESC LIMIT 1`)
-      .bind(order.id, FOLLOW_UP_SKIPPED).first().catch(() => null),
-    /* Somebody is already fixing something for this customer. They do not also need to be
-       asked whether everything was fine. */
-    db.prepare(
-      `SELECT id FROM service_recovery
-        /* THE SPELLING IS THE BUG (found P5B, 2026-09-20). The schema's CHECK constraint writes
-           CANCELLED with two Ls; this list had one, so a cancelled make-good matched none of
-           these values and went on counting as OPEN — permanently blocking that customer's
-           review ask and their follow-up, for an issue that had been called off. Both spellings
-           are listed now: the schema's, and the one a future migration might use. */
-        WHERE original_order_id = ?
-          AND status NOT IN ('FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED')
-        LIMIT 1`).bind(order.id).first().catch(() => null),
-    db.prepare(
-      `SELECT type, occurred_at FROM communication_events
-        WHERE order_id = ? AND type IN (${OUTCOME_TYPES.map(() => '?').join(',')})
-        ORDER BY occurred_at DESC LIMIT 1`)
-      .bind(order.id, ...OUTCOME_TYPES).first().catch(() => null)
-  ]);
-  const deliveredDate = (attribution && attribution.route_date) || order.planned_date || order.requested_date;
+  const attribution = f.attribution.get(id) || null;
+  const evs = f.evs.filter((e) => e.order_id === id);
+  const comms = f.comms.filter((c) => c.order_id === id);
+  const lastOf = (type) => { const r = comms.filter((c) => c.type === type); return r.length ? r[r.length - 1] : null; };
+  const sentOf = (type) => comms.find((c) => c.type === type && String(c.status || 'SENT').toUpperCase() === 'SENT') || null;
 
-  /* NOT BEFORE THE DAY IS OVER. Texting somebody "how was yesterday" on the same afternoon the
-     driver was in their driveway reads as a form letter, because it is one. */
-  if (today && deliveredDate) {
-    const age = dayNumber(today) - dayNumber(deliveredDate);
-    if (age < 1) blockers.push('TOO_SOON');
-    else if (age > WINDOW_DAYS) blockers.push('TOO_LATE');
+  /* WHEN IT WAS COMPLETED: the earliest COMPLETE (the phone's own stamp when it has one). */
+  const completes = evs.filter((e) => e.event_type === 'COMPLETE')
+    .map((e) => ({ e, ms: instantOf(e) })).sort((a, b) => (a.ms === null) - (b.ms === null) || a.ms - b.ms);
+  const completeMs = completes.length && completes[0].ms !== null ? completes[0].ms : null;
+  const completePayload = completes.length ? payloadOf(completes[0].e) : {};
+  const routeDate = (attribution && attribution.route_date) || (completes[0] && completes[0].e.route_date) || null;
+  const orderDate = order.planned_date || order.requested_date || null;
+  const completeDay = completeMs !== null ? businessDate(completeMs) : (routeDate || orderDate);
+  /* The delivery day, said to the customer, is the route's day when COMPLETE was recorded later. */
+  const deliveredDate = completeDay && routeDate && routeDate < completeDay ? routeDate : completeDay;
+  const dueDate = completeDay ? addDays(completeDay, 1) : null;
+  const age = completeDay ? daysBetween(completeDay, today) : null;
+  const daysOverdue = dueDate ? Math.max(0, daysBetween(dueDate, today)) : 0;
+  if (!dueDate || today < dueDate) blockers.push('TOO_SOON');
+  const expired = age !== null && age > WINDOW_DAYS;
+
+  /* WHO DELIVERED IT: only the phone that recorded it. ASSIGNED_ONLY and unknown name nobody. */
+  const confirmed = attribution && attribution.basis === BASIS.CONFIRMED && attribution.driver_name;
+  const driverFirst = confirmed ? firstWord(attribution.driver_name) : null;
+  const service = deliveredService(order, completePayload);
+  const stacked = service === 'STACKED';
+
+  /* THE DRIVER'S IN-PERSON ASK: the latest REVIEW_STATUS on any of this order's stops. */
+  const rs = evs.filter((e) => e.event_type === 'REVIEW_STATUS').pop() || null;
+  const rsPayload = rs ? payloadOf(rs) : null;
+  const driverReview = rsPayload ? { outcome: rsPayload.outcome, detail: rsPayload.detail } : null;
+  /* THE LINK THE DRIVER ALREADY TEXTED (S-12): every REVIEW_STATUS on the delivery, oldest first. */
+  const linkRead = reviewLinkRead(evs.filter((e) => e.event_type === 'REVIEW_STATUS')
+    .map((e) => ({ payload: payloadOf(e), at: e.client_at || e.server_at || null })));
+
+  const issueOpen = f.recov.some((r) => r.order_id === id && OPEN_NOT.indexOf(String(r.status || '').toUpperCase()) === -1);
+  const hadIssue = f.recov.some((r) => r.order_id === id);
+  const match = f.matches.find((m) => m.order_id === id) || null;
+  const matchedReview = match ? { review_event_id: match.review_event_id, rating: match.rating } : null;
+  const reviewedMark = !!lastOf(REVIEW_ALREADY_REVIEWED);
+  const thanked = !!sentOf(THANK_YOU_SENT) || !!(match && Number(match.thanked) > 0);
+
+  /* ---- the check-in ---- */
+  const sent = sentOf(FOLLOW_UP_SENT);
+  const skipped = lastOf(FOLLOW_UP_SKIPPED);
+  const outcomeRow = comms.filter((c) => OUTCOME_TYPES.indexOf(c.type) !== -1).pop() || null;
+  const snooze = lastOf(FOLLOW_UP_SNOOZED);
+  const snoozed = !!snooze && deferredUntil(snooze.body_text, today);
+  const checkInDone = !!(sent || skipped || outcomeRow);
+
+  /* ---- the review request and the thank-you ---- */
+  const review = reviewStageFor({
+    delivered: !blockers.includes('NOT_DELIVERED_YET') && !blockers.includes('ARCHIVED'),
+    issueOpen, reviewedMark, matchedReview, driverReview,
+    requestSent: !!sentOf(REVIEW_REQUEST_SENT), linkSent: linkRead.sent,
+    notNowUntil: (lastOf(REVIEW_NOT_NOW) || {}).body_text || null, today
+  });
+  const thank = thankYouStateFor({ reviewedMark, matchedReview, thanked });
+
+  const phone = order.phone || (match && match.review_phone) || null;
+  const nameOk = !!salutationOrNull(order.customer_name, { title: order.title });
+
+  /* ---- which single step is next ---- */
+  const notDelivered = blockers.includes('NOT_DELIVERED_YET') || blockers.includes('ARCHIVED');
+  const tooSoon = blockers.includes('TOO_SOON');
+  let step = null, hold = null, pending = null;
+  if (blockers.includes('ARCHIVED')) hold = 'ARCHIVED';
+  else if (issueOpen) hold = 'OPEN_SERVICE_ISSUE';
+  /* A review exists (a mark, or one matched to this delivery): thank, do not quiz. A review is itself the proof of
+     delivery, so this does not wait on the order's status. */
+  else if (thank.state === 'DUE') pending = STEPS.THANK_YOU;
+  else if (notDelivered) hold = 'NOT_DELIVERED_YET';
+  else if (review.reviewed_by) hold = 'ALREADY_REVIEWED';
+  else if (!checkInDone) pending = STEPS.FOLLOW_UP;
+  else if (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.LINK_ALREADY_SENT) pending = STEPS.REVIEW_REQUEST;
+  else hold = review.stage;                                          // sent, declined, not now
+  if (pending === STEPS.THANK_YOU) step = pending;                  // owed once, whatever the delivery's age
+  else if (pending) {
+    if (tooSoon) hold = 'TOO_SOON';
+    else if (expired) hold = 'EXPIRED';
+    else if (pending === STEPS.FOLLOW_UP && snoozed) hold = 'SNOOZED';
+    else step = pending;
   }
-  if (sent) blockers.push('ALREADY_SENT');
-  if (skipped) blockers.push('SKIPPED');
-  if (openRecovery) blockers.push('OPEN_SERVICE_ISSUE');
 
-  /* The driver's name goes in the message only when the app saw them deliver it. */
-  const namedDriver = attribution && attribution.basis === BASIS.CONFIRMED
-    ? attribution.driver_name : null;
+  const when = deliveredWhen(deliveredDate, today);
+  const linkAlreadySent = step === STEPS.REVIEW_REQUEST && review.stage === STAGES.LINK_ALREADY_SENT;
+  const text = linkAlreadySent ? null : step === STEPS.FOLLOW_UP
+    ? followUpText({ order, actor, deliveredDate, today, driverFirstName: driverFirst, stacked })
+    : (step === STEPS.REVIEW_REQUEST ? reviewRequestText()
+      : (step === STEPS.THANK_YOU ? thankYouText(order.customer_name, actor, order.title) : null));
 
-  const daysAgo = (today && deliveredDate) ? dayNumber(today) - dayNumber(deliveredDate) : 1;
+  /* WHEN THE LINK WENT: the day the driver texted it (its own stamp, else when HSF heard), said the usual way. */
+  const linkDay = linkRead.at ? businessDate(Date.parse(linkRead.at)) : null;
+  const linkWhen = linkDay ? deliveredWhen(linkDay, today) : null;
+  const inPersonSays = review.stage === STAGES.LINK_ALREADY_SENT
+    ? linkSentContext({ driverFirstName: confirmed ? driverFirst : null, whenWords: linkWhen || (when && when !== 'today' ? when : null) })
+    : inPersonContext(driverReview, { driverFirstName: confirmed ? driverFirst : null,
+        whenWords: when && when !== 'today' ? when : null });
+  const w = attribution ? deliveredByWords(attribution) : null;
 
   return {
-    order_id: order.id,
-    eligible: blockers.length === 0,
-    blockers,
-    /* The one a screen shows, named the same way the review ask names its own (CL1). */
-    blocker: blockers[0] || null,
-    delivered_date: deliveredDate || null,
-    days_ago: daysAgo,
-    /* Said in words, because "3" on a card is not an answer to "how late am I?". */
-    delivered_words: deliveredWords(daysAgo, deliveredDate),
-    backlog: daysAgo > 2,
-    delivered_by: attribution || null,
-    /* The same three sentences the order sheet uses, so the queue and the order can never
-       disagree about who delivered something. */
-    delivered_by_words: attribution ? deliveredByWords(attribution) : null,
-    text: followUpText({ order, deliveredByName: namedDriver, senderName, actor, daysAgo }),
-    last_name_needed: !salutationOrNull(order.customer_name, { title: order.title }),
-    sent_at: sent ? sent.occurred_at : null,
-    skipped_at: skipped ? skipped.occurred_at : null,
-    skipped_reason: skipped ? (skipped.body_text || null) : null,
-    outcome: outcome ? outcome.type : null,
-    outcome_at: outcome ? outcome.occurred_at : null,
+    order_id: id, customer_name: order.customer_name, title: order.title || null, phone,
+    step, hold, pending, blockers, eligible: !!step,
+    /* WHEN */
+    complete_at: completeMs !== null ? new Date(completeMs).toISOString() : null,
+    complete_day: completeDay, delivered_date: deliveredDate, due_date: dueDate,
+    days_ago: deliveredDate ? daysBetween(deliveredDate, today) : null,
+    days_overdue: daysOverdue, overdue_words: overdueWords(daysOverdue),
+    delivered_words: when, weekday: weekdayWords(deliveredDate),
+    backlog: daysOverdue > 1, expired,
+    /* WHO AND WHAT */
+    delivered_by: attribution, delivered_by_words: w, driver_first_name: driverFirst,
+    service, stacked,
+    in_person: inPersonRead(driverReview), in_person_says: inPersonSays,
+    /* The driver already texted the review link: no ask is prepared, only ALREADY REVIEWED / NOT NOW. */
+    link_already_sent: linkAlreadySent, link_sent_at: linkRead.sent ? linkRead.at : null,
+    /* THE WORDS */
+    text, last_name_needed: step !== STEPS.REVIEW_REQUEST && !nameOk,
+    /* STATES */
+    check_in: sent ? 'SENT' : (skipped ? 'SKIPPED' : (outcomeRow ? 'ANSWERED' : (snoozed ? 'SNOOZED' : 'DUE'))),
+    sent_at: sent ? sent.occurred_at : null, sent_by: sent ? sent.actor_id || null : null,
+    skipped_at: skipped ? skipped.occurred_at : null, skipped_reason: skipped ? skipped.body_text || null : null,
+    snoozed_until: snoozed ? snooze.body_text : null,
+    outcome: outcomeRow ? outcomeRow.type : null, outcome_at: outcomeRow ? outcomeRow.occurred_at : null,
+    issue_open: issueOpen, had_issue: hadIssue,
+    review: { ...review }, review_state: review.stage,
+    review_sent_at: (sentOf(REVIEW_REQUEST_SENT) || {}).occurred_at || null,
+    thank_you: thank, thank_you_review_event_id: thank.review_event_id || null,
+    thank_you_sent_at: (sentOf(THANK_YOU_SENT) || {}).occurred_at || null,
     /* Said on the object, so the next person to read this code does not have to infer it. */
-    policy: 'Prepared for every delivery the same way and never sent by HSF. It is not the ' +
-      'review ask: a customer with a problem is asked about the problem, not for a review.'
+    policy: 'Prepared the same way for every delivery and never sent by HSF. The review request is ' +
+      'neutral: it is never held for, or sent because of, what the customer said.'
   };
 }
 
-/* EVERY DELIVERY THAT IS OWED ONE, oldest first — because the oldest is the one closest to
-   being too late to bother with. */
-export async function followUpsDue(db, { today, limit = 50, senderName = null, actor = null } = {}) {
-  if (!today) return [];
-  const { results = [] } = await db.prepare(
-    `SELECT o.id, o.customer_name, o.title, o.phone, o.order_status, o.archived_at,
-            o.planned_date, o.requested_date
-       FROM orders o
-      WHERE o.order_status = 'COMPLETED'
-        AND o.archived_at IS NULL
-        AND COALESCE(o.planned_date, o.requested_date) <= ?
-        AND COALESCE(o.planned_date, o.requested_date) >= ?
-        AND NOT EXISTS (SELECT 1 FROM communication_events c
-                         WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT')
-      ORDER BY COALESCE(o.planned_date, o.requested_date) ASC
-      LIMIT ?`
-  /* DELIBERATELY WIDER THAN THE RULE. This query only narrows the rows worth looking at; the
-     dates on the ORDER and the date the wood actually went out are not always the same, and
-     `followUpFor` decides from the route the delivery was recorded on. A prefilter that was
-     exactly the rule would silently drop the cases where the two disagree. */
-  ).bind(today, isoDaysBefore(today, WINDOW_DAYS + 3), FOLLOW_UP_SENT, limit).all().catch(() => ({ results: [] }));
+/* ---------------------------------------------------------------------------
+   THE CANDIDATES AND THE QUEUE
+   --------------------------------------------------------------------------- */
 
-  /* All candidates at once (OCP1): order is kept, only the waiting is shared. */
-  const facts = await Promise.all(results.map((row) => followUpFor(db, row, { today, senderName, actor })));
+/* Orders worth reading at all: completed, not archived, a real (non-practice) order, either in the
+   delivery window or owing a thank-you. DELIBERATELY WIDER THAN THE RULE: the dates on the order and
+   the day the wood actually went out are not always the same, and stateFor decides from the
+   completion evidence. */
+async function candidates(db, { today, limit }) {
+  const since = addDays(today, -(EXPIRED_COUNT_DAYS + 3));
+  const sinceIso = (businessDayRange(since) || {}).startIso || (since + 'T00:00:00.000Z');
+  const cols = `o.id, o.customer_name, o.title, o.phone, o.order_status, o.archived_at, o.planned_date,
+                o.requested_date, o.service`;
+  const live = `o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL`;
+  const base = `o.order_status = 'COMPLETED' AND ${live}`;
+  const [recent, owed] = await Promise.all([
+    /* By the order's own date OR by a recent COMPLETE: the day after counts from COMPLETE, and an order's planned date is
+       not always the day the wood went out (a rescheduled stop, a fixture dated ahead). */
+    db.prepare(
+      `SELECT ${cols} FROM orders o
+        WHERE ${base}
+          AND ( (COALESCE(o.planned_date, o.requested_date) <= ? AND COALESCE(o.planned_date, o.requested_date) >= ?)
+             OR EXISTS (SELECT 1 FROM route_stops s JOIN completion_events c ON c.route_stop_id = s.id
+                         WHERE s.order_id = o.id AND c.event_type = 'COMPLETE'
+                           AND COALESCE(c.client_created_at, c.server_received_at) >= ?) )
+        ORDER BY COALESCE(o.planned_date, o.requested_date) ASC LIMIT ?`
+    ).bind(today, since, sinceIso, limit).all().catch(() => ({ results: [] })),
+    /* A thank-you does not age out with the delivery. */
+    db.prepare(
+      `SELECT ${cols} FROM orders o
+        WHERE ${live}
+          AND ( EXISTS (SELECT 1 FROM communication_events c WHERE c.order_id = o.id AND c.type = ?)
+             OR EXISTS (SELECT 1 FROM review_matches m JOIN review_events re ON re.id = m.review_event_id
+                         WHERE m.order_id = o.id AND m.status IN ('MATCHED', 'CONFIRMED')
+                           AND NOT EXISTS (SELECT 1 FROM review_thankyous t WHERE t.review_event_id = re.id)) )
+          AND NOT EXISTS (SELECT 1 FROM communication_events c2 WHERE c2.order_id = o.id AND c2.type = ? AND c2.status = 'SENT')
+        LIMIT ?`
+    ).bind(REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, 50).all().catch(() => ({ results: [] }))
+  ]);
+  const seen = new Set();
   const out = [];
-  results.forEach((row, i) => {
-    const f = facts[i];
-    if (f && f.eligible) out.push({ ...f, customer_name: row.customer_name, phone: row.phone });
-  });
+  for (const o of [...(recent.results || []), ...(owed.results || [])]) {
+    if (!seen.has(o.id)) { seen.add(o.id); out.push(o); }
+  }
   return out;
 }
 
-/* THE QUEUE — ONE SURFACE, MANY RECORDS (P5B, 2026-09-20).
+/* THE STATE OF EVERY DELIVERY GIVEN, bulk. */
+export async function dayAfterStates(db, orders, { today, actor = null } = {}) {
+  const facts = await readFacts(db, orders);
+  return orders.map((o) => stateFor(o, facts, { today, actor }));
+}
+
+/* ONE DELIVERY (the order sheet). */
+export async function followUpFor(db, order, { today, actor = null } = {}) {
+  if (!order || !order.id || !today) return null;
+  const [s] = await dayAfterStates(db, [order], { today, actor });
+  return s;
+}
+
+/* THE QUEUE: one item per delivery, each with its single next step.
  *
- * P5A raised one obligation per delivery. On its first production load that was twelve cards,
- * and TODAY went from about 31 items to 43. Each card was legitimate and the screen was still
- * wrong: a list where routine courtesy outnumbers everything else stops being a list of what
- * needs doing. So TODAY now carries ONE card for the whole category, and this is what it
- * summarises. The individual follow-ups stay separate records underneath — nothing was merged
- * away, only the presentation changed.
- *
- * ORDERING, and it is the part that matters most:
- *
- *   1. A CUSTOMER WHO REPORTED A PROBLEM and is still owed something. They go first, always.
- *      Burying an unhappy customer under nine routine check-ins is the specific failure this
- *      ordering exists to prevent.
- *   2. THE NEWEST ROUTINE FOLLOW-UPS. Yesterday's delivery is the one where a check-in still
- *      feels like a person paying attention.
- *   3. THE OLDER BACKLOG, oldest last — still worth doing, least time-sensitive, and honest
- *      about its own age.
- *
- * `urgent` is not "older than N days". Age makes a follow-up LESS useful, not more urgent; the
- * only thing here that is genuinely urgent is somebody with an unresolved problem.
- */
+ * ORDERING, the part that matters most:
+ *   1. A customer HSF had to fix something for (their issue is resolved) goes first.
+ *   2. Then what has waited longest (overdue), so nobody ages out of the window unasked.
+ *   3. Then what is due today.
+ * `urgent` is not "older than N days"; the only thing here that is genuinely urgent is somebody
+ * whose problem was fixed and who is still owed a word. (An OPEN issue is not in this queue at all:
+ * it is the service-recovery card.) */
 export const BANDS = { ISSUE: 'OPEN_ISSUE', NEW: 'NEW', BACKLOG: 'BACKLOG' };
 
-export async function followUpQueue(db, { today, limit = 100, senderName = null, actor = null } = {}) {
-  const [due, awaiting] = await Promise.all([
-    followUpsDue(db, { today, limit, senderName, actor }),
-    followUpsAwaitingReply(db, { today })
-  ]);
+export async function followUpQueue(db, { today, limit = 150, actor = null } = {}) {
+  if (!today) return emptyQueue();
+  const orders = await candidates(db, { today, limit });
+  const [states, consent] = await Promise.all([dayAfterStates(db, orders, { today, actor }), readConsent(db)]);
+  const byId = new Map(orders.map((o) => [o.id, o]));
 
-  /* Which of these customers is HSF still in the middle of fixing something for? A follow-up is
-     suppressed entirely while a service recovery is OPEN (that is `followUpFor`'s job), so what
-     lands here is somebody whose issue has been RESOLVED and who is owed the check-in anyway —
-     and they are still the most important person in the list. */
-  const ids = due.map((f) => f.order_id);
-  const hadIssue = new Set();
-  if (ids.length) {
-    const marks = ids.map(() => '?').join(',');
-    const { results = [] } = await db.prepare(
-      `SELECT DISTINCT original_order_id AS id FROM service_recovery
-        WHERE original_order_id IN (${marks})`).bind(...ids).all().catch(() => ({ results: [] }));
-    for (const r of results) hadIssue.add(r.id);
-  }
+  const owed = states.filter((s) => s.step);
+  const suppressedOf = (s) => suppressionFor(consent, s.phone, 'FOLLOW_UP');
+  const due = owed.filter((s) => !suppressedOf(s));
+  const suppressed = owed.filter((s) => suppressedOf(s)).map((s) => ({ ...s, suppressed_reason: suppressedOf(s) }));
 
-  const band = (f) => hadIssue.has(f.order_id) ? BANDS.ISSUE
-    : (f.backlog ? BANDS.BACKLOG : BANDS.NEW);
-  const rank = { [BANDS.ISSUE]: 0, [BANDS.NEW]: 1, [BANDS.BACKLOG]: 2 };
+  const band = (s) => s.had_issue ? BANDS.ISSUE : (s.backlog ? BANDS.BACKLOG : BANDS.NEW);
+  const rank = { [BANDS.ISSUE]: 0, [BANDS.BACKLOG]: 1, [BANDS.NEW]: 2 };
+  const items = due.map((s) => ({ ...s, band: band(s), phone: s.phone || (byId.get(s.order_id) || {}).phone || null }))
+    .sort((a, b) => (rank[a.band] - rank[b.band]) || (b.days_overdue - a.days_overdue) ||
+      String(a.due_date || '').localeCompare(String(b.due_date || '')));
 
-  const items = due.map((f) => ({ ...f, band: band(f) })).sort((a, b) => {
-    if (rank[a.band] !== rank[b.band]) return rank[a.band] - rank[b.band];
-    /* Inside a band: newest first, so the message that still feels timely is the one on top. */
-    return (a.days_ago || 0) - (b.days_ago || 0);
-  });
+  const oldest = items.length ? items.reduce((o, f) => (f.days_overdue > o.days_overdue ? f : o), items[0]) : null;
+  const expiredCount = states.filter((s) => s.hold === 'EXPIRED').length;
 
-  const oldest = items.length
-    ? items.reduce((o, f) => (f.days_ago > o.days_ago ? f : o), items[0]) : null;
-
+  const awaiting = await followUpsAwaitingReply(db, { today });
   return {
     count: items.length,
     items,
-    /* Sent, and waiting on an answer. Not part of `count`: these are not owed a message, they
-       are owed a moment of Lyle's attention if the customer replied. */
+    suppressed,
+    /* Sent, and waiting on an answer. Not part of `count`. */
     awaiting_reply: awaiting,
     awaiting_count: awaiting.length,
-    /* What the one card says without opening it. */
+    /* Past the window and never asked: counted, never dropped silently. */
+    expired_count: expiredCount,
+    window_days: WINDOW_DAYS,
     oldest_date: oldest ? oldest.delivered_date : null,
     oldest_days_ago: oldest ? oldest.days_ago : null,
+    overdue_count: items.filter((f) => f.days_overdue >= 1).length,
     backlog_count: items.filter((f) => f.band === BANDS.BACKLOG).length,
     new_count: items.filter((f) => f.band === BANDS.NEW).length,
-    issue_count: items.filter((f) => f.band === BANDS.ISSUE).length
+    issue_count: items.filter((f) => f.band === BANDS.ISSUE).length,
+    by_step: {
+      FOLLOW_UP: items.filter((f) => f.step === STEPS.FOLLOW_UP).length,
+      REVIEW_REQUEST: items.filter((f) => f.step === STEPS.REVIEW_REQUEST).length,
+      THANK_YOU: items.filter((f) => f.step === STEPS.THANK_YOU).length
+    }
   };
 }
 
-/* SENT, AND NOBODY HAS SAID WHAT CAME BACK (P5B).
- *
- * The other half of the job, and the half that would otherwise send Lyle hunting through orders.
- * A follow-up that has gone out leaves the due list immediately — correct, because it does not
- * need sending again — but the question "what did they say?" arrives a few hours later and had
- * nowhere to live. These are the ones waiting on that answer.
- *
- * It expires on its own. A check-in sent a fortnight ago whose reply nobody recorded is not a
- * task; it is silence, and silence is a legitimate outcome that needs no button pressed.
- */
+function emptyQueue() {
+  return { count: 0, items: [], suppressed: [], awaiting_reply: [], awaiting_count: 0, expired_count: 0,
+    window_days: WINDOW_DAYS, oldest_date: null, oldest_days_ago: null, overdue_count: 0, backlog_count: 0,
+    new_count: 0, issue_count: 0, by_step: { FOLLOW_UP: 0, REVIEW_REQUEST: 0, THANK_YOU: 0 } };
+}
+
+/* SENT, AND NOBODY HAS SAID WHAT CAME BACK (P5B). A check-in that has gone out leaves the due list
+   at once, but "what did they say?" arrives hours later and had nowhere to live. These are the ones
+   waiting on that answer. It expires on its own: silence is a legitimate outcome. */
 export async function followUpsAwaitingReply(db, { today, days = 7 } = {}) {
   if (!today) return [];
-  /* From the start of that GEORGIA day, not UTC midnight (8 PM EDT the evening before; ops-integrity-1). */
-  const since = (businessDayRange(isoDaysBefore(today, days)) || {}).startIso || (isoDaysBefore(today, days) + 'T00:00:00.000Z');
+  const since = (businessDayRange(addDays(today, -days)) || {}).startIso || (addDays(today, -days) + 'T00:00:00.000Z');
   const { results = [] } = await db.prepare(
     `SELECT c.order_id, c.occurred_at, o.customer_name, o.phone
        FROM communication_events c
@@ -348,48 +511,40 @@ export async function followUpsAwaitingReply(db, { today, days = 7 } = {}) {
       GROUP BY c.order_id
       ORDER BY c.occurred_at DESC`
   ).bind(FOLLOW_UP_SENT, since, ...OUTCOME_TYPES).all().catch(() => ({ results: [] }));
-  return results.map((r) => ({
-    order_id: r.order_id, customer_name: r.customer_name, phone: r.phone,
-    sent_at: r.occurred_at
-  }));
+  return results.map((r) => ({ order_id: r.order_id, customer_name: r.customer_name, phone: r.phone, sent_at: r.occurred_at }));
 }
 
-/* THE ONE CARD'S WORDS. Deliberately a count and a date, because that is the whole decision:
-   how many people are waiting, and how late the worst one is. */
+/* THE ONE CARD'S WORDS ON TODAY: a count first, because that is the whole decision. */
 export function queueTitle(count) {
-  if (!count) return 'No customer follow-ups waiting';
-  return count === 1 ? '1 customer follow-up waiting'
-                     : count + ' customer follow-ups waiting';
+  return 'DAY-AFTER TEXTS: ' + (count || 0);
 }
 
 export function queueDetail(q) {
-  if (!q || !q.count) return 'Nobody is owed a check-in.';
+  if (!q || !q.count) return 'Nobody is owed a text.';
+  const s = q.by_step || {};
   const bits = [];
   if (q.issue_count) {
-    bits.push(q.issue_count === 1
-      ? '1 had a problem HSF fixed — they come first'
-      : q.issue_count + ' had problems HSF fixed — they come first');
+    bits.push(q.issue_count === 1 ? '1 had a problem HSF fixed, they come first'
+      : q.issue_count + ' had problems HSF fixed, they come first');
   }
-  if (q.new_count) bits.push(q.new_count + ' from the last couple of days');
-  if (q.backlog_count) {
-    bits.push(q.backlog_count + ' older, back to ' + (q.oldest_date || 'earlier'));
-  }
-  return bits.join(' · ') + '. HSF does not send these — you do.';
+  if (s.FOLLOW_UP) bits.push(s.FOLLOW_UP + (s.FOLLOW_UP === 1 ? ' check-in' : ' check-ins'));
+  if (s.REVIEW_REQUEST) bits.push(s.REVIEW_REQUEST + (s.REVIEW_REQUEST === 1 ? ' review request' : ' review requests'));
+  if (s.THANK_YOU) bits.push(s.THANK_YOU + (s.THANK_YOU === 1 ? ' thank-you' : ' thank-yous'));
+  if (q.overdue_count) bits.push(q.overdue_count + ' overdue');
+  return bits.join(' · ') + '. HSF does not send these, you do.';
 }
 
-/* FOLLOW-UPS THAT NO LONGER NEED DOING.
- *
- * The exact complement of `followUpsDue`, and it has to be exact. An obligation that is raised
- * by one rule and closed by a DIFFERENT, narrower rule is how a task ends up stuck in the list
- * for ever: it stops being raised, and nothing ever closes the one already there.
- *
- * So this asks the obligation table itself which follow-ups are open, and closes every one that
- * is not in today's due list — whether it was sent, went past the window, was archived, or a
- * service issue took it over. Whatever reason a follow-up stops being due, it also stops being
- * asked for. This is the other half of P1's report: raising tasks is easy, and a list nobody
- * trusts is what you get when nothing ever closes.
- */
-export async function followUpsSettled(db, { today, dueOrderIds = [] } = {}) {
+/* HOW MANY OF THE CARD'S DELIVERIES ARE OVERDUE, read back from the card's own detail line, so TODAY can rank
+   it (an overdue one rises a little) without a second read of the queue. Zero when the line says nothing. */
+export function dayAfterOverdueOf(detail) {
+  const m = /(\d+) overdue/.exec(String(detail || ''));
+  return m ? Number(m[1]) : 0;
+}
+
+/* FOLLOW-UPS THAT NO LONGER NEED DOING (P1). The exact complement of the due list matters: an
+   obligation raised by one rule and closed by a narrower one is how a task sticks for ever. The
+   per-order obligations P5A raised are discharged here; the queue card carries them all now. */
+export async function followUpsSettled(db, { dueOrderIds = [] } = {}) {
   const due = new Set(dueOrderIds);
   const { results = [] } = await db.prepare(
     `SELECT entity_id FROM operator_obligations
@@ -398,22 +553,9 @@ export async function followUpsSettled(db, { today, dueOrderIds = [] } = {}) {
   return results.map((r) => r.entity_id).filter((id) => id && !due.has(id));
 }
 
-export function isoDaysBefore(isoDate, days) {
-  const d = new Date(String(isoDate) + 'T00:00:00.000Z');
-  d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
-}
-
-/* The words on the card. The customer's name is the point — "follow up with Jeffrey" is a
-   thing a person can do; "CUSTOMER_FOLLOW_UP" is not. */
-export function followUpTitle(customerName) {
-  const who = properFirstName(customerName);
-  return who ? 'Check in with ' + who + ' about yesterday' : 'Check in about yesterday’s delivery';
-}
-
 export function outcomeWords(type) {
   if (type === OUTCOMES.ALL_GOOD) return 'They said it was fine.';
   if (type === OUTCOMES.PROBLEM) return 'They reported a problem.';
-  if (type === OUTCOMES.NO_REPLY) return 'No reply — which is normal.';
+  if (type === OUTCOMES.NO_REPLY) return 'No reply, which is normal.';
   return null;
 }

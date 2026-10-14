@@ -50,9 +50,12 @@ const cyc = (facts, viewer = null, today = T) => dayCycle(facts, { viewer, today
 const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
 
 {
+  /* The order confirmation is Lyle's (owner 2026-10-12; Release B had moved it to Bray, so the stage was Bray's). */
   const c = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }, { order_id: 'o2', type: 'ACK_SENT' }], unpriced: [], fee_open: [] } }), LYLE);
-  eq('ORDERS: two new orders to answer is the stage, with REVIEW opening the first',
+  eq('ORDERS: two new orders to answer is the stage, with REVIEW opening the first (Lyle’s confirmations)',
     [c.stage, c.concern.head, c.action && c.action.label, c.action && c.action.act, c.action && c.action.id], ['ORDERS', '2 ORDERS TO ANSWER', 'REVIEW', 'msg-open', 'o1']);
+  const cb = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }, { order_id: 'o2', type: 'ACK_SENT' }], unpriced: [], fee_open: [] } }), BRAY);
+  eq('  Bray sees the same stage, waiting on Lyle, with no button', [cb.stage, cb.waiting_on, cb.action], ['ORDERS', 'LYLE', null]);
   const f = cyc(ready(FRI, { orders: { n: 5, acks_owed: [{ order_id: 'o1', type: 'ACK_SENT' }], unpriced: [], fee_open: [{ order_id: 'o9' }] } }), LYLE);
   eq('  a long-distance price comes first, because the text waits on it', [f.action.act, f.action.id], ['distance-open', 'o9']);
   eq('  and nothing after ORDERS is counted done', c.done, []);
@@ -64,15 +67,17 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('  a stale ENOUGH reads UPDATING, never ENOUGH', [s.stage, s.state, s.concern.head, s.action], ['DRIVERS_NEEDED', 'UNKNOWN', 'STAFFING UPDATING', null]);
   const req = (to_ask, required_more = 1) => ready(SAT, { staffing: { known: true, fresh: true, state: 'REQUIRED', required_more, confirmed: 1, to_ask },
     routes: { n: 0, approved: 0, stops: 0 } });
-  const a = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK', work_words: 'barn 7:30 AM, done ~12:15 PM, ~4h 45m' }]), LYLE);
-  eq('  REQUIRED with nobody asked: NEED 1 DRIVER [ASK CONRAD], Lyle’s (owner decision D1)',
-    [a.stage, a.concern.head, a.action.label, a.action.act, a.owner], ['DRIVERS_NEEDED', 'NEED 1 DRIVER', 'ASK CONRAD', 'outreach-open', LYLE]);
+  const a = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK', work_words: 'barn 7:30 AM, done ~12:15 PM, ~4h 45m' }]), BRAY);
+  eq('  REQUIRED with nobody asked: NEED 1 DRIVER [ASK CONRAD], Bray’s (owner rule 2026-10-11: asking drivers is his; was Lyle’s under D1)',
+    [a.stage, a.concern.head, a.action.label, a.action.act, a.owner], ['DRIVERS_NEEDED', 'NEED 1 DRIVER', 'ASK CONRAD', 'outreach-open', BRAY]);
+  const aj = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK' }]), LYLE);
+  eq('  Lyle sees the same stage waiting on Bray, with no button', [aj.stage, aj.waiting_on, aj.action], ['DRIVERS_NEEDED', 'BRAY', null]);
   ok('  and the sentence says what the work is', /barn 7:30 AM/.test(a.concern.says), a.concern.says);
   const zero = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'TO_ASK' }], 0), LYLE);
   eq('  required_more 0 never renders FIND 0: it needs a different driver', [zero.concern.head, noFind0(zero)], ['NEED A DIFFERENT DRIVER', true]);
-  const none = cyc(req([], null), LYLE);
+  const none = cyc(req([], null), BRAY);
   eq('  nobody who could keep every promise: FIND MORE DRIVERS', [none.concern.head, none.action.label, noFind0(none)], ['FIND MORE DRIVERS', 'FIND DRIVERS', true]);
-  const w = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'WAITING' }]), LYLE);
+  const w = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'WAITING' }]), BRAY);
   eq('  asked, no answer: DRIVERS CONTACTED is the stage [RECORD ANSWER]',
     [w.stage, w.concern.head, w.action.label, w.done], ['DRIVERS_CONTACTED', 'WAITING ON CONRAD', 'RECORD ANSWER', ['ORDERS', 'DRIVERS_NEEDED']]);
   const m = cyc(req([{ driver_id: 'c', name: 'ZZ Conrad Birchley', ask_state: 'ANSWERED', status: 'UNSURE' }]), LYLE);
@@ -96,7 +101,8 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('TEXTS: two days out, day-before texts are LATER: not done, no button, and it says when',
     [later.stage, later.state, later.action, later.done.includes('CUSTOMER_TEXTS_SENT')], ['CUSTOMER_TEXTS_SENT', 'LATER', null, false]);
   ok('  "none owed" on D-2 is never read as sent', /day before/.test(later.concern.says), later.concern);
-  const due = cyc(ready(FRI, { texts: { known: true, owed: 3 } }), LYLE);
+  /* The day-before customer texts are Bray's (customer texting, task-ownership.mjs). */
+  const due = cyc(ready(FRI, { texts: { known: true, owed: 3 } }), BRAY);
   eq('  the day before: CUSTOMER TEXTS 3 READY [REVIEW]', [due.stage, due.concern.head, due.action.act, due.action.date], ['CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open', FRI]);
   const unk = cyc(ready(FRI, { texts: { known: false, owed: 0 } }), LYLE);
   eq('  unreadable texts are UNKNOWN, not sent', [unk.stage, unk.state], ['CUSTOMER_TEXTS_SENT', 'UNKNOWN']);
@@ -108,8 +114,8 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('  one silent phone: DRIVER PHONES 1 NEEDS ATTENTION [OPEN], naming him', [one.stage, one.concern.head, one.action.act, one.concern.says],
     ['DRIVER_PHONES_READY', 'DRIVER PHONES 1 NEEDS ATTENTION', 'cycle-phones', 'Quill’s phone is not ready. Ask Quill to open HSF once while he has signal.']);
   const r = cyc(ready(FRI), LYLE);
-  eq('  everything done the night before: READY FOR TOMORROW, with no button',
-    [r.stage, r.concern.head, r.action, r.done.slice(-1)[0]], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null, 'READY_FOR_TOMORROW']);
+  eq('  everything done the night before: <WEEKDAY> READY, with no button',
+    [r.stage, r.concern.head, r.action, r.done.slice(-1)[0]], ['READY_FOR_TOMORROW', 'FRIDAY READY', null, 'READY_FOR_TOMORROW']);
 }
 {
   const out = cyc(ready(T), LYLE);
@@ -137,32 +143,33 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   const pb = cyc(past({ money: pay }), BRAY, SUN);
   eq('PAY: PAY 2 DRIVERS · $171.67 [PAY CONRAD], tips not in it',
     [pb.stage, pb.concern.head, pb.action.label, pb.action.act, pb.action.id, /Tips not included/.test(pb.concern.says)],
-    ['DRIVERS_PAID', 'PAY 2 DRIVERS · $171.67', 'PAY CONRAD', 'pay-person', 'cmp_c', true]);
+    ['DRIVERS_PAID', 'PAY 2 DRIVERS · $171.67', 'PAY CONRAD', 'day-review', null, true]);
   eq('  Lyle waits on Bray for pay', [cyc(past({ money: pay }), LYLE, SUN).waiting_on], ['BRAY']);
   const hrs = cyc(past({ money: closeout({ drivers_paid: false, driver_pay: { unpaid_drivers: [{ first_name: 'Lowell', still_owed_cents: null }] } }) }), BRAY, SUN);
   eq('  unknown hours are named, never paid as $0', [hrs.concern.head, hrs.action.act], ['HOURS NEEDED FOR LOWELL', 'day-review']);
-  const cl = cyc(past({ money: closeout({ words: { close: 'Money back. Drivers paid. Closing with: ZZ Hazel Thornwell still owes $109.00.' } }) }), LYLE, SUN);
-  eq('CLOSE: money back and drivers paid: CLOSE THE DAY [CONFIRM] for Lyle, naming the balance',
-    [cl.stage, cl.action.label, cl.action.act, /Thornwell/.test(cl.concern.says)], ['DAY_CLOSED', 'CONFIRM', 'day-review', true]);
-  eq('  Bray waits on Lyle to close it', cyc(past({ money: closeout() }), BRAY, SUN).waiting_on, 'LYLE');
+  const cl = cyc(past({ money: closeout({ words: { close: 'Money back. Drivers paid. Closing with: ZZ Hazel Thornwell still owes $109.00.' } }) }), BRAY, SUN);
+  eq('CLOSE: money back and drivers paid: CLOSE THE DAY [CLOSE OUT DAY] for Bray (the close-out is his, owner 2026-10-12), naming the balance',
+    [cl.stage, cl.action.label, cl.action.act, /Thornwell/.test(cl.concern.says)], ['DAY_CLOSED', 'CLOSE OUT DAY', 'day-review', true]);
+  eq('  Lyle waits on Bray to close it', cyc(past({ money: closeout() }), LYLE, SUN).waiting_on, 'BRAY');
   const term = cyc(past({ money: closeout({ money_back: false, money_back_kinds: 3, drivers_paid: false }), settlement: { completed_at: '2031-05-18T13:00:00Z' } }), BRAY, addDays(T, 9));
   eq('DAY CLOSED is terminal: money still open, nine days later, and it stays closed',
-    [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 12]);
+    [term.stage, term.terminal, term.action, term.done.length], ['DAY_CLOSED', true, null, 13]);
   ok('  and its steps are all done', term.steps.every((s) => s.state === 'DONE'), term.steps);
   eq('  a closed day never makes an "also" line', alsoLine(term), null);
 }
 {
+  /* The driver stages are Bray's (task-ownership.mjs, owner rule 2026-10-11), so this block reads the card as Bray. */
   /* The staffing lane owns the stored row and may add states and fields. */
   const odd = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'REPLACEMENT_CONCERN', solve_budget_used: 7 } }),
-    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('STORED STAFFING: a state this card does not know is unknown, never enough', [odd.stage, odd.state], ['DRIVERS_NEEDED', 'UNKNOWN']);
   const gone = staffingFacts({ fresh: true, decision: null });
   eq('  no stored answer is not known', [gone.known, gone.fresh], [false, false]);
   const left = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
-    base: { keeps_every_promise: true, deliveries_left_over: 2 }, some_new_field: { x: 1 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    base: { keeps_every_promise: true, deliveries_left_over: 2 }, some_new_field: { x: 1 } } }), routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('  ENOUGH with deliveries its own plan leaves over is never shown as enough',
     [left.stage, left.state, left.concern.head, left.done.includes('DRIVERS_NEEDED')], ['DRIVERS_NEEDED', 'NOW', '2 DELIVERIES NOT COVERED', false]);
-  const stale = cyc(ready(SAT, { staffing: staffingFacts({ fresh: false, decision: { state: 'ENOUGH', confirmed: 2 } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  const stale = cyc(ready(SAT, { staffing: staffingFacts({ fresh: false, decision: { state: 'ENOUGH', confirmed: 2 } }), routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('  a stored ENOUGH that is being recalculated is UPDATING', [stale.concern.head, stale.done.includes('DRIVERS_NEEDED')], ['STAFFING UPDATING', false]);
 
   /* OS1 review S1: ENOUGH after a base-search miss. The crew's own base solve was infeasible, a
@@ -170,15 +177,15 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
      is the superseded infeasible solve; the card must not read it. */
   const miss = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
     base_search_miss: true, uncovered: [], base: { keeps_every_promise: false, deliveries_left_over: 2 } } }),
-    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   ok('S1: ENOUGH after a base-search miss is never "N DELIVERIES NOT COVERED"',
     !/NOT COVERED|DOES NOT COVER/.test(JSON.stringify(miss.concern || {})) && miss.done.includes('DRIVERS_NEEDED'), [miss.stage, miss.concern]);
   const listed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'SUGGESTED', confirmed: 2, required_more: 0,
-    uncovered: ['o7'], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    uncovered: ['o7'], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('  coverage is the stored answer\'s own list: one uncovered delivery is named from it',
     [listed.stage, listed.concern.head], ['DRIVERS_NEEDED', '1 DELIVERY NOT COVERED']);
   const clean = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
-    uncovered: [], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    uncovered: [], base: { keeps_every_promise: true, deliveries_left_over: 0 } } }), routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   ok('  and an ordinary ENOUGH is done', clean.done.includes('DRIVERS_NEEDED'), clean.done);
   const f = staffingFacts({ fresh: true, decision: { state: 'ENOUGH', base_search_miss: true, uncovered: ['x'] } });
   eq('  staffingFacts carries base_search_miss and uncovered', [f.base_search_miss, f.uncovered], [true, ['x']]);
@@ -188,7 +195,7 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
     instead: ['d_conrad'], instead_names: ['Conrad Vale'], extra_cents: 4200, premium_pct: 31.5, accepted: [] };
   const staffed = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'ENOUGH', confirmed: 2, required_more: 0,
     uncovered: [], decision_needed: dn, words: { headline: 'STAFFING READY', detail: '2 confirmed · no one else needed.' } } }),
-    routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+    routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('S2: ENOUGH with a keep-or-release decision stops at DRIVERS_NEEDED, NOW, with the question and DECIDE',
     [staffed.stage, staffed.state, staffed.concern.code, staffed.concern.head, staffed.action && staffed.action.label, staffed.action && staffed.action.act],
     ['DRIVERS_NEEDED', 'NOW', 'KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE', 'outreach-open']);
@@ -198,7 +205,7 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   const swap = cyc(ready(SAT, { staffing: staffingFacts({ fresh: true, decision: { state: 'REQUIRED', mode: 'KEEP_OR_RELEASE',
     confirmed: 2, required_more: 1, uncovered: ['o1'], decision_needed: { ...dn, why: 'KEEP_NOT_FEASIBLE' },
     words: { headline: 'DECIDE: KEEP LOWELL?', detail: '2 confirmed · Conrad instead of Lowell would keep every promise.' } },
-  }, [{ name: 'Conrad Vale', ask_state: 'TO_ASK' }]), routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
+  }, [{ name: 'Conrad Vale', ask_state: 'TO_ASK' }]), routes: { n: 0, approved: 0, stops: 0 } }), BRAY);
   eq('S2: REQUIRED whose only answer is a swap is the keep-or-release question, not NEED 1 DRIVER / ASK the swap-in',
     [swap.concern.code, swap.concern.head, swap.action.label], ['KEEP_OR_RELEASE', 'KEEP OR RELEASE LOWELL?', 'DECIDE']);
   ok('  never "NEED 1 DRIVER"', !/NEED 1 DRIVER|ASK CONRAD/.test(JSON.stringify(swap)), swap.concern);
@@ -238,7 +245,7 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
 {
   const e = cyc(ready(SAT, { orders: { n: 0, acks_owed: [], unpriced: [], fee_open: [] }, routes: { n: 0, approved: 0, stops: 0 } }), LYLE);
   eq('an empty day asks nobody anything', [e.empty, e.concern.head, e.action], [true, 'NOTHING BOOKED', null]);
-  ok('the card always carries the twelve steps in order', STAGES.length === 12 && e.steps.map((s) => s.step).join() === STAGES.join(), e.steps);
+  ok('the card always carries the thirteen steps in order (the driver and Lyle texts are one of them)', STAGES.length === 13 && e.steps.map((s) => s.step).join() === STAGES.join(), e.steps);
 }
 {
   eq('FOCUS: Sunday with last Saturday not closed shows last Saturday (the Sunday jump)',
@@ -313,6 +320,9 @@ async function partC() {
       ins(raw, 'drivers', { id, display_name: name, phone: '(555) 010-01' + (id === 'drv_arlo' ? '41' : '42'), active: 1,
         role: 'DRIVER', training_status: 'READY', created_at: TS, updated_at: TS });
       ins(raw, 'driver_devices', { id: 'dev_' + id, driver_id: id, device_token_hash: 'x' + id, active: 1, created_at: TS });
+      /* A sent day's drivers have trucks HSF can plan with (approval refuses otherwise): the TRUCKS KNOWN gate. */
+      ins(raw, 'trucks', { id: 'trk_' + id, driver_id: id, name: 'Truck ' + id, active: 1, capacity_evidence: 'OBSERVED',
+        capacity_juniors: 8, evidence_note: 'fixture', created_at: TS, updated_at: TS });
       ins(raw, 'routes', { id: 'rte_' + id, route_date: D, driver_id: id, status: 'APPROVED', version: 1,
         approved_at: at(-2, '17:00'), data_mode: 'PRODUCTION', created_at: TS, updated_at: at(-2, '17:00') });
     }
@@ -346,16 +356,19 @@ async function partC() {
     setClock(at(-1, '18:00'));
     let j = await today(LYLE_T), b = await today(BRAY_T);
     let jc = cardOf(j), bc = cardOf(b);
-    eq('Fri 6 PM, Lyle: the card is tomorrow, and the texts are the stage',
-      [jc && jc.date, jc && jc.stage, jc && jc.concern.head, jc && jc.action && jc.action.act],
+    /* Customer texting is Bray's (owner rule 2026-10-11), so the texts stage is his and Lyle waits on him. */
+    eq('Fri 6 PM, Bray: the card is tomorrow, and the texts are the stage, with the button',
+      [bc && bc.date, bc && bc.stage, bc && bc.concern.head, bc && bc.action && bc.action.act],
       [D, 'CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open']);
-    eq('  Bray sees the same day and stage, waiting on Lyle, with no button',
-      [bc && bc.stage, bc && bc.waiting_on, bc && bc.action], ['CUSTOMER_TEXTS_SENT', 'LYLE', null]);
-    const dayBefore = (j.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
-    ok('  the three day-before cards fold under the day card, still in the list',
+    eq('  Lyle sees the same day and stage, waiting on Bray, with no button',
+      [jc && jc.stage, jc && jc.waiting_on, jc && jc.action], ['CUSTOMER_TEXTS_SENT', 'BRAY', null]);
+    /* The day-before customer texts are Bray's cards (owner rule 2026-10-11, task-ownership.mjs): they are in HIS list now. */
+    const dayBefore = (b.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
+    ok('  the three day-before cards (Bray’s list now) fold under the day card, still in the list',
       dayBefore.length === 3 && dayBefore.every((n) => n.folded_under === 'DAY_CARD' && n.cycle_day === D), dayBefore.map((n) => n.folded_under));
-    ok('  and the badge counts them once', Number(j.action_count) <= (j.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
-      { badge: j.action_count, folded: jc && jc.folded });
+    ok('  and the badge counts them once', Number(b.action_count) <= (b.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
+      { badge: b.action_count, folded: bc && bc.folded });
+    ok('  and none of them is on Lyle’s list', !(j.needs_you || []).some((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE'));
 
     const dueList = (await call(mdue.onRequestGet, LYLE_T, '/api/operator/messages-due')).data.due || [];
     for (const m of dueList.filter((x) => /^DAY_BEFORE/.test(String(x.kind || '')))) {
@@ -363,6 +376,19 @@ async function partC() {
         { order_id: m.order_id, type: m.type, body_text: m.suggested_text, route_stop_id: m.route_stop_id || null,
           idempotency_key: 'cyc-' + m.order_id });
       ok('setup: Lyle records the day-before text for ' + m.order_id, r.status === 200, r.data);
+    }
+    jc = cardOf(await today(LYLE_T));
+    /* THE DRIVER GROUP TEXT AND LYLE'S TEXT are the stage after the customer texts (owner-review-train-3). */
+    eq('customer texts sent: the driver and Lyle texts are the stage, with one button',
+      [jc.stage, jc.concern.head, jc.action && jc.action.act, jc.stage_words], ['DRIVER_LYLE_PACKET', 'DRIVER & LYLE TEXTS READY', 'day-packet', 'DRIVER & LYLE TEXTS']);
+    {
+      const { loadDayPacket, markSent } = await import('../../functions/_lib/day-packet-store.mjs');
+      const pk = await loadDayPacket(db, D);
+      ok('  the drafts are built from the sent routes and nothing is invented', pk.built.status === 'CURRENT' && pk.states.kinds.DRIVER_GROUP.draft.text.includes('Arlo'), pk.built.status);
+      for (const kind of ['DRIVER_GROUP', 'LYLE']) {
+        const sent = await markSent(db, D, { kind, fingerprint: pk.built.texts[kind].fingerprint, text: pk.built.texts[kind].text.replace(/\(not in the plan yet\)/g, 'TBD'), actor: { identity: 'BRAY' } });
+        ok('  I SENT IT for ' + kind, sent.ok === true, sent);
+      }
     }
     jc = cardOf(await today(LYLE_T));
     eq('texts sent: the phones are the stage, and no receipt is never READY',
@@ -379,7 +405,7 @@ async function partC() {
       [jc.concern.head, /Quill/.test(jc.concern.says)], ['DRIVER PHONES 1 NEEDS ATTENTION', true]);
     receipt('drv_quill');
     jc = cardOf(await today(LYLE_T));
-    eq('both ready: READY FOR TOMORROW, and nothing to press', [jc.stage, jc.concern.head, jc.action], ['READY_FOR_TOMORROW', 'READY FOR TOMORROW', null]);
+    eq('both ready: SATURDAY READY, and nothing to press', [jc.stage, jc.concern.head, jc.action], ['READY_FOR_TOMORROW', 'SATURDAY READY', null]);
 
     /* ---- SATURDAY: the run, and the money coming back ---- */
     setClock(at(0, '07:40'));
@@ -428,7 +454,7 @@ async function partC() {
     ok('setup: pay released for both', sw.status === 200 && sw.data.released.length === 2, sw.data);
     bc = cardOf(await today(BRAY_T));
     ok('money back (Thornwell’s named balance and the undeposited cash do not hold it): DRIVER PAY is the stage for Bray',
-      bc.stage === 'DRIVERS_PAID' && /^PAY 2 DRIVERS · \$/.test(bc.concern.head) && bc.action.act === 'pay-person', bc);
+      bc.stage === 'DRIVERS_PAID' && /^PAY 2 DRIVERS · \$/.test(bc.concern.head) && bc.action.act === 'day-review', bc);
 
     /* ---- SUNDAY: the card still shows Saturday ---- */
     setClock(at(1, '09:00'));
@@ -437,16 +463,14 @@ async function partC() {
       [jc.date, jc.stage, jc.waiting_on], [D, 'DRIVERS_PAID', 'BRAY']);
     const dm = (await call(dayMoneyGet, BRAY_T, '/api/operator/day-money?date=' + D)).data;
     const arlo = dm.drivers.find((x) => x.driver_id === 'drv_arlo');
-    ok('Bray’s pay text: first name, hours at the rate read from the DB, total, tips named and not included, no em dash',
-      /^Hi Arlo,/.test(arlo.pay_text) && arlo.pay_text.includes('/hr') && arlo.pay_text.includes('$' + (RATE / 100).toFixed(2)) &&
-      /Tips you kept \(\$15\.00\)/.test(arlo.pay_text) && !/[\u2014\u2013]/.test(arlo.pay_text) && / Bray$/.test(arlo.pay_text), arlo.pay_text);
+    ok('the pay text is the close-out’s now: the money screen carries none', arlo.pay_text === undefined, Object.keys(arlo));
     for (const d of dm.drivers) {
       const p = await call(backOffice, BRAY_T, '/api/operator/back-office', { pay: { compensation_id: d.comp_id, method: 'VENMO' } });
       ok('setup: Bray records ' + d.first_name + ' paid (method and amount; nothing is sent)', p.status === 200 && p.data.paid === true, p.data);
     }
     j = await today(LYLE_T); b = await today(BRAY_T);
     jc = cardOf(j); bc = cardOf(b);
-    eq('drivers paid: CLOSE THE DAY is Lyle’s [CONFIRM]', [jc.stage, jc.action && jc.action.label, bc.waiting_on], ['DAY_CLOSED', 'CONFIRM', 'LYLE']);
+    eq('drivers paid: CLOSE THE DAY is Bray’s [CLOSE OUT DAY]', [bc.stage, bc.action && bc.action.label, jc.waiting_on], ['DAY_CLOSED', 'CLOSE OUT DAY', 'BRAY']);
     ok('  and it names the balance it will close with', /Thornwell still owes \$109\.00/.test(jc.concern.says), jc.concern.says);
     const closeR = await call(dayReviewPost, LYLE_T, '/api/operator/day-review', { date: D });
     ok('Lyle confirms: the day is closed, naming the balance', closeR.status === 200 && closeR.data.settled === true &&
@@ -547,7 +571,8 @@ async function partB() {
   const due = ((await req('/api/operator/messages-due', { token: JT })).data.due || []).filter((m) => orderIds.includes(m.order_id));
   const acks = due.filter((m) => m.kind === 'ACKNOWLEDGMENT');
   if (acks.length) {
-    eq('B ORDERS: new orders to answer are Lyle’s stage, REVIEW opens one of ours',
+    /* The order confirmation is Lyle's (owner 2026-10-12; Release B had moved it to Bray). */
+    eq('B ORDERS: new orders to answer are Lyle’s stage (the confirmations), REVIEW opens one of ours',
       [jc.date, jc.stage, jc.action && jc.action.act, orderIds.includes(jc.action && jc.action.id)], [DAY, 'ORDERS', 'msg-open', true]);
     eq('  Bray sees the same stage, waiting on Lyle', [bc.stage, bc.waiting_on, bc.action], ['ORDERS', 'LYLE', null]);
     for (const m of acks) {

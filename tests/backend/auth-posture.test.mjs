@@ -184,5 +184,21 @@ console.log('\n== a refusal explains itself without leaking ==');
   ok('  and echoes no credential', !/hsfo_|hsfd_|Bearer /.test(body), body.slice(0, 160));
 }
 
+console.log('\n== a phone enrolled by tapping a name is a real, revocable device and nothing more (5.0H.117) ==');
+{
+  const enrol = await fetch(API + '/api/operator/name-enroll', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-HSF-Test-Name-Enroll': 'ON', 'CF-Connecting-IP': '198.51.100.' + (1 + Math.floor(Math.random() * 200)) },
+    body: JSON.stringify({ identity: 'OPERATOR', label: 'posture ' + Date.now() }) });
+  const e = await enrol.json().catch(() => ({}));
+  ok('a name tap yields an operator device token', enrol.status === 200 && /^hsfo_/.test(String(e.device_token)), enrol.status);
+  const as = (t) => fetch(API + '/api/operator/orders', { headers: { Authorization: 'Bearer ' + t } }).then((r) => r.status);
+  ok('  it opens the operator API', (await as(e.device_token)) === 200, null);
+  ok('  a driver cannot use it the other way round (it is not a driver token)',
+    (await fetch(API + '/api/driver/route/current', { headers: { Authorization: 'Bearer ' + e.device_token } })).status === 401, null);
+  ok('  the PIN is still not a credential', (await as('3131')) === 401, null);
+  const gone = await fetch(API + '/api/operator/enroll?id=' + encodeURIComponent(e.device_id), { method: 'DELETE', headers: { Authorization: 'Bearer ' + OP } });
+  ok('  and revoking it kills it at once', gone.status === 200 && (await as(e.device_token)) === 401, gone.status);
+}
+
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

@@ -24,6 +24,7 @@
  */
 
 import { nowIso, newId } from './db.mjs';
+import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from './delivered-fee-settle.mjs';
 
 export const RECON = {
   COMPLETE_EVENT_STOP_OPEN: 'COMPLETE_EVENT_STOP_OPEN',
@@ -164,11 +165,18 @@ export async function convergeCompletedDeliveries(db, { actor = 'SYSTEM:reconcil
 
   const { results: orders = [] } = changed.length ? await ordersRead() : await ordersFirst;
   for (const o of orders) {
-    const res = await db.prepare(
-      `UPDATE orders SET order_status = 'COMPLETED', updated_at = ?
-        WHERE id = ? AND order_status IN ${OPEN_ORDER}`
-    ).bind(ts, o.id).run();
+    /* The completion and the fee settlement are ONE batch (5.0H.120.6): an order that closes here is not still
+       "waiting on" a long-distance fee nobody asked for. The settlement statements are guarded by the order's own
+       state (unsettled and not cancelled), so a replay, or an order another path completed first, changes nothing. */
+    const [res] = await db.batch([
+      db.prepare(
+        `UPDATE orders SET order_status = 'COMPLETED', updated_at = ?
+          WHERE id = ? AND order_status IN ${OPEN_ORDER}`
+      ).bind(ts, o.id),
+      ...deliveredFeeSettleStatements(db, o.id, { ts })
+    ]);
     if (res && res.meta && res.meta.changes) {
+      await releaseSettledFeeObligations(db, [o.id]);
       changed.push({ kind: RECON.COMPLETED_STOP_ORDER_OPEN, order_id: o.id });
       await auditChange(db, actor, 'order', o.id, 'RECONCILED_ORDER_COMPLETED', ts);
     }

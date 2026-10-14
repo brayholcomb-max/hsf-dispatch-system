@@ -146,7 +146,15 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      members.includes('OBLIGATION_DAY_REVIEW'), members);
   ok('  and the promise-at-risk card still cannot either',
      members.includes('PROMISE_AT_RISK'), members);
-  ok('  the set stays small enough to mean something', members.length <= 10, members.length);
+  /* Eleven since day-after-1 (fb954ea8): OBLIGATION_CUSTOMER_FOLLOW_UP, one card for the whole day-after category, which
+     the owner wants always on TODAY. Every member is bounded, and RESCUE_LIMIT below still caps the rescue. A twelfth is a
+     decision to make out loud, not a number to bump.
+     The twelfth, made out loud (day close-out, owner 2026-10-12): CASH_HANDOVER, "Silas is back: cash he handed you?", Lyle's one
+     money card. A driver in hand with cash Lyle has not taken is something TODAY must not hide behind a busy morning's forty-card
+     cap. It is bounded by six cards in back-office.mjs (the drivers back in the last week), and RESCUE_LIMIT still caps the rescue. */
+  ok('  the set stays small enough to mean something', members.length <= 12, members.length);
+  ok('  and the twelfth is Lyle’s one cash card, bounded at six', members.includes('CASH_HANDOVER'), members);
+  ok('  and the one that made it eleven is the single day-after line', members.includes('OBLIGATION_CUSTOMER_FOLLOW_UP'), members);
   ok('  and every rescue is still bounded by a limit',
      /RESCUE_LIMIT\s*=\s*\d+/.test(SRC) && /\.slice\(0, RESCUE_LIMIT\)/.test(SRC), null);
 }

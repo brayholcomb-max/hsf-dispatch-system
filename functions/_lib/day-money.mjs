@@ -34,12 +34,16 @@
 import { customerAmountSql } from './price-truth.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
-import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_ACTIVE_WHEN_UNCHOSEN }
+import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT }
   from './shift-evidence.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
-import { customerFacingSenderName } from './sender-identity.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
+import { earnedReferralRows, REFERRAL_LABEL } from './referral-bonus.mjs';
+import { tipSplit, tipsHeldByHsf } from './tip-truth.mjs';
+import { withToldBarnTimes } from './told-barn-time.mjs';
 import { storedDaySql } from './business-date.mjs';
+import { loadEventRouteSql } from './day-association.mjs';
+import { cashNotBanked } from './money-evidence.mjs';
 
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
 const int = (v) => (v === null || v === undefined ? null : Number(v));
@@ -188,16 +192,24 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
     `SELECT id, amount_cents, description, category, vendor, source
        FROM expenses
       WHERE ${expenseDay.sql}
-        AND status != 'VOID' AND data_mode = ?`
+        AND status != 'VOID' AND data_mode = ?
+        /* The close-out's own expense rows are the labor and bonuses already counted from the pay ledger below; counting them
+           again here would double the day's cost. */
+        AND COALESCE(source, '') <> 'DAY_CLOSEOUT'`
   ).bind(...expenseDay.binds, dataMode).all();
   const bonusP = earnedBonusesQuery(db);
+  const referralP = earnedReferralRows(db).catch(() => []);
+  const heldTipsP = tipsHeldByHsf(db, date).catch(() => new Map());
   const owingP = owingQuery(db, date, dataMode);
   const rateP = driverHourlyCents(db);
   const byDriverP = givenByDriver ? Promise.resolve(givenByDriver) : moneyByDriver(db, date).catch(() => null);
 
   const policyP = payStartBasis(db);
-  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing, policy] = await Promise.all([
-    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] })), policyP
+  /* Cash counted in whose whereabouts nobody has said (no custody row at all): the SAME rows MONEY → Needs
+     attention lists, for this delivery day. A failed read is not "none": it is carried as unreadable. */
+  const notBankedP = cashNotBanked(db, { date }).catch(() => null);
+  const [open, custody, pay, expenses, bonuses, rate, byDriver, owing, policy, notBankedRows, referralRows, heldTips] = await Promise.all([
+    openP, custodyP, payP, expensesP, bonusP, rateP, byDriverP, owingP.catch(() => ({ results: [] })), policyP, notBankedP, referralP, heldTipsP
   ]);
 
   const custodyRows = (custody && custody.results) || [];
@@ -235,7 +247,9 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
      ledger's base and adjustment). `driverPayLine` is now the only place, the review reads these
      rows, and when the ledger has a pay record its figures are the answer, field for field. A
      driver with two routes on one day is one person with one pay line. */
-  const drivers = payLines(payRows, { rate, bonusRows, policy }).map((line) => {
+  /* THE BARN TIME EACH DRIVER WAS TOLD (driver pay rules 2026-10-11): pay starts there, so the line reads it. */
+  await withToldBarnTimes(db, payRows);
+  const drivers = payLines(payRows, { rate, bonusRows, referralRows, policy }).map((line) => {
     const cash = cashByDriver.get(line.driver_id) || null;
     const customer = byDriver && byDriver.drivers
       ? byDriver.drivers.find((d) => d.driver_id === line.driver_id) : null;
@@ -248,31 +262,66 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       cash_returned: !cash,
       /* the driver's own money, never part of pay and never HSF's */
       tips_kept_cents: customer ? Number(customer.tips_cents || 0) : 0,
+      /* ... and how much of it HSF ever received: only that part is owed to him; the rest is cash he already has
+         (tip-truth.mjs tipSplit). Neither is revenue or an expense. */
+      ...(() => {
+        const t = tipSplit({ recordedCents: customer ? customer.tips_cents : 0, hsfHoldsCents: heldTips.get(line.driver_id) || 0 });
+        return { tips_hsf_holds_cents: t.hsf_holds_cents, tips_cash_kept_cents: t.kept_by_driver_cents,
+          tips_words: t.recorded_cents || t.hsf_holds_cents
+            ? (t.kept_by_driver_cents ? money(t.kept_by_driver_cents) + ' kept by driver (cash)' : null) : null };
+      })(),
       ...line
     };
   });
-  for (const d of drivers) d.pay_text = payText(d, { date, sender });
   const recordedExpenses = expenseRows.reduce((n, e) => n + Number(e.amount_cents || 0), 0);
   const laborKnown = drivers.every((d) => d.labor_cents !== null);
   const laborCents = drivers.reduce((n, d) => n + Number(d.labor_cents || 0), 0);
   const bonusCents = drivers.reduce((n, d) => n + Number(d.bonus_cents || 0), 0);
+  const referralBonusCents = drivers.reduce((n, d) => n + Number(d.referral_bonus_cents || 0), 0);
   const adjustmentCents = drivers.reduce((n, d) => n + Number(d.adjustment_cents || 0), 0);
-  const receivedCents = byDriver && byDriver.totals ? Number(byDriver.totals.reconciled_cents || 0) : null;
+  /* MONEY IN FOR THE DAY'S POSITION LEAVES OUT TIPS (driver pay rules, owner 2026-10-11). A payment verified at its full
+     amount carries the tip inside it (money-truth stores the total handed over); the part HSF's ledger holds as the driver's
+     tip is his, never revenue, so it is taken out here. Revenue totals already exclude it (collected = the smaller of received
+     and charged). */
+  const tipsInsideReconciled = [...heldTips.values()].reduce((n, c) => n + Number(c || 0), 0);
+  const receivedCents = byDriver && byDriver.totals
+    ? Math.max(0, Number(byDriver.totals.reconciled_cents || 0) - tipsInsideReconciled) : null;
 
   /* WHAT HSF KNOWS IT SPENT. Driver pay and earned bonuses are costs HSF already knows because
      it derived them from recorded work — they are read from the pay ledger rather than copied
      into the expense book, because a cost recorded twice is a wrong cost and `expenses` refuses
      EMPLOYEE_COMPENSATION for that reason. Fuel, wood, wear and everything else HSF has no
      trustworthy source for stays unknown and is never estimated. */
-  const knownCosts = laborCents + bonusCents + adjustmentCents + recordedExpenses;
+  const knownCosts = laborCents + bonusCents + referralBonusCents + adjustmentCents + recordedExpenses;
   const unknown = [];
   if (!laborKnown) unknown.push('what some drivers worked');
   if (!recordedExpenses) unknown.push('fuel, wood and running costs (nothing recorded)');
   if (open.unknown_collection_deliveries) unknown.push('what was collected at ' + plural(open.unknown_collection_deliveries, 'delivery', 'deliveries'));
 
+  /* THE ONE CASH-TO-BANK FIGURE. Cash in the house waiting for a deposit (a custody row held by the owner)
+     plus cash counted in with no custody row (asked on MONEY → Needs attention). The summary's "Cash to
+     bank" and its "accounted for" sentence both read `summary`; nothing on the screen re-derives them. */
+  const notBanked = notBankedRows || [];
+  const notBankedCents = notBanked.reduce((n, x) => n + Number(x.counted_cents || 0), 0);
+  const toBankCents = toDepositCents + notBankedCents;
+  const accountedFor = open.open_deliveries === 0 && toBankCents === 0 && notBankedRows !== null;
+  const summaryLine = accountedFor ? 'All the money for this day is accounted for.'
+    : open.open_deliveries ? openMoneyWords(open, { includeUnknown: false })
+    : notBankedRows === null ? 'The cash that was counted in could not be read just now.'
+    : money(toBankCents) + ' of cash is counted and not banked yet.';
+
   return {
     date,
     open,
+    summary: {
+      cash_to_bank_cents: toBankCents,
+      cash_to_bank_in_house_cents: toDepositCents,
+      cash_to_bank_unplaced_cents: notBankedCents,
+      cash_to_bank_unplaced_deliveries: notBanked.length,
+      cash_unreadable: notBankedRows === null,
+      accounted_for: accountedFor,
+      line: summaryLine
+    },
     customer: byDriver ? {
       charged_cents: byDriver.totals.expected_cents,
       received_cents: byDriver.totals.reconciled_cents,
@@ -284,13 +333,18 @@ export async function dayMoney(db, date, { dataMode = 'PRODUCTION', byDriver: gi
       with_drivers_counted_cents: [...cashByDriver.values()].reduce((n, c) => n + c.counted_cents, 0),
       uncounted_deliveries: [...cashByDriver.values()].reduce((n, c) => n + c.uncounted_deliveries, 0),
       to_deposit_cents: toDepositCents,
-      to_deposit: deposits
+      to_deposit: deposits,
+      /* counted in, never put on the deposit list: the rows Needs attention asks about */
+      not_banked_cents: notBankedCents,
+      not_banked: notBanked.map((x) => ({ route_stop_id: x.route_stop_id, customer_name: x.customer_name,
+        counted_cents: x.counted_cents }))
     },
     drivers,
     costs: {
       labor_cents: laborCents,
       labor_complete: laborKnown,
       bonus_cents: bonusCents,
+      referral_bonus_cents: referralBonusCents,
       adjustment_cents: adjustmentCents,
       /* Driver pay is its own figure, never mixed into the business money above it. */
       driver_pay_owed_cents: laborKnown ? drivers.reduce((n, d) => n + Number(d.owed_cents || 0), 0) : null,
@@ -342,7 +396,7 @@ export function hoursState(r, rate, policy = null) {
   }
   /* The same start the work record will use (timekeeping-1, pay.start_basis): the departure until the owner chooses,
      the first barn tap under BARN_ARRIVAL. */
-  const start = payStartFrom(r, (policy && policy.basis) || PAY_START_ACTIVE_WHEN_UNCHOSEN);
+  const start = payStartFrom(r, (policy && policy.basis) || PAY_START_DEFAULT);
   if (r.closed_at && Number(r.recorded_late) !== 1 && start.at) {
     const derived = minutesFrom({ startAt: start.at, endAt: r.closed_at });
     if (derived !== null && derived >= MIN_CREDIBLE_MINUTES) {
@@ -377,22 +431,28 @@ function payState(r, hours) {
  * will use (`owedFrom`) is applied to the same inputs: the driver's clock, the settled rate, and
  * only the automatic bonuses the release would take (HSF's own ledger, not yet in a pay packet).
  * A bonus already stamped into an earlier pay packet is never shown again. */
-export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
+export function driverPayLine(r, { rate, bonuses = [], referrals = [], policy = null } = {}) {
   const comp = r.comp_id !== null && r.comp_id !== undefined;
   const hours = hoursState(r, rate, policy);
   const unstamped = bonuses.filter((b) => !b.compensation_id);
   const automatic = unstamped.filter((b) => bonusClass(b) === BONUS_CLASS.AUTOMATIC);
   const advisory = unstamped.filter((b) => bonusClass(b) !== BONUS_CLASS.AUTOMATIC);
+  /* THE REFERRAL BONUS IS ITS OWN LINE (driver pay rules, owner 2026-10-11): orders this driver referred and that were
+     delivered. With a pay record it is what that record took (the ledger rows stamped with it); before one exists it is
+     what the release would take. It is part of what HSF owes him, never of the review bonus beside it. */
+  const mine = (referrals || []).filter((x) => String(x.driver_id) === String(r.driver_id));
+  const refTaken = comp ? mine.filter((x) => x.compensation_id === r.comp_id) : mine.filter((x) => !x.compensation_id);
+  const referral = refTaken.reduce((n, x) => n + Number(x.cents || 0), 0);
   let minutes, hourly, base, bonus, bonusCount, adjustment, adjustmentReason, owed, basis;
   if (comp) {
     minutes = int(r.comp_minutes) !== null ? int(r.comp_minutes) : hours.minutes;
     hourly = int(r.hourly_cents) !== null ? int(r.hourly_cents) : hours.hourly_cents;
-    bonus = int(r.bonus_cents) || 0;
+    bonus = Math.max(0, (int(r.bonus_cents) || 0) - referral);
     adjustment = int(r.adjustment_cents) || 0;
     adjustmentReason = r.adjustment_reason || null;
     owed = int(r.owed_cents);
     base = int(r.base_cents) !== null ? int(r.base_cents)
-      : (owed !== null ? owed - bonus - adjustment : null);
+      : (owed !== null ? owed - bonus - referral - adjustment : null);
     const stamped = bonuses.filter((b) => b.compensation_id === r.comp_id).length;
     bonusCount = stamped || (bonus ? Math.max(1, Math.round(bonus / BONUS_CENTS)) : 0);
     basis = 'LEDGER';
@@ -405,7 +465,7 @@ export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
     adjustmentReason = null;
     if (minutes === null || !hourly) { base = null; owed = null; }
     else {
-      const o = owedFrom({ minutes, hourlyCents: hourly, bonusCents: bonus });
+      const o = owedFrom({ minutes, hourlyCents: hourly, bonusCents: bonus + referral });
       base = o.base_cents; owed = o.owed_cents;
     }
     basis = minutes === null ? 'UNKNOWN' : 'CALCULATED';
@@ -422,6 +482,10 @@ export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
     bonus_cents: bonus,
     bonus_count: bonusCount,
     bonus_advisory: advisory.length,
+    referral_bonus_label: REFERRAL_LABEL,
+    referral_bonus_cents: referral,
+    referral_bonus_count: refTaken.length,
+    referral_bonus_orders: refTaken.map((x) => ({ order_id: x.order_id, customer_name: x.customer_name || null, cents: x.cents })),
     adjustment_cents: adjustment,
     adjustment_reason: adjustmentReason,
     owed_cents: owed,
@@ -429,7 +493,8 @@ export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
     still_owed_cents: owed === null ? null : Math.max(0, owed - paid),
     pay_state: state,
     paid: state === 'PAID',
-    paid_word: state === 'PAID' ? 'PAID' : 'UNPAID',
+    /* A PART-PAYMENT IS NEITHER (data-repair-1, D): it reads PART PAID, never PAID and never plain UNPAID. */
+    paid_word: state === 'PAID' ? 'PAID' : (state === 'PART_PAID' ? 'PART PAID' : 'UNPAID'),
     pay_basis: basis,
     paid_method: r.paid_method || null,
     paid_at: r.paid_at || null,
@@ -439,7 +504,7 @@ export function driverPayLine(r, { rate, bonuses = [], policy = null } = {}) {
        Departure-based: 5.53 h / $88.53", and whether the owner has chosen. Null when the day has no end yet. */
     start_basis: r.closed_at && Number(r.recorded_late) !== 1
       ? payBasisConsequence({ arrivalAt: barnArrivalOf(r), departedAt: r.departed_at || null, endAt: r.closed_at,
-          hourlyCents: hourly || rate, policy })
+          hourlyCents: hourly || rate, policy, toldAt: r.told_barn_at || null })
       : null
   };
 }
@@ -457,43 +522,11 @@ export function dayWords(date) {
   const wd = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay();
   return DAYS[wd] + ' ' + Number(m[2]) + '/' + Number(m[3]);
 }
-const signed = (c) => (c < 0 ? '-' : '') + money(Math.abs(c));
 
-/* THE TEXT BRAY COPIES AND SENDS A DRIVER (OS1). Plain words, no em dash, the driver by first
- * name, every figure from the pay line above and nothing else. Tips are named only to say they
- * are his and not part of this. It is copy: sending it records nothing, and PAID is still only
- * what the existing MARK PAID records. Signed by whoever is reading it (never hard-coded), and
- * null when HSF cannot yet say what he is owed, because a text with a guessed total is worse than
- * no text. */
-export function payText(line, { date, sender = 'BRAY' } = {}) {
-  if (!line || line.owed_cents === null || line.owed_cents === undefined) return null;
-  const who = line.first_name || firstName(line.driver_name) || 'there';
-  const parts = [];
-  parts.push('Hi ' + who + ', here is your pay for ' + dayWords(date || line.date) + '.');
-  if (line.paid_minutes !== null && line.hourly_cents) {
-    parts.push('Hours: ' + hm(line.paid_minutes) + ' at ' + money(line.hourly_cents) + '/hr = ' +
-      money(line.base_cents) + '.');
-  } else if (line.base_cents !== null) {
-    parts.push('Hours pay: ' + money(line.base_cents) + '.');
-  }
-  if (line.bonus_cents) {
-    parts.push('Review bonus' + (line.bonus_count === 1 ? '' : 'es') +
-      (line.bonus_count ? ' (' + line.bonus_count + ')' : '') + ': ' + money(line.bonus_cents) + '.');
-  }
-  if (line.adjustment_cents) {
-    parts.push('Adjustment: ' + signed(line.adjustment_cents) +
-      (line.adjustment_reason ? ' (' + String(line.adjustment_reason).replace(/[\u2014\u2013]/g, '-') + ')' : '') + '.');
-  }
-  parts.push('Total: ' + money(line.owed_cents) + '.');
-  if (line.pay_state === 'PAID') {
-    parts.push('Paid' + (line.paid_method ? ' by ' + String(line.paid_method).toLowerCase() : '') + '.');
-  }
-  if (line.tips_kept_cents > 0) {
-    parts.push('Tips you kept (' + money(line.tips_kept_cents) + ') are yours and are not included.');
-  }
-  parts.push('Thanks! ' + (customerFacingSenderName(sender) || 'High School Firewood'));
-  return parts.join(' ');
-}
+/* THE TEXT BRAY SENDS A DRIVER IS NOT BUILT HERE ANY MORE. It used to be (payText: "Hi Arlo, here is your pay ..."), from
+   the pay line alone, which knew nothing of which customers' reviews and tips were behind the figures. The day close-out
+   (day-closeout.mjs driverText) writes the one finished text, in the owner's words, with the told start and end, the named
+   reviews and referrals, and the tip split. */
 
 /* ------------------------------------------------------------------ THE BUSINESS CLOSEOUT (OS1)
  *
@@ -580,12 +613,16 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
 function payRowsQuery(db, date, dataMode) {
   return db.prepare(
     `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name, r.route_date,
-            dep.departed_at, dc.closed_at, dc.return_at, dc.return_kind, dc.recorded_late,
+            dep.departed_at,
+            /* THE OFFICIAL END IS BRAY'S (day close-out, owner 2026-10-12): the end he confirmed or changed beats the driver's
+               finish tap, and a late-recorded close stops mattering once a person has said when the day really ended. */
+            COALESCE(co.official_end_at, dc.closed_at) AS closed_at, dc.return_at, dc.return_kind,
+            CASE WHEN co.official_end_at IS NOT NULL THEN 0 ELSE dc.recorded_late END AS recorded_late,
             /* timekeeping-1: the barn arrival, for the pay-start rule and for what the other rule would pay. */
             (SELECT MIN(se.occurred_at) FROM shift_events se WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL'
                 AND se.business_date = r.route_date) AS shift_arrival_at,
             (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
-              WHERE le.route_id = r.id AND le.load_index = 1
+              WHERE ${loadEventRouteSql('le')} = r.id AND le.load_index = 1
                 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
                 AND COALESCE(le.note, '') <> ?) AS load_arrival_at,
             dc.money_handoff,
@@ -598,6 +635,7 @@ function payRowsQuery(db, date, dataMode) {
        JOIN drivers d ON d.id = r.driver_id
        LEFT JOIN route_departures dep ON dep.route_id = r.id
        LEFT JOIN route_day_close dc ON dc.route_id = r.id
+       LEFT JOIN day_closeout_drivers co ON co.delivery_date = r.route_date AND co.driver_id = r.driver_id
        LEFT JOIN employee_work w ON w.driver_id = r.driver_id AND w.work_date = r.route_date
                                 AND w.status = 'RECORDED' AND w.data_mode = ?
        LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
@@ -638,7 +676,7 @@ function owingQuery(db, date, dataMode) {
 }
 
 /* One pay line per driver on the day's approved routes (a driver with two routes is one person). */
-function payLines(payRows, { rate, bonusRows, policy = null }) {
+function payLines(payRows, { rate, bonusRows, referralRows = [], policy = null }) {
   const seen = new Set();
   const out = [];
   for (const r of payRows) {
@@ -646,7 +684,7 @@ function payLines(payRows, { rate, bonusRows, policy = null }) {
     seen.add(r.driver_id);
     out.push({ driver_id: r.driver_id, driver_name: r.driver_name, first_name: firstName(r.driver_name),
       money_handoff: r.money_handoff || null,
-      ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id), policy }) });
+      ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id), referrals: referralRows, policy }) });
   }
   return out;
 }
@@ -655,7 +693,7 @@ function payLines(payRows, { rate, bonusRows, policy = null }) {
    each driver's pay state, who still owes by name, and whether a person closed the day. The same
    `closeoutFrom` the money screen uses; tips are not read here because no stage waits on them. */
 export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) {
-  const [open, pay, bonuses, rate, owing, house, policy] = await Promise.all([
+  const [open, pay, bonuses, rate, owing, house, policy, referralRows] = await Promise.all([
     dayMoneyOpen(db, date, { dataMode }),
     payRowsQuery(db, date, dataMode),
     earnedBonusesQuery(db).catch(() => ({ results: [] })),
@@ -669,9 +707,12 @@ export async function dayCloseFacts(db, date, { dataMode = 'PRODUCTION' } = {}) 
          JOIN routes r ON r.id = s.route_id
         WHERE c.data_mode = ? AND r.route_date = ? AND c.held_by_kind = 'OWNER' AND c.status = 'OPEN'`
     ).bind(dataMode, date).first().catch(() => null),
-    payStartBasis(db)
+    payStartBasis(db),
+    earnedReferralRows(db).catch(() => [])
   ]);
-  const drivers = payLines((pay && pay.results) || [], { rate, bonusRows: (bonuses && bonuses.results) || [], policy });
+  const payRows = (pay && pay.results) || [];
+  await withToldBarnTimes(db, payRows);
+  const drivers = payLines(payRows, { rate, bonusRows: (bonuses && bonuses.results) || [], referralRows, policy });
   return closeoutFrom({ date, open, drivers, toDepositCents: Number((house && house.cents) || 0),
     owing: (owing && owing.results) || [] });
 }

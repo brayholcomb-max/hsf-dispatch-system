@@ -125,7 +125,7 @@ ok('a two-driver day was set up', !!A.id && !!B.id && ids.every(Boolean), { A, B
   const refs = (await req('/api/operator/referrals')).data || {};
   const mine = (refs.referrals || []).find((x) => x.order_id === R);
   ok('the referrals read names him, first name for the sticker', mine && mine.driver_id === referrer.id &&
-     mine.first_name === referrer.name.split(' ')[0], mine);
+     mine.first_name === referrer.name.replace(/^ZZ\s+/i, '').split(' ')[0] /* a fixture "ZZ" prefix is not a name */, mine);
   const exp = await req('/api/operator/export?entity=orders&format=json');
   const rows = (exp.data && (exp.data.rows || exp.data.data || exp.data)) || [];
   const row = (Array.isArray(rows) ? rows : []).find((x) => x.id === R);
@@ -205,7 +205,7 @@ console.log('\n== the TODAY card for a referrer who is not driving ==');
   eq('one card appears', cards.length, 1);
   ok('  naming the customer, the referrer and the day', cards[0] && /was referred by/.test(JSON.stringify(cards[0])) &&
      JSON.stringify(cards[0]).includes(Z.name), cards[0]);
-  ok('  and saying what it blocks', cards[0] && /APPROVE & SEND/.test(JSON.stringify(cards[0])), cards[0]);
+  ok('  and saying what it blocks, in plain words (no "Blocking: yes", no em dash)', cards[0] && /cannot be sent until/.test(JSON.stringify(cards[0])) && !/Blocking: yes|\\u2014|\u2014/.test(JSON.stringify(cards[0])), cards[0]);
   await req('/api/operator/availability', { method: 'POST', body: { date: near, driver_id: Z.id, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
   eq('he says yes: the card goes', (await find()).length, 0);
 }

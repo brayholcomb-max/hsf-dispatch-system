@@ -25,10 +25,10 @@ async function driverEvent(stopId, driverId, event) {
   return res.json().catch(() => null);
 }
 
-async function req(path, { method = 'GET', body, token = OP } = {}) {
+async function req(path, { method = 'GET', body, token = OP, headers = {} } = {}) {
   const res = await fetch(API + path, {
     method,
-    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => null);
@@ -192,7 +192,9 @@ let orderA, orderB, orderC;
     requested_date: isoDay(400 + (stamp % 4000)),
     source_timestamp: new Date().toISOString(), ...over
   });
-  const first = await req('/api/operator/orders', { method: 'POST', body: mk({ source_key: uniq('w1') }) });
+  /* A LOCAL order (20 minutes stated): the confirmation this section is about is the plain one. A dev server has no map, so an order with
+     no road stated reads UNCHECKED and its confirmation asks for the address instead (operator-release-b-3; confirmation-with-fee.test.mjs). */
+  const first = await req('/api/operator/orders', { method: 'POST', headers: { 'X-HSF-Test-Road-Minutes': '20', 'X-HSF-Test-Road-Miles': '12' }, body: mk({ source_key: uniq('w1') }) });
   eq('website order imported', first.data.decision, 'NEW');
   orderA = first.data.order_id;
 
@@ -223,12 +225,14 @@ let orderA, orderB, orderC;
      confirms RECEIPT and nothing else. */
   const draft = preview.data.suggested_text || '';
   ok('a draft is offered for review', /High School Firewood/.test(draft));
-  ok('it says the order was received',
-    /received your online order|order came through/i.test(draft));
-  ok('and it schedules nothing at all',
-    !/(saturday|day[ -]before(?! your order)|\beta\b|work for you|time window)/i.test(draft), draft);
-  ok('the three approved wordings are all offered',
-    (preview.data.card && preview.data.card.variants || []).length === 3);
+  ok('it thanks them for the order, at the start and again at the end (owner 2026-10-12)',
+    /Thank you so much for your order/.test(draft) && /Thanks again for choosing High School Firewood!$/.test(draft), draft);
+  ok('and it names no day and promises only the approved sentences',
+    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of\./.test(draft), draft);
+  /* Owner 2026-10-08 (owner-review-train-3): "ONE version only, no variations". The three wordings are gone; the one
+     draft that is offered is RECOMMENDED (acknowledgment.test.mjs holds the same rule). */
+  const ackVariants = (preview.data.card && preview.data.card.variants) || [];
+  ok('exactly one acknowledgment wording is offered, RECOMMENDED', ackVariants.length === 1 && ackVariants[0].id === 'RECOMMENDED', ackVariants.map((v) => v.id));
   eq('and it is labelled a draft, not a message',
     preview.data.card && preview.data.card.heading, 'SUGGESTED DRAFT');
 
@@ -688,8 +692,13 @@ console.log('\n== REVIEWS → DRIVER CREDIT ==');
   const res = imp.data.results[0];
   eq('exact unique reviewer matched the delivery', res.status, 'MATCHED');
   eq('with its confidence recorded', res.confidence, 'EXACT_UNIQUE');
-  ok('the $5 credit went to the driver who completed it', !!res.bonus_id);
-  eq('and to the RIGHT driver', res.driver_id, driverX);
+  /* Owner rule 2026-10-11: a name match alone is only POSSIBLE and needs a person (it used to pay $5 outright). */
+  ok('a name-only match pays nobody by itself', res.bonus_id === null && res.bonus_needs_a_person === true, res);
+  eq('and the match names the RIGHT driver', res.driver_id, driverX);
+  const confirmedBonus = await req('/api/operator/reviews', { method: 'POST',
+    body: { review_match_id: res.match_id, route_stop_id: myStop.id, confirm_bonus: true } });
+  ok('when a person confirms the match the $5 credit is created, for the driver who completed it',
+    !!confirmedBonus.data.bonus_id && confirmedBonus.data.driver_id === driverX, confirmedBonus.data);
 
   /* Replay must not double-credit. */
   const again = await req('/api/operator/reviews', {

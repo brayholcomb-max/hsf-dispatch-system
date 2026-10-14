@@ -26,7 +26,7 @@ import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
 import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
-import { followUpsDue, saysAboutFollowUp } from '../../_lib/follow-up.mjs';
+import { dayAfterOverdueOf } from '../../_lib/customer-follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate, businessClock } from '../../_lib/business-date.mjs';
@@ -36,11 +36,13 @@ import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
+import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
 import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
+import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -71,6 +73,11 @@ export const onRequestGet = handler(async (context) => {
 
   const url = new URL(context.request.url);
   const date = url.searchParams.get('date') || businessToday();
+  /* VIEW ALL (notify-deeplink-1): the other owner's cards too. The default TODAY is the viewer's own
+     (task-ownership.mjs) plus what is shared; this is the same list without the split. */
+  const viewAll = url.searchParams.get('view') === 'all';
+  /* SNOOZED TASKS (task-actions.mjs): hidden here and from the day's NEXT until their time comes. */
+  const snoozedP = snoozedTasks(db).catch(() => new Map());
 
   /* HOW LONG A DRIVE BACK IS ALLOWED TO TAKE before an unclosed day becomes
      Harlan's problem. Ninety minutes covers the longest run HSF does plus
@@ -104,7 +111,13 @@ export const onRequestGet = handler(async (context) => {
   /* ---- PHASE 2: every read the cards are made from, started together ---- */
   const bizToday = businessToday();
   const tmr = new Date(Date.parse(bizToday + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
-  const obligationsP = quiet(openObligations(db));
+  let snoozedObligations = 0;
+  const obligationsP = quiet(Promise.all([openObligations(db), snoozedP]).then(([obls, sn]) => {
+    if (!sn.size) return obls;
+    const kept = obls.filter((o) => !sn.has('obl:' + o.id));
+    snoozedObligations = obls.length - kept.length;
+    return kept;
+  }));
   /* The real number, even though only the worst few hundred were read. */
   const obligationTotalP = quiet(openObligationCount(db));
   /* Hashes only — nothing is solved here — and only when a staffing card is on screen. */
@@ -138,7 +151,6 @@ export const onRequestGet = handler(async (context) => {
     return spent;
   }).catch(() => new Set());
   const messagesDueP = quiet(customerMessagesDue(db));
-  const followUpsP = followUpsDue(db).catch(() => []);
   const waitingP = db.prepare(
     `SELECT COUNT(*) AS n FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
@@ -150,7 +162,7 @@ export const onRequestGet = handler(async (context) => {
            WHERE s.order_id = o.id AND r.route_date = ? AND r.status = 'APPROVED'
              AND s.status != 'CANCELED')`).bind(tmr, tmr).first().catch(() => null);
   const routesP = quiet(db.prepare(
-    `SELECT r.*, d.display_name AS driver_name, d.training_status,
+    `SELECT r.*, d.display_name AS driver_name, d.training_status, d.phone AS driver_phone,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id) AS stop_count,
             (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id AND s.status = 'COMPLETE') AS done_count,
             (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS devices,
@@ -278,11 +290,22 @@ export const onRequestGet = handler(async (context) => {
      one card with a count; the records underneath are unchanged and still in `obligations`. */
   const QUEUED = {
     MATCH_REVIEWER: (n) => n === 1 ? '1 review is not matched to a customer yet'
-                                   : n + ' reviews are not matched to a customer yet',
-    THANK_REVIEWER: (n) => n === 1 ? '1 reviewer to thank' : n + ' reviewers to thank'
+                                   : n + ' reviews are not matched to a customer yet'
   };
   const queued = new Map();
   const spentDays = await spentP;
+  /* Whose truck a capacity concern is about (operator-dead-ends-1): one read, only when such a card exists. */
+  const truckDriverOf = new Map();
+  const concernTrucks = [...new Set(obligations.filter((o) => o.type === 'TRUCK_CAPACITY_CONCERN')
+    .map((o) => o.entity_id).filter(Boolean))];
+  if (concernTrucks.length) {
+    try {
+      const { results: trows = [] } = await db.prepare(
+        `SELECT id, driver_id FROM trucks WHERE id IN (${concernTrucks.map(() => '?').join(',')})`
+      ).bind(...concernTrucks).all();
+      for (const tr of trows) if (tr.driver_id) truckDriverOf.set(tr.id, tr.driver_id);
+    } catch { /* a card with no driver keeps the list of drivers and trucks */ }
+  }
   for (const o of obligations) {
     if (RENDERED_ELSEWHERE.has(o.type)) continue;
     if (spentDays.size && spentDays.has(preRunDay(o))) continue;
@@ -295,7 +318,36 @@ export const onRequestGet = handler(async (context) => {
     add(URGENCY_TO_SEVERITY[o.urgency] || 'WARN', 'OBLIGATION_' + o.type,
       dayWords(o.summary || o.type.replace(/_/g, ' ')), o.detail || '',
       { obligation_id: o.id, obligation_type: o.type,
-        entity_type: o.entity_type, entity_id: o.entity_id });
+        entity_type: o.entity_type, entity_id: o.entity_id,
+        /* WHERE THE CARD'S BUTTON GOES (operator-dead-ends-1). A route obligation's entity is the route's
+           id and its day is only in the sentence, which dayWords has just turned into "Sat, Sep 26"; a
+           truck obligation's entity is the truck, and the sheet the button opens is the driver's. */
+        ...((o.type === 'APPROVE_ROUTE' || o.type === 'REAPPROVE')
+          ? { route_date: ((/\b(\d{4}-\d{2}-\d{2})\b/.exec(String(o.summary || '')) || [])[1]) || null } : {}),
+        ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}) });
+  }
+  /* WHERE THE BUTTON GOES (today-focus-1). A route-approval card's entity is a route; its day is read
+     from the route itself (the dead-ends pass above only had the date in the sentence, a fallback that
+     stays when the route is gone). A truck concern's driver is already set above. */
+  {
+    const routeIds = needs.filter((n) => n.entity_type === 'route' && n.entity_id).map((n) => String(n.entity_id));
+    try {
+      if (routeIds.length) {
+        const { results = [] } = await db.prepare(`SELECT id, route_date FROM routes WHERE id IN (${routeIds.map(() => '?').join(',')})`)
+          .bind(...routeIds).all();
+        const day = new Map(results.map((r) => [r.id, r.route_date]));
+        for (const n of needs) if (n.entity_type === 'route' && day.has(String(n.entity_id))) n.route_date = day.get(String(n.entity_id));
+      }
+    } catch { /* a missing day leaves the button opening the routes screen as before */ }
+    /* A DRIVER'S TRUCK NOTICE (owner-ux-test-1, joining driver-simplify-1 to today-focus-1). The
+       entity is the driver ("<driver>") or the driver's day ("<driver>:<date>", see
+       _lib/truck-notice.mjs), so the card opens THAT driver's truck, for that day. */
+    for (const n of needs) {
+      if (n.obligation_type !== 'DRIVER_TRUCK_CHANGE' && n.obligation_type !== 'DRIVER_NEEDS_TRUCK') continue;
+      const [drv, day] = String(n.entity_id || '').split(':');
+      if (drv) n.truck_driver_id = drv;
+      if (day) n.for_date = day;
+    }
   }
   for (const [type, q] of queued) {
     if (q.n === 1) {
@@ -347,6 +399,23 @@ export const onRequestGet = handler(async (context) => {
       n.phone_ok = digits.length >= 10;
       n.fill_hint = hasNoPackage(o) && fillHint(o);
       n.body_text = n.phone_ok ? noPackageText(o, actor) : null;
+      /* ASKED (the waiting box, 5.0H.120.8): the question went out, by TEXT / COPY here or outside the app. The card says so, dates it, and
+         follows the waiting box's rule for the next nudge (about 2 days, sooner near the day, at most 2, then CALL THEM). */
+      const askedRow = await db.prepare(`SELECT occurred_at, actor_id, channel FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+        .bind(o.id, NO_PACKAGE_ASKED).first();
+      if (askedRow) {
+        const clock = testControlsEnabled(context.env) && Number(new URL(context.request.url).searchParams.get('now_ms')) > 1e12
+          ? Number(new URL(context.request.url).searchParams.get('now_ms')) : Date.now();
+        const { results: nudges = [] } = await db.prepare(`SELECT occurred_at FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' AND occurred_at >= ? ORDER BY occurred_at`)
+          .bind(o.id, NUDGE_TYPE.PACKAGE, askedRow.occurred_at).all();
+        const sched = nudgeSchedule({ askedAt: askedRow.occurred_at, targetDate: o.planned_date || o.requested_date || null, nudges: nudges.map((x) => x.occurred_at), now: clock });
+        n.asked = {
+          at: askedRow.occurred_at, by: askedRow.actor_id || null, outside: askedRow.channel === 'OUTSIDE', ago: agoWords(askedRow.occurred_at, clock),
+          follow_up: { state: sched.state, due_at: sched.due_at, nudges_sent: sched.nudges_sent,
+            draft: sched.state === 'DUE' && n.phone_ok ? nudgeText({ kind: 'PACKAGE', order: o, actor, targetDate: o.planned_date || o.requested_date || null }) : null,
+            words: sched.state === 'CALL_THEM' ? 'Followed up twice. Call them.' : (sched.state === 'NOT_YET' ? 'Follow-up ' + inWords(sched.due_at, clock) : '') }
+        };
+      }
       n.recommended_action = n.body_text ? null
         : (n.phone_ok ? 'Add their name to the order, then the text is ready.' : 'No usable phone number. Add one to the order, or call.');
     } catch { /* the card still draws, with the order action */ }
@@ -371,39 +440,26 @@ export const onRequestGet = handler(async (context) => {
      "tomorrow" relative to now rather than to whatever date is on screen. */
   const messagesDue = await messagesDueP;
 
+  /* ONE TASK, NOT TWO (operator-release-b-3, owner 2026-10-12). A far order whose confirmation is still unsent gets its
+     fee in that confirmation, so the separate "Text X the long-distance fee" card is folded into the confirmation card
+     below: no second card. It comes back by itself if the confirmation is sent without the fee. */
+  {
+    const folded = new Set(messagesDue.filter((m) => m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE')
+      .map((m) => m.order_id));
+    if (folded.size) {
+      for (let i = needs.length - 1; i >= 0; i--) {
+        const n = needs[i];
+        if (n.obligation_type === 'LONG_DISTANCE_PRICE_REQUIRED' && n.fee_phase === 'TEXT' && folded.has(n.entity_id)) needs.splice(i, 1);
+      }
+    }
+  }
+
   /* THE DAY-AFTER CHECK-IN (5.0H.64). Same screen, same shape, because it is
      the same job: a text Bray owes a customer. It is WARN rather than HARD —
      nobody is waiting on it to work, and a delivery that went well should not
      shout at the owner from the same rank as an unacknowledged order. */
-  /* ONE FOLLOW-UP CONCERN, NOT TWO SYSTEMS (CL1).
-   *
-   * Two modules answered "who is owed a check-in": the canonical queue, keyed on the ORDER, which
-   * raises one card for the whole category, and this older per-stop list, keyed on the ROUTE STOP,
-   * which raised a card each. They disagreed by construction — a send recorded through the queue
-   * wrote no route_stop_id, so it never silenced the per-stop card — and they landed on different
-   * people's screens, so neither owner could see the duplicate. Production showed it plainly: one
-   * card saying "12 customer follow-ups waiting" beside 7 "24-HOUR CHECK-IN" cards, with all 12
-   * per-order follow-up obligations already completed.
-   *
-   * The queue is canonical. This list is still computed, because it is the only place that knows
-   * about a late closeout and about a 1-3 star review, and those facts ride along on the queue
-   * card rather than as cards of their own. It no longer raises anything. */
-  const followUps = await followUpsP;
-  for (const f of []) {
-    const words = saysAboutFollowUp(f);
-    add('WARN', 'CUSTOMER_FOLLOW_UP_DUE', words.headline, words.detail, {
-      order_id: f.order_id,
-      route_stop_id: f.route_stop_id,
-      recommended_action: words.action,
-      customer_first_name: f.customer_first_name,
-      driver_first_name: f.driver_first_name,
-      phone: f.phone,
-      phone_ok: f.phone_ok,
-      late_confirmation: f.late_confirmation,
-      review_stars: f.review_stars,
-      body_text: f.body
-    });
-  }
+  /* THE DAY AFTER IS ONE SYSTEM (day-after-1). Its card, DAY-AFTER TEXTS, comes from the obligation list above
+     (customer-follow-up.mjs is the only definition of what is due); there is no second per-stop list here. */
 
   for (const m of messagesDue) {
     add(m.due_status === 'OVERDUE' ? 'CRITICAL' : 'HARD',
@@ -423,7 +479,12 @@ export const onRequestGet = handler(async (context) => {
          normal morning read like an incident (design critique, 5.0H.49C). */
       [m.due_status === 'OVERDUE' ? 'OVERDUE' : null,
        m.delivery_date ? shortDate(m.delivery_date) : null,
-       m.window || null].filter(Boolean).join(' · '),
+       m.window || null,
+       /* What this confirmation also does (owner 2026-10-12): tells them the long-distance fee, or asks for the address. */
+       m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE'
+         ? 'WITH THE $' + (m.ack_fee.fee_cents % 100 === 0 ? m.ack_fee.fee_cents / 100 : (m.ack_fee.fee_cents / 100).toFixed(2)) + ' LONG-DISTANCE FEE'
+         : (m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'ADDRESS' ? 'ASKS THEM TO CONFIRM THE ADDRESS' : null)
+      ].filter(Boolean).join(' · '),
       {
         order_id: m.order_id,
         route_stop_id: m.route_stop_id || null,
@@ -442,6 +503,7 @@ export const onRequestGet = handler(async (context) => {
         range_end_min: m.range_end_min === undefined ? null : m.range_end_min,
         needs_review: !!m.needs_review,
         change_summary: m.change_summary || null,
+        ack_fee: m.ack_fee || null,
         suggested_text: m.suggested_text
       });
   }
@@ -514,6 +576,9 @@ export const onRequestGet = handler(async (context) => {
         add('WARN', 'DRIVER_CLOSEOUT_OPEN', words.headline, words.detail, {
           driver_id: r.driver_id, driver_name: r.driver_name, route_id: r.id,
           minutes_open: minutesOpen,
+          /* The day the card is about, and the number to text (operator-dead-ends-1): the card's advice
+             is a text to him, and the button opens his day. The roster's own phone field, or null. */
+          route_date: r.route_date, driver_phone: r.driver_phone || null,
           /* THE EXACT TEXT, BUILT FROM FACTS. Harlan should never have to read a
              log to work out what to say to somebody. */
           recommended_action: words.action
@@ -542,7 +607,7 @@ export const onRequestGet = handler(async (context) => {
         (r.driver_name || 'A driver') + ' is no longer driving today',
         Number(r.open_stops) + ' customer(s) still to deliver, ' + money +
         ' — they are on a route nobody is driving',
-        { route_id: r.id, driver_id: r.driver_id, open_stops: Number(r.open_stops),
+        { route_id: r.id, driver_id: r.driver_id, route_date: date, open_stops: Number(r.open_stops),
           open_cents: Number(r.open_cents || 0),
           recommended_action: 'Open the day and move these customers to another driver' });
     }
@@ -551,7 +616,7 @@ export const onRequestGet = handler(async (context) => {
        duplicated here. */
     if (!r.devices) {
       add('HARD', 'DRIVER_NOT_PAIRED', 'Driver has no paired phone',
-        (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id });
+        (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id, route_date: date });
     }
     if (r.training_status && r.training_status !== 'READY') {
       add('CRITICAL', 'DRIVER_NOT_TRAINED', 'Assigned driver is not marked trained',
@@ -576,13 +641,14 @@ export const onRequestGet = handler(async (context) => {
 
   /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY
      (task-ownership SHARED_TYPES), while any past customer is due and nobody has approved,
-     skipped, held or sent it. Its button opens ORDERS -> Reorder opportunities. Only on the
-     business today: the queue is about now. Never contacts a customer. */
+     skipped, held or sent it. Its button opens the reorder rows of the shared customer messages
+     (customer-messaging-1, owner bug 2026-10-06: never ORDERS). Only on the business today: the
+     queue is about now. Never contacts a customer. */
   if (date === bizToday) {
     const dueRows = await quiet(reordersDue(db, date)) || [];
     if (dueRows.length) {
       add('WARN', 'REORDERS_DUE', dueWords(dueRows.length).replace(/^./, (c) => c.toUpperCase()),
-        'Approve, skip or send them from ORDERS, Reorder opportunities. Lyle and Bray both see this; ' +
+        'Approve, skip or send them from Customer messages. Lyle and Bray both see this; ' +
           'whoever handles a customer first takes them off the list for both.',
         { reorders_due: dueRows.length, open_screen: 'reorders',
           recommended_action: 'Open the reorder list. HSF sends nothing: copy an approved text and send it from your phone.' });
@@ -594,7 +660,7 @@ export const onRequestGet = handler(async (context) => {
     const { results: accepted = [] } = await acceptedP;
     if (!Number(accepted[0] && accepted[0].n)) {
       add('HARD', 'AVAILABILITY_GAP', 'Nobody has accepted this day yet',
-        'Send the availability message before planning');
+        'Send the availability message before planning', { route_date: date });
     }
   }
 
@@ -665,6 +731,8 @@ export const onRequestGet = handler(async (context) => {
     add(card.severity === 'CRITICAL' ? 'CRITICAL' : 'WARN', 'PROBLEM_' + p.type,
       card.title, card.what,
       { exception_id: p.id, order_id: p.order_id || null,
+        /* The day of the route the problem is on, for the card's own button (operator-dead-ends-1). */
+        route_date: p.route_date || null,
         why_it_matters: card.evidence, blocks_delivery: card.blocks,
         recommended_action: card.action_label,
         card_action: card.action, card_action_label: card.action_label,
@@ -937,6 +1005,7 @@ export const onRequestGet = handler(async (context) => {
         amount_cents: n.amount_cents, people: n.people, items: n.items,
         service_recovery_id: n.service_recovery_id,
         hours_driver_id: n.hours_driver_id || null,
+        correction_id: n.correction_id || null, balance_cents: n.balance_cents === undefined ? null : n.balance_cents,
         blocks_delivery: n.blocks_delivery === true
       });
     }
@@ -1138,7 +1207,14 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
-  needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
+  /* WITHIN A SEVERITY, THE CUSTOMER WHO HAS AN ISSUE COMES FIRST AND THE ROUTINE DAY-AFTER TEXTS COME LAST
+     (day-after-1). An open customer issue (a service-recovery case) outranks the other cards of its severity;
+     the day-after texts rank below operating blockers but are never cut (NEVER_CUT), and a card with deliveries
+     already overdue rises a little, to the top of its routine group. Array.sort is stable, so everything else
+     keeps the order it was built in. */
+  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1
+    : (n.obligation_type === 'CUSTOMER_FOLLOW_UP' ? (dayAfterOverdueOf(n.detail) > 0 ? 1 : 2) : 0));
+  needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) || tiebreak(a) - tiebreak(b));
 
   /* ---- whose job is this? (5.0H.72) ----------------------------------------
 
@@ -1164,6 +1240,13 @@ export const onRequestGet = handler(async (context) => {
      (notify-rules.mjs cardKeyFor), so a tap on the lock screen opens this exact card. A card folded
      behind a customer's one card is reached through that card. */
   for (const n of needs) n.card_keys = cardKeysOfNeed(n);
+  const snoozed = await snoozedP;
+  let snoozedHidden = 0;
+  if (snoozed.size) {
+    for (let i = needs.length - 1; i >= 0; i--) {
+      if (isSnoozed(snoozed, needs[i].card_keys)) { needs.splice(i, 1); snoozedHidden++; }
+    }
+  }
   const grouped = oneCardPerCustomer(needs);
   for (const h of grouped.hidden || []) {
     if (!h.card_keys || !h.card_keys.length) continue;
@@ -1176,8 +1259,8 @@ export const onRequestGet = handler(async (context) => {
   const hiddenByConcern = grouped.hidden.length;
 
   const owned = assignOwnership(needs);
-  const forMe = owned.filter((n) => isMine(n, identity));
-  const forOther = owned.filter((n) => !isMine(n, identity));
+  const forMe = owned.filter((n) => viewAll || isMine(n, identity));
+  const forOther = owned.filter((n) => !viewAll && !isMine(n, identity));
   const otherOwner = identity === OWNERS.BRAY ? OWNERS.LYLE
     : (identity === OWNERS.LYLE ? OWNERS.BRAY : null);
   needs.length = 0;
@@ -1320,6 +1403,8 @@ export const onRequestGet = handler(async (context) => {
   const NEVER_CUT = new Set([
     'DRIVER_PHONE_NOT_READY', 'DRIVER_PHONE_BROKEN',
     'EMPLOYEE_OWED', 'CASH_WITH_DRIVER',
+    /* Lyle's one money card: a driver is back and his cash is not confirmed. Bounded: six at most (back-office.mjs). */
+    'CASH_HANDOVER',
     'SERVICE_RECOVERY_DUE',
     /* A customer's promise at risk on the day itself is bounded by the day's stops and is the
        one thing TODAY exists to show early (OCP1). */
@@ -1333,8 +1418,12 @@ export const onRequestGet = handler(async (context) => {
     /* A CARD A NOTIFICATION OPENS MUST BE ON THE SCREEN IT OPENS (notify-lyle-1). A driver who has
        not left, or whose truck blocks his route: bounded by the drivers on the day, and each one is
        something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
-       so it sorts to the top and is never the card the cap reaches; the set stays at ten.) */
-    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK'
+       so it sorts to the top and is never the card the cap reaches; the set is ten here and eleven with the day-after line below.) */
+    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
+    /* THE DAY-AFTER LINE ALWAYS APPEARS (day-after-1). One card for the whole category, however many
+       deliveries are owed a text, so it is bounded; routine and last in its severity, it was exactly the kind of
+       card a busy day's forty-card cap cut off. */
+    'OBLIGATION_CUSTOMER_FOLLOW_UP'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);
@@ -1577,10 +1666,12 @@ export const onRequestGet = handler(async (context) => {
     /* WHOSE SCREEN THIS IS, said out loud. A reader who does not know which
        identity asked cannot tell a quiet morning from a filtered one. */
     viewer_identity: identity,
-    viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE'
+    viewer_area_owner: identity === OWNERS.BRAY ? 'FINANCIAL_BACK_OFFICE + SYSTEM_MAINTENANCE + ASKS_AND_TEXTS'
       : (identity === OWNERS.LYLE ? 'OPERATIONS' : 'ALL'),
     other_owner: otherOwner,
-    other_owner_count: forOther.length,
+    other_owner_count: viewAll ? owned.filter((n) => !isMine(n, identity)).length : forOther.length,
+    view_all: viewAll,
+    snoozed_count: snoozedHidden + snoozedObligations,
     /* Said out loud rather than quietly dropped: how many lower-ranked customer cards are
        standing behind a more important one about the same customer (CL1). */
     customer_cards_behind: hiddenByConcern,

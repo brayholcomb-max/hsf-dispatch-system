@@ -18,8 +18,10 @@
  */
 import { freshDb, ins } from './_memory-db.mjs';
 import { deliveredBy, deliveredByMany, deliveredByWords, BASIS } from '../../functions/_lib/delivered-by.mjs';
-import { reviewRequestFor, reviewRequestText, addressCustomer, REVIEW_LINK }
-  from '../../functions/_lib/review-request.mjs';
+import { reviewRequestText, REVIEW_LINK } from '../../functions/_lib/review-request.mjs';
+import { followUpFor, STEPS } from '../../functions/_lib/customer-follow-up.mjs';
+const TODAY = '2026-09-20';
+const eligibility = async (db, row) => followUpFor(db, { archived_at: null, planned_date: '2026-09-19', ...row }, { today: TODAY, actor: 'BRAY' });
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 350) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -147,40 +149,17 @@ console.log('\n== many orders at once agree with one at a time ==');
   }
 }
 
-console.log('\n== addressing a customer: a recorded title + last name, else the first name (owner rule 2026-10-08) ==');
-{
-  /* SUPERSEDED: "no title means the first name, never a guessed honorific". The owner has ruled
-     that every customer contact is Mr. + LAST name; a title somebody recorded is kept; a missing
-     last name is never invented. See customer-name.test.mjs. */
-  eq('a stored title is used', addressCustomer({ customer_name: 'Gregory Jones', title: 'Mrs' }).greeting, 'Mrs. Jones');
-  /* OWNER RULE 2026-10-08: no recorded title means the first name, never a guessed Mr. */
-  /* OWNER RULE 2026-10-12 (final): an OBVIOUS first name earns Mr./Ms. + the surname; any other name is the first name. */
-  eq('  no title, an obvious first name: Mr. + the surname',
-     addressCustomer({ customer_name: 'Gregory Jones' }).greeting, 'Mr. Jones');
-  eq('  no title, an ambiguous first name: the first name, never a guessed Mr.',
-     addressCustomer({ customer_name: 'Jordan Jones' }).greeting, 'Jordan');
-  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
-  eq('  a first name alone: greeted by the first name, no title, no invented surname',
-     addressCustomer({ customer_name: 'Jeffrey' }).greeting, 'Jeffrey');
-  eq('  an empty name: no greeting, last name needed', [addressCustomer({ customer_name: '' }).greeting,
-     addressCustomer({ customer_name: '' }).last_name_needed], [null, true]);
-  eq('  no name at all is handled', addressCustomer({}).greeting, null);
-  /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a. */
-  const firstOnly = reviewRequestText({ order: { customer_name: 'Jeffrey' } });
-  ok('  and the review ask thanks them by the first name', /^Thank you again for trusting High School Firewood, Jeffrey\. /.test(String(firstOnly)), firstOnly);
-  ok('  with no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(firstOnly)), firstOnly);
-  eq('  an empty name: no review ask text', reviewRequestText({ order: { customer_name: '' } }), null);
-}
+/* REMOVED, AND WHY: "addressing a customer" asserted addressCustomer() and a greeting inside the old one-message review
+   ask. The review request is now one finished text with no greeting (review-request.mjs), and how a customer is
+   greeted is held by customer-name.test.mjs and customer-follow-up.test.mjs. */
 
-console.log('\n== the review ask obeys rules that are not HSF’s to bend ==');
+console.log('\n== the review request obeys rules that are not HSF’s to bend ==');
 {
-  const text = reviewRequestText({ order: { customer_name: 'Gregory Jones' } });
+  const text = reviewRequestText();
   ok('it contains the owner’s review link', text.includes(REVIEW_LINK), text);
   ok('  it asks for an HONEST review', /honest/i.test(text), text);
-  ok('  it never asks for five stars or a good review',
-     !/five star|5 star|good review|positive/i.test(text), text);
-  ok('  it never asks the customer to mention a driver',
-     !/mention|name of (your|the) driver|driver’s name|by name/i.test(text), text);
+  ok('  it never asks for five stars or a good review', !/five star|5 star|good review|positive/i.test(text), text);
+  ok('  it never asks the customer to mention a driver', !/mention|name of (your|the) driver|driver’s name|by name/i.test(text), text);
   ok('  and it names no driver at all', !/Bowman|Warrick|Conrad/.test(text), text);
 }
 
@@ -190,21 +169,19 @@ console.log('\n== eligibility is about the delivery and open issues, never about
   const b = driver(raw, 'Bowman Jolliffe');
   const o = order(raw, { name: 'Gregory Jones' });
   completed(raw, stop(raw, route(raw, b), o));
-  const row = { id: o, order_status: 'COMPLETED', customer_name: 'Gregory Jones', archived_at: null };
-  const r = await reviewRequestFor(db, row);
-  ok('a delivered customer may be asked', r.eligible === true, r);
-  eq('  with nothing blocking', r.blockers, []);
-  ok('  and HSF knows who would earn a bonus if a review names them',
-     r.delivered_by && r.delivered_by.driver_name === 'Bowman Jolliffe', r.delivered_by);
-  ok('  which is carried internally and never put in the message',
-     !r.text.includes('Bowman'), r.text);
+  const row = { id: o, order_status: 'COMPLETED', customer_name: 'Gregory Jones' };
+  const r = await eligibility(db, row);
+  ok('a delivered customer may be asked (the check-in first)', r.eligible === true && r.review_state === 'REQUEST_DUE', r);
+  eq('  with nothing blocking', r.blockers.filter((x) => x !== 'TOO_SOON'), []);
+  ok('  and HSF knows who delivered it, which is what the check-in names',
+     r.delivered_by && r.delivered_by.driver_name === 'Bowman Jolliffe' && /your experience with Bowman\?/.test(r.text), r.delivered_by);
   ok('  the policy is stated on the object itself',
-     /never asks for a rating/i.test(r.policy) && /how they felt/i.test(r.policy), r.policy);
+     /never sent by HSF/i.test(r.policy) && /neutral/i.test(r.policy), r.policy);
 }
 {
   const { raw, db } = world();
   const o = order(raw, { status: 'CANCELED' });
-  const r = await reviewRequestFor(db, { id: o, order_status: 'CANCELED', customer_name: 'X', archived_at: null });
+  const r = await eligibility(db, { id: o, order_status: 'CANCELED', customer_name: 'X' });
   ok('a cancelled order is never asked', r.eligible === false && r.blockers.includes('NOT_DELIVERED_YET'), r.blockers);
 }
 {
@@ -214,20 +191,22 @@ console.log('\n== eligibility is about the delivery and open issues, never about
   completed(raw, stop(raw, route(raw, b), o));
   ins(raw, 'service_recovery', { id: 'sr_d1', original_order_id: o, status: 'SCHEDULED',
     reason: 'Short delivery', created_at: ts, updated_at: ts });
-  const r = await reviewRequestFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X', archived_at: null });
-  ok('an unresolved make-good pauses the ask', r.eligible === false, r);
-  eq('  for the issue, not for how they felt', r.blockers, ['OPEN_SERVICE_ISSUE']);
+  const r = await eligibility(db, { id: o, order_status: 'COMPLETED', customer_name: 'X Y' });
+  ok('an unresolved make-good pauses the request', r.eligible === false && r.review_state === 'ISSUE_OPEN', r);
+  eq('  for the issue, not for how they felt', r.hold, 'OPEN_SERVICE_ISSUE');
 }
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman Jolliffe');
   const o = order(raw, {});
   completed(raw, stop(raw, route(raw, b), o));
+  ins(raw, 'communication_events', { id: 'ce_d0', order_id: o, type: 'FOLLOW_UP_SENT',
+    channel: 'SMS', status: 'SENT', occurred_at: ts, created_at: ts });
   ins(raw, 'communication_events', { id: 'ce_d1', order_id: o, type: 'REVIEW_REQUEST_SENT',
     channel: 'SMS', status: 'SENT', occurred_at: ts, created_at: ts });
-  const r = await reviewRequestFor(db, { id: o, order_status: 'COMPLETED', customer_name: 'X', archived_at: null });
-  ok('nobody is asked twice', r.blockers.includes('ALREADY_ASKED'), r.blockers);
-  eq('  and the ask is not offered again', r.eligible, false);
+  const r = await eligibility(db, { id: o, order_status: 'COMPLETED', customer_name: 'X Y' });
+  ok('nobody is asked twice', r.review_state === 'REQUEST_SENT', r.review_state);
+  eq('  and the request is not offered again', r.step, null);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

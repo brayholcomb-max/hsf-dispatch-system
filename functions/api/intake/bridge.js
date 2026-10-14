@@ -549,7 +549,7 @@ export const onRequestPost = handler(async (context) => {
     else duplicates++;
 
     /* A NEW order is measured for distance now, not whenever somebody next opens it (S11). */
-    if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request);
+    if (verdict.decision === 'NEW') await quoteNewOrder(context.env, db, verdict.order_id, context.request, context);
     if (verdict.decision === 'NEW') newOrderIds.push(verdict.order_id);
 
     results.push({ row_number: rowNumber, decision: verdict.decision, order_id: verdict.order_id });

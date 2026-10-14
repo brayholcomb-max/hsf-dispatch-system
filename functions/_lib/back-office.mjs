@@ -16,7 +16,9 @@
 
 import { businessToday, storedDaySql } from './business-date.mjs';
 import { LEDGER_CUTOVER } from './review-attribution.mjs';
+import { recordReferralBonuses, unpaidReferralBonuses, referralWords } from './referral-bonus.mjs';
 import { newId } from './db.mjs';
+import { properFirstName } from './customer-name.mjs';
 
 export const WORK_SOURCES = ['APP_DERIVED', 'MANUAL_CONFIRMED', 'CORRECTION'];
 export const PAY_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE', 'OTHER'];
@@ -265,9 +267,10 @@ export async function openServiceRecovery(db, { dataMode = 'PRODUCTION', include
      it on a Saturday — that is the duplicate the owner reported. A promise
      whose fulfilment was cancelled is owed again, and says so. */
   const { results = [] } = await db.prepare(
-    `SELECT r.*, f.order_status AS fulfilment_status
+    `SELECT r.*, f.order_status AS fulfilment_status, oo.customer_name AS customer_name
        FROM service_recovery r
        LEFT JOIN orders f ON f.id = r.fulfilled_order_id
+       LEFT JOIN orders oo ON oo.id = r.original_order_id
       WHERE r.status IN ('OPEN','SCHEDULED') AND r.data_mode = ?
       ORDER BY COALESCE(r.due_by, r.requested_date, r.created_at) ASC`
   ).bind(dataMode).all();
@@ -307,6 +310,8 @@ export async function backOfficeTotals(db, { from, to, dataMode = 'PRODUCTION' }
     `SELECT COALESCE(SUM(amount_cents),0) AS c, COUNT(*) AS n
        FROM expenses
       WHERE data_mode = ? AND status <> 'VOID'
+        /* the day close-out's rows are labor and bonuses, counted under compensation below */
+        AND COALESCE(source, '') <> 'DAY_CLOSEOUT'
         AND ${expDays.sql}`)
     .bind(dataMode, ...expDays.binds).first();
   const pay = await db.prepare(
@@ -363,16 +368,16 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
   ]);
   if (!close) return { created: false, reason: 'DAY_NOT_CLOSED' };
   close.delivery_date = close.route_date;
+  await withToldBarnTimes(db, [close]);
 
-  /* WHERE THE PAID DAY STARTS IS THE OWNER'S RULE (timekeeping-1, pay.start_basis). Until he chooses, it is what it
-     has been since 5.0H.72: THE DAY STARTED WHEN THE TRUCK LEFT, a separate, explicit record, not the moment the phone
-     opened the app. Under BARN_ARRIVAL it is the first barn tap of the day; with none on record it falls back to the
-     departure and the record says so, because a floor is a real time and a guess is not. */
+  /* WHERE THE PAID DAY STARTS IS THE OWNER'S RULE (driver pay rules, 2026-10-11): THE BARN TIME BRAY TOLD THE DRIVER,
+     from the sent driver group text or the approved plan (told-barn-time.mjs) to the day's close (the owner may still edit
+     the end: "official end"). With no told time for that driver and day it starts at the barn arrival tap, with neither at
+     the departure, and the record says which, because a floor is a real time and a guess is not. An explicit stored
+     override (BARN_ARRIVAL / ROUTE_DEPARTURE) is honoured as before. */
   const start = payStartFrom(close, policy.basis);
   const startAt = start.at;
-  const startNote = PAY_START_NOTE + (start.used || policy.basis) +
-    (policy.chosen ? '' : ' (owner has not chosen)') +
-    (start.fallback ? '; no barn arrival recorded, so it starts when the truck left' : '');
+  const startNote = payStartNote(start, policy.basis);
   /* A CLOSE RECORDED THE NEXT DAY IS NOT A RETURN TIME. Conrad closed the 5th
      on the 6th: a real confirmation, and useless as a clock. Deriving hours
      from it would say he worked twenty-six hours. */
@@ -395,8 +400,8 @@ export async function deriveWorkFromDayClose(db, { routeId, now = new Date().toI
              work_date: close.delivery_date,
              why: (Number(close.recorded_late) === 1)
                ? 'The day was closed on a later date, so the close time is not a return time.'
-               : policy.basis === 'BARN_ARRIVAL'
-                 ? 'HSF has no barn arrival or departure time for that day, so it recorded nothing rather than a ' +
+               : policy.basis === 'BARN_ARRIVAL' || policy.basis === 'TOLD_BARN_TIME'
+                 ? 'HSF has no told barn time, barn arrival or departure time for that day, so it recorded nothing rather than a ' +
                    'zero-hour shift.'
                  : 'HSF has no usable departure time for that day, so it recorded ' +
                    'nothing rather than a zero-hour shift.' };
@@ -508,7 +513,8 @@ export async function heldDerivations(db) {
         '\u2019S HOURS FOR ' + r.work_date + ' DIFFER FROM THE APP',
       detail: 'Recorded: ' + h(typedMin) + ' h (' + (r.source === 'APP_DERIVED' ? 'app' : 'typed') + '); that is what will be paid. ' +
         'FINISH DAY worked out ' + h(appMin) + ' h' +
-        (app.start_basis ? ' (' + (app.start_basis === 'BARN_ARRIVAL' ? 'from barn arrival' : 'from when the truck left') +
+        (app.start_basis ? ' (' + (app.start_basis === 'TOLD_BARN_TIME' ? 'from the barn time you told the driver'
+          : (app.start_basis === 'BARN_ARRIVAL' ? 'from barn arrival' : 'from when the truck left')) +
           (app.basis_chosen ? '' : ', owner has not chosen the pay start') + ')' : '') +
         '; it was kept for comparison and not added.',
       action: 'Check the hours before paying.' });
@@ -520,8 +526,11 @@ export async function heldDerivations(db) {
    Everything the back office is currently on the hook for, in one read, so
    that MONEY can show one next action rather than a dashboard. */
 import { moneyNeeds } from './money-truth.mjs';
-import { factsStatement, payStartBasis, payStartFrom, payEndFrom, PAY_START_NOTE, returnTimeRequired,
+import { effectiveTipSql, openTipBalances } from './tip-truth.mjs';
+import { factsStatement, payStartBasis, payStartFrom, payEndFrom, payStartNote, returnTimeRequired,
   returnTimeCard, payStartReview, payStartCard } from './shift-evidence.mjs';
+import { withToldBarnTimes } from './told-barn-time.mjs';
+import { pendingHandovers } from './cash-handover.mjs';
 
 export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = [];
@@ -538,10 +547,13 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
   const dupP = quiet(duplicateWork(db, { dataMode }));
   const owedP = quiet(peopleToPay(db, { dataMode }));
   const cashP = quiet(cashOutstanding(db, { dataMode }));
+  /* A DRIVER IS BACK AND NOBODY HAS SAID WHAT CASH HE HANDED OVER (day close-out, owner 2026-10-12): Lyle's one card. */
+  const handoverP = dataMode === 'PRODUCTION' ? quiet(pendingHandovers(db, { today: businessToday(now) })) : null;
   const recoveryP = quiet(openServiceRecovery(db, { dataMode, includeScheduled: false }));
   /* THE SHIFT'S TWO OPEN QUESTIONS (timekeeping-1): a day finished with no return to the barn, asked while it is fresh,
-     and unpaid days whose amount depends on a pay rule the owner has not chosen. Started with the rest, so TODAY pays
-     no extra round trip for them. */
+     and (only under an explicit pay-start override) unpaid days worked out under the other rule. The owner chose the
+     told barn time on 2026-10-11, so there is no "not chosen" question. Started with the rest, so TODAY pays no extra
+     round trip for them. */
   const returnP = quiet(returnTimeRequired(db, { now, dataMode }));
   const payStartP = quiet(payStartReview(db, { dataMode }));
   /* NOBODY CAN BE PAID FOR THAT DAY, AND NOTHING SAID SO (MB1). A day the driver finished but
@@ -553,14 +565,14 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
      into the tip box. A tip is the driver's money and HSF will not quietly reclassify it, so it
      asks. */
   const oddTipP = quiet(db.prepare(
-    `SELECT s.id AS route_stop_id, o.customer_name, p.tip_cents,
+    `SELECT s.id AS route_stop_id, o.customer_name, ${effectiveTipSql('s.id', 'p.tip_cents')} AS tip_cents,
             COALESCE(s.finalized_amount_cents, o.amount_due_cents) AS due_cents, r.route_date
        FROM payment_status p
        JOIN route_stops s ON s.id = p.route_stop_id
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
-      WHERE COALESCE(p.tip_cents, 0) > 0
-        AND COALESCE(p.tip_cents, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
+      WHERE COALESCE(${effectiveTipSql('s.id', 'p.tip_cents')}, 0) > 0
+        AND COALESCE(${effectiveTipSql('s.id', 'p.tip_cents')}, 0) >= COALESCE(s.finalized_amount_cents, o.amount_due_cents, 0)
         AND COALESCE(r.data_mode, 'PRODUCTION') = ?
       ORDER BY r.route_date DESC LIMIT 5`
   ).bind(dataMode).all());
@@ -660,6 +672,27 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       record_ids: [t.route_stop_id], amount_cents: t.tip_cents, work_date: t.route_date });
   }
 
+  /* A TIP THE OWNER CORRECTED LEFT A BALANCE (data-repair-1, B). The driver already had more (or less) than
+     the corrected tip. Paid history is never rewritten, so the difference is its own item and stays here
+     until the owner says it has been settled. */
+  if (dataMode === 'PRODUCTION') {
+    try {
+      for (const b of await openTipBalances(db)) {
+        const first = (String(b.driver_name || '').split(/\s+/)[0] || 'The driver');
+        const owesBack = Number(b.balance_cents) > 0;
+        out.push({ severity: 'WARN', type: 'TIP_BALANCE_OPEN',
+          title: owesBack ? first.toUpperCase() + ' OWES HSF ' + money(b.balance_cents) + ' BACK ON A TIP'
+            : 'HSF OWES ' + first.toUpperCase() + ' ' + money(b.balance_cents) + ' ON A TIP',
+          detail: 'The tip on ' + (b.customer_name || 'a delivery') + ' (' + b.delivery_date + ') was corrected from ' +
+            money(b.old_tip_cents) + ' to ' + money(b.new_tip_cents) + '. ' + first + ' already has ' + money(b.driver_received_cents) +
+            ' of it. What was paid is left as it was; this is the difference.',
+          recommended_action: owesBack ? 'Settle it when ' + first + ' has paid it back.' : 'Settle it when ' + first + ' has been paid it.',
+          correction_id: b.id, driver_id: b.driver_id, record_ids: [b.route_stop_id],
+          amount_cents: Math.abs(Number(b.balance_cents)), balance_cents: Number(b.balance_cents), work_date: b.delivery_date });
+      }
+    } catch { /* the tip ledger being unreadable must not take the back office down */ }
+  }
+
   /* PAY HOURS NEED REVIEW — never a $0 day, and never silence. */
   const hoursRows = ((await hoursP) || {}).results || [];
   if (hoursRows.length) {
@@ -742,18 +775,44 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
       unverified_items: unverified, items: withDriver.length });
   }
 
+  /* "SILAS IS BACK: CASH HE HANDED YOU? $300  [CONFIRM] [DIFFERENT AMOUNT]" (owner 2026-10-12). One card per driver and day, on Lyle's
+     TODAY; one tap records it (day-closeout.js, action handover). The amount is what the driver collected in cash at the door. */
+  if (handoverP) {
+    try {
+      for (const h of ((await handoverP) || []).slice(0, 6)) {
+        const first = (String(h.driver_name || '').replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'The driver');
+        const amt = h.expected_cents % 100 === 0 ? '$' + (h.expected_cents / 100) : money(h.expected_cents);
+        out.push({ severity: 'WARN', type: 'CASH_HANDOVER',
+          title: first + ' is back: cash he handed you? ' + amt,
+          detail: first + ' collected ' + money(h.expected_cents) + ' in cash at the doors on ' + h.date + '. Tap CONFIRM if he handed you that.',
+          recommended_action: 'CONFIRM, or enter what he really handed you.',
+          driver_id: h.driver_id, first_name: first, work_date: h.date, amount_cents: h.expected_cents });
+      }
+    } catch { /* the cash read being unreadable must not take the back office down */ }
+  }
+
   /* ONLY THE PROMISES THAT ARE NOT ALREADY A DELIVERY ON SOMEBODY'S SCREEN.
      A make-good that is on Saturday is on TODAY as that Saturday's work; a
      second card about the same job is the duplicate this pass removes. */
   const recovery = await recoveryP;
   for (const r of recovery) {
+    /* A CUSTOMER WHO HAS AN ISSUE, NOT YET A MAKE-UP DELIVERY (day-after-1). CUSTOMER HAS AN ISSUE on the
+       day-after sheet opens a case with no wood quantified: nobody has decided what HSF owes. Calling that
+       "owed a make-up delivery" invents a decision. It is one actionable card, it ranks above the routine
+       texts (today.js), and it hides that customer's review request until it is resolved. */
+    const isIssue = !r.plannable && !r.live_fulfilment && !r.fulfilled_order_id &&
+      String(r.pricing_treatment || 'UNRESOLVED') === 'UNRESOLVED';
+    const who = properFirstName(r.customer_name);
     out.push({ severity: 'WARN', type: 'SERVICE_RECOVERY_DUE',
-      title: 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',
-      detail: (r.custom_description || (r.quantity + ' × ' + r.package)) +
-        (r.blocked_reason ? '. ' + r.blocked_reason + ' before it can be planned.' : '.'),
-      recommended_action: r.blocked_reason
-        ? 'Confirm what this takes up in a truck.'
-        : 'Put it on a Saturday.',
+      title: isIssue ? 'A CUSTOMER HAS AN ISSUE' : 'A CUSTOMER IS OWED A MAKE-UP DELIVERY',
+      detail: isIssue
+        ? (who ? who + ' reported a problem with the delivery' : 'A customer reported a problem with the delivery') +
+          '. Nobody has decided yet what HSF is doing about it.'
+        : (r.custom_description || (r.quantity + ' × ' + r.package)) +
+          (r.blocked_reason ? '. ' + r.blocked_reason + ' before it can be planned.' : '.'),
+      recommended_action: isIssue
+        ? 'Call them, find out what happened, and decide what HSF will do.'
+        : (r.blocked_reason ? 'Confirm what this takes up in a truck.' : 'Put it on a Saturday.'),
       service_recovery_id: r.id, blocks_delivery: false,
       /* ONE CUSTOMER, ONE CONCERN (OS1): the customer this make-good is for, so their check-in,
          review and delivery-issue cards fold behind it instead of standing beside it. Read only
@@ -881,9 +940,21 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
       WHERE b.driver_id = ? AND b.status = 'EARNED' AND b.compensation_id IS NULL
         AND COALESCE(e.confirmed_date, e.review_date, '') >= ?`
   ).bind(work.driver_id, LEDGER_CUTOVER).all().catch(() => ({ results: [] }));
-  const bonusCents = earned.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
-  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate, bonusCents });
+  const reviewCents = earned.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
   const ts = now || new Date().toISOString();
+  /* REFERRAL BONUS (driver pay rules, owner 2026-10-11): an order this driver referred, once it is delivered, earns him
+     $30 / $10 / $4 / $100 by package, once per order (referral-bonus.mjs; the UNIQUE index in 0097 is what keeps it
+     once). It rides in the same bonus_cents with its own words in bonus_reason, and the ledger row is stamped with this
+     pay record, exactly as the review bonuses above are. A driver with no pay record yet collects it at his next one. */
+  await recordReferralBonuses(db, { driverId: work.driver_id, now: ts });
+  const referred = await unpaidReferralBonuses(db, work.driver_id);
+  const referralCents = referred.reduce((n, b) => n + Number(b.amount_cents || 0), 0);
+  const bonusCents = reviewCents + referralCents;
+  const bonusReason = [
+    earned.length ? earned.length + ' five-star review bonus' + (earned.length === 1 ? '' : 'es') : null,
+    referred.length ? referralWords(referralCents, referred.length) : null
+  ].filter(Boolean).join('; ') || null;
+  const { base_cents, owed_cents } = owedFrom({ minutes: work.minutes, hourlyCents: rate, bonusCents });
   const id = 'cmp_' + [...crypto.getRandomValues(new Uint8Array(10))]
     .map((b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -895,13 +966,17 @@ export async function releasePayForRoute(db, routeId, { now, entered_by = 'SYSTE
        VALUES (?,?,?,?,?,?,?,?,?,0,?, 'OWED', 'SYSTEM_DERIVED', 'RECORDED', 'PRODUCTION',
                ?, ?, ?)`
     ).bind(id, work.driver_id, work.id, work.work_date, work.minutes, rate,
-      base_cents, bonusCents,
-      earned.length ? earned.length + ' five-star review bonus' + (earned.length === 1 ? '' : 'es') : null,
+      base_cents, bonusCents, bonusReason,
       owed_cents, entered_by, ts, ts).run();
     /* Stamped only after the row exists, so a failed release leaves the bonuses payable. */
     if (earned.length) {
       await db.batch(earned.map((b) => db.prepare(
         `UPDATE driver_bonuses SET compensation_id = ? WHERE id = ? AND compensation_id IS NULL`
+      ).bind(id, b.id))).catch(() => null);
+    }
+    if (referred.length) {
+      await db.batch(referred.map((b) => db.prepare(
+        `UPDATE driver_referral_bonuses SET compensation_id = ? WHERE id = ? AND compensation_id IS NULL`
       ).bind(id, b.id))).catch(() => null);
     }
   } catch (e) {

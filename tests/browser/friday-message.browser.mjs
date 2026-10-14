@@ -84,7 +84,8 @@ try {
 
   const o = await api('/api/operator/orders', { body: {
     source_type: 'WEBSITE', source_key: 'friui-' + stamp,
-    customer_name: 'ZZ Friday UI Cust ' + stamp, title: 'Mr.',   /* a RECORDED title: the surname is used */
+    /* owner rule 2026-10-06: Mr. is recorded, so the text says "Mr. Cust" (no "Mr." default). */
+    customer_name: 'ZZ Friday UI Cust ' + stamp, title: 'Mr.',
     phone: '(555) 071-' + stamp.slice(-4),
     address: '3 Friday Way, Cumming', service: 'STACKED', requested_date: FUTURE,
     source_timestamp: new Date().toISOString(),
@@ -125,6 +126,8 @@ try {
     if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var toggle = document.getElementById('bootstrapToggle');
     if (toggle) toggle.click();
+    /* The day-before customer texts are Bray's (owner 2026-10-11, ASKS_AND_TEXTS), so the device enrols as Bray. */
+    var who = document.getElementById('identitySel'); if (who) who.value = 'BRAY';
     document.getElementById('deviceLabel').value = 'Friday UI ' + ${JSON.stringify(stamp)};
     document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
@@ -229,7 +232,7 @@ try {
       ok('  as clock times', /\d{1,2}:\d{2} (AM|PM)/.test(sheet.text), sheet.text.slice(0, 300));
 
       /* THE MESSAGE ITSELF. */
-      /* A RECORDED Mr. + last name (owner rule 2026-10-08, no title is ever guessed): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
+      /* MR. + LAST NAME (owner rule 2026-09-25): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
       ok('the message names the customer as Mr. + last name', /^Hi Mr\. Cust,/.test(sheet.body), sheet.body.slice(0, 60));
       ok('  introduces the sender', /with High School Firewood\./.test(sheet.body), sheet.body.slice(0, 90));
       ok('  names the driver', /is scheduled to deliver your firewood/.test(sheet.body), sheet.body);
