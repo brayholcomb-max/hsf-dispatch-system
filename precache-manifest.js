@@ -37,8 +37,11 @@
    OBVIOUS first name is "Mr. Mercer" / "Ms. Rimm"; any other name is the first name.
    v74: 4.20.8 - owner 2026-10-13: the before-barn checklist item is "Clean-shaven, no piercings, and
    customer-ready" (and the SOP text says so).
+   v75: 4.20.9 - owner 2026-10-14: a YOU BRING block (your own wheelbarrow, tie-down strap, and a leaf
+   blower or broom; HSF provides none) on the setup screen, at the start of Practice Mode and on
+   READY FOR TOMORROW; Practice's wheelbarrow and cleanup steps say "your own".
    (v53-v64 are left free for parked branches; v66-v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v74';
+self.HSF_CACHE = 'hsf-driver-v75';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

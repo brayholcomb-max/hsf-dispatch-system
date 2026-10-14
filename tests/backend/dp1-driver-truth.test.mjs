@@ -76,6 +76,13 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   eq('what the phone still asks on its own is only what the server has no item for', left, ['shaven', 'load']);
   const shaven = sop.START_CHECKLIST.filter((i) => i.id === 'shaven')[0] || {};
   ok('the grooming item says no piercings (owner 2026-10-13)', /clean-shaven/i.test(shaven.text || '') && /no piercings/i.test(shaven.text || ''), shaven.text);
+  /* YOU BRING (owner 2026-10-14): HSF provides no wheelbarrow, strap or cleanup tool. One sentence, in the SOP data, shown word for word on three screens. */
+  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.');
+  eq('  headed YOU BRING', (sop.YOU_BRING || {}).title, 'YOU BRING');
+  ok('  no em dash', !/[\u2014\u2013]/.test((sop.YOU_BRING || {}).text || ''));
+  const gear = ['barrow', 'strap', 'cleanup'].map((id) => sop.START_CHECKLIST.filter((i) => i.id === id)[0] || {});
+  ok('  the three checklist items it matches are still there and still say YOUR OWN / leaf blower OR broom',
+    /YOUR OWN wheelbarrow/.test(gear[0].text || '') && /YOUR OWN tie-down strap/.test(gear[1].text || '') && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
 }
 
 console.log('\n== one departure ==');

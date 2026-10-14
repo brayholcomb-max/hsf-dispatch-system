@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.8';
+  var APP_BUILD = 'Driver build 4.20.9';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2149,6 +2149,20 @@
     '</div>';
   }
 
+  /* YOU BRING (owner 2026-10-14). HSF provides no wheelbarrow, strap or cleanup tool, and a new
+     driver went through setup and Practice Mode without ever being told, then had to text the
+     owner. One block, one sentence (it lives in sop-data.js beside the checklist it matches),
+     drawn the same way on the setup screen, at the start of Practice Mode and on READY FOR
+     TOMORROW. It is a note, not a button, so it never competes with the real action. */
+  function youBringHtml() {
+    var y = (window.HSF && HSF.YOU_BRING) || null;
+    if (!y) return '';
+    return '<div class="note note--warn" data-gear="youbring" role="note">' +
+      '<strong>' + esc(y.title) + '</strong>' +
+      '<p class="mb0" style="margin-top:4px">' + esc(y.text) + '</p>' +
+    '</div>';
+  }
+
   Screens.setup = function () {
     var s = settings;
     var t = truckProfile();
@@ -2166,6 +2180,7 @@
         '<div class="hero"><img src="./assets/img/logo-wordmark.png" alt="High School Firewood"></div>' +
         '<p class="lead center">High School Firewood — Driver</p>' +
         '<p class="sub center">Turn the Driver SOP into a guided route. Works with no service once it is set up.</p>' +
+        youBringHtml() +
 
         /* GREEN AND A BIG RED BUTTON SAYING DO IT ARE NOT BOTH TRUE (5.0H.64).
 
@@ -2797,7 +2812,7 @@
          longer; the screen says the whole phrase in its own verdict. */
       title: 'Tomorrow',
       showBack: true,
-      html: verdict + oldTabLine +
+      html: verdict + oldTabLine + youBringHtml() +
         step(1, 'Who you are', paired, whoWords) +
         step(2, 'Your route', truth.hasRoute, routeWords, routeExtra) +
         step(3, 'Offline ready', phoneOk, offlineWords, offlineExtra) +
@@ -5590,7 +5605,7 @@
     var f = s.flow;
     return {
       html:
-        '<div class="note note--info">Leave the area better than you found it: loose bark, chips, dirt and debris around the stack, unloading area, and path.</div>' +
+        '<div class="note note--info">Leave the area better than you found it: loose bark, chips, dirt and debris around the stack, unloading area, and path. Clean it with a blower or broom (your own broom or blower).</div>' +
         checkRow('cleanup', 'TAP TO CONFIRM: area cleaned with my blower or broom', !!f.checks.cleanup, 'flow-work-check', { data: { id: s.id } }),
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
@@ -5802,7 +5817,7 @@
                       btn('Reset', 'load-reset', 'btn--ghost', { scope: d.scope, id: d.id, sec: d.sec })) +
       '</div>' +
       (practiceState.active
-        ? '<div class="note note--info small" style="margin-top:10px"><strong>READ THIS — how the counter works:</strong> count ONE wheelbarrow at a time. Type (or +/−) this load’s pieces, tap <strong>ADD TO TOTAL</strong>, deliver it, repeat. The running total builds load by load — that is what protects the count.</div>'
+        ? '<div class="note note--info small" style="margin-top:10px"><strong>READ THIS — how the counter works:</strong> count ONE wheelbarrow at a time (your own wheelbarrow). Type (or +/−) this load’s pieces, tap <strong>ADD TO TOTAL</strong>, deliver it, repeat. The running total builds load by load — that is what protects the count.</div>'
         : '') +
       btn('SET TOTAL — I already have a reliable count', 'load-settotal', 'btn--quiet btn--sm', { scope: d.scope, id: d.id, sec: d.sec }) +
       (arr.length ? btn('Reset count', 'load-reset', 'btn--quiet btn--sm', { scope: d.scope, id: d.id, sec: d.sec }) : '');
@@ -7476,7 +7491,7 @@
         ['Moisture demonstration', chk('flow.checks.moisture')],
         ['Delivered and counted', chk('flow.checks.delivered')],
         ['Stacked neatly', chk('flow.checks.neat')],
-        ['Cleanup with blower or broom', chk('flow.checks.cleanup')],
+        ['Cleanup with blower or broom (your own broom or blower)', chk('flow.checks.cleanup')],
         ['Count recorded load by load', function (s) { return stopLoadEntryCount(s) >= 1; }],
         ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
         ['Completion photo affirmed', chk('flow.checks.photo')],
@@ -7668,7 +7683,7 @@
 
     juniorCount: {
       title: 'Junior — count load by load',
-      sub: 'Record every wheelbarrow in THIS LOAD',
+      sub: 'Record every wheelbarrow (your own wheelbarrow) in THIS LOAD',
       build: function () {
         return pStop({
           name: 'Walt Greer', title: 'Mr.', phone: '(555) 010-0008',
@@ -7678,7 +7693,7 @@
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
           expectedHome: 'YES',
           placement: 'Along the back porch rail.',
-          notes: 'PRACTICE: record each wheelbarrow load in THIS LOAD as you go — at least three separate loads — instead of remembering one big number.'
+          notes: 'PRACTICE: record each wheelbarrow (your own wheelbarrow) load in THIS LOAD as you go — at least three separate loads — instead of remembering one big number.'
         });
       },
       checks: [
@@ -7997,6 +8012,7 @@
       showBack: false,
       html:
         '<div class="note note--warn"><strong>Training only.</strong> Nothing in Practice Mode calls, texts, or opens anything real, and nothing is saved to a real route.</div>' +
+        youBringHtml() +
         '<h2 class="h">CORE PRACTICE (required)</h2>' +
         '<p class="small muted">Complete all four before your first solo route, plus at least one supervised real delivery with the Operator.</p>' +
         '<ul class="list">' + coreRows + '</ul>' +

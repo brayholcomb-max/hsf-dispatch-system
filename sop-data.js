@@ -69,6 +69,15 @@ HSF.PACKAGE_META = {
 /* v4.6: split into what happens BEFORE the drive to the barn and what
    happens AT the barn. Same items, same auto-save — the sections stop a
    first-time driver from doing barn steps at home (or vice versa). */
+/* YOU BRING (owner 2026-10-14: "the boys are all required to bring a strap, wheelbarrow, and
+   blower/broom"). HSF provides none of them. One sentence, shown word for word on the
+   setup screen, at the start of Practice Mode and on READY FOR TOMORROW, so a new driver
+   never has to text anyone to ask. It matches the START_CHECKLIST items below. */
+HSF.YOU_BRING = {
+  title: 'YOU BRING',
+  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.'
+};
+
 /* DP1 (2026-09-30): `departure` names the item on the server's departure list
    (functions/_lib/readiness.mjs) that records the same fact. The Driver app asks
    those once, as the departure list, and draws only the items without one here,

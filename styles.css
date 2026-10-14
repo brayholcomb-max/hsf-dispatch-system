@@ -166,7 +166,8 @@ p:last-child { margin-bottom: 0; }
 .card > :last-child { margin-bottom: 0; }
 
 .card-head {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  display: flex; align-items: baseline; justify-content: space-between; gap: 4px 10px;
+  flex-wrap: wrap; /* 4.20.9: a long title plus a pill wraps at 200% text instead of scrolling the page sideways */
   margin-bottom: 10px;
 }
 .card-head h3 { margin: 0; font-size: 19px; font-weight: 700; }
