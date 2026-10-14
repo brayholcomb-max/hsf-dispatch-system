@@ -402,8 +402,19 @@ export async function trucksByDriver(db, { practiceSessionId = null, date = null
     if (list.length === 1) { map.set(driverId, list[0]); continue; }
     /* Several trucks, no choice: deliberately absent. */
   }
-  if (date) {
-    for (const [driverId, t] of map) map.set(driverId, await withDayCapacity(db, date, t));
+  if (date && map.size) {
+    /* ONE READ FOR THE WHOLE FLEET, NOT ONE PER TRUCK. This used to ask withDayCapacity() truck by truck, each a D1 round trip;
+       TODAY asks for several days' trucks several times (the day packet, the feasibility floor, the sent-day facts), so a
+       roster of N trucks cost N trips per call and TODAY grew with the fleet. The answer for a truck is the same. */
+    let byTruck = new Map();
+    try {
+      const { results = [] } = await db.prepare(`SELECT truck_id, capacity_je FROM truck_day_capacity WHERE delivery_date = ?`).bind(date).all();
+      byTruck = new Map(results.map((r) => [r.truck_id, Number(r.capacity_je)]));
+    } catch { /* no day-capacity table or row: the truck keeps its own capacity, as before */ }
+    for (const [driverId, t] of map) {
+      const cap = byTruck.get(t.id);
+      map.set(driverId, cap && cap > 0 ? { ...t, day_capacity_je: cap } : t);
+    }
   }
   return map;
 }
