@@ -3521,7 +3521,12 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 
 /* THE GROUP TEXT, IN TWO STEPS (owner rule 2026-10-11). rem only. */
 .dro-round-h { margin: 0 0 .375rem; font-size: .9375rem; letter-spacing: .03em; }
-.dro-recips dd { overflow-wrap: anywhere; }
+/* The recipients list is a name and a number per driver. It stacks (name over number) at every width: the base .dro-facts grid is
+   max-content | 1fr and only stacks under 22rem, a media query measured in default-size rems, so it does not fire on a 375 to 430
+   wide phone with 200% text, where one long name plus its number made the sheet slide sideways. rem only. */
+.dro-recips { grid-template-columns: minmax(0, 1fr); }
+.dro-recips dt { font-weight: 700; color: inherit; font-size: .9375rem; overflow-wrap: anywhere; }
+.dro-recips dd { overflow-wrap: anywhere; margin-bottom: .25rem; }
 .gv-list { list-style: none; margin: .5rem 0; padding: 0; font-size: 1rem; overflow-wrap: anywhere; }
 .gv-list li { padding: .25rem 0; }
 /* ORDERS CARDS SHOW WHAT STILL NEEDS SENDING (orders-condensed-1, 5.0H.106.14). One compact row: what is owed,
