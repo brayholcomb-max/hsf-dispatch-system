@@ -36,7 +36,7 @@
  *
  * NOTHING HERE SENDS ANYTHING OR WRITES ANYTHING. It reads, and it describes. */
 import { customerSalutation } from './customer-name.mjs';
-import { businessToday, addDays, businessClock } from './business-date.mjs';
+import { businessToday, businessDate, addDays, businessClock } from './business-date.mjs';
 import { cardKeyFor } from './notify-rules.mjs';
 import { foldedFeeOrders } from './ack-context.mjs';
 
@@ -467,7 +467,7 @@ function whenWords(iso, today) {
   const t = Date.parse(iso || '');
   if (!isFinite(t)) return null;
   const clock = businessClock(t);
-  const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(t));
+  const day = businessDate(t);
   return day === today ? clock : shortDay(day) + ', ' + clock;
 }
 const line = (what, who, when) => 'Already handled: ' + what + (who ? ' by ' + who : '') + (when ? ' at ' + when : '') + '.';

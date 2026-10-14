@@ -40,7 +40,7 @@ database_id = "00000000-0000-0000-0000-000000000004"
 # The database "hsf-review-train" is the owner-review-train-1 review world (created 2026-10-07; fake
 # "ZZ " customers only): schema-only load + reference rows + migrations through 0090 applied with
 # --env preview. The older previews keep their own databases (hsf-review-messaging, hsf-phone-preview).
-# Preview secrets: HSF_OPERATOR_TOKEN only (HSF_TEST_CONTROLS deliberately NOT set; see
+# Preview secrets: HSF_OPERATOR_TOKEN only (the test-controls switch deliberately NOT set; see
 # HSF_RT2_private/review-world/README.md).
 [[env.preview.d1_databases]]
 binding = "HSF_DB"
