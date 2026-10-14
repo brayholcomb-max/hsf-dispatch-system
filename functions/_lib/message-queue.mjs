@@ -244,7 +244,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         bucket: dueDate < today ? BUCKETS.OVERDUE : (dueDate === today ? BUCKETS.TODAY : BUCKETS.UPCOMING),
         urgent: false, due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
         /* One short line on the row; the full reason sits behind MORE (`detail`). */
-        why_due: 'Last bought ' + (o.package || 'wood') + ' in ' + (o.last_purchase_month || 'last season') +
+        why_due: /* OWNER 10/13: no past package on a reorder row (last season's package read wrong); the month only. */
+        'Last bought in ' + (o.last_purchase_month || 'last season') +
           (o.trigger_model === 'ANNIVERSARY' ? ', around this time' : '') +
           (o.state === 'APPROVED' ? ' (approved' + (o.approved_by ? ' by ' + (o.approved_by === 'BRAY' ? 'Bray' : o.approved_by === 'OPERATOR' ? 'Lyle' : o.approved_by) : '') + ')' : ''),
         detail: o.reason || null,

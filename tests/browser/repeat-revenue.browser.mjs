@@ -117,8 +117,8 @@ try {
   if (card.id) { await show(card.id); await wait(300); card = await read(); }
   ok('the reminder link opens the customer messages at the reorder rows', card.screen && card.row && card.landed, card);
   ok('  greeted by the one name helper: "Mr." + last name because Mr. is recorded', card.greet === 'Mr. ' + last, card);
-  ok('  why they are due, in one short line', /Last bought Junior in [A-Z][a-z]{2} \d{4}, around this time/.test(card.why), card.why);
-  ok('  and the full reason behind MORE', /Paid for a Junior in [A-Z][a-z]{2} \d{4}, in the app\./.test(card.detail), card.detail);
+  ok('  why they are due, in one short line', /Last bought in [A-Z][a-z]{2} \d{4}, around this time/.test(card.why) && !/Junior|Sophomore|Freshman|Senior/.test(card.why), card.why);
+  ok('  and the full reason behind MORE', /Paid for firewood in [A-Z][a-z]{2} \d{4}, in the app\./.test(card.detail) && !/Junior|Sophomore|Freshman|Senior/.test(card.detail), card.detail);
   ok('  and the words already written: "Hi Mr." and the last name', /^Hi Mr\. Rrbrowser\d*, this is/.test(card.text), card.text);
   /* owner 2026-10-06: TEXT is the one action (sending is the approval); APPROVE FOR LATER, SKIP, HOLD behind MORE. */
   ok('  TEXT is the one action; APPROVE FOR LATER, SKIP and HOLD behind MORE',
