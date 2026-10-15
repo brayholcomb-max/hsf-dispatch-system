@@ -78,7 +78,9 @@ console.log('\n== the privacy policy promises only what this release does ==');
      /owners and the person running dispatch/.test(t) && /Google Maps Platform/.test(t) && /drive times/.test(t), null);
   ok('it offers deletion by email within 30 days', /ask(?:s|ing)?.{0,40}delete|delete your driver data within 30 days/.test(t) && /within 30 days/.test(t), null);
   ok('it does NOT claim a 48-hour photo purge', !/48/.test(t), null);
-  ok('it does NOT claim 90-day raw location deletion', !/90 days, then|deleted after\s+90\s+days|90-day/.test(t), null);
+  ok('it says individual location points are deleted after 90 days (owner 2026-10-15; location-retention.mjs)',
+     /Individual location points are deleted after 90 days/.test(t), null);
+  ok('  and that a summary of each day is kept first, with no map positions', /keeps a summary of each day/.test(t) && /holds no map positions/.test(t), null);
   ok('it does NOT claim a dispute or incident hold', !/dispute|incident/i.test(t), null);
   /* livefix-3-store-1: Settings, Privacy and your data, Delete my data is a screen that opens an EMAIL to HSF.
      The policy says exactly that and nothing more: no in-app request, no instant deletion. */

@@ -2243,12 +2243,13 @@
         '(on a one-load day, from START THE ROUTE). It also stops when HSF closes the day or the delivery date ' +
         'has passed. Nothing is collected at any other time.</p>' +
       /* WHY, IN FULL (owner 2026-10-07; App Review 5.1.1). The same purposes the iPhone permission prompts and
-         the privacy policy state. Nothing here promises an automatic deletion date: the policy says HSF keeps
-         location points as work records and deletes a driver's on request. */
+         the privacy policy state, including the owner's 90-day rule for raw points (2026-10-15; the deletion job
+         is location-retention.mjs and runs once location.raw_retention_days is 90). */
       '<p class="small muted">HSF uses your route location and speed for customer arrival times and dispatch, ' +
         'for your safety, to review how routes are driven (including speed), and to evaluate driver ' +
-        'performance, for example when deciding who gets more routes or more responsibility. You can ask HSF ' +
-        'to delete your location history (Privacy and your data, below).</p>' +
+        'performance, for example when deciding who gets more routes or more responsibility. Individual ' +
+        'location points are deleted after 90 days; daily summaries are kept as work records. You can also ask ' +
+        'HSF to delete your data sooner (Privacy and your data, below).</p>' +
       (on ? btn('Turn off sharing for this route', 'loc-stop', 'btn--ghost btn--sm') : '') +
       '<div class="btn-row">' + docLink('Privacy policy', PRIVACY_URL) + '</div>' +
     '</div>';

@@ -77,7 +77,8 @@ try {
   ok('the Location card says GO to FINISH DAY', /from GO to FINISH DAY/.test(native), (native.match(/.{0,80}Location.{0,200}/) || [''])[0]);
   ok('  and the owner\'s purposes: arrival times, dispatch, safety, speed, accountability, performance',
      /arrival times and dispatch/.test(native) && /for your safety/.test(native) && /including speed/.test(native) && /evaluate driver\s+performance|evaluate driver performance/.test(native), native.slice(0, 200));
-  ok('  and no "leave the barn" start, no automatic deletion date promised', !/when you leave the barn/.test(native) && !/90 days/.test(native));
+  ok('  and no "leave the barn" start; says raw points are deleted after 90 days, summaries kept',
+     !/when you leave the barn/.test(native) && /location points are deleted after 90 days/.test(native) && /daily summaries are kept/.test(native));
   eq('  the Location card links the privacy policy',
      await js(`Array.prototype.map.call(document.querySelectorAll('a[href="./privacy.html"]'), function (a) { return a.getAttribute('target'); }).length >= 2`), true);
   console.log('\n== 3. Delete my data, before the phone is set up ==');
