@@ -18,6 +18,8 @@
  *   node scripts/prod-read.mjs raw <entity>          export rows of one entity as JSON (stdout)
  *   node scripts/prod-read.mjs raw COUNTS            row count of every exported table
  *   node scripts/prod-read.mjs health                /api/health
+ *   node scripts/prod-read.mjs retention-dry-run 90  what the 90-day raw-location job would summarize and delete (counts only)
+ *   node scripts/prod-read.mjs retention-setting     the retention period and holds as stored
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,7 +34,12 @@ const READ_PATHS = [
   /^\/api\/operator\/distance$/,
   /* ops-lane-1: read-only answers about push readiness (booleans; never a key value). */
   /^\/api\/operator\/push-test$/,
-  /^\/api\/operator\/notify-rules$/
+  /^\/api\/operator\/notify-rules$/,
+  /* location-retention-summarize-1: the retention DRY RUN. Its GET runs the job against a database wrapper that throws on any
+     statement that is not a SELECT (location-retention.mjs readOnly), so it cannot summarize, delete or write an audit row.
+     Counts only. And the settings, read-only, to read back the retention period. */
+  /^\/api\/operator\/location-retention\?days=\d{1,4}$/,
+  /^\/api\/operator\/settings$/
 ];
 
 function token() {
@@ -86,9 +93,11 @@ const [cmd, arg, flag] = process.argv.slice(2);
 try {
   if (cmd === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '')) await day(arg, flag === '--names');
   else if (cmd === 'raw' && /^[A-Za-z_]+$/.test(arg || '')) console.log(JSON.stringify(await get(`/api/operator/export?entity=${arg}&format=json`), null, 1));
+  else if (cmd === 'retention-dry-run' && /^\d{1,4}$/.test(arg || '90')) console.log(JSON.stringify(await get(`/api/operator/location-retention?days=${arg || 90}`), null, 1));
+  else if (cmd === 'retention-setting') { const r = await get('/api/operator/settings'); console.log(JSON.stringify({ location: r.settings && r.settings.location, location_holds: r.settings && r.settings.location_holds }, null, 1)); }
   else if (cmd === 'health') console.log(JSON.stringify(await get('/api/health')));
   /* ops-lane-1: is the Pages signing key set (true/false), and what the notification ledger says. */
   else if (cmd === 'push') console.log(JSON.stringify(await get('/api/operator/push-test')));
   else if (cmd === 'notify-rules') console.log(JSON.stringify(await get('/api/operator/notify-rules')));
-  else { console.log('usage: node scripts/prod-read.mjs day YYYY-MM-DD [--names] | raw <entity> | health | push | notify-rules'); process.exit(2); }
+  else { console.log('usage: node scripts/prod-read.mjs day YYYY-MM-DD [--names] | raw <entity> | health | push | notify-rules | retention-dry-run [days] | retention-setting'); process.exit(2); }
 } catch (e) { console.error('prod-read: ' + e.message); process.exit(1); }

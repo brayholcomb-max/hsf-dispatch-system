@@ -27,8 +27,9 @@ export function customerLabel(name) {
   return a.firstName || null;
 }
 
-/* Retention is the owner's decision (HSF_LOCATION_PRIVACY.md). Until it is made, raw positions
-   are kept and nothing deletes them. */
+/* Retention is the owner's decision (HSF_LOCATION_PRIVACY.md). Unset: raw positions are kept and nothing
+   deletes them. Set: location-retention.mjs (the notifier cron) summarizes each old day, then deletes its raw
+   fixes. A day's summary is written first and kept, and a day that cannot be summarized is kept and flagged. */
 export const LOCATION_SETTINGS_DEFAULTS = { raw_retention_days: null };
 
 export async function locationSettings(db) {
@@ -43,8 +44,9 @@ export async function locationSettings(db) {
 export function retentionWords(settings) {
   const days = settings && settings.raw_retention_days;
   return days
-    ? { raw_days: Number(days), deletes: false,
-        says: 'Raw positions: owner chose ' + days + ' days. Nothing is deleted automatically yet.' }
+    ? { raw_days: Number(days), deletes: true,
+        says: 'Raw positions older than ' + days + ' days are deleted once each day has been summarized. ' +
+              'Day summaries are kept.' }
     : { raw_days: null, deletes: false,
         says: 'Raw positions are kept until the owner chooses a retention period. Nothing is deleted.' };
 }
@@ -108,21 +110,27 @@ export async function loadActivityModel(db, driverId, date) {
     timeline: activityTimeline({ stops, events, departedAt, closedAt }) };
 }
 
-/** Every believable position this driver's phone sent for the day, oldest first. */
-export async function daySamples(db, driverId, date) {
-  const { results = [] } = await db.prepare(
+/** Every believable position this driver's phone sent for the day, oldest first.
+ *  `strict` lets a read error propagate instead of reading as "no positions": the retention job needs to know the
+ *  difference between a quiet day and a failed read, because it deletes what it summarized. */
+export async function daySamples(db, driverId, date, { strict = false } = {}) {
+  const q = db.prepare(
     `SELECT lat, lng, accuracy_m, heading, speed_mps, speed_basis, recorded_at, activity,
             activity_ref, session_id
        FROM driver_locations
       WHERE driver_id = ? AND delivery_date = ? AND quality = 'GOOD'
-      ORDER BY recorded_at ASC`).bind(driverId, date).all().catch(() => ({ results: [] }));
+      ORDER BY recorded_at ASC`).bind(driverId, date);
+  if (strict) { const { results = [] } = await q.all(); return results; }
+  const { results = [] } = await q.all().catch(() => ({ results: [] }));
   return results;
 }
 
-export async function daySessions(db, driverId, date) {
-  const { results = [] } = await db.prepare(
+export async function daySessions(db, driverId, date, { strict = false } = {}) {
+  const q = db.prepare(
     `SELECT * FROM driver_tracking_sessions WHERE driver_id = ? AND delivery_date = ?
-      ORDER BY started_at ASC`).bind(driverId, date).all().catch(() => ({ results: [] }));
+      ORDER BY started_at ASC`).bind(driverId, date);
+  if (strict) { const { results = [] } = await q.all(); return results; }
+  const { results = [] } = await q.all().catch(() => ({ results: [] }));
   return results;
 }
 
@@ -163,7 +171,15 @@ export async function driverDayLocation(db, driverId, date, { persist = false, s
   const summary = summarizeDay(list);
   const status = sess.some((s) => !s.ended_at) ? 'OPEN' : 'FINAL';
   const isPractice = sess.length > 0 && sess.every((s) => !!s.is_practice);
-  if (persist && sess.length) {
+  /* A DAY WHOSE RAW POSITIONS WERE DELETED KEEPS ITS SUMMARY (location-retention.mjs). Reading such a day finds no
+     fixes, and writing that "nothing" over the stored totals would turn a kept work record into zeros. So a day the
+     retention job has begun deleting is never persisted from here. */
+  const retired = persist && sess.length
+    ? await db.prepare(
+        `SELECT raw_deleted_rows FROM driver_location_day_summary WHERE driver_id = ? AND delivery_date = ?`)
+        .bind(driverId, date).first().then((r) => !!r && Number(r.raw_deleted_rows) > 0).catch(() => false)
+    : false;
+  if (persist && sess.length && !retired) {
     try {
       /* A screen refreshing every half minute must not rewrite the row every half minute: only
          when the day's status changed, the samples changed and five minutes have passed, or

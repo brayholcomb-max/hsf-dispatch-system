@@ -24,10 +24,18 @@ const DEFAULTS = {
   },
   /* DRIVER LOCATION RETENTION (driver-location-1). The owner's decision, recorded here so it can
      be made without a deploy. null means keep raw positions; a number is the owner's chosen
-     period in days. NO JOB DELETES ANYTHING on either value yet: the day summaries and session
-     records are kept regardless (HSF_LOCATION_PRIVACY.md). */
+     period in days (owner 2026-10-07 and 2026-10-15: 90). Once it is a number the notifier cron
+     (location-retention.mjs) summarizes each day older than that, then deletes its raw positions.
+     Day summaries and session records are kept regardless (HSF_LOCATION_PRIVACY.md). */
   location: {
     raw_retention_days: null
+  },
+  /* HOLDS ON THAT DELETION. A dispute or an incident about a day: its raw positions are kept, whatever the
+     period says, until the hold is removed. Each hold is { from, to, driver_id (optional), reason }, dates
+     inclusive and YYYY-MM-DD. This group is separate from `location` on purpose: a POST replaces a whole
+     group, and choosing the period must never wipe a hold. */
+  location_holds: {
+    holds: []
   },
   /* WHEN PAY STARTS (timekeeping-1; decided by the owner 2026-10-11). The rule is the barn time Bray TOLD the driver
      (TOLD_BARN_TIME, shift-evidence.mjs + told-barn-time.mjs), and null means exactly that. An explicit BARN_ARRIVAL (the
@@ -86,6 +94,18 @@ export const onRequestPost = handler(async (context) => {
         return badRequest('raw_retention_days must be empty (keep) or a whole number of days from 7 to 3650');
       }
       merged[k] = n;
+    } else if (k === 'holds') {
+      if (!Array.isArray(v) || v.length > 100) return badRequest('holds must be a list of at most 100 holds');
+      const DATE = /^\d{4}-\d{2}-\d{2}$/, clean = [];
+      for (const h of v) {
+        if (!h || !DATE.test(String(h.from)) || !DATE.test(String(h.to)) || String(h.from) > String(h.to)) {
+          return badRequest('each hold needs from and to dates (YYYY-MM-DD, from no later than to)');
+        }
+        clean.push({ from: String(h.from), to: String(h.to),
+          driver_id: h.driver_id ? String(h.driver_id).slice(0, 64) : null,
+          reason: String(h.reason || '').slice(0, 120) });
+      }
+      merged[k] = clean;
     } else if (NUMERIC[k]) {
       const n = Number(v);
       if (!Number.isFinite(n) || n < NUMERIC[k][0] || n > NUMERIC[k][1]) {

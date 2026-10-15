@@ -504,7 +504,7 @@ console.log('\n== only the Operator can see where the trucks are ==');
   eq('a day must be a date', bad.status, 400);
 }
 
-console.log('\n== retention is the owner\'s, and nothing is deleted ==');
+console.log('\n== retention is the owner\'s; once chosen, a summarized day is deleted by the job, never by this screen ==');
 {
   const t = await trucks();
   ok('by default raw positions are kept', t.data.retention.raw_days === null && t.data.retention.deletes === false, t.data.retention);
@@ -512,7 +512,8 @@ console.log('\n== retention is the owner\'s, and nothing is deleted ==');
   eq('the owner can choose 30 days', set.status, 200);
   const t2 = await trucks();
   eq('  and it is shown', t2.data.retention.raw_days, 30);
-  eq('  and still nothing deletes', t2.data.retention.deletes, false);
+  eq('  and the Operator is told the job deletes after summarizing', t2.data.retention.deletes, true);
+  ok('  in words that say the summary comes first', /summarized/.test(t2.data.retention.says || ''), t2.data.retention);
   eq('  every fix of the day is still there', t2.of('A').summary.samples, 15 + 9);
   const tooShort = await req('/api/operator/settings', { method: 'POST', body: { key: 'location', value: { raw_retention_days: 2 } } });
   eq('two days is refused', tooShort.status, 400);

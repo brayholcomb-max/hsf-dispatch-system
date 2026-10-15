@@ -25,6 +25,7 @@
 
 import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
 import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
+import { runLocationRetention } from '../../functions/_lib/location-retention.mjs';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -77,5 +78,15 @@ export async function run(env, { now = Date.now() } = {}) {
   const dayAfter = await dayAfterAggregate(db, env, { now: new Date(now).toISOString() })
     .then((r) => ({ skipped: r.skipped || null, raised: !!r.raised, count: r.count || 0 }))
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
-  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, day_after: dayAfter, sent: 0 };
+  /* RAW LOCATION RETENTION (location-retention-summarize-1): summarize each old day, then delete its raw positions.
+     Does nothing at all until the owner sets location.raw_retention_days; once a day it makes one bounded pass (more
+     often only while the last pass stopped at its bound). Counts only in the result, which is the log line. */
+  const locationRetention = await runLocationRetention(db, { now })
+    .then((r) => (r.ran
+      ? { ran: true, built: r.summaries_built, failed: r.summaries_failed, held: r.held, late_rows: r.late_rows,
+          days_deleted: r.driver_days_deleted, deleted: r.deleted, more: r.more, errors: r.errors }
+      : { ran: false, reason: r.reason }))
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, day_after: dayAfter,
+           location_retention: locationRetention, sent: 0 };
 }

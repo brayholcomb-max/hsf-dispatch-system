@@ -101,7 +101,9 @@ export const MAINTENANCE = [
     id: 'location-retention',
     when: 'Continuous',
     what: 'Driver positions age out',
-    why: 'Collected only during a route; see HSF_LOCATION_PRIVACY.md.',
+    why: 'Collected only during a route. Once the owner sets location.raw_retention_days (90), each day older ' +
+         'than that is summarized first, then its raw positions are deleted. Day summaries are kept. See ' +
+         'HSF_LOCATION_PRIVACY.md.',
     automatic: true
   }
 ];
