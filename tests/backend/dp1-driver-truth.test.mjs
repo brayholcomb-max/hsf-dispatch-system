@@ -83,6 +83,16 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   const gear = ['barrow', 'strap', 'cleanup'].map((id) => sop.START_CHECKLIST.filter((i) => i.id === id)[0] || {});
   ok('  the three checklist items it matches are still there and still say YOUR OWN / leaf blower OR broom',
     /YOUR OWN wheelbarrow/.test(gear[0].text || '') && /YOUR OWN tie-down strap/.test(gear[1].text || '') && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
+  /* Driver 4.20.10: the notice is a check-off. Three tick boxes, the owner's plain words, in the SOP data. */
+  eq('the YOU BRING check-off has three tick boxes with the exact labels',
+    ((sop.YOU_BRING || {}).items || []).map((i) => i.text),
+    ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have a leaf blower or broom']);
+  ok('  no em dash in them', ((sop.YOU_BRING || {}).items || []).every((i) => !/[\u2014\u2013]/.test(i.text)));
+  /* START TODAY is already the required check-off for the same three, on the server departure list. */
+  const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
+  ok('START TODAY\'s departure list requires the wheelbarrow, the strap and the blower or broom (none optional)',
+    ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => byKey[k] && !byKey[k].optional && byKey[k].ownership === 'DRIVER_OWNED'));
+  eq('  and says "your own" for the wheelbarrow and the strap', [byKey.WHEELBARROW.label, byKey.STRAPS.label], ['Your own wheelbarrow', 'Your own tie-down strap']);
 }
 
 console.log('\n== one departure ==');

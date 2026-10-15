@@ -205,7 +205,8 @@ export const READY_REASONS = [
   'QUEUE_CORRUPT', 'NOT_PAIRED', 'REVOKED',
   'NO_ROUTE_ON_SERVER', 'ROUTE_NOT_DOWNLOADED', 'ROUTE_VERSION_STALE',
   'STOP_COUNT_MISMATCH', 'TRUCK_MISMATCH', 'ROUTE_DATE_WRONG',
-  'UNSENT_WORK', 'DEAD_EVENTS'
+  'UNSENT_WORK', 'DEAD_EVENTS',
+  'GEAR_NOT_CONFIRMED'
 ];
 
 /* A RISK IS NOT A BREAKAGE (5.0H.71).
@@ -225,7 +226,7 @@ export const READY_REASONS = [
    So a durability reason is still recorded — it is true and somebody may want
    it — but on its own it does not make a phone an exception, because a list
    that cries wolf about the normal case is a list nobody reads. */
-export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED'];
+export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED', 'GEAR_NOT_CONFIRMED'];
 
 /* A write/read/delete round trip on the storage the app actually uses. A phone
    in a private-mode-like state accepts writes and keeps nothing, which no
@@ -428,6 +429,18 @@ export async function phoneReadiness(opts = {}) {
     if (truckMatches === false) push('TRUCK_MISMATCH');
     if (opts.date && localDate && String(localDate) !== String(opts.date)) push('ROUTE_DATE_WRONG');
   }
+
+  /* ---- what the driver brings (owner 2026-10-14) ----
+     Whether the driver ticked his own wheelbarrow, strap and blower or broom for this date. It
+     rides on the receipt (reason_codes, so no new column) beside the verdict and never decides
+     it: the Driver's own READY FOR TOMORROW screen is where an unticked gear block stops
+     YOU'RE READY, and the Operator reads this to know whether the driver said so. */
+  try {
+    const a = app();
+    if (a && typeof a.gearConfirmed === 'function' && !a.gearConfirmed(opts.date || localDate || undefined)) {
+      push('GEAR_NOT_CONFIRMED');
+    }
+  } catch { /* the app may not be up yet */ }
 
   /* ---- the verdict ----
      UNKNOWN is reserved for a phone that cannot even examine itself. Anything
@@ -1252,8 +1265,8 @@ export const DEPARTURE_ITEMS_LOCAL = [
   { key: 'PHONE', label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
   { key: 'WATER', label: 'Water', ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
   { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
-  { key: 'WHEELBARROW', label: 'Wheelbarrow', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.' },
-  { key: 'STRAPS', label: 'Straps', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.' },
+  { key: 'WHEELBARROW', label: 'Your own wheelbarrow', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.' },
+  { key: 'STRAPS', label: 'Your own tie-down strap', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.' },
   { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
   { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.' },

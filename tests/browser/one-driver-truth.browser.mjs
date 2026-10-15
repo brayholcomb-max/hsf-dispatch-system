@@ -16,6 +16,7 @@
  *     node tests/browser/one-driver-truth.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
+import { GEAR_KEY } from './_gear.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay } from '../backend/_approve-helper.mjs';
 
@@ -183,6 +184,8 @@ await chrome.eval(`(function(){
   var st; try { st = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); } catch (e) { st = {}; }
   st.deliveryDate = ${JSON.stringify(DAY)}; st.configured = true; st.loadLocation = st.loadLocation || 'The barn';
   localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(st));
+  /* 4.20.10: this driver has ticked what he brings (READY FOR TOMORROW will not say YOU'RE READY without it). */
+  localStorage.setItem(${JSON.stringify(GEAR_KEY)}, JSON.stringify({ driver: ${JSON.stringify(DID)}, items: { barrow: true, strap: true, blower: true }, on: ${JSON.stringify(DAY)}, 'for': ${JSON.stringify(DAY)}, setup: true }));
   return 1; })()`);
 await chrome.goto(API + '/');
 await wait(3500);

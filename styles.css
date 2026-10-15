@@ -816,3 +816,12 @@ mark { background: #ffe680; color: inherit; padding: 0 2px; border-radius: 3px; 
 /* The logo is a way home, so it has to look and behave like a target. */
 .appbar-mark { cursor: pointer; border-radius: 8px; }
 .appbar-mark:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+
+/* ---------- YOU BRING tick boxes (owner 2026-10-14) ----------
+   Real checkboxes in the same row shape as the checklist: a 30px box, a 60px row. A tick is a
+   statement, not a commit, so it stays a quiet row and never looks like the big button. */
+.check--gear { cursor: pointer; align-items: center; }
+.check--gear .check-txt { overflow-wrap: anywhere; }
+.check--gear.check--on { background: var(--ok-tint); border-color: var(--ok); }
+.gear-cb { flex: 0 0 auto; width: 30px; height: 30px; margin: 0; accent-color: var(--ok); cursor: pointer; }
+.rowlink[disabled] { opacity: 0.5; cursor: not-allowed; }
