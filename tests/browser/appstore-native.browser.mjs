@@ -1,4 +1,4 @@
-/* THE DRIVER APP AS APP REVIEW SEES IT (livefix-3-store-1, Driver 4.20.12 / hsf-driver-v78).
+/* THE DRIVER APP AS APP REVIEW SEES IT (livefix-3-store-1, Driver 4.20.12 / hsf-driver-v78; section 5 livefix-3-store-3, 4.20.13 / v79).
  *
  * On the real Driver app in a real browser:
  *   1. in a browser (no HSFDriverNative token) Settings still has the Add to Home Screen steps, the privacy
@@ -10,13 +10,18 @@
  *   3. Delete my data opens on a phone that is NOT set up yet, says nothing is deleted by the tap, and its
  *      button is an email to HSF with the right subject. Nothing is sent from the phone.
  *
- * No customer, driver or route is touched. Needs the dev server (API=http://127.0.0.1:<port>).
+ *   5. (livefix-3-store-3, Driver 4.20.13 / v79) a new phone whose driver has a truck on file starts with
+ *      Save and start without retyping the truck (the gear check-off is still ticked); the phone's truck
+ *      is the one on file. Creates one ZZ fixture driver and its truck through the Operator API.
+ *
+ * No customer or route is touched. Needs the dev server (API=http://127.0.0.1:<port>).
  *
  *   node tests/browser/appstore-native.browser.mjs */
 
 import { Chrome } from './_chrome.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 const NATIVE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 HSFDriverNative/1';
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 400) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -26,6 +31,15 @@ if (health !== 200) {
   console.log('\nNOT RUN — no dev server'); console.log('PASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
 
+const api = async (path, opts = {}) => {
+  const res = await fetch(API + path, {
+    method: opts.method || (opts.body ? 'POST' : 'GET'),
+    headers: { Authorization: 'Bearer ' + (opts.token || ADMIN), 'Content-Type': 'application/json' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined
+  });
+  return { status: res.status, data: await res.json().catch(() => null) };
+};
+const stamp = Date.now();
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const js = async (src) => chrome.eval(src);
@@ -105,6 +119,41 @@ try {
   await wait(1500);
   await js(`(function(){ location.hash = '#/bootdiag'; return 1; })()`);
   ok('boot diagnostics say it is the iPhone app', await until(`/HSF Driver iPhone app/.test(document.body.innerText)`));
+
+  console.log('\n== 5. a new phone whose driver has a truck on file starts without retyping it (4.20.13) ==');
+  const tname = 'ZZ Truckonfile ' + stamp;
+  const tv = await api('/api/operator/drivers', { body: { display_name: tname, phone: '(555) 017-' + String(stamp).slice(-4),
+    training_status: 'READY', driver_tier: 1, issue_device: true } });
+  const tId = tv.data && tv.data.driver_id, tTok = tv.data && tv.data.device_token;
+  ok('a fixture driver with a phone', !!(tId && tTok), tv.status);
+  const tr = await api('/api/operator/trucks', { body: { driver_id: tId, truck_type: 'PICKUP', stacking_method: 'STACKED',
+    cover_method: 'TARP', capacity_evidence: 'OBSERVED', evidence_note: 'fixture', year: '2017', make: 'ZZ-Fixture',
+    model: 'Ridgeline', truck_size: 'HALF_TON', capacity_juniors: 3 } });
+  ok('the driver has a truck on the server', tr.status === 200, tr.data);
+  await js(`(function(){ localStorage.clear();
+    localStorage.setItem('hsfDriverDeviceToken_v1', ${JSON.stringify(tTok || '')});
+    localStorage.setItem('hsfDriverIdentity_v1', JSON.stringify({ id: ${JSON.stringify(tId || '')}, name: ${JSON.stringify(tname)} }));
+    return 1; })()`);
+  await chrome.send('Page.reload', {});
+  await wait(1500);
+  await js(`(function(){ location.hash = '#/setup'; return 1; })()`);
+  ok('a paired, not-yet-set-up phone is on Settings', await until(`!!(HSF.shared.status().paired) && !!document.querySelector('[data-act="finish-setup"]')`));
+  ok('  and has read its truck from HSF', await until(`!!(HSF.shared.serverTruck && HSF.shared.serverTruck() && HSF.shared.serverTruck().model === 'Ridgeline')`));
+  eq('  the phone\'s own truck draft is empty', await js(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}');
+    return s.truck ? [s.truck.year || '', s.truck.make || '', s.truck.model || ''].join('') : ''; })()`), '');
+  /* Each tick re-renders Settings, so tick one box at a time against the fresh page. */
+  for (let i = 0; i < 12; i++) {
+    const left = await js(`(function(){ var cb = document.querySelector('[data-act="gear-tick"][data-ctx="setup"]:not(:checked)');
+      if (cb) cb.click(); return !!cb; })()`);
+    if (!left) break;
+    await wait(200);
+  }
+  ok('  the gear check-off is ticked (still required)', await js(`document.querySelectorAll('[data-act="gear-tick"][data-ctx="setup"]').length > 0 &&
+    !document.querySelector('[data-act="gear-tick"][data-ctx="setup"]:not(:checked)')`));
+  await click('[data-act="finish-setup"]');
+  ok('Save and start goes home without typing the truck', await until(`location.hash === '#/home'`));
+  eq('  the phone\'s truck is the one on file', await js(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}');
+    return s.truck ? [s.truck.year, s.truck.make, s.truck.model].join(' ') : null; })()`), '2017 ZZ-Fixture Ridgeline');
 } finally {
   chrome.close();
 }

@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.12';
+  var APP_BUILD = 'Driver build 4.20.13';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -9889,6 +9889,21 @@
 
     'finish-setup': function () {
       if (!canonicalDriverName().trim()) { toast('Choose your name first'); return; }
+      /* THE TRUCK HSF ALREADY HAS IS AN ANSWER (ported from appstore-web-1, livefix-3-store-3). A paired
+         driver whose truck is on file was still told to type its year, make and model into this phone's
+         draft before the app would start; App Review stalled on it in the demo. Empty draft fields take
+         the server's; anything typed here is kept as typed. */
+      if (!truckUsable(settings.truck)) {
+        var srv = null;
+        try { srv = window.HSF && HSF.shared && HSF.shared.serverTruck ? HSF.shared.serverTruck() : null; } catch (e) { srv = null; }
+        if (srv && truckUsable(srv)) {
+          if (!settings.truck) settings.truck = {};
+          ['year', 'make', 'model'].forEach(function (k) {
+            if (!String(settings.truck[k] || '').trim()) settings.truck[k] = String(srv[k]);
+          });
+          saveSettings();
+        }
+      }
       if (!truckUsable(settings.truck)) { toast('Enter the truck year, make, and model'); return; }
       if (!gearAll('setup')) { toast('Tick what you bring first'); return; }
       settings.configured = true;

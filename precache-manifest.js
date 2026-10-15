@@ -58,8 +58,10 @@
    HSFDriverNative) there is no Add to Home Screen card and no "open it in Safari"; Settings has Privacy and
    your data (privacy policy, support, Delete my data = an email to HSF); the Location card says GO to FINISH
    DAY and the speed, accountability and performance purposes. No server change, no migration.
+   v79: 4.20.13 - livefix-3-store-3: Save and start adopts the truck HSF has on file when the phone's draft
+   is empty (App Review stalled on retyping it). No server change, no migration.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v78';
+self.HSF_CACHE = 'hsf-driver-v79';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

@@ -3623,6 +3623,10 @@ const api = {
   /* Read by app.js's truckPlannable(): the server's answer, never the local
      draft's. Returns false until the profile has actually been read. */
   truckReady: () => !!state.truckReady,
+  /* The truck HSF has on file for this driver (year, make, model), or null (livefix-3-store-3, from
+     appstore-web-1): Settings' "Save and start" adopts it when the phone's own draft is empty. */
+  serverTruck: () => (state.truck ? { year: state.truck.year || '', make: state.truck.make || '',
+                                       model: state.truck.model || '' } : null),
   dismissPending() { state.pendingPlan = null; const a = app(); if (a) a.render(); },
 
   /* LC1: WHETHER HE CAN WORK. Straight through to the server both ways, with no local copy kept.
