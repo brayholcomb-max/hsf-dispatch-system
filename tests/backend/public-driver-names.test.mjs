@@ -124,10 +124,20 @@ console.log('\n== a surname is never published ==');
   const full = (roster.data && roster.data.drivers) || [];
   ok('the Operator still sees full names', full.some((d) => d.display_name === FIRST + ' Bellamy'), full.length);
   const publicIds = new Set(list.map((d) => d.driver_id));
-  const leaks = full.filter((d) => publicIds.has(d.id) && /\s/.test(String(d.display_name).trim()) &&
-    String(d.display_name).trim().split(/\s+/).pop().length > 3 &&
-    names.some((n) => n.toLowerCase().includes(String(d.display_name).trim().split(/\s+/).pop().toLowerCase())));
-  eq('no listed driver\'s full surname appears in the public names', leaks.map((d) => d.id), []);
+  /* A surname may be spelled out only when another listed driver shares the first name and the surname's
+     first letter (the collision rule needs more letters). Earlier gate suites leave many same-name fixture
+     drivers on the roster, so the check is per driver, never "no surname anywhere in any label". */
+  const parts = (n) => String(n).trim().split(/\s+/);
+  const listed = full.filter((d) => publicIds.has(d.id) && parts(d.display_name).length > 1);
+  const labelOf = new Map(list.map((d) => [d.driver_id, String(d.display_name).toLowerCase()]));
+  const leaks = listed.filter((d) => {
+    const p = parts(d.display_name), first = p[0].toLowerCase(), last = p[p.length - 1].toLowerCase();
+    if (last.length <= 3 || !(labelOf.get(d.id) || '').includes(last)) return false;
+    const twin = listed.some((o) => o.id !== d.id && parts(o.display_name)[0].toLowerCase() === first &&
+      parts(o.display_name).slice(-1)[0].toLowerCase()[0] === last[0]);
+    return !twin;
+  });
+  eq('no listed driver\'s full surname appears in its own public name unless a namesake forces it', leaks.map((d) => d.id), []);
   ok('  the id is opaque (random, not built from the name)',
      [bell, brook, solo].every((x) => /^drv_[0-9a-f]{20}$/.test(x.data.driver_id)), null);
 }
