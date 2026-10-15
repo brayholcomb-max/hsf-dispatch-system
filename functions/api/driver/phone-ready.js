@@ -42,7 +42,10 @@ export const READY_REASONS = [
   'QUEUE_CORRUPT', 'NOT_PAIRED', 'REVOKED',
   'NO_ROUTE_ON_SERVER', 'ROUTE_NOT_DOWNLOADED', 'ROUTE_VERSION_STALE',
   'STOP_COUNT_MISMATCH', 'TRUCK_MISMATCH', 'ROUTE_DATE_WRONG',
-  'UNSENT_WORK', 'DEAD_EVENTS'
+  'UNSENT_WORK', 'DEAD_EVENTS',
+  /* The driver has not ticked his own wheelbarrow, strap and blower or broom for this date
+     (owner 2026-10-14). A rider like STORAGE_NOT_PERSISTED: stored, never a verdict. */
+  'GEAR_NOT_CONFIRMED'
 ];
 const REASON_SET = new Set(READY_REASONS);
 

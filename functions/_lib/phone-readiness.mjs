@@ -73,7 +73,10 @@ export const REASONS = {
     action: 'Assign the day, or this driver is not working.' },
   UNSENT_WORK: {
     rank: 5, says: 'has work still to send',
-    action: 'Usually clears itself. Worth a look if it stays.' }
+    action: 'Usually clears itself. Worth a look if it stays.' },
+  GEAR_NOT_CONFIRMED: {
+    rank: 6, says: 'has not ticked what they bring',
+    action: 'Ask them to open HSF and tick their wheelbarrow, strap and blower or broom.' }
 };
 
 /* REASONS THAT DO NOT STOP SATURDAY (5.0H.71).
@@ -85,7 +88,7 @@ export const REASONS = {
    the exception list makes its own judgement from the reasons, and a receipt
    whose complaints are ALL durability complaints raises nothing — no matter
    what verdict the phone put on it. */
-export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED'];
+export const DURABILITY_REASONS = ['STORAGE_NOT_PERSISTED', 'GEAR_NOT_CONFIRMED'];
 
 /* WHOSE JOB IS THIS PHONE? (5.0H.78)
  *

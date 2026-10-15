@@ -47,10 +47,15 @@
    v75: 4.20.9 - owner 2026-10-14 (main): a YOU BRING block (your own wheelbarrow, tie-down strap, and a leaf
    blower or broom; HSF provides none) on the setup screen, at the start of Practice Mode and on
    READY FOR TOMORROW; Practice's wheelbarrow and cleanup steps say "your own".
-   v76: 4.20.10 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73), no-piercings
-   checklist (v74) and YOU BRING block (v75); no behaviour change of its own.
+   v76: 4.20.10 - owner 2026-10-14 (main): the YOU BRING notice is a check-off: three tick boxes (my own
+   wheelbarrow, my own tie-down strap, a leaf blower or broom) a driver must tick before setup
+   continues, before Practice begins, and before READY FOR TOMORROW can say YOU'RE READY (fresh each
+   date). The tick rides the readiness receipt as GEAR_NOT_CONFIRMED. START TODAY keeps the server
+   departure list as its required check-off, now worded "your own".
+   v77: 4.20.11 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73), no-piercings
+   checklist (v74), YOU BRING block (v75) and gear check-off (v76); no behaviour change of its own.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v76';
+self.HSF_CACHE = 'hsf-driver-v77';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

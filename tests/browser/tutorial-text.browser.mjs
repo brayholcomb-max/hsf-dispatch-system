@@ -58,6 +58,10 @@ const SEED = `(function(){
     localStorage.setItem('hsf_driver_settings_v1', JSON.stringify({
       configured: true, settingsVersion: 3, driverName: 'ZZ Tutorial Driver'
     }));
+    /* 4.20.10: Practice starts only once the driver has ticked what he brings. */
+    localStorage.setItem('hsf_driver_gear_v1', JSON.stringify({
+      driver: '', items: { barrow: true, strap: true, blower: true }, on: '', 'for': '', setup: true
+    }));
   } catch (e) {}
   return 1;
 })()`;

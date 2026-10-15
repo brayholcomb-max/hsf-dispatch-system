@@ -72,10 +72,19 @@ HSF.PACKAGE_META = {
 /* YOU BRING (owner 2026-10-14: "the boys are all required to bring a strap, wheelbarrow, and
    blower/broom"). HSF provides none of them. One sentence, shown word for word on the
    setup screen, at the start of Practice Mode and on READY FOR TOMORROW, so a new driver
-   never has to text anyone to ask. It matches the START_CHECKLIST items below. */
+   never has to text anyone to ask, with three tick boxes under it that a driver must tick
+   (setup, Practice and the night-before check). It matches the START_CHECKLIST items below,
+   which stay the required check-off at the barn (the server departure list). */
 HSF.YOU_BRING = {
   title: 'YOU BRING',
-  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.'
+  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.',
+  /* The three tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
+     they have to bring"). Ids are the Driver's own; START TODAY keeps its server items. */
+  items: [
+    { id: 'barrow', text: 'I have my own wheelbarrow' },
+    { id: 'strap',  text: 'I have my own tie-down strap' },
+    { id: 'blower', text: 'I have a leaf blower or broom' }
+  ]
 };
 
 /* DP1 (2026-09-30): `departure` names the item on the server's departure list

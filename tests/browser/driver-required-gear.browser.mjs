@@ -1,4 +1,4 @@
-/* THE DRIVER IS TOLD, BEFORE HE HAS TO ASK, WHAT HE MUST BRING (Driver 4.20.9 / v75, owner 2026-10-14).
+/* THE DRIVER IS TOLD, BEFORE HE HAS TO ASK, WHAT HE MUST BRING (Driver 4.20.9 / v75, owner 2026-10-14; the boxes under it are Driver 4.20.10 / v76).
  *
  * THE FIELD COMPLAINT. A new driver set up the app and ran Practice Mode. Practice talks about counting by
  * wheelbarrow and cleaning up with a broom or blower, and nowhere in setup or practice did it say he has
@@ -9,8 +9,9 @@
  * 200% pass doubles each element's computed font size rather than the root, which would change nothing):
  *   - the YOU BRING block, with the exact words, appears right after a phone is paired (the setup screen),
  *     at the start of Practice Mode, and on the night-before READY FOR TOMORROW screen;
- *   - it is a note, not a button: it has no control inside it, so a commit button still looks like a commit
- *     button and nothing in it reads as a page turn;
+ *   - since 4.20.10 it carries three real checkboxes and nothing else: no button or link inside it, so a
+ *     commit button still looks like a commit button and nothing in it reads as a page turn (the check-off
+ *     itself is held by driver-gear-checkoff.browser.mjs);
  *   - it is readable (17px text or the app's own small size, never below 14px) and nothing overflows;
  *   - no em dash in the words;
  *   - Practice's wheelbarrow and cleanup steps carry "(your own wheelbarrow)" and "(your own broom or blower)".
@@ -19,6 +20,7 @@
  *   node tests/browser/driver-required-gear.browser.mjs */
 import { mkdirSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { tickGear } from './_gear.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -76,7 +78,8 @@ const MEASURE_SRC = `function(){
     head: ((b.querySelector('strong') || {}).textContent || '').trim(),
     sentence: ((p || {}).textContent || '').trim(),
     text: (b.innerText || '').replace(/\\s+/g, ' ').trim(),
-    controls: b.querySelectorAll('button, a, input, select, [data-act]').length,
+    controls: b.querySelectorAll('button, a, select, textarea, input:not([type="checkbox"]), [data-act]:not(input)').length,
+    boxes: b.querySelectorAll('input[type="checkbox"]').length,
     shown: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0,
     inside: r.left >= -1 && r.right <= vw + 1,
     hScroll: document.documentElement.scrollWidth > vw + 1,
@@ -115,7 +118,7 @@ async function checkBlock(screen, shotName) {
     eq(tag + ': it says YOU BRING', m.head, 'YOU BRING');
     eq(tag + ': the exact words', m.sentence, SENTENCE);
     ok(tag + ': no em dash', !/—|–/.test(m.text), m.text);
-    eq(tag + ': it is a note, not a control', m.controls, 0);
+    eq(tag + ': no button or link in it, only the three tick boxes', [m.controls, m.boxes], [0, 3]);
     ok(tag + ': readable text', m.fontPx >= (big ? 28 : 14), m.fontPx);
     ok(tag + ': inside the screen', m.inside, m);
     ok(tag + ': no sideways scroll', !m.hScroll, { hScroll: m.hScroll, vw: m.vw, wide: m.wide });
@@ -131,6 +134,7 @@ try {
   console.log('\n== (a) a new phone, paired by one tap ==');
   const dv = await api('/api/operator/drivers', { body: { display_name: DRIVER_NAME, phone: '(555) 019-' + tail.slice(-4),
     training_status: 'READY', driver_tier: 1, issue_device: false } });
+  const DRIVER_ID = dv.data && dv.data.driver_id;
   ok('a driver is on the roster with no phone', !!(dv.data && dv.data.driver_id), dv.status);
   await chrome.setViewport(390, 844);
   await chrome.goto(API + '/');
@@ -139,8 +143,7 @@ try {
   await chrome.goto(API + '/'); await wait(1800);
   eq('a fresh phone opens on the setup screen', await ev(`location.hash`), '#/setup');
   await ev(`(function(){
-    /* livefix-3: the public name list shows first name + last initial only (livefix-2), so the option is found by its VALUE, the opaque driver id. */
-    var sel = document.getElementById('driverPick'); var want = ${J(dv.data.driver_id)};
+    var sel = document.getElementById('driverPick'); var want = ${J(DRIVER_ID)};
     for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
     sel.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
   let paired = false;
@@ -157,6 +160,8 @@ try {
   /* ------------------------------------------- the phone is set up; home */
   await ev(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); s.configured = true; s.settingsVersion = 3;
     localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(s)); return 1; })()`);
+  /* Setup is done and he has ticked what he brings (the check-off itself is driver-gear-checkoff's). */
+  await tickGear(chrome);
   await chrome.goto(API + '/'); await wait(1800);
 
   /* ------------------------------------------------------- (c) tomorrow */

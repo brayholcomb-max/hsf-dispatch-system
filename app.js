@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.10';
+  var APP_BUILD = 'Driver build 4.20.11';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1170,6 +1170,9 @@
       unresolvedDays = { checked: true, list: list || [] };
     },
     isPracticeMode: function () { return !!practiceState.active; },
+    /* Read by the shared layer when it builds the readiness receipt: did this driver tick what he
+       brings for that date (night-before ticks for the date, or a finished setup)? */
+    gearConfirmed: function (date) { return gearConfirmedFor(date); },
     newStop: function () { return newStop(); },
     replaceStops: function (stops, sharedRoute) {
       shift.stops = stops;
@@ -2176,17 +2179,92 @@
     '</div>';
   }
 
-  /* YOU BRING (owner 2026-10-14). HSF provides no wheelbarrow, strap or cleanup tool, and a new
-     driver went through setup and Practice Mode without ever being told, then had to text the
-     owner. One block, one sentence (it lives in sop-data.js beside the checklist it matches),
-     drawn the same way on the setup screen, at the start of Practice Mode and on READY FOR
-     TOMORROW. It is a note, not a button, so it never competes with the real action. */
-  function youBringHtml() {
+  /* YOU BRING, AS A CHECK-OFF (owner 2026-10-14: "make them have to check off what they have to bring
+     for the app"). HSF provides no wheelbarrow, strap or cleanup tool. Telling a driver was not
+     enough, so the same sentence now sits above three real checkboxes (labels in sop-data.js beside
+     the checklist they match) on the setup screen, at the start of Practice Mode and on READY FOR
+     TOMORROW. A tick is a statement, not a commit: it never moves the driver on by itself, so the
+     big button underneath keeps being the only thing that looks like a commit.
+
+     ONE RECORD PER PHONE, kept on the phone (localStorage, with an in-memory copy for a phone that
+     refuses to keep anything):
+       { driver, items:{barrow,strap,blower}, on, for, setup }
+     driver  the paired driver's id. A phone re-paired to a DIFFERENT driver is asked again.
+     on      the business day the ticks were made.   for  the route day the screen was about.
+     setup   true once all three were ticked together; it is what lets a driver past SETUP and into
+             PRACTICE, and it is never re-asked for the same driver.
+     The night-before check is stricter: ticks count for that date only (ticked today, or ticked
+     for exactly that route day), so every new date starts unticked. */
+  var GEAR_KEY = 'hsf_driver_gear_v1';
+  var gearMem = null, gearNoStore = false;
+  function gearItemDefs() {
+    var y = (window.HSF && HSF.YOU_BRING) || null;
+    return (y && y.items) || [];
+  }
+  function gearDriverId() {
+    try {
+      var st = window.HSF && HSF.shared && HSF.shared.status ? HSF.shared.status() : null;
+      return st && st.paired && st.driver && st.driver.id ? String(st.driver.id) : '';
+    } catch (e) { return ''; }
+  }
+  function gearRead() {
+    if (gearNoStore) return gearMem;
+    try {
+      var raw = localStorage.getItem(GEAR_KEY);
+      var r = raw ? JSON.parse(raw) : null;
+      return r && typeof r === 'object' ? r : null;
+    } catch (e) { return gearMem; }
+  }
+  /* A phone that accepts a write and keeps nothing (private mode) still keeps the answer for this
+     session, so a driver is never stuck at a gate he has already ticked. */
+  function gearWrite(rec) {
+    gearMem = rec;
+    try {
+      var j = JSON.stringify(rec);
+      localStorage.setItem(GEAR_KEY, j);
+      gearNoStore = localStorage.getItem(GEAR_KEY) !== j;
+    } catch (e) { gearNoStore = true; }
+  }
+  function gearToday() { return HSFBusinessDate.today(); }
+  /* What the boxes show. ctx 'setup' (setup and Practice) honours a finished setup for this driver;
+     ctx 'night' (READY FOR TOMORROW) only honours ticks that are about that date. */
+  function gearTicks(ctx, date) {
+    var out = {}, rec = gearRead();
+    gearItemDefs().forEach(function (d) { out[d.id] = false; });
+    if (!rec || !rec.items || (rec.driver && String(rec.driver) !== gearDriverId())) return out;
+    if (ctx === 'setup' && rec.setup) {
+      Object.keys(out).forEach(function (k) { out[k] = true; });
+      return out;
+    }
+    var fresh = rec.on === gearToday() || (!!date && rec.for === date);
+    if (fresh) Object.keys(out).forEach(function (k) { out[k] = !!rec.items[k]; });
+    return out;
+  }
+  function gearAll(ctx, date) {
+    var t = gearTicks(ctx, date), defs = gearItemDefs();
+    return defs.length > 0 && defs.every(function (d) { return !!t[d.id]; });
+  }
+  /* Did this phone's driver confirm the gear for this date? Read by the shared layer for the receipt. */
+  function gearConfirmedFor(date) { return gearAll('night', date || readinessDate()); }
+
+  function youBringHtml(ctx) {
     var y = (window.HSF && HSF.YOU_BRING) || null;
     if (!y) return '';
-    return '<div class="note note--warn" data-gear="youbring" role="note">' +
-      '<strong>' + esc(y.title) + '</strong>' +
-      '<p class="mb0" style="margin-top:4px">' + esc(y.text) + '</p>' +
+    var date = ctx === 'night' ? readinessDate() : '';
+    var ticks = gearTicks(ctx, date);
+    var rows = (y.items || []).map(function (it) {
+      var on = !!ticks[it.id];
+      return '<label class="check check--gear' + (on ? ' check--on' : '') + '" data-gear-item="' + esc(it.id) + '">' +
+        '<input type="checkbox" class="gear-cb" data-act="gear-tick" data-key="' + esc(it.id) + '" data-ctx="' + esc(ctx || 'setup') + '"' +
+          (on ? ' checked' : '') + '>' +
+        '<span class="check-txt">' + esc(it.text) + '</span></label>';
+    }).join('');
+    return '<div data-gear="youbring">' +
+      '<div class="note note--warn" role="note" style="margin-bottom:8px">' +
+        '<strong>' + esc(y.title) + '</strong>' +
+        '<p class="mb0" style="margin-top:4px">' + esc(y.text) + '</p>' +
+      '</div>' +
+      '<div class="gear-ticks" role="group" aria-label="' + esc(y.title) + '" style="margin-bottom:12px">' + rows + '</div>' +
     '</div>';
   }
 
@@ -2207,7 +2285,7 @@
         '<div class="hero"><img src="./assets/img/logo-wordmark.png" alt="High School Firewood"></div>' +
         '<p class="lead center">High School Firewood — Driver</p>' +
         '<p class="sub center">Turn the Driver SOP into a guided route. Works with no service once it is set up.</p>' +
-        youBringHtml() +
+        youBringHtml('setup') +
 
         /* GREEN AND A BIG RED BUTTON SAYING DO IT ARE NOT BOTH TRUE (5.0H.64).
 
@@ -2352,7 +2430,9 @@
           btn('Operator Settings (PIN required)', 'goto-oplock', 'btn--ghost') +
         '</div>' +
 
-        btn(s.configured ? 'Save' : 'Save and start', 'finish-setup', 'btn--primary btn--big')
+        (gearAll('setup') ? '' :
+          '<p class="small" data-gear="setup-hint"><strong>Tick what you bring, near the top of this screen, to continue.</strong></p>') +
+        btn(s.configured ? 'Save' : 'Save and start', 'finish-setup', 'btn--primary btn--big', null, !gearAll('setup'))
     };
   };
 
@@ -2745,8 +2825,13 @@
 
   function checkWords(code) { return CHECK_SAYS[code] || CHECK_UNKNOWN; }
 
+  /* RIDERS ARE NOT CHECKS. GEAR_NOT_CONFIRMED travels on the receipt for the Operator; on this
+     screen the YOU BRING ticks are the check, so the code never becomes a line or a stop. */
+  var CHECK_RIDERS = ['GEAR_NOT_CONFIRMED'];
+
   function checkReasons(result) {
-    var codes = (result && result.reason_codes) || [];
+    var codes = ((result && result.reason_codes) || []).filter(function (c) {
+      return CHECK_RIDERS.indexOf(c) === -1; });
     return codes.slice().sort(function (a, b) {
       return checkWords(a).rank - checkWords(b).rank; });
   }
@@ -2773,7 +2858,9 @@
     var minor = r ? checkReasons(r).filter(function (c) {
       return CHECK_DURABILITY.indexOf(c) !== -1; }) : [];
     var phoneOk = !!r && !APP_CHECK.error && stopping.length === 0;
-    var ready = paired && truth.hasRoute && phoneOk && !APP_CHECK.running;
+    /* WHAT YOU BRING IS PART OF READY (owner 2026-10-14). All three ticked for this date, or no tick. */
+    var gearOk = gearAll('night', readinessDate());
+    var ready = paired && truth.hasRoute && phoneOk && gearOk && !APP_CHECK.running;
 
     var step = function (n, label, ok, words, extra) {
       return '<div class="card' + (ok ? '' : ' card--brand') + '">' +
@@ -2822,7 +2909,8 @@
       : '<div class="note note--warn"><strong>NOT READY YET.</strong> ' +
           (!paired ? 'Choose your name first.'
             : (!truth.hasRoute ? 'Your route is not on this phone.'
-              : (APP_CHECK.running || !r ? 'Checking\u2026' : 'Fix the item below while you have signal.'))) +
+              : (APP_CHECK.running || !r ? 'Checking\u2026'
+                : (!phoneOk ? 'Fix the item below while you have signal.' : 'Tick what you bring.')))) +
         '</div>';
 
     /* AN OLD TAB IS A FACT ABOUT THE TAB, NOT THE PHONE (FR1, 2026-09-25).
@@ -2839,7 +2927,7 @@
          longer; the screen says the whole phrase in its own verdict. */
       title: 'Tomorrow',
       showBack: true,
-      html: verdict + oldTabLine + youBringHtml() +
+      html: verdict + oldTabLine + youBringHtml('night') +
         step(1, 'Who you are', paired, whoWords) +
         step(2, 'Your route', truth.hasRoute, routeWords, routeExtra) +
         step(3, 'Offline ready', phoneOk, offlineWords, offlineExtra) +
@@ -8048,7 +8136,7 @@
       var badge = res
         ? '<span class="pill ' + (res.passed === res.total ? 'pill--ok' : 'pill--warn') + '">' + res.passed + '/' + res.total + '</span>'
         : '';
-      return '<li><button type="button" class="rowlink' + (res ? ' rowlink--done' : '') + '" data-act="practice-start" data-scenario="' + esc(key) + '">' +
+      return '<li><button type="button" class="rowlink' + (res ? ' rowlink--done' : '') + '" data-act="practice-start" data-scenario="' + esc(key) + '"' + (gearAll('setup') ? '' : ' disabled') + '>' +
         '<span class="num">' + (i + 1) + '</span>' +
         '<span class="rowlink-main"><span class="rowlink-title">' + esc(sc.title) + '</span>' +
         '<span class="rowlink-sub">' + esc(sc.sub) + '</span></span>' +
@@ -8063,7 +8151,8 @@
       showBack: false,
       html:
         '<div class="note note--warn"><strong>Training only.</strong> Nothing in Practice Mode calls, texts, or opens anything real, and nothing is saved to a real route.</div>' +
-        youBringHtml() +
+        youBringHtml('setup') +
+        (gearAll('setup') ? '' : '<p class="small" data-gear="practice-hint"><strong>Tick what you bring to begin Practice.</strong></p>') +
         '<h2 class="h">CORE PRACTICE (required)</h2>' +
         '<p class="small muted">Complete all four before your first solo route, plus at least one supervised real delivery with the Operator.</p>' +
         '<ul class="list">' + coreRows + '</ul>' +
@@ -8527,6 +8616,20 @@
     if (!settings.configured && route.name !== 'setup' && route.name !== 'offlinetest') {
       location.replace('#/setup');
       return;
+    }
+
+    /* A PHONE RE-PAIRED TO A DIFFERENT DRIVER IS ASKED WHAT HE BRINGS AGAIN. The record names the
+       driver it was made for; the same driver is never asked twice. Setup is the only screen that
+       is allowed while it is open, and it does not block the practice fence or a stop in progress
+       any other way. */
+    if (settings.configured && !practiceState.active && route.name !== 'setup' && route.name !== 'offlinetest') {
+      var gr = gearRead(), gid = gearDriverId();
+      /* Ticks made before anyone was paired belong to whoever pairs next. */
+      if (gr && !gr.driver && gid) { gr.driver = gid; gearWrite(gr); }
+      else if (gr && gr.driver && gid && String(gr.driver) !== gid) {
+        location.replace('#/setup');
+        return;
+      }
     }
 
     /* Practice Mode fence: inside it, only practice-safe screens; outside it,
@@ -9060,7 +9163,12 @@
         bodyHtml: '<p>The route already downloaded stays on the phone. To use it again, ' +
           'choose your name on the setup screen.</p>',
         confirmLabel: 'Unpair', danger: true,
-        onConfirm: function () { if (window.HSF && HSF.shared) HSF.shared.unpair(); closeModal(); render(); }
+        onConfirm: function () {
+          /* A phone that has never recorded what its driver brings still remembers WHOSE phone it
+             was, so the next driver is asked. */
+          try { if (!gearRead() && gearDriverId()) gearWrite({ driver: gearDriverId(), items: {}, on: '', for: '', setup: false }); } catch (e) { /* fine */ }
+          if (window.HSF && HSF.shared) HSF.shared.unpair(); closeModal(); render();
+        }
       });
     },
 
@@ -9570,6 +9678,7 @@
     'practice-start': function (d) {
       var sc = SCENARIOS[d.scenario];
       if (!sc) return;
+      if (!gearAll('setup')) { toast('Tick what you bring first'); return; }
       practiceState.outbox = [];
       practiceState.truck = JSON.parse(JSON.stringify(settings.truck));
       var st = sc.build();
@@ -9625,6 +9734,30 @@
       go('start');
     },
 
+    /* A tick is a statement, not a commit (owner 2026-10-14): it records what the driver says he
+       brings and re-draws, and nothing else moves. */
+    'gear-tick': function (d) {
+      var ctx = d.ctx === 'night' ? 'night' : 'setup';
+      var date = readinessDate();
+      var cur = gearTicks(ctx, ctx === 'night' ? date : '');
+      if (!(d.key in cur)) return;
+      cur[d.key] = !cur[d.key];
+      var all = gearItemDefs().every(function (it) { return !!cur[it.id]; });
+      var prev = gearRead(), id = gearDriverId();
+      var wasSetup = !!(prev && (!prev.driver || String(prev.driver) === id) && prev.setup);
+      gearWrite({ driver: id, items: cur, on: gearToday(), 'for': date, setup: ctx === 'night' ? (wasSetup || all) : all });
+      render();
+      /* Tell HSF the night-before ticks are done, the same way the check tells it (best effort). */
+      if (ctx === 'night' && all) {
+        try { if (window.HSF && HSF.shared && HSF.shared.reportReadiness) HSF.shared.reportReadiness().then(null, function () {}); } catch (e) { /* fine */ }
+      }
+      /* Keep the thumb where it was: a re-draw drops focus. */
+      try {
+        var again = document.querySelector('[data-gear="youbring"] input[data-key="' + d.key + '"]');
+        if (again && again.focus) again.focus();
+      } catch (e) { /* fine */ }
+    },
+
     'recheck-offline': function () {
       checkOfflineReady().then(function () { render(); });
     },
@@ -9665,6 +9798,7 @@
     'finish-setup': function () {
       if (!canonicalDriverName().trim()) { toast('Choose your name first'); return; }
       if (!truckUsable(settings.truck)) { toast('Enter the truck year, make, and model'); return; }
+      if (!gearAll('setup')) { toast('Tick what you bring first'); return; }
       settings.configured = true;
       saveSettings();
       checkPkgRev();
