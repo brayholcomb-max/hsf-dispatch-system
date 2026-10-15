@@ -80,12 +80,17 @@ console.log('\n== the privacy policy promises only what this release does ==');
   ok('it does NOT claim a 48-hour photo purge', !/48/.test(t), null);
   ok('it does NOT claim 90-day raw location deletion', !/90 days, then|deleted after\s+90\s+days|90-day/.test(t), null);
   ok('it does NOT claim a dispute or incident hold', !/dispute|incident/i.test(t), null);
-  ok('it does NOT claim an in-app Delete my data button', !/Delete my data/i.test(t), null);
+  /* livefix-3-store-1: Settings, Privacy and your data, Delete my data is a screen that opens an EMAIL to HSF.
+     The policy says exactly that and nothing more: no in-app request, no instant deletion. */
+  ok('it says Delete my data opens an email (the app screen does exactly that)',
+     /Delete my data opens that email/.test(t), null);
+  ok('  and does NOT claim the app deletes or records the request itself', !/(deletes|records) (it|your request|the request) (for you|in the app)/i.test(t), null);
   ok('it does NOT claim photos or video are taken', /No photos, video or sound/.test(t), null);
   ok('it does NOT mention COPPA or parental consent', !/COPPA|parent.{0,20}consent|consent/i.test(t), null);
   ok('it does NOT claim the phone wipes customer data after close-out', !/removes it from the phone|wipe/i.test(t), null);
   ok('it does NOT claim the Keychain', !/Keychain/i.test(t), null);
-  ok('under-18 wording is employment, not law', /crew members whose employment HSF manages/.test(t), null);
+  ok('it says drivers must be 18 or older (owner decision 2026-10-07)', /Drivers must be 18 or older/.test(t), null);
+  ok('  and has no under-18 section', !/under 18|minors?\b/i.test(t), null);
 }
 
 console.log('\n== the support page ==');
@@ -94,7 +99,7 @@ console.log('\n== the support page ==');
   ok('it says how to get help and gives the address', /How to get help/.test(t) && t.includes('highschool.firewood@gmail.com'), null);
   ok('it says how to reset or unpair a phone', /Reset or unpair/i.test(t), null);
   ok('it links the privacy policy', /href="privacy\.html"/.test(read('support.html')), null);
-  ok('it does NOT point at a Delete my data button', !/Delete my data/i.test(t), null);
+  ok('it says Delete my data (in Settings) opens an email to HSF', /Delete my data opens an email to HSF/.test(t), null);
 }
 
 /* If a dev server is up it serves deploy/. A status code proves nothing here, so the title is checked. */

@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.11';
+  var APP_BUILD = 'Driver build 4.20.12';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2161,6 +2161,73 @@
 
   /* ---------- Setup / first run ---------- */
 
+  /* INSIDE THE HSF DRIVER iPHONE APP (livefix-3-store-1). The native shell appends "HSFDriverNative/1" to the
+     user agent. The token is the test: a Home Screen web app is standalone too, and it still needs the Safari
+     steps. Inside the iPhone app every "open this in Safari / Add to Home Screen" hint is wrong (the app IS
+     installed) and App Review reads it as a website wrapper. */
+  function inNativeApp() {
+    try { return /\bHSFDriverNative\/\d/.test(String((navigator && navigator.userAgent) || '')); }
+    catch (e) { return false; }
+  }
+  /* Settings cards are numbered as drawn: without the Home Screen card the rest move up by one. */
+  function cardNo(n) { return inNativeApp() && n > 2 ? n - 1 : n; }
+
+  /* The privacy policy and the support page live beside the app (privacy.html, support.html). A link opens
+     in its own browser window (target=_blank), like the map and review links, so the driver keeps their place. */
+  var PRIVACY_URL = './privacy.html';
+  var SUPPORT_URL = './support.html';
+  var HSF_DATA_EMAIL = 'highschool.firewood@gmail.com';
+  function docLink(label, url) {
+    return '<a class="btn btn--ghost btn--sm" href="' + esc(url) + '" target="_blank" rel="noopener">' + label + '</a>';
+  }
+  function privacyCardHtml() {
+    return '<div class="card" id="privacyCard">' +
+      '<h3 class="h3">Privacy and your data</h3>' +
+      '<p class="small muted">What the app collects, why, who sees it, how long HSF keeps it, and how to ask ' +
+        'HSF to delete it.</p>' +
+      '<div class="btn-row">' +
+        docLink('Privacy policy', PRIVACY_URL) +
+        docLink('Help and support', SUPPORT_URL) +
+      '</div>' +
+      btn('Delete my data', 'goto-mydata', 'btn--ghost btn--sm') +
+    '</div>';
+  }
+
+  /* DELETE MY DATA (livefix-3-store-1). A driver's account is made by HSF, not in the app, so there is nothing
+     to delete in the app itself. The request goes to HSF by email, which is what the privacy policy promises:
+     HSF deletes the driver's data within 30 days, and says what it had to keep (pay, tax or legal records).
+     Nothing is sent from the phone and nothing is deleted when a button is tapped. */
+  function myDataMailto() {
+    var who = pairedName();
+    return 'mailto:' + HSF_DATA_EMAIL + '?subject=' + encodeURIComponent('Delete my HSF Driver data') +
+      '&body=' + encodeURIComponent('Please delete my HSF Driver data.' + (who ? '\n\nDriver: ' + who : ''));
+  }
+  Screens.mydata = function () {
+    return {
+      title: 'Delete my data',
+      showBack: true,
+      html:
+        '<div class="note note--info" id="myDataNote">Your driver profile is made by HSF, so asking HSF to ' +
+          'delete your data is an email. <strong>Nothing is deleted when you tap the button below.</strong> ' +
+          'It opens an email to HSF that you can send.</div>' +
+        '<div class="card"><h3 class="h3">What happens</h3>' +
+          '<ul class="list small">' +
+            '<li>HSF deletes your driver data within 30 days, including your location history.</li>' +
+            '<li>If HSF has to keep something for pay, tax or legal reasons (hours, deliveries and money ' +
+              'you recorded), it tells you what it kept and why.</li>' +
+          '</ul>' +
+          '<a class="btn btn--primary" id="myDataEmail" href="' + esc(myDataMailto()) + '">EMAIL HSF TO DELETE MY DATA</a>' +
+          '<p class="small muted">Or write to <strong>' + esc(HSF_DATA_EMAIL) + '</strong> and say you want your ' +
+            'HSF Driver data deleted' + (pairedName() ? ', with the name ' + esc(pairedName()) : '') + '.</p>' +
+        '</div>' +
+        '<div class="card"><h3 class="h3">This phone</h3>' +
+          '<p class="small">SWITCH DRIVER (in Settings) disconnects this phone from your name. Deleting the app ' +
+            'removes what is stored on this phone. Neither one deletes what HSF holds.</p>' +
+          docLink('Privacy policy', PRIVACY_URL) +
+        '</div>'
+    };
+  };
+
   /* The one place a driver can turn sharing off by hand, and the plain
      statement of what is collected and when. */
   function locationSettingsHtml() {
@@ -2170,12 +2237,20 @@
     var sit = st && st.situation;
     var on = !!(st && st.sharing);
     return '<div class="card">' +
-      '<h3 class="h3">5. Location</h3>' +
+      '<h3 class="h3">' + cardNo(5) + '. Location</h3>' +
       '<p class="small mb0"><strong>' + esc(sit ? sit.headline : 'Location sharing off') + '</strong></p>' +
-      '<p class="small muted">HSF sees where your truck is only while a route is ' +
-        'active. It starts when you leave the barn and stops when you close out ' +
-        'the route. Nothing is collected at any other time.</p>' +
+      '<p class="small muted">HSF sees where your truck is only while a route is active: from GO to FINISH DAY ' +
+        '(on a one-load day, from START THE ROUTE). It also stops when HSF closes the day or the delivery date ' +
+        'has passed. Nothing is collected at any other time.</p>' +
+      /* WHY, IN FULL (owner 2026-10-07; App Review 5.1.1). The same purposes the iPhone permission prompts and
+         the privacy policy state. Nothing here promises an automatic deletion date: the policy says HSF keeps
+         location points as work records and deletes a driver's on request. */
+      '<p class="small muted">HSF uses your route location and speed for customer arrival times and dispatch, ' +
+        'for your safety, to review how routes are driven (including speed), and to evaluate driver ' +
+        'performance, for example when deciding who gets more routes or more responsibility. You can ask HSF ' +
+        'to delete your location history (Privacy and your data, below).</p>' +
       (on ? btn('Turn off sharing for this route', 'loc-stop', 'btn--ghost btn--sm') : '') +
+      '<div class="btn-row">' + docLink('Privacy policy', PRIVACY_URL) + '</div>' +
     '</div>';
   }
 
@@ -2316,7 +2391,9 @@
                 'and the whole app onto the phone.</p>') +
         '</div>' +
 
-        '<div class="card">' +
+        /* Not inside the iPhone app: it is already installed (inNativeApp). */
+        (inNativeApp() ? '' :
+        '<div class="card" data-install-hint="home-screen">' +
           '<h3 class="h3">2. Add to Home Screen</h3>' +
           '<ol class="help-body" style="padding-left:22px;margin:0">' +
             '<li>Open this page in <strong>Safari</strong> on the iPhone.</li>' +
@@ -2324,11 +2401,13 @@
             '<li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>' +
             '<li>Tap <strong>Add</strong>. Open the tool from the icon from now on.</li>' +
           '</ol>' +
-        '</div>' +
+        '</div>') +
 
         '<div class="card">' +
-          '<h3 class="h3">3. Test it offline</h3>' +
-          '<p class="small">Once the strip says OFFLINE READY: Airplane Mode on, open from the icon, confirm the photos and QRs appear, Airplane Mode off.</p>' +
+          '<h3 class="h3">' + cardNo(3) + '. Test it offline</h3>' +
+          '<p class="small">Once the strip says OFFLINE READY: Airplane Mode on, ' +
+            (inNativeApp() ? 'open HSF' : 'open from the icon') +
+            ', confirm the photos and QRs appear, Airplane Mode off.</p>' +
           btn('Open the offline test page', 'goto-offlinetest', 'btn--ghost') +
           /* And the one-sentence answer, for a driver who does not want to run
              a test — he wants to know whether Saturday will work. */
@@ -2339,7 +2418,7 @@
            this screen is the identity. A typed name beside it was a second
            answer to the same question; it is gone. SWITCH DRIVER is explicit. */
         '<div class="card">' +
-          '<h3 class="h3">4. Driver</h3>' +
+          '<h3 class="h3">' + cardNo(4) + '. Driver</h3>' +
           (pairedName()
             ? '<p class="lead" style="font-size:18px">' + esc(pairedName()) + '</p>' +
               btn('SWITCH DRIVER', 'shared-unpair', 'btn--quiet btn--sm')
@@ -2360,7 +2439,7 @@
         locationSettingsHtml() +
 
         '<div class="card">' +
-          '<h3 class="h3">5. Current truck</h3>' +
+          '<h3 class="h3">' + cardNo(6) + '. Current truck</h3>' +
           '<p class="small muted"><strong>This is a local draft.</strong> ' +
             'What the Operator actually plans with is <em>My truck</em> above, which lives ' +
             'on the server. Anything typed here stays on this phone until you enter it there.</p>' +
@@ -2408,6 +2487,8 @@
           '</div>';
         })() +
 
+        privacyCardHtml() +
+
         '<div class="card">' +
           '<h3 class="h3">About</h3>' +
           '<div class="note note--ok" style="margin-top:6px">' +
@@ -2451,7 +2532,7 @@
       ['Cache version', String(self.HSF_CACHE)],
       ['Last boot', bootInfo.at ? new Date(bootInfo.at).toLocaleString() : 'unknown'],
       ['Screen drawn', bootInfo.renderedAt ? 'yes' : 'NO'],
-      ['Opened from', bootInfo.standalone ? 'Home Screen icon (standalone)' : 'Safari browser tab'],
+      ['Opened from', inNativeApp() ? 'HSF Driver iPhone app' : (bootInfo.standalone ? 'Home Screen icon (standalone)' : 'Safari browser tab')],
       ['Offline worker', bootInfo.swController ? 'active' : 'not controlling this page'],
       ['Offline files', offlineState.checked ? (offlineState.ready ? 'all present' : (offlineState.missing.length + ' missing')) : 'not checked'],
       ['Phone storage', st.storagePersistent ? 'PERSISTENT' : 'NORMAL'],
@@ -2823,7 +2904,14 @@
     what: 'This phone reported a problem this screen does not have words for.',
     fix: 'Tell Lyle or Bray before Saturday, and say what the app showed.' };
 
-  function checkWords(code) { return CHECK_SAYS[code] || CHECK_UNKNOWN; }
+  function checkWords(code) {
+    /* The iPhone app is already installed: "open it in Safari" would be wrong there. */
+    if (code === 'NO_SERVICE_WORKER' && inNativeApp()) {
+      return { rank: CHECK_SAYS[code].rank, what: CHECK_SAYS[code].what,
+               fix: 'On wifi, close HSF completely and open it again.' };
+    }
+    return CHECK_SAYS[code] || CHECK_UNKNOWN;
+  }
 
   /* RIDERS ARE NOT CHECKS. GEAR_NOT_CONFIRMED travels on the receipt for the Operator; on this
      screen the YOU BRING ticks are the check, so the code never becomes a line or a stop. */
@@ -8613,7 +8701,9 @@
     syncIdentityCopies();
     route = parseHash();
 
-    if (!settings.configured && route.name !== 'setup' && route.name !== 'offlinetest') {
+    /* mydata (Delete my data) is reachable on a phone that is not set up yet: it is a page about the driver's
+       rights, and App Review opens it before it has paired. */
+    if (!settings.configured && route.name !== 'setup' && route.name !== 'offlinetest' && route.name !== 'mydata') {
       location.replace('#/setup');
       return;
     }
@@ -8622,7 +8712,7 @@
        driver it was made for; the same driver is never asked twice. Setup is the only screen that
        is allowed while it is open, and it does not block the practice fence or a stop in progress
        any other way. */
-    if (settings.configured && !practiceState.active && route.name !== 'setup' && route.name !== 'offlinetest') {
+    if (settings.configured && !practiceState.active && route.name !== 'setup' && route.name !== 'offlinetest' && route.name !== 'mydata') {
       var gr = gearRead(), gid = gearDriverId();
       /* Ticks made before anyone was paired belong to whoever pairs next. */
       if (gr && !gr.driver && gid) { gr.driver = gid; gearWrite(gr); }
@@ -9174,6 +9264,7 @@
 
     'goto-home': function () { go('home'); },
     'goto-setup': function () { go('setup'); },
+    'goto-mydata': function () { go('mydata'); },
     /* OPENING THE CHECKLIST IS NOT STARTING WORK (5.0H.58, Phase 3).
      *
      * This handler used to stamp `shift.startedAt` before navigating. The

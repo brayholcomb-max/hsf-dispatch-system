@@ -3463,7 +3463,9 @@ function panelHtml(routeName) {
                 ? 'This phone is set to keep your route and your progress.'
                 : 'Your route is saved on this phone, but the phone ' +
                   'may clear it if storage runs low. ' +
-                  'Keep the app installed from the Home Screen.') +
+                  (/\bHSFDriverNative\/\d/.test((typeof navigator !== 'undefined' && navigator.userAgent) || '')
+                    ? 'Keep the app installed.'
+                    : 'Keep the app installed from the Home Screen.')) +
             '</p>' +
           '</details>'
         : '') +
