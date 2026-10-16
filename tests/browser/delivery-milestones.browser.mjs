@@ -223,7 +223,8 @@ console.log('\n== the delivery becomes durable the moment it is true ==');
   /* Walk the work steps the way a driver does: confirm what each one asks and
      continue. The count is what makes the delivery true. */
   await tap('[data-act="flow-work-check"][data-key="placement"]');
-  await tap('[data-act="flow-work-check"][data-key="agenda"]');
+  /* The agenda is five points since 4.20.14 (owner 2026-10-15), each its own tap. */
+  for (const k of ['time', 'truck', 'where', 'payment', 'works']) await tap('[data-act="flow-work-check"][data-key="agenda_' + k + '"]');
   await tap('[data-act="step-next"]');
   await tap('[data-act="flow-work-check"][data-key="moisture"]');
   await sleep(500);
@@ -326,7 +327,8 @@ console.log('\n== the measured cost of one ordinary stop ==');
 
   const seq = [
     '[data-act="flow-work-check"][data-key="placement"]',
-    '[data-act="flow-work-check"][data-key="agenda"]',
+    /* the agenda: five points, one tap each, since 4.20.14 (owner 2026-10-15) */
+    ...['time', 'truck', 'where', 'payment', 'works'].map((k) => '[data-act="flow-work-check"][data-key="agenda_' + k + '"]'),
     '[data-act="step-next"]',
     '[data-act="flow-work-check"][data-key="moisture"]',
     '[data-act="step-next"]'

@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.13';
+  var APP_BUILD = 'Driver build 4.20.14';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -275,6 +275,8 @@
   function newShift() {
     return {
       startedAt: null,
+      /* The business day (America/New_York) the START was tapped on (livefix-3-store-4). */
+      startedDay: null,
       driverName: settings.driverName || '',
       startChecklist: {},
       startRouteSent: false,
@@ -1178,6 +1180,8 @@
       shift.stops = stops;
       if (sharedRoute) shift.sharedRoute = sharedRoute;
       saveShift();
+      /* A start from before this route's day is not a start of it (livefix-3-store-4). */
+      retireStaleStart();
     },
     render: function () { render(); },
     /* Re-render only when the driver is not mid-typing, so a background sync
@@ -1375,6 +1379,117 @@
   function routeShape() {
     return (shift.sharedRoute && typeof shift.sharedRoute === 'object')
       ? shift.sharedRoute : {};
+  }
+
+  /* ---- WORKING IS DECIDED ON THE ROUTE'S OWN DAY (livefix-3-store-4, Driver 4.20.14 / v80) ----------------
+
+     Tobin, Thursday 2026-10-15, 9:18 PM: Home said "0 of 2 stops" and GO TO MIKE DALLINGHAM for a one-customer route
+     that was for FRIDAY. The phone had a start from Thursday evening, made while it held no route at all, and
+     a start is a local flag that nothing ever took back. A start tapped before the route's own business day
+     is not a start of that route: it is retired when a route is on the phone (unless HSF has a departure for
+     the route), and a route for a later day shows what to prepare, never what to start.
+
+     Business days are Georgia's (HSFBusinessDate), never a UTC slice: after 8 PM Eastern UTC is already
+     tomorrow, which is exactly when a driver looks at tomorrow's route. */
+  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+  function bizToday() {
+    try { return HSFBusinessDate.today(); } catch (e) { return ''; }
+  }
+  function bizDayOf(ms) {
+    try { return ms ? HSFBusinessDate.today(ms) : ''; } catch (e) { return ''; }
+  }
+  function heldRouteDate() {
+    var r = routeShape();
+    var d = String(r.routeDate || r.route_date || '');
+    return (r.routeId || r.route_id) && ISO_DAY.test(d) ? d : '';
+  }
+  /* THE NIGHT-BEFORE WINDOW. A real route reaches a phone at most a week or so before its day (the Operator
+     approves this Saturday's day). A route dated further out than this is not a working day this phone is
+     preparing for, and the release gate's fixture Saturdays (emptyDays, decades ahead) are walked as "today";
+     both keep the old behaviour. Inside the window the rules below hold. */
+  var NIGHT_BEFORE_WINDOW_DAYS = 14;
+  function daysBetween(a, b) {
+    var ta = Date.parse(String(a) + 'T12:00:00Z'), tb = Date.parse(String(b) + 'T12:00:00Z');
+    return isFinite(ta) && isFinite(tb) ? Math.round((tb - ta) / 86400000) : null;
+  }
+  /* The route on this phone is for a later business day than today (and inside the window). */
+  function routeDayAhead() {
+    if (practiceState.active) return false;
+    var d = heldRouteDate(), t = bizToday();
+    if (!d || !ISO_DAY.test(t) || !(d > t)) return false;
+    var n = daysBetween(t, d);
+    return n !== null && n <= NIGHT_BEFORE_WINDOW_DAYS;
+  }
+  function shiftStartDay(sh) {
+    sh = sh || shift;
+    if (sh.startedDay && ISO_DAY.test(String(sh.startedDay))) return String(sh.startedDay);
+    return bizDayOf(sh.startedAt);
+  }
+  function staleStart() {
+    if (practiceState.active || !shift.startedAt) return false;
+    var rd = heldRouteDate();
+    if (!rd) return false;
+    var sd = shiftStartDay(shift);
+    if (!sd || !(sd < rd)) return false;
+    var gap = daysBetween(sd, rd);
+    if (gap === null || gap > NIGHT_BEFORE_WINDOW_DAYS) return false;
+    var dep = false;
+    try {
+      dep = !!(window.HSF && HSF.shared && HSF.shared.departureFor &&
+        HSF.shared.departureFor(sharedRouteId(), rd).recorded);
+    } catch (e) { dep = false; }
+    return !dep;
+  }
+  /* Takes back a start made before the held route's day: the START, the start notice, a chosen no-route day
+     and the start-list ticks of that earlier day. Stops, the truck, the outbox and the close-out are untouched. */
+  function retireStaleStart() {
+    if (!staleStart()) return false;
+    shift.startedAt = null;
+    shift.startedDay = null;
+    shift.startRouteSent = false;
+    shift.manualMode = false;
+    shift.startChecklist = {};
+    shift.startRouteEta = '';
+    shift.startRouteCustomerId = '';
+    shift.startRouteCustomerName = '';
+    saveShift();
+    return true;
+  }
+  /* The one way a real shift is marked started. */
+  function markShiftStarted() {
+    retireStaleStart();
+    if (!shift.startedAt) { shift.startedAt = Date.now(); shift.startedDay = bizToday() || null; }
+  }
+  /* "Friday", or "tomorrow" when it is. */
+  function routeDayName(d) {
+    try {
+      return new Date(String(d) + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
+    } catch (e) { return String(d); }
+  }
+  function routeDayWord(d) {
+    var t = bizToday();
+    var tm = (t && HSFBusinessDate.addDays) ? HSFBusinessDate.addDays(t, 1) : '';
+    return d && d === tm ? 'tomorrow' : routeDayName(d);
+  }
+  /* THE NIGHT BEFORE (owner 2026-10-15): "The only thing these guys need to see the night before is: what do I
+     need to prepare. It should just say Prepare for Mike Dallingham." One button; it opens Ready for tomorrow. */
+  function prepareLabel() {
+    var d = heldRouteDate();
+    var n = shift.stops.length;
+    var first = nextPendingStop() || shift.stops[0] || null;
+    if (n === 1 && first && first.name) return 'Prepare for ' + first.name;
+    return 'Prepare for ' + routeDayWord(d) + ': ' + n + ' stop' + (n === 1 ? '' : 's');
+  }
+  function prepareButtonHtml(cls) {
+    var d = heldRouteDate();
+    var label = prepareLabel(), day = routeDayName(d);
+    /* The day under it, unless the label already names it. A barn time would go here; the route carries none. */
+    return '<div data-night-before="' + esc(d) + '">' +
+      btn(esc(label) + (label.indexOf(day) === -1 ? '<small>' + esc(day) + '</small>' : ''), 'goto-checkapp', cls || 'btn--primary btn--big') +
+      '</div>';
+  }
+  function notYetWords() {
+    return 'This route is for ' + routeDayName(heldRouteDate()) + '. Start it that morning.';
   }
 
   /* ONE ROUTE TRUTH, ONE DRIVER (5.0H.81 Stage A).
@@ -2015,6 +2130,49 @@
       (extra.hint ? '<small>' + esc(extra.hint) + '</small>' : '') +
       (extra.needsNet ? '<small><span class="tag-net">Needs signal</span></small>' : '') +
       '</span></button>';
+  }
+
+  /* SAY THIS TO THE CUSTOMER (livefix-3-store-4): the words a driver says at the door, on the screen in large
+     type, never folded into a "more detail". His own words are fine, and that is said small. */
+  /* THE AGENDA IS FIVE POINTS, NOT A SCRIPT (owner 2026-10-15). Each is a question to the driver, ticked one by
+     one; the agenda counts as said (f.checks.agenda, which the gate and the close-out read) only with all five.
+     One example below, on the screen. */
+  var AGENDA_POINTS = [
+    { k: 'time', q: 'Did you open with: In order to make the best use of your time?' },
+    { k: 'truck', q: 'Did you say you\u2019ll show them to the truck and talk a little about the wood?' },
+    { k: 'where', q: 'Did you say they\u2019ll show you where they want the wood?' },
+    { k: 'payment', q: 'Did you say you\u2019ll do the stacking, and once they\u2019re 100% satisfied, you\u2019ll collect payment?', important: true },
+    { k: 'works', q: 'Did you ask: Does that work for you? Let me know if you have any questions.' }
+  ];
+  /* A stop that had the agenda ticked before the five points existed counts all five as said. */
+  function agendaPointsLegacy(f) {
+    return !!f.checks.agenda && !AGENDA_POINTS.some(function (p) { return ('agenda_' + p.k) in f.checks; });
+  }
+  function agendaPointOn(f, k) { return agendaPointsLegacy(f) || !!f.checks['agenda_' + k]; }
+  function agendaPointsHtml(s) {
+    var f = s.flow;
+    return '<div class="saythis" data-say="agenda">' +
+      '<div class="saythis-head">SAY THIS TO THE CUSTOMER</div>' +
+      '<div class="saythis-points">' + AGENDA_POINTS.map(function (p, i) {
+        var on = agendaPointOn(f, p.k);
+        return '<button type="button" class="saypoint' + (p.important ? ' saypoint--important' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" ' +
+          'data-act="flow-work-check" data-key="agenda_' + p.k + '" data-id="' + esc(s.id) + '">' +
+          '<span class="saypoint-box" aria-hidden="true">&#10003;</span>' +
+          '<span class="saypoint-txt">' + (p.important ? '<span class="saypoint-flag">IMPORTANT</span>' : '') +
+            (i + 1) + '. ' + esc(p.q) + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="saythis-example"><div class="saythis-exlabel">FOR EXAMPLE</div>' +
+        '<p class="saythis-words">\u201c' + esc(SOP.MESSAGES.agendaExample) + '\u201d</p></div>' +
+      '<p class="saythis-note">Your own words are fine. Hit all five points.</p>' +
+    '</div>';
+  }
+
+  function sayThisHtml(kind, words) {
+    return '<div class="saythis" data-say="' + esc(kind) + '">' +
+      '<div class="saythis-head">SAY THIS TO THE CUSTOMER</div>' +
+      '<p class="saythis-words">\u201c' + esc(words) + '\u201d</p>' +
+      '<p class="saythis-note">Your own words are fine. Cover every part.</p>' +
+    '</div>';
   }
 
   function helpBlock(title, text) {
@@ -3293,6 +3451,9 @@
   };
 
   Screens.home = function () {
+    /* A start from before the held route's day is taken back first, so nothing below reads it (4.20.14). */
+    retireStaleStart();
+    var ahead = routeDayAhead() && !shift.startedAt;
     var done = shift.stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
     var total = shift.stops.length;
     /* A driver already on the road is never sent back to a checklist (DP1). */
@@ -3301,7 +3462,10 @@
 
     var primary;
     var truth = routeTruthNow();
-    if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
+    if (ahead) {
+      /* TOMORROW'S ROUTE, THE NIGHT BEFORE (owner 2026-10-15): what to prepare, nothing to start. */
+      primary = prepareButtonHtml();
+    } else if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
       /* DEPARTURE MUST NOT OUTRUN ROUTE TRUTH (5.0H.81 Stage A). With no route
          on this phone the morning starts by getting it, automatically when
          there is signal and by a tap when there was none, and never by a
@@ -3470,7 +3634,9 @@
              finds out he is free, so it is a destination of its own rather
              than something buried in Settings. */
           btn('When I can work<small>Tell HSF your days</small>', 'goto-availability', 'btn--ghost') +
-          btn('Stops<small>' + done + ' of ' + total + ' done</small>', 'goto-stops', 'btn--ghost') +
+          btn('Stops<small>' + (ahead
+            ? esc(routeDayName(heldRouteDate())) + ': ' + total + ' stop' + (total === 1 ? '' : 's')
+            : done + ' of ' + total + ' done') + '</small>', 'goto-stops', 'btn--ghost') +
           (loadCount() > 1
             ? btn('This load<small>' + esc(loadLabel(activeLoad())) + '</small>', 'goto-load', 'btn--ghost',
                 { id: activeLoad() })
@@ -4859,6 +5025,8 @@
        * them. The price is on the stop. */
       actionbar: (function () {
         var next = nextPendingStop();
+        /* Tomorrow's route is looked at, not started (4.20.14). */
+        if (routeDayAhead() && !shift.startedAt) return prepareButtonHtml('btn--primary');
         return next
           ? btn('Go to ' + esc(next.name || next.address || 'the next stop'),
                 'goto-stop', 'btn--primary', { id: next.id })
@@ -5118,7 +5286,7 @@
      the method tap would skip it. */
   var AUTO_ADVANCE = {
     card: ['cardReviewed', 'enoughWood'],
-    placement: ['placement'],
+    placement: ['placement', 'agenda'],
     moisture: ['moisture'],
     count: ['delivered'],
     cleanup: ['cleanup'],
@@ -5195,12 +5363,19 @@
 
   /* Persistent quick tools for every active stop: the package photo, the
      review QR, and the operator — one tap away without cluttering the task. */
+  /* Opens the full-screen order (not a data-act: showing it records nothing). */
+  function showOrderButtonHtml(s) {
+    return '<button type="button" class="btn btn--ghost btn--sm zoom-order-btn" data-zoom-order="' + esc(s.id) + '">' +
+      'Show the customer their order</button>';
+  }
+
   function quickToolsHtml(s) {
     return '<div class="qtools">' +
       btn('PACKAGE<br>PHOTO', 'qt-photo', '', { id: s.id }) +
       btn('QR<br>CODES', 'qt-qrcodes', '', { id: s.id }) +
       phoneAction('CALL<br>OPERATOR', settings.operatorPhone, '') +
       '</div>' +
+      showOrderButtonHtml(s) +
       (s.status === 'PENDING'
         ? btn('Customer wants to change the order', 'goto-change', 'btn--quiet btn--sm', { id: s.id })
         : '');
@@ -5262,7 +5437,7 @@
      White background for scan contrast; one small fallback line; Close. */
   function customerViewHtml(imgSrc, imgAlt, caption, fallbackHtml) {
     return '<div style="background:#fff;border-radius:14px;padding:14px 10px;text-align:center">' +
-      '<img src="' + imgSrc + '" alt="' + esc(imgAlt) + '" style="width:100%;max-width:440px;display:block;margin:0 auto">' +
+      '<img data-zoom="1" src="' + imgSrc + '" alt="' + esc(imgAlt) + '" style="width:100%;max-width:440px;display:block;margin:0 auto">' +
       '<p style="margin:10px 0 0;font-size:15px;font-weight:800;letter-spacing:.06em;color:#333">' + esc(caption) + '</p>' +
       (fallbackHtml ? '<p class="small" style="margin:6px 0 0;color:#555">' + fallbackHtml + '</p>' : '') +
       '</div>' +
@@ -5298,8 +5473,10 @@
         ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
         why: 'Finish the absent-customer decision'
       };
-      case 'placement': return { ok: !!(f.checks.placement && f.checks.agenda), why: 'Confirm placement and agenda' };
-      case 'moisture': return { ok: !!f.checks.moisture, why: 'Complete the moisture demonstration' };
+      /* Two required taps since 4.20.14 (owner 2026-10-15): the agenda said out loud, and the placement. */
+      case 'placement': return { ok: !!(f.checks.placement && f.checks.agenda),
+        why: !f.checks.agenda ? 'Tick all five agenda points' : 'Confirm the placement' };
+      case 'moisture': return { ok: !!f.checks.moisture, why: 'Say it and let them test a piece' };
       case 'count': return {
         ok: !!(f.checks.delivered && f.checks.neat) && countSatisfied(s) &&
             (s.pkg !== 'CUSTOM' || f.customFinal),
@@ -5343,6 +5520,17 @@
     }
   }
 
+  /* The Amount due row, said one way wherever it is shown (the card and the full-screen order). */
+  function amountDueWords(s, overridden) {
+    var dueC = stopDueCents(s);
+    return !paymentDue(s)
+      ? 'NO PAYMENT DUE'
+      : (isFillStop(s) && !customCountFinal(s)
+        ? 'Final price: TBD — set by the actual count'
+        : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
+              : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')));
+  }
+
   function customerCardHtml(s) {
     var dueC = stopDueCents(s);
     var overridden = String(s.amountDue || '').trim() &&
@@ -5368,12 +5556,7 @@
          CUSTOM branch and read "Priced from the count on site" — which tells
          the Driver to work out a price and collect it, at the one door where he
          must do neither. The obligation decides this row now. */
-      ['Amount due', !paymentDue(s)
-        ? 'NO PAYMENT DUE'
-        : (isFillStop(s) && !customCountFinal(s)
-          ? 'Final price: TBD — set by the actual count'
-          : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
-                : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')))],
+      ['Amount due', amountDueWords(s, overridden)],
       ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
@@ -5652,6 +5835,23 @@
           netTag('Needs signal') + '</p>';
     }
 
+    /* TOMORROW'S CUSTOMER, LOOKED AT THE NIGHT BEFORE (4.20.14). Who and where, and nothing that starts the
+       drive or texts the customer: an ETA sent at 9 PM for a Friday morning is a wrong text to a real person. */
+    if (routeDayAhead() && !shift.startedAt) {
+      return {
+        html:
+          '<div class="card" data-stop-preview="1">' +
+            '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
+              '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
+            '<p class="lead" style="font-size:19px">' + esc(s.address) + '</p>' +
+            '<p class="small muted">' + esc(pkgLabel(s)) + (dueWords(s) ? ' · ' + esc(dueWords(s)) : '') + '</p>' +
+          '</div>' +
+          '<div class="note note--info"><strong>' + esc(notYetWords()) + '</strong> ' +
+            'Tonight, just get ready for it.</div>',
+        actionbar: prepareButtonHtml('btn--primary')
+      };
+    }
+
     /* v4.6: navigation with no address is a dead end — surface the fix. */
     if (!String(s.address || '').trim()) {
       return {
@@ -5760,12 +5960,12 @@
     var f = s.flow;
     return {
       html:
+        /* IN THEIR FACE (owner 2026-10-15: "Hey, did you say this stuff? The agenda statement is really
+           important."). The words are on the screen, big, not folded away, and saying them is its own tap. */
+        agendaPointsHtml(s) +
         (s.placement ? '<div class="note note--info"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
-        /* One conversation, one tap (DP1): placement and the agenda are said together. */
-        checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer, and the agenda explained in my own words',
-          !!(f.checks.placement && f.checks.agenda), 'flow-work-check', { data: { id: s.id } }) +
-        helpBlock('Agenda example — concepts, not a script',
-          '“' + SOP.MESSAGES.agendaExample + '”\n\nThat is EXAMPLE wording in quotes — never a script to memorize. Cover the ideas naturally in your own words.'),
+        checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer',
+          !!f.checks.placement, 'flow-work-check', { data: { id: s.id }, required: true }),
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
   }
@@ -5774,10 +5974,11 @@
     var f = s.flow;
     return {
       html:
-        '<div class="note note--info">The customer picks a random already-split piece and <strong>uses the meter themselves</strong> — you show them where to test. Properly seasoned wood reads <strong>around 20% or less</strong>, and HSF also burn-tests batches.</div>' +
-        checkRow('moisture', 'TAP TO CONFIRM: moisture demonstration done', !!f.checks.moisture, 'flow-work-check', { data: { id: s.id } }) +
-        helpBlock('More detail — why the customer holds the meter',
-          'Do this before unloading whenever practical. The customer chooses any random already-split seasoned piece and PERSONALLY takes the reading with your guidance — never you alone, and never a fresh-splitting step at their house. This is the HSF differentiator: we verify seasoning in front of the customer instead of asking them to trust the claim, with both moisture testing and batch burn testing.\n\nEXAMPLE WORDING — NOT A MEMORIZED SCRIPT:\n“We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.”\n\nIf a piece reads high, consider recent rain or surface moisture, remove that piece from the delivery, and let them test another. If it is raining, explain that rain can temporarily affect surface readings.'),
+        sayThisHtml('moisture', SOP.MESSAGES.moistureExample) +
+        '<p class="small">The customer picks any piece and <strong>uses the meter themselves</strong>. You show them where to test. Seasoned wood reads <strong>around 20% or less</strong>.</p>' +
+        checkRow('moisture', 'I SAID IT AND THE CUSTOMER TESTED A PIECE', !!f.checks.moisture, 'flow-work-check', { data: { id: s.id }, required: true }) +
+        helpBlock('More detail: rain, a high reading, why the customer holds the meter',
+          'Do this before unloading whenever practical. The customer chooses any random already-split seasoned piece and PERSONALLY takes the reading with your guidance, never you alone, and never a fresh-splitting step at their house. This is the HSF differentiator: we verify seasoning in front of the customer instead of asking them to trust the claim, with both moisture testing and batch burn testing.\n\nIf a piece reads high, consider recent rain or surface moisture, remove that piece from the delivery, and let them test another. If it is raining, explain that rain can temporarily affect surface readings.'),
       actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
     };
   }
@@ -8828,6 +9029,7 @@
         if (sp) sp.innerHTML = '';
       }
     } catch (e) { /* the app must work with or without shared data */ }
+    decorateZoomables();
   }
 
 
@@ -9641,11 +9843,12 @@
          which is load timing, not a second departure. */
       var first = true;
       for (var i = 1; i <= loadCount(); i++) { if (i !== n && loadState(i).leftBarnAt) first = false; }
+      if (first && !st.leftBarnAt && routeDayAhead()) { toast(notYetWords()); render(); return; }
       if (!st.leftBarnAt) {
         st.leftBarnAt = new Date().toISOString();
         if (first) {
           shift.startRouteSent = true;
-          if (!shift.startedAt) shift.startedAt = Date.now();
+          markShiftStarted();
         }
         saveShift();
         sharedLoadEvent(n, 'LEFT_BARN');
@@ -10025,9 +10228,14 @@
     },
 
     'mark-startroute-sent': function () {
+      /* A start notice starts the route, so it needs one, on its day (4.20.14). Tobin's phone was "started"
+         on a Thursday with no route at all, and Friday's route arrived already under way. */
+      var t0 = routeTruthNow();
+      if (!t0.hasRoute && !shift.manualMode) { toast(routeMissingWords(t0)); return; }
+      if (routeDayAhead()) { toast(notYetWords()); return; }
       obAdd('STARTING ROUTE', currentMsgText(), {});
       shift.startRouteSent = true;
-      if (!shift.startedAt) shift.startedAt = Date.now();
+      markShiftStarted();
       saveShift();
       go('stops');
     },
@@ -10041,8 +10249,9 @@
         toast(routeMissingWords(t));
         return;
       }
+      if (routeDayAhead()) { toast(notYetWords()); return; }
       shift.startRouteSent = true;
-      if (!shift.startedAt) shift.startedAt = Date.now();
+      markShiftStarted();
       saveShift();
       /* DP1: with a reload later, the truck is loaded next and the load's GO is the departure. On
          a one-load day this tap is the truck leaving, and it records it. */
@@ -10061,6 +10270,9 @@
 
     'add-stop': function () {
       var s = newStop();
+      /* Which route and day this stop was typed for (4.20.14): a route for another day never takes it in. */
+      s.localRouteId = sharedRouteId() || '';
+      s.addedOnDay = bizToday() || '';
       shift.stops.push(s);
       saveShift();
       go('stopedit/' + s.id);
@@ -10087,6 +10299,7 @@
     /* ---- flow ---- */
 
     'start-driving': function (d) {
+      if (routeDayAhead() && !shift.startedAt) { toast(notYetWords()); render(); return; }
       withStop(d.id, function (s) {
         /* The button that says the ETA text was sent records it (DP1). */
         if (d.sent && !s.flow.etaTextSent && s.flow.mapsArrival) {
@@ -10274,7 +10487,17 @@
       withStop(d.id, function (s) {
         /* Two facts said in one breath are one tap (DP1): placement with the agenda, delivered
            with neat. Both fields are still written, so every reader of either is unchanged. */
-        var pair = { placement: 'agenda', delivered: 'neat' }[d.key];
+        /* Placement and the agenda are separate since 4.20.14 (owner 2026-10-15), and the agenda is five
+           points ticked one by one: it counts as said only when all five are. */
+        if (/^agenda_/.test(d.key || '')) {
+          var f0 = s.flow;
+          if (agendaPointsLegacy(f0)) AGENDA_POINTS.forEach(function (p) { f0.checks['agenda_' + p.k] = true; });
+          f0.checks[d.key] = !f0.checks[d.key];
+          f0.checks.agenda = AGENDA_POINTS.every(function (p) { return !!f0.checks['agenda_' + p.k]; });
+          stepAutoAdvance(s, 'agenda');
+          return;
+        }
+        var pair = { delivered: 'neat' }[d.key];
         if (pair) {
           var on = !(s.flow.checks[d.key] && s.flow.checks[pair]);
           s.flow.checks[d.key] = on;
@@ -11204,6 +11427,122 @@
     return 'STEP';
   }
 
+  /* =============================================================
+     ONE FULL-SCREEN VIEWER (livefix-3-store-4, Driver 4.20.14 / v80)
+
+     Owner 2026-10-15: tap a photo, a QR code, or the order and it fills the phone. A customer scanning a
+     QR off a driver's screen, or a frustrated customer who wants to SEE what they ordered, needs it big.
+     One component for every image and for the order: a black layer over everything (the sheet too), the
+     thing scaled to fit, a big CLOSE, and a tap anywhere, Escape, or Back closes it.
+
+     It is deliberately NOT a data-act. The click delegation ends every action with saveShift() and a
+     server checkpoint; looking at a picture is not work and records nothing (like the logo).
+     ============================================================= */
+  var ZOOM_IMG_SEL = '.refphoto img, figure.qr img, img[data-zoom]';
+  var Zoom = (function () {
+    var box = null, pushed = false, lastFocus = null;
+    function ensure() {
+      if (box) return box;
+      box = document.createElement('div');
+      box.id = 'zoomView';
+      box.className = 'zoom';
+      box.hidden = true;
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      box.innerHTML = '<button type="button" class="zoom-close" aria-label="Close">CLOSE <span aria-hidden="true">✕</span></button>' +
+        '<div class="zoom-body"></div>';
+      /* A tap anywhere closes, the picture included: there is nothing to do on this layer but look. */
+      box.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); close(false); });
+      document.body.appendChild(box);
+      return box;
+    }
+    function open(html, label, kind) {
+      ensure();
+      lastFocus = document.activeElement;
+      box.querySelector('.zoom-body').innerHTML = html;
+      box.setAttribute('aria-label', label || 'Full screen');
+      box.className = 'zoom zoom--' + (kind || 'img');
+      box.hidden = false;
+      document.body.classList.add('zoom-open');
+      /* Back closes it: one history entry for the viewer, same address, so no screen change. */
+      if (!pushed) { try { history.pushState({ hsfZoom: 1 }, ''); pushed = true; } catch (e) { pushed = false; } }
+      try { box.querySelector('.zoom-close').focus(); } catch (e) { /* focus is a courtesy */ }
+    }
+    function close(fromBack) {
+      if (!box || box.hidden) return;
+      box.hidden = true;
+      box.querySelector('.zoom-body').innerHTML = '';
+      document.body.classList.remove('zoom-open');
+      if (pushed) { pushed = false; if (!fromBack) { try { history.back(); } catch (e) { /* nothing to undo */ } } }
+      try { if (lastFocus && lastFocus.focus) lastFocus.focus(); } catch (e) { /* gone with a render */ }
+    }
+    function isOpen() { return !!box && !box.hidden; }
+    return { open: open, close: close, isOpen: isOpen };
+  })();
+
+  function zoomImage(img) {
+    var qr = !!(img.closest && img.closest('figure.qr')) || /qr/i.test(img.getAttribute('src') || '');
+    var alt = img.getAttribute('alt') || 'Picture';
+    var cap = '';
+    var fig = img.closest ? img.closest('figure.qr, .refphoto') : null;
+    var capEl = fig ? fig.querySelector('figcaption, .refphoto-cap') : null;
+    if (capEl) cap = (capEl.textContent || '').trim();
+    Zoom.open('<img class="zoom-img' + (qr ? ' zoom-img--qr' : '') + '" src="' + esc(img.getAttribute('src') || '') +
+      '" alt="' + esc(alt) + '">' + (cap ? '<p class="zoom-cap">' + esc(cap) + '</p>' : ''), alt, qr ? 'qr' : 'img');
+  }
+
+  /* THE ORDER, BIG ENOUGH TO READ AT ARM'S LENGTH. Only what this stop already shows the driver: the name as
+     the app shows it, the address line, what was ordered, the pieces, stacked or dumped, the amount and a
+     delivery fee when there is one. No phone number, no email, nothing new. */
+  function zoomOrder(s) {
+    if (!s) return;
+    var lines = stopLines(s);
+    var what = lines.length > 1
+      ? lines.map(function (l) { return (l.quantity > 1 ? l.quantity + ' × ' : '') + lineLabel(l); })
+      : [pkgLabel(s)];
+    var rows = [];
+    rows.push(['Order', what.map(esc).join('<br>')]);
+    rows.push(['Pieces', esc(isFillStop(s) ? 'Fill the space' : (totalPieces(s) ? String(totalPieces(s)) : 'Not set'))]);
+    if (s.service) rows.push([s.service === 'DUMPED' ? 'Delivery' : 'Stacking', esc(s.service === 'DUMPED' ? 'Dumped' : (s.service === 'STACKED' ? 'Stacked' : s.service))]);
+    var fee = stopSurchargeCents(s);
+    if (fee > 0) rows.push(['Delivery fee', '$' + esc(money(fromCents(fee)))]);
+    rows.push([paymentDue(s) ? 'Amount due' : 'Payment', esc(amountDueWords(s).replace(/\s*\u2014\s*/g, ', '))]);
+    Zoom.open(
+      '<div class="zoom-order" data-zoom-order-view="' + esc(s.id) + '">' +
+        '<p class="zoom-order-name">' + esc(s.name || 'Your order') + '</p>' +
+        (s.address ? '<p class="zoom-order-addr">' + esc(s.address) + '</p>' : '') +
+        '<dl>' + rows.map(function (r) { return '<dt>' + esc(r[0]) + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>' +
+      '</div>', 'The order', 'order');
+  }
+
+  /* After every render: each zoomable picture is a button for a screen reader and the keyboard too. */
+  function decorateZoomables() {
+    try {
+      Array.prototype.forEach.call(document.querySelectorAll(ZOOM_IMG_SEL), function (img) {
+        if (img.closest('#zoomView') || img.closest('[data-act]')) return;
+        if (img.getAttribute('data-zoomable') === '1') return;
+        img.setAttribute('data-zoomable', '1');
+        img.setAttribute('role', 'button');
+        img.setAttribute('tabindex', '0');
+        img.setAttribute('aria-label', 'Show full screen: ' + (img.getAttribute('alt') || 'picture'));
+      });
+    } catch (e) { /* never blocks a screen */ }
+  }
+
+  document.addEventListener('click', function (e) {
+    if (!e.target || !e.target.closest || e.target.closest('#zoomView')) return;
+    var ord = e.target.closest('[data-zoom-order]');
+    if (ord) { e.preventDefault(); zoomOrder(getStop(ord.getAttribute('data-zoom-order'))); return; }
+    var img = e.target.closest('img');
+    if (img && img.matches && img.matches(ZOOM_IMG_SEL) && !img.closest('[data-act]')) { e.preventDefault(); zoomImage(img); }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var t = document.activeElement;
+    if (t && t.getAttribute && t.getAttribute('data-zoomable') === '1') { e.preventDefault(); zoomImage(t); }
+  });
+  window.addEventListener('popstate', function () { if (Zoom.isOpen()) Zoom.close(true); });
+
   document.addEventListener('click', function (e) {
     var target = e.target.closest ? e.target.closest('[data-act],[data-modal]') : null;
     if (!target) return;
@@ -11304,6 +11643,8 @@
     if (e.target === el('modalBackdrop')) closeModal();
   });
   document.addEventListener('keydown', function (e) {
+    /* The full-screen viewer sits above everything, so Escape closes it first and only it. */
+    if (e.key === 'Escape' && Zoom.isOpen()) { e.preventDefault(); Zoom.close(false); return; }
     if (e.key === 'Escape' && !el('modalBackdrop').hidden) closeModal();
     if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'opPinEntry') {
       e.preventDefault();

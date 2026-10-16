@@ -305,6 +305,55 @@ export function planRouteSync(local, remote) {
   };
 }
 
+/* A STOP TYPED ON THIS PHONE BELONGS TO THE DAY IT WAS TYPED (livefix-3-store-4, Driver 4.20.14 / v80).
+
+   Tobin, 2026-10-15: Thursday's route was still a draft, so his phone had none. At 6:48 PM he tapped Add a stop
+   (the Stops screen offers it with no route), which puts a blank stop on the phone at once. When Friday's route
+   (one customer) arrived at 9:17 PM it was installed AROUND that stop, because applyRouteSync kept every stop
+   without a sharedOrderId as "a stop the driver added". Home said 0 of 2 stops for a one-customer day.
+
+   A stop added by hand is kept on a route only when it was added for THAT route: while the phone held it, or on
+   that route's own business day. One added for another route, or on another day, is not part of this route
+   and goes, unless the driver has started it (his work is never dropped). Stops from older builds carry no
+   tag; their id is 's' + Date.now() in base 36, which says when they were made. */
+const NY_DAY = (() => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+  } catch { return null; }
+})();
+export function businessDayOf(ms) {
+  const t = Number(ms);
+  if (!isFinite(t) || !NY_DAY) return '';
+  const p = {};
+  NY_DAY.formatToParts(new Date(t)).forEach((x) => { p[x.type] = x.value; });
+  return p.year && p.month && p.day ? p.year + '-' + p.month + '-' + p.day : '';
+}
+export function localStopAddedDay(ls) {
+  if (!ls) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(ls.addedOnDay || ''))) return String(ls.addedOnDay);
+  const m = /^s([0-9a-z]{8})[0-9a-z]*$/.exec(String(ls.id || ''));
+  if (!m) return '';
+  const t = parseInt(m[1], 36);
+  return (t > 1.5e12 && t < 4e12) ? businessDayOf(t) : '';
+}
+export function staleLocalStop(ls, route) {
+  if (!ls || ls.sharedOrderId || stopStarted(ls)) return false;
+  const rid = route ? String(route.route_id || route.routeId || '') : '';
+  const rdate = route ? String(route.route_date || route.routeDate || '') : '';
+  if (!rid) return false;
+  if (ls.localRouteId) return String(ls.localRouteId) !== rid;
+  const day = localStopAddedDay(ls);
+  if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(rdate)) return false;
+  return day !== rdate;
+}
+/* The stops of a shift that holds a route, without the ones that do not belong to it. */
+export function pruneStaleLocalStops(local) {
+  const stops = (local && Array.isArray(local.stops)) ? local.stops : [];
+  const route = (local && local.sharedRoute) || null;
+  const kept = stops.filter((s) => !staleLocalStop(s, route));
+  return { stops: kept, dropped: stops.length - kept.length };
+}
+
 /* A DAY THAT IS OVER IS NOT WORK IN PROGRESS (4.20.3, livefix-2, 2026-10-11).
 
    planRouteSync waits for a tap whenever a stop has been started, because a route that rearranges itself under
@@ -382,7 +431,10 @@ export function applyRouteSync(local, remote, plan, makeStop) {
 
   /* Remove only unstarted stops the operator took off the route. */
   const removeIds = new Set((plan.remove || []).map((r) => r.local.sharedOrderId));
-  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(s.sharedOrderId)));
+  /* ...and any unstarted stop typed on this phone for another route or another day (livefix-3-store-4). */
+  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(s.sharedOrderId)))
+    .filter((s) => !staleLocalStop(s, remote && remote.route));
+  const droppedLocal = stops.length - (plan.remove || []).length - kept.length;
 
   /* Rewrite unstarted stops in place — same local id, so anything referencing
      the stop (resume card, outbox entries) keeps pointing at the right thing. */
@@ -429,7 +481,8 @@ export function applyRouteSync(local, remote, plan, makeStop) {
       added: (plan.add || []).length,
       updated: (plan.update || []).length,
       removed: (plan.remove || []).length,
-      protectedStops: (plan.protectedStops || []).length
+      protectedStops: (plan.protectedStops || []).length,
+      droppedLocal: Math.max(0, droppedLocal)
     }
   };
 }
@@ -494,7 +547,7 @@ if (typeof globalThis !== 'undefined') {
   ns.sharedData = {
     HSF_SHARED_DATA_ENABLED, configureSharedData, sharedDataEnabled,
     stopSeedFromSnapshot, stopStarted, planRouteSync, applyRouteSync,
-    routeShapeFromRemote, replaceFinishedDayPlan, fetchLoads, recordLoadEvent, postDayClose,
+    routeShapeFromRemote, replaceFinishedDayPlan, staleLocalStop, pruneStaleLocalStops, fetchLoads, recordLoadEvent, postDayClose,
     fetchAssignedRoute, checkForAssignedRoute
   };
 }

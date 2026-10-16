@@ -16,7 +16,7 @@ import {
   configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan,
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
-  applyRouteSync, planRouteSync, stopStarted,
+  applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
   fetchMyAvailability, sendMyAvailability
 } from './driver-sync.mjs';
@@ -2035,6 +2035,17 @@ async function sync({ manual = false } = {}) {
   if (!a) return { ok: false, error: 'NO_APP' };
   if (state.syncing) return { ok: false, error: 'BUSY' };
   state.syncing = true;
+
+  /* A PHONE THAT ALREADY HOLDS A ROUTE WITH A STRAY STOP IN IT (livefix-3-store-4). The route on the server
+     is unchanged, so the plan says UP TO DATE and nothing would ever be applied: the stray stop typed on
+     another day is taken off here, before asking, and with no signal too. Started stops are never touched. */
+  try {
+    const held = a.getShift();
+    if (held && held.sharedRoute) {
+      const pruned = pruneStaleLocalStops(held);
+      if (pruned.dropped > 0) a.replaceStops(pruned.stops);
+    }
+  } catch { /* a tidy-up never blocks a sync */ }
 
   const shift = a.getShift();
   const result = await checkForAssignedRoute(shift);

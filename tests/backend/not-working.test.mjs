@@ -65,11 +65,17 @@ console.log('\n== opening a screen no longer starts a shift ==');
   const writers = (app.match(/(?<!practiceState\.)shift\.startedAt = Date\.now\(\)/g) || []).length;
   /* DP1 (2026-09-30): the first GO of the day is the departure itself, so it is the third route
      start. It is a statement that the truck is leaving, and it records the server departure. */
-  eq('exactly three deliberate local starts remain outside Practice', writers, 3);
-  ok('  and each is behind a route-start action',
-     /'mark-startroute-sent'[\s\S]{0,300}startedAt = Date\.now\(\)/.test(app) &&
-     /'start-route-now'[\s\S]{0,300}startedAt = Date\.now\(\)/.test(app) &&
-     /'load-left-barn'[\s\S]{0,900}startedAt = Date\.now\(\)[\s\S]{0,400}departNow\(/.test(app), null);
+  /* livefix-3-store-4 (Driver 4.20.14): the one write lives in markShiftStarted(), which also stamps the
+     business day of the start and first takes back a start from before the held route's day. The three
+     route-start actions are still the only callers. */
+  eq('exactly one local start write remains outside Practice (markShiftStarted)', writers, 1);
+  ok('  inside markShiftStarted, with the business day stamped',
+     /function markShiftStarted\(\) \{[\s\S]{0,200}shift\.startedAt = Date\.now\(\); shift\.startedDay = bizToday\(\)/.test(app), null);
+  eq('  and only the three route-start actions call it', (app.match(/markShiftStarted\(\);/g) || []).length, 3);
+  ok('  each is behind a route-start action',
+     /'mark-startroute-sent'[\s\S]{0,700}markShiftStarted\(\)/.test(app) &&
+     /'start-route-now'[\s\S]{0,500}markShiftStarted\(\)/.test(app) &&
+     /'load-left-barn'[\s\S]{0,1000}markShiftStarted\(\)[\s\S]{0,400}departNow\(/.test(app), null);
 }
 
 console.log('\n== the state machine says what the words mean ==');

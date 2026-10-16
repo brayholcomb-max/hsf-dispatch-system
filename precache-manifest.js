@@ -60,8 +60,12 @@
    DAY and the speed, accountability and performance purposes. No server change, no migration.
    v79: 4.20.13 - livefix-3-store-3: Save and start adopts the truck HSF has on file when the phone's draft
    is empty (App Review stalled on retyping it). No server change, no migration.
+   v80: 4.20.14 - livefix-3-store-4: a stop typed for another route or day never joins a route; a start from
+   before the route's day is taken back; the night before, Home says Prepare for <customer> (owner 10/15);
+   the agenda and moisture wording said out loud with their own confirm; any photo, QR or the order opens
+   full screen. No server change, no migration.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v79';
+self.HSF_CACHE = 'hsf-driver-v80';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

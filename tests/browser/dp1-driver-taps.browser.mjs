@@ -5,7 +5,7 @@
  * uses the real controls a driver sees, in the order the screens offer them, and counts every tap.
  *
  * THIS SUITE HOLDS:
- *   a normal delivery (customer home, cash, review scanned) is at most 18 taps and 3 typed fields;
+ *   a normal delivery (customer home, cash, review scanned) is at most 23 taps (18 + the five agenda points, 4.20.14) and 3 typed fields;
  *     the count at the door, the photo match, SPACE FULL (other suites), the payment method and the
  *     typed amount are all still asked;
  *   the morning asks each departure fact once and the first GO records the departure;
@@ -191,7 +191,7 @@ try {
         taps++; fields++; await wait(500);
         seen.countAsked = target > 0;
       }
-      for (let k = 0; k < 3 && (await still(st)) && await q('[data-act="flow-work-check"][aria-pressed="false"]'); k++) await tap('[data-act="flow-work-check"][aria-pressed="false"]', st);
+      for (let k = 0; k < 7 && (await still(st)) && await q('[data-act="flow-work-check"][aria-pressed="false"]'); k++) await tap('[data-act="flow-work-check"][aria-pressed="false"]', st);
       if (await still(st)) await tap('[data-act="step-next"]', 'next');
     } else if (st === 'photomatch') {
       seen.photomatch = true;
@@ -224,7 +224,9 @@ try {
     review: s.result.reviewDetail }; })())`));
   eq('the delivery is complete', s.status, 'COMPLETE');
   console.log('   taps per delivery: ' + taps + ', typed fields: ' + fields);
-  ok('a normal delivery is at most 18 taps (was 30)', taps <= 18, taps);
+  /* 4.20.14 (owner 2026-10-15): the agenda is five key points, each ticked, where it was one tap shared with
+     placement, so the door costs five more taps on purpose. 18 + 5. */
+  ok('a normal delivery is at most 23 taps (was 30; 18 before the five agenda points)', taps <= 23, taps);
   ok('  and at most 3 typed fields (unchanged: arrival time, count, amount)', fields <= 3, fields);
   ok('the count at the door was still asked', !!seen.countAsked && s.counted > 0, s);
   ok('the photo match was still asked', !!seen.photomatch);

@@ -500,10 +500,15 @@ HSF.MESSAGES = {
   reviewRequestVideo: 'Would you be willing to leave a review?',
 
   /* Driver SOP section 7, AGENDA EXAMPLE */
-  agendaExample: 'To make the best use of our time, first show me exactly where you would like the wood. ' +
-    'Before I unload, you can pick any random piece and check the moisture yourself with our meter — ' +
-    'I will show you where to test it — and I will explain our burn test. Then I will complete the delivery, ' +
-    'show you the finished result, make any reasonable changes so you are satisfied, and then we will handle payment.',
+  /* Owner 2026-10-15 (livefix-3-store-4): the five key points, one example. Not a script to memorize. */
+  agendaExample: 'In order to make the best use of your time, I\'d love to show you to the truck and talk a little bit about the wood. ' +
+    'Then I\'d love for you to show me where you want the wood. ' +
+    'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment. ' +
+    'Does that work for you? Let me know if you have any questions.',
+
+  /* Driver SOP, moisture demonstration: the SOP's own example wording, shown on the moisture step to say out
+     loud (livefix-3-store-4). The same words as the reference card's quote. */
+  moistureExample: 'We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.',
 
   /* NOT SPECIFIED BY EITHER SOP. Driver SOP section 12 requires a
      thank-you message but gives no wording. Editable draft. */
