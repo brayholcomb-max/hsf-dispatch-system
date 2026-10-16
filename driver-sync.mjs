@@ -19,6 +19,7 @@
      * Accepting an update rewrites only stops the driver has not started.
        Started and completed stops are protected and reported back.
      * Offline: the current local route is preserved untouched. */
+import './business-date-client.js';
 
 export const HSF_SHARED_DATA_ENABLED = false;
 
@@ -316,17 +317,12 @@ export function planRouteSync(local, remote) {
    that route's own business day. One added for another route, or on another day, is not part of this route
    and goes, unless the driver has started it (his work is never dropped). Stops from older builds carry no
    tag; their id is 's' + Date.now() in base 36, which says when they were made. */
-const NY_DAY = (() => {
-  try {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
-  } catch { return null; }
-})();
+/* Georgia's business day comes from the one shared rule (business-date-client.js), never a second copy. */
 export function businessDayOf(ms) {
   const t = Number(ms);
-  if (!isFinite(t) || !NY_DAY) return '';
-  const p = {};
-  NY_DAY.formatToParts(new Date(t)).forEach((x) => { p[x.type] = x.value; });
-  return p.year && p.month && p.day ? p.year + '-' + p.month + '-' + p.day : '';
+  const bd = globalThis.HSFBusinessDate;
+  if (!isFinite(t) || !bd) return '';
+  return bd.today(t);
 }
 export function localStopAddedDay(ls) {
   if (!ls) return '';

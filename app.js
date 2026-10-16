@@ -275,7 +275,7 @@
   function newShift() {
     return {
       startedAt: null,
-      /* The business day (America/New_York) the START was tapped on (livefix-3-store-4). */
+      /* The business day (Georgia time) the START was tapped on (livefix-3-store-4). */
       startedDay: null,
       driverName: settings.driverName || '',
       startChecklist: {},
