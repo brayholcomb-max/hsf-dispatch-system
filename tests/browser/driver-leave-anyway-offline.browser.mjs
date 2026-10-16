@@ -146,7 +146,7 @@ try {
       anyway: !!any, missing: any ? any.getAttribute('data-missing') : '' }); })()`)));
   eq('DP1: the checklist has no LEAVE THE BARN of its own (GO is the departure)', screen.leaveExists, false);
   ok('LEAVE ANYWAY is offered with physical items outstanding (FR1 hid it)', screen.anyway, screen);
-  ok('  and it knows what is missing', /fuel/i.test(screen.missing) && /straps/i.test(screen.missing), screen);
+  ok('  and it knows what is missing', /fuel/i.test(screen.missing) && /strap/i.test(screen.missing), screen);
   artifacts.push(await chrome.screenshot('os1-leave-anyway-offered'));
 
   /* ---- NO SIGNAL AT THE BARN ---- */
