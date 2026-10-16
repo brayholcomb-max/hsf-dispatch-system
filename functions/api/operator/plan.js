@@ -389,6 +389,7 @@ export const onRequestGet = handler(async (context) => {
       `SELECT r.id AS route_id, r.driver_id, r.status, r.version,
               d.display_name AS driver_name,
               s.order_id, s.stop_sequence, s.status AS stop_status,
+              s.visit_key, s.visit_count, s.load_je, s.operational_snapshot_json,
               o.customer_name
          FROM routes r
          JOIN route_stops s ON s.route_id = r.id
@@ -416,10 +417,23 @@ export const onRequestGet = handler(async (context) => {
          The alternative — carrying over times from the plan this arrangement
          REPLACED — would be worse: it would measure a hand-built day against a
          schedule for a different day and call the difference lateness. */
+      /* A trip of a split order keeps its portion when the day is re-arranged by hand
+         (order-split-trips-1), so approval can tell the trips apart. */
+      let visit = null;
+      if (Number(row.visit_count) > 1) {
+        let snap = {};
+        try { snap = JSON.parse(row.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
+        visit = { key: Number(row.visit_key) || 1, count: Number(row.visit_count),
+          je: row.load_je === null || row.load_je === undefined ? null : Number(row.load_je),
+          pieces: snap.visit && snap.visit.pieces !== undefined ? snap.visit.pieces : null,
+          items: Array.isArray(snap.items) ? snap.items.map((it) => ({ package: it.package,
+            quantity: it.quantity, custom_pieces: it.custom_pieces ?? null })) : [] };
+      }
       byDriver.get(row.driver_id).stops.push({
         order_id: row.order_id, customer_name: row.customer_name,
         stop_sequence: row.stop_sequence, service_minutes: null, package_label: '',
-        planned_arrival_min: null, planned_departure_min: null
+        planned_arrival_min: null, planned_departure_min: null,
+        ...(visit ? { visit } : {})
       });
     }
     const manualAssignments = [...byDriver.values()];
@@ -459,7 +473,8 @@ export const onRequestGet = handler(async (context) => {
     const manualPlanId = 'manual_' + date + '_' + manualHash.slice(0, 16);
     const manualEligible = await eligibleOrderIds(db, date);
     const manualCanonical = manualAssignments.map((a) => ({
-      driver_id: a.driver_id, stops: a.stops.map((st) => ({ order_id: st.order_id }))
+      driver_id: a.driver_id, stops: a.stops.map((st) => ({ order_id: st.order_id,
+        ...(st.visit ? { visit: st.visit } : {}) }))
     }));
 
     /* The server keeps this arrangement. Approval is checked against THIS row,
@@ -687,7 +702,8 @@ export const onRequestGet = handler(async (context) => {
             const sent = st.fixed ? (sentTimes.get(String(st.order_id)) || {}) : {};
             return { order_id: st.order_id,
               planned_arrival_min: minute(st.planned_arrival_min) ?? minute(sent.arrive),
-              planned_departure_min: minute(st.planned_departure_min) ?? minute(sent.depart) };
+              planned_departure_min: minute(st.planned_departure_min) ?? minute(sent.depart),
+              ...(st.visit ? { visit: st.visit } : {}) };
           })
         }));
         const repairHash = await computeInputHash(db, date);
@@ -1111,7 +1127,9 @@ export const onRequestGet = handler(async (context) => {
     stops: a.stops.map((st) => ({
       order_id: st.order_id,
       planned_arrival_min: st.planned_arrival_min === undefined ? null : st.planned_arrival_min,
-      planned_departure_min: st.planned_departure_min === undefined ? null : st.planned_departure_min
+      planned_departure_min: st.planned_departure_min === undefined ? null : st.planned_departure_min,
+      /* One trip of a split order (order-split-trips-1): the portion approval freezes. */
+      ...(st.visit ? { visit: st.visit } : {})
     }))
   }));
   const planFingerprint = assignmentsFingerprint(offered);

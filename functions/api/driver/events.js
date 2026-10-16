@@ -466,13 +466,24 @@ export const onRequestPost = handler(async (context) => {
     }
 
     if (type === 'COMPLETE') {
+      /* ONE TRIP OF A SPLIT ORDER IS NOT THE ORDER (order-split-trips-1). The order is delivered when
+         its LAST open trip is: the statement below only marks it COMPLETED when no other live stop of
+         it is still to do, which is every unsplit order. An earlier trip collects nothing, so it books
+         no revenue line and settles no fee — the trip that collects does both, once. */
+      let tripSnap = {};
+      try { tripSnap = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { tripSnap = {}; }
+      const earlierTrip = !!(tripSnap && tripSnap.visit && Number(tripSnap.visit.count) > 1 && !tripSnap.visit.final);
       fx.push(db.prepare(`UPDATE route_stops SET status = 'COMPLETE', updated_at = ? WHERE id = ?`)
         .bind(received, stopId));
-      fx.push(db.prepare(`UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`)
-        .bind(received, stop.order_id));
+      fx.push(db.prepare(
+        `UPDATE orders SET order_status = 'COMPLETED', updated_at = ?
+          WHERE id = ? AND NOT EXISTS (
+            SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+             WHERE s.order_id = ? AND s.id != ? AND s.status = 'PENDING' AND r.status != 'CANCELED')`)
+        .bind(received, stop.order_id, stop.order_id, stopId));
       /* A DELIVERED ORDER IS NOT WAITING ON A FEE (5.0H.120.6): a long-distance decision nobody settled is waived in
          this same batch ("Delivered before a fee was agreed; no fee charged"). Money is not touched. */
-      for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts: received })) fx.push(st);
+      if (!earlierTrip) for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts: received })) fx.push(st);
 
       /* 5.0G — a finished delivery becomes a line in the revenue ledger.
 
@@ -480,7 +491,7 @@ export const onRequestPost = handler(async (context) => {
          queue is designed to do) updates one row instead of counting the job
          twice. PRACTICE, SANDBOX and TEST work never reaches the ledger at
          all: a driver learning the app must not create revenue. */
-      if (stop.data_mode === 'PRODUCTION' || stop.data_mode === 'TRAINING') {
+      if (!earlierTrip && (stop.data_mode === 'PRODUCTION' || stop.data_mode === 'TRAINING')) {
         {
           let snap = {};
           try { snap = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snap = {}; }

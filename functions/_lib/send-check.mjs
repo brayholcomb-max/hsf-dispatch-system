@@ -71,7 +71,10 @@ export const FIXES = {
   DRIVER_NOT_CERTIFIED:       { label: 'OPEN TRAINING', act: 'open-training', by: 'driver', who: 'The driver finishes training.' },
   CANCELED_ORDER: REPLAN, COMPLETED_ORDER: REPLAN, UNKNOWN_ORDER: REPLAN, DUPLICATE_ORDER: REPLAN,
   MISSING_ORDER_ID: REPLAN, EMPTY_PLAN: REPLAN, UNKNOWN_DRIVER: REPLAN, INACTIVE_DRIVER: REPLAN,
-  MISSING_DRIVER_ID: REPLAN, PROTECTED_WORK: REPLAN, PROTECTED_WORK_MOVED: REPLAN
+  MISSING_DRIVER_ID: REPLAN, PROTECTED_WORK: REPLAN, PROTECTED_WORK_MOVED: REPLAN,
+  /* A SPLIT ORDER (order-split-trips-1): its trips on two drivers, or no longer adding up to the order.
+     Both are a plan that is out of date or was arranged around the rule; a fresh plan keeps them together. */
+  ORDER_SPLIT_ACROSS_DRIVERS: REPLAN, ORDER_SPLIT_CHANGED: REPLAN
 };
 
 /* The fix for one blocker, never null: a code nobody mapped still gets REPLAN, so there is no
@@ -100,7 +103,8 @@ const SHORT = {
   ORDER_LARGER_THAN_TRUCK: 'bigger than the truck', COUNT_TARGET_OVER_CAPACITY: 'last load is too big',
   TIME_COMMITMENT_IMPOSSIBLE: 'delivery time cannot be kept', LONG_DISTANCE_PRICE_REQUIRED: 'long-distance price not settled',
   ORDER_NOT_PRICED: 'no price yet', INCOMPLETE_DAY: 'not on any route', PAST_TIMES: 'the times on this plan have passed',
-  DRIVER_NOT_CERTIFIED: 'training not finished', REFERRER_NOT_WITH_ORDER: 'referred, not with the referrer'
+  DRIVER_NOT_CERTIFIED: 'training not finished', REFERRER_NOT_WITH_ORDER: 'referred, not with the referrer',
+  ORDER_SPLIT_ACROSS_DRIVERS: 'trips on two drivers', ORDER_SPLIT_CHANGED: 'trips no longer match the order'
 };
 export function shortFor(b) {
   if (b.bar_line) return b.bar_line;

@@ -54,8 +54,12 @@
    departure list as its required check-off, now worded "your own".
    v77: 4.20.11 - livefix-3: livefix-2 (v66-v71) merged onto main's obvious-title rule (v73), no-piercings
    checklist (v74), YOU BRING block (v75) and gear check-off (v76); no behaviour change of its own.
+   v81: 4.21.0 - order-split-trips-1 (on main 6de094f4): an order bigger than the truck comes in trips by
+   the same driver. Each trip is its own stop ("Trip 1 of 2"), an earlier trip has no payment step and
+   says payment is on the last trip, and route sync keys a stop by order AND trip so two trips of one
+   order no longer overwrite each other. (v78-v80 are used by livefix-3-store-4.)
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v77';
+self.HSF_CACHE = 'hsf-driver-v81';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

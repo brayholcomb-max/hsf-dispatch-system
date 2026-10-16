@@ -121,7 +121,12 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
          FROM route_stops s JOIN routes r ON r.id = s.route_id
         WHERE s.order_id = ? AND UPPER(s.status) <> 'CANCELED'
           AND (s.data_mode IS NULL OR s.data_mode = 'PRODUCTION') AND s.practice_session_id IS NULL
-        ORDER BY app_complete DESC, s.updated_at DESC LIMIT 1`
+        /* A split order (order-split-trips-1) has a stop per trip; the trip that collects is the
+           last one (visit_index = visit_count) and is the one the ledger line belongs to. */
+        ORDER BY app_complete DESC,
+                 CASE WHEN s.visit_count > 1 AND s.visit_index = s.visit_count THEN 0
+                      WHEN s.visit_count > 1 THEN 2 ELSE 1 END,
+                 s.updated_at DESC LIMIT 1`
     ).bind(o.id).first();
 
     let snap = {};

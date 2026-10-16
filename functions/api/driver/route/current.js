@@ -389,6 +389,17 @@ export const onRequestGet = handler(async (context) => {
           planned_departure_min: s.planned_departure_min == null ? null : Number(s.planned_departure_min),
           status: s.status,
           stop_version: s.version,
+          /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1): which trip, of how many, and whether this
+             is the one that collects. Null for every ordinary stop. Not personal data, so it is sent
+             with the address even for a stop whose details are withheld. */
+          visit: (snap.visit && Number(snap.visit.count) > 1) ? {
+            key: Number(snap.visit.key) || null, index: Number(snap.visit.index) || null,
+            count: Number(snap.visit.count), final: !!snap.visit.final,
+            label: snap.visit.label || null,
+            order_items_summary: snap.visit.order_items_summary || null,
+            order_amount_due_cents: snap.visit.order_amount_due_cents == null ? null
+              : Number(snap.visit.order_amount_due_cents)
+          } : null,
           /* The address is always visible: the driver needs to see the whole
              route order to drive it sensibly. */
           address: snap.address || ''

@@ -44,6 +44,8 @@ import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
+import { numberVisits, visitWords } from './order-visits.mjs';
+import { itemsSummary } from './order-items.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
@@ -397,8 +399,30 @@ export async function preflight(db, { date, assignments, manual = false }) {
       seen.set(id, (seen.get(id) || 0) + 1);
     }
   }
+  /* ONE ORDER, SEVERAL TRIPS (order-split-trips-1). An order may appear more than once only as the
+     portions of a split order — every appearance a different portion, all of them on ONE driver, and
+     exactly as many as the plan said. Anything else is still two deliveries of one order. */
+  const visitsOf = new Map();
+  for (const a of assignments) {
+    for (const st of (a.stops || [])) {
+      const id = String(st.order_id || '').trim();
+      if (!id) continue;
+      if (!visitsOf.has(id)) visitsOf.set(id, []);
+      visitsOf.get(id).push({ driver_id: String(a.driver_id || '').trim(), visit: st.visit || null });
+    }
+  }
   for (const [id, n] of seen) {
-    if (n > 1) {
+    if (n <= 1) continue;
+    const list = visitsOf.get(id) || [];
+    const drivers = new Set(list.map((x) => x.driver_id));
+    const keys = new Set(list.map((x) => x.visit && Number(x.visit.key)));
+    const wellFormed = list.every((x) => x.visit && Number(x.visit.count) === n) && keys.size === n;
+    if (drivers.size > 1) {
+      problems.push({ kind: 'ORDER_SPLIT_ACROSS_DRIVERS', order_id: id,
+        what: 'That order is on ' + drivers.size + ' drivers in this plan. One order is delivered by one ' +
+          'worker: every trip of it goes with the same driver.',
+        action: 'Re-plan, or move every trip of this order to one driver.' });
+    } else if (!wellFormed) {
       problems.push({ kind: 'DUPLICATE_ORDER', order_id: id,
         what: 'That order appears ' + n + ' times in this plan. One delivery cannot go to two drivers.' });
     }
@@ -591,10 +615,14 @@ export async function preflight(db, { date, assignments, manual = false }) {
   };
 
   for (const a of assignments) {
-    const mine = (a.stops || [])
-      .map((st) => byId.get(String(st.order_id).trim()))
-      .filter(Boolean);
+    /* One entry per STOP (a split order has one per trip), and the orders once each. */
+    const mineStops = (a.stops || [])
+      .map((st) => ({ o: byId.get(String(st.order_id).trim()), visit: st.visit || null }))
+      .filter((x) => x.o);
+    const mine = [...new Map(mineStops.map((x) => [x.o.id, x.o])).values()];
     if (!mine.length) continue;
+    const stopKey = (x) => (x.visit ? x.o.id + '#v' + Number(x.visit.key) : x.o.id);
+    const orderOfKey = new Map(mineStops.map((x) => [stopKey(x), x.o]));
     const truck = pfTrucks.get(String(a.driver_id || '').trim()) || null;
 
     /* NO RESOLVED TRUCK, NO APPROVAL (5.0H.56 continuation, Item 2).
@@ -628,9 +656,26 @@ export async function preflight(db, { date, assignments, manual = false }) {
     }
 
     const packed = packLoads(
-      mine.map((o) => ({ id: o.id, je: pfJe(o),
-        pieces: piecesFor({ items: pfItems.get(o.id) || null, package: o.package,
-          custom_pieces: o.custom_pieces }, pfStd) })), capacityOf(truck));
+      mineStops.map((x) => (x.visit
+        ? { id: stopKey(x), je: Number(x.visit.je) || 0,
+            pieces: piecesFor({ items: x.visit.items || null }, pfStd) }
+        : { id: x.o.id, je: pfJe(x.o),
+            pieces: piecesFor({ items: pfItems.get(x.o.id) || null, package: x.o.package,
+              custom_pieces: x.o.custom_pieces }, pfStd) })), capacityOf(truck));
+    /* A split order's trips together carry the whole order — no more, no less. */
+    for (const o of mine) {
+      const trips = mineStops.filter((x) => x.o.id === o.id && x.visit);
+      if (!trips.length) continue;
+      const carried = trips.reduce((n, x) => n + (Number(x.visit.je) || 0), 0);
+      if (Math.abs(carried - pfJe(o)) > 0.01) {
+        problems.push({ kind: 'ORDER_SPLIT_CHANGED', order_id: o.id, customer_name: o.customer_name,
+          driver_id: a.driver_id,
+          what: o.customer_name + '’s trips add up to ' + (Math.round(carried * 100) / 100) +
+            ' Junior-equivalents and the order is ' + (Math.round(pfJe(o) * 100) / 100) + '. The order ' +
+            'changed after this plan was made.',
+          action: 'Open ROUTES again for a fresh plan.' });
+      }
+    }
 
     /* A LOAD THAT CANNOT BE LOADED IS A PROBLEM, NOT A WARNING (5.0H.19).
 
@@ -640,8 +685,9 @@ export async function preflight(db, { date, assignments, manual = false }) {
        trip. Division hid it completely: ceil(total/capacity) reports a
        comfortable load count for a stop nobody can carry. Refused by name, with
        the customer, the size and the truck, so the fix is obvious. */
-    for (const orderId of packed.oversized) {
-      const o = mine.find((x) => x.id === orderId);
+    for (const oversizedId of packed.oversized) {
+      const o = orderOfKey.get(oversizedId) || null;
+      const orderId = o ? o.id : oversizedId;
       const cap = capacityOf(truck);
       problems.push({ kind: 'ORDER_LARGER_THAN_TRUCK',
         order_id: orderId, customer_name: o ? o.customer_name : orderId,
@@ -650,7 +696,10 @@ export async function preflight(db, { date, assignments, manual = false }) {
           (Math.round(pfJe(o || {}) * 100) / 100) + ' Junior-equivalents and that ' +
           'truck was measured at ' + cap + '. It cannot go on in one trip, ' +
           'however the day is arranged.',
-        action: 'Move this customer to a bigger truck, or split the order.' });
+        /* order-split-trips-1: HSF's own plan splits such an order into trips by one driver. This
+           refusal is now reached by a hand arrangement, or a package no truck can carry at all. */
+        action: 'Use HSF’s plan, which brings it in trips by the same driver, or move this customer ' +
+          'to a bigger truck.' });
     }
     /* THE LAST LOAD IS COUNTED WITH 5% EXTRA, AND THAT HAS TO FIT (5.0H.81E).
        packLoads repartitions until it does, so this only survives when one
@@ -668,11 +717,26 @@ export async function preflight(db, { date, assignments, manual = false }) {
           '. The count includes 5% extra, and that wood has to fit too.',
         action: 'Move a customer on that load to another driver or another day.' });
     }
+    /* A split order's promise is kept by its first portion; the later trips carry none
+       (order-visits.mjs rule 5). Each trip is timed with its own wood. */
+    const visitMinutes = (x) => (serviceMinutesForItems((x.visit.items || []).map((i) => ({
+      package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),
+      x.o.service, pfAssumptions, pfStd) || 0);
     const check = checkCommitments(
-      mine.map((o) => ({ id: o.id, customer_name: o.customer_name,
-        service_minutes: pfMinutes(o),
-        time_commitment: o.time_commitment })),
+      mineStops.map((x) => ({ id: stopKey(x), customer_name: x.o.customer_name,
+        service_minutes: x.visit ? visitMinutes(x) : pfMinutes(x.o),
+        time_commitment: (!x.visit || Number(x.visit.key) === 1) ? x.o.time_commitment : null })),
       { bandOf: (id) => packed.bands.get(id) || 1 });
+    for (const c of check.conflicts) {
+      const owner = orderOfKey.get(c.stop_id);
+      if (owner) c.stop_id = owner.id;
+    }
+    for (const u of check.unknown) {
+      const owner = orderOfKey.get(u.stop_id);
+      if (owner) u.stop_id = owner.id;
+    }
+    const firstTripMinutes = new Map(mineStops.filter((x) => x.visit && Number(x.visit.key) === 1)
+      .map((x) => [x.o.id, visitMinutes(x)]));
     /* A PROMISE THE PLAN CANNOT KEEP FAILS CLOSED (5.0H.20, Part 1E).
 
        These were warnings. Approval committed first and returned the warnings
@@ -771,7 +835,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
 
     for (const o of mine) {
       const w = validateDeliveryWindow(o.time_commitment,
-        { service_minutes: pfMinutes(o), package: o.package, service: o.service });
+        { service_minutes: firstTripMinutes.has(o.id) ? firstTripMinutes.get(o.id) : pfMinutes(o),
+          package: o.package, service: o.service });
       if (w.ok) continue;
       problems.push({ kind: 'TIME_COMMITMENT_IMPOSSIBLE',
         order_id: o.id, customer_name: o.customer_name,
@@ -867,6 +932,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
   ).bind(date).all();
 
   const keptStopIds = new Set();
+  /* Stops deleted because their order moved to another driver, so a split order's trips are
+     deleted once each. */
+  const movedAway = new Set();
   const orderIds = [];
   for (const a of assignments) for (const st of (a.stops || [])) orderIds.push(String(st.order_id));
 
@@ -910,7 +978,14 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     }
 
     const stopsHere = existingStops.filter((s) => s.route_id === routeId);
-    const stopByOrder = new Map(stopsHere.map((s) => [s.order_id, s]));
+    /* A stop is one PORTION of an order (order-split-trips-1): an unsplit stop is portion 1, so a
+       re-approval that starts or stops splitting an order keeps the row it already had. */
+    const portionOf = (key) => (key === null || key === undefined ? 1 : Number(key));
+    const stopByVisit = new Map(stopsHere.map((s) => [s.order_id + '|' + portionOf(s.visit_key), s]));
+    const stopKeyOf = (st) => String(st.order_id).trim() + (st.visit ? '#v' + Number(st.visit.key) : '');
+    /* Trip 1 of 2 is the one reached first; the last trip collects. Decided again here, from the
+       approved order, rather than trusted from the plan. */
+    numberVisits(stops.map((st) => ({ order_id: String(st.order_id).trim(), visit: st.visit || null })));
     const frozen = [];
 
     /* LOAD BANDING AT COMMIT (5.0H.18, Gate 4).
@@ -938,6 +1013,11 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     const bandItems = stops.map((st) => {
       const oid = String(st.order_id).trim();
       const o = orderById.get(oid);
+      if (st.visit) {
+        /* One trip of a split order carries its own portion of the wood. */
+        return { id: stopKeyOf(st), je: Number(st.visit.je) || 0,
+          pieces: piecesFor({ items: st.visit.items || null }, std) };
+      }
       const lines = itemsByOrder.get(oid);
       const je = lines && lines.length
         ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
@@ -982,7 +1062,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
         banded.barnEvents = deriveBarnEvents(byLoad.filter(Boolean), bandCapacity, executed);
       }
     }
-    const jeByOrder = new Map(bandItems.map((b) => [b.id, b.je]));
+    const jeByKey = new Map(bandItems.map((b) => [b.id, b.je]));
     const maxLoad = Math.max(1, banded.loads);
 
     let seq = 0;
@@ -990,17 +1070,24 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       seq += 1;
       const orderId = String(st.order_id).trim();
       const o = orderById.get(orderId);
-      const existing = stopByOrder.get(orderId);
+      const visit = st.visit || null;
+      const visitKey = visit ? Number(visit.key) : null;
+      const existing = stopByVisit.get(orderId + '|' + portionOf(visitKey));
 
       /* An order sitting on ANOTHER driver's route for this date is moved here
          rather than skipped. The old code `continue`d, which is how a stop the
-         Operator had scheduled ended up on nobody's route. */
-      const elsewhere = existingStops.find((s) => s.order_id === orderId && s.route_id !== routeId);
-      if (elsewhere && !existing) {
-        statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(elsewhere.id));
+         Operator had scheduled ended up on nobody's route. Every trip of it moves:
+         one order, one worker (order-split-trips-1). */
+      if (!stopsHere.some((s) => s.order_id === orderId)) {
+        for (const elsewhere of existingStops.filter((s) => s.order_id === orderId && s.route_id !== routeId)) {
+          if (movedAway.has(elsewhere.id)) continue;
+          movedAway.add(elsewhere.id);
+          statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(elsewhere.id));
+        }
       }
 
-      const snapshot = operationalSnapshot(o || { id: orderId }, itemsByOrder.get(orderId) || null);
+      const snapshot = operationalSnapshot(o || { id: orderId },
+        visit ? (visit.items || []) : (itemsByOrder.get(orderId) || null));
       snapshot.route_version = nextVersion;
       snapshot.stop_sequence = seq;
       const overrideCents = (o && o.amount_override_cents !== null && o.amount_override_cents !== undefined)
@@ -1051,10 +1138,32 @@ export async function buildCommit(db, { date, assignments, actorId }) {
         priceSetByPerson ? 'ORDER_TOTAL_OVERRIDE' : 'COMPUTED');
       snapshot.work_kind = workKindFor(o);
 
+      /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1). The order is still the unit of money: the
+         LAST trip collects the whole amount, and every earlier trip is $0 with nothing to collect —
+         decided here, by HSF, so the phone skips the payment step instead of asking for nothing.
+         The trip carries its own wood (snapshot items above) and says which trip it is. */
+      if (visit) {
+        const whole = itemsByOrder.get(orderId) || null;
+        snapshot.visit = { key: visitKey, index: Number(visit.index) || null,
+          count: Number(visit.count) || null, final: !!visit.final,
+          label: visitWords(visit), pieces: visit.pieces === undefined ? null : visit.pieces,
+          order_items_summary: whole && whole.length ? itemsSummary(whole) : (o && o.package) || null,
+          order_amount_due_cents: snapshot.amount_due_cents };
+        snapshot.target_count = visit.pieces === undefined ? snapshot.target_count : visit.pieces;
+        if (!visit.final) {
+          snapshot.product_amount_cents = 0;
+          snapshot.surcharge_cents = 0;
+          snapshot.amount_due_cents = 0;
+          snapshot.payment_obligation = paymentObligationFor(0, 'ORDER_TOTAL_OVERRIDE');
+        }
+      }
+
       /* This stop's junior-equivalents and its band, both from the one shared
          packing above. */
-      const stopJe = jeByOrder.get(orderId) || 0;
-      const loadIndex = banded.bands.get(orderId) || 1;
+      const stopJe = jeByKey.get(stopKeyOf(st)) || 0;
+      const loadIndex = banded.bands.get(stopKeyOf(st)) || 1;
+      const visitIndex = visit ? (Number(visit.index) || null) : null;
+      const visitCount = visit ? (Number(visit.count) || null) : null;
 
       /* The approved projection for this customer, frozen beside the sequence
          and the price. Re-prediction reads it and never writes it — see
@@ -1126,11 +1235,12 @@ export async function buildCommit(db, { date, assignments, actorId }) {
               `UPDATE route_stops
                   SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
                       standards_rev = ?, load_index = ?, load_je = ?,
-                      planned_arrival_min = ?, planned_departure_min = ?, updated_at = ?
+                      planned_arrival_min = ?, planned_departure_min = ?,
+                      visit_key = ?, visit_index = ?, visit_count = ?, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
               std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
-              ts, existing.id));
+              visitKey, visitIndex, visitCount, ts, existing.id));
           } else {
             statements.push(db.prepare(
               `UPDATE route_stops
@@ -1138,6 +1248,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
                       standards_rev = ?, load_index = ?, load_je = ?,
                       planned_arrival_min = ?, planned_departure_min = ?,
                       finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
+                      visit_key = ?, visit_index = ?, visit_count = ?,
                       updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
@@ -1145,6 +1256,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
               snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
                 ? null : Number(snapshot.amount_due_cents),
               'APPROVAL:rev' + std.rev, ts,
+              visitKey, visitIndex, visitCount,
               ts, existing.id));
           }
         }
@@ -1155,13 +1267,14 @@ export async function buildCommit(db, { date, assignments, actorId }) {
               operational_snapshot_json, standards_rev, load_index, load_je,
               planned_arrival_min, planned_departure_min,
               finalized_amount_cents, finalized_basis, finalized_at,
+              visit_key, visit_index, visit_count,
               created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), std.rev,
           loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
           snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
             ? null : Number(snapshot.amount_due_cents),
-          'APPROVAL:rev' + std.rev, ts, ts, ts));
+          'APPROVAL:rev' + std.rev, ts, visitKey, visitIndex, visitCount, ts, ts));
       }
 
       statements.push(db.prepare(
@@ -1170,7 +1283,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       ).bind(ts, orderId));
 
       frozen.push({ stop_id: stopId, order_id: orderId, stop_sequence: seq,
-                    amount_due_cents: snapshot.amount_due_cents });
+                    amount_due_cents: snapshot.amount_due_cents,
+                    ...(visit ? { visit_key: visitKey, visit_index: visitIndex, visit_count: visitCount,
+                                  visit_final: !!visit.final } : {}) });
     }
 
     /* The route records how many loads the day needs and what the truck was
@@ -1254,8 +1369,12 @@ export async function buildCommit(db, { date, assignments, actorId }) {
      a cancelled delivery stayed on a driver's phone after a re-plan. */
   const removed = [];
   for (const s of existingStops) {
+    if (movedAway.has(s.id)) continue;
+    /* Wanted means this order AND this portion of it (order-split-trips-1). */
+    const portion = s.visit_key === null || s.visit_key === undefined ? 1 : Number(s.visit_key);
     const stillWanted = assignments.some((a) =>
-      (a.stops || []).some((x) => String(x.order_id) === s.order_id));
+      (a.stops || []).some((x) => String(x.order_id) === s.order_id &&
+        (x.visit ? Number(x.visit.key) : 1) === portion));
     if (!stillWanted) {
       /* REMEMBERED, IN THE SAME BATCH (P2R). A phone that was offline still holds
          this stop; the tombstone is what lets its replayed events be refused with

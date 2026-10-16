@@ -338,7 +338,7 @@ export function appointmentGap({ commitmentText = null, rangeStart, rangeEnd, no
    returns null and the caller shows CUSTOMER LAST NAME NEEDED instead of a draft. */
 export function dayBeforeRouteText({
   customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
-  gap = null, changeLine = FRIDAY_CHANGE_LINE
+  gap = null, changeLine = FRIDAY_CHANGE_LINE, trips = null
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
@@ -348,7 +348,19 @@ export function dayBeforeRouteText({
      speaks as "us". */
   const person = senderIsAPerson(actor);
   const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
-  const timing = gap
+  /* ONE ORDER, SEVERAL TRIPS (order-split-trips-1). More wood than the truck carries at once comes
+     in trips by the same driver, and the customer hears every one of them in this one text. */
+  const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth'];
+  const tripWords = Array.isArray(trips) && trips.length > 1
+    ? ' in ' + trips.length + ' trips, because your order is more than ' + driver + '’s truck carries at ' +
+      'once. We expect ' + trips.map((t, i) => (i === trips.length - 1 && i > 0 ? 'and ' : '') + 'the ' +
+        (i === trips.length - 1 && i > 0 ? 'last' : (ORDINAL[i] || ('trip ' + (i + 1)))) + ' trip between ' +
+        clockWords(t.start) + ' and ' + clockWords(t.end)).join(trips.length > 2 ? ', ' : ' ') +
+      '. You pay once, on the last trip. '
+    : null;
+  const timing = tripWords
+    ? tripWords
+    : gap
     ? '. We know you have ' + gap.noun + ' from ' + clockWords(gap.gapStart) + ' to ' +
       clockWords(gap.gapEnd) + ', so we will ' +
       (gap.side === 'AFTER' ? 'make sure to get there after it, ' : 'be there before it, ') + between + '. '

@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.20.11';
+  var APP_BUILD = 'Driver build 4.21.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4669,8 +4669,9 @@
         var privateFuture = !!s.sharedOrderId && !isCurrentStop;
         var sub = privateFuture
           ? 'Details unlock when this becomes your current stop'
-          : [pkgLabel(s), s.service, dueWords(s)]
+          : [tripWords(s), pkgLabel(s), s.service, dueWords(s)]
               .filter(Boolean).join(' · ');
+        if (privateFuture && tripWords(s)) sub = tripWords(s) + ' · ' + sub;
         var badge = s.status === 'COMPLETE' ? '<span class="pill pill--ok">Done</span>'
           : (s.status === 'SKIPPED' ? '<span class="pill pill--warn">Moved on</span>'
           : (s.status === 'CANCELED' ? '<span class="pill pill--danger">Canceled</span>'
@@ -4937,6 +4938,22 @@
    * STRING, and "0.00" is truthy — reading it that way is how a free delivery
    * came to ask a customer how they would like to pay nothing.
    */
+  /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1). An order bigger than the truck comes in trips by
+     the same driver; the server says which trip this stop is and whether it is the one that collects. */
+  function tripWords(s) {
+    var v = s && s.visit;
+    return v && v.count > 1 && v.index ? 'Trip ' + v.index + ' of ' + v.count : '';
+  }
+  function isEarlierTrip(s) {
+    var v = s && s.visit;
+    return !!(v && v.count > 1 && !v.final);
+  }
+  /* What a stop with nothing to collect says. An earlier trip is not free: it is paid on the last trip. */
+  function noPayWords(s) {
+    if (!isEarlierTrip(s)) return 'NO PAYMENT DUE';
+    var c = s.visit.orderAmountDueCents;
+    return 'NO PAYMENT ON THIS TRIP — payment' + (c ? ' ($' + money(fromCents(c)) + ')' : '') + ' is on the last trip';
+  }
   function paymentDue(s) {
     var o = String((s && s.paymentObligation) || '');
     if (o === 'NO_PAYMENT_DUE') return false;
@@ -5144,7 +5161,7 @@
       ['Phone', s.phone || 'No number on this stop'],
       ['Placement / access', s.placement || 'None entered'],
       ['Notes', s.notes || '—'],
-      ['Amount due', !paymentDue(s) ? 'NO PAYMENT DUE'
+      ['Amount due', !paymentDue(s) ? noPayWords(s)
         : (isFillStop(s) && !customCountFinal(s) ? 'Final price: TBD — set by the actual count'
         : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set')))],
       ['Payment if known', s.payMethodKnown || '—'],
@@ -5280,7 +5297,7 @@
          the Driver to work out a price and collect it, at the one door where he
          must do neither. The obligation decides this row now. */
       ['Amount due', !paymentDue(s)
-        ? 'NO PAYMENT DUE'
+        ? noPayWords(s)
         : (isFillStop(s) && !customCountFinal(s)
           ? 'Final price: TBD — set by the actual count'
           : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
@@ -5311,10 +5328,20 @@
             '<strong>MAKE-GOOD.</strong> HSF owes this customer this delivery. ' +
             'Do the job exactly as normal.</div>'
         : '') +
+      (tripWords(s)
+        ? '<div class="note note--brand" data-trip="' + esc(tripWords(s)) + '" style="margin-top:10px">' +
+            '<strong>' + esc(tripWords(s).toUpperCase()) + '.</strong> This order is more than your truck ' +
+            'carries at once. Bring ' + esc(pkgLabel(s)) + ' on this trip' +
+            (s.visit.orderItemsSummary ? ' (the whole order is ' + esc(s.visit.orderItemsSummary) + ')' : '') + '.</div>'
+        : '') +
       (!paymentDue(s)
-        ? '<div class="note note--ok" style="margin-top:8px">' +
-            '<strong>NO PAYMENT DUE.</strong> Do not collect anything. ' +
-            'There is no payment step on this stop.</div>'
+        ? (isEarlierTrip(s)
+          ? '<div class="note note--ok" data-pay-later="1" style="margin-top:8px">' +
+              '<strong>' + esc(noPayWords(s)) + '.</strong> Do not collect anything now. ' +
+              'There is no payment step on this trip.</div>'
+          : '<div class="note note--ok" style="margin-top:8px">' +
+              '<strong>NO PAYMENT DUE.</strong> Do not collect anything. ' +
+              'There is no payment step on this stop.</div>')
         : '') +
       '<dl class="kvlist">' + rows.map(function (r) {
         return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
@@ -5583,7 +5610,9 @@
           '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
             '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
           '<p class="lead" style="font-size:19px">' + esc(s.address) + '</p>' +
-          '<p class="small muted">' + esc(pkgLabel(s)) + (dueWords(s) ? ' · ' + esc(dueWords(s)) : '') + '</p>' +
+          '<p class="small muted">' + (tripWords(s) ? '<strong data-trip="' + esc(tripWords(s)) + '">' + esc(tripWords(s)) + '</strong> · ' : '') +
+            esc(pkgLabel(s)) + (dueWords(s) ? ' · ' + esc(dueWords(s)) : '') +
+            (isEarlierTrip(s) ? ' · payment on the last trip' : '') + '</p>' +
         '</div>' +
         '<h2 class="h">1. Open navigation</h2>' +
         mapButtonsHtml(s.address, true) +
@@ -6003,7 +6032,7 @@
         (dueC !== baseC ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseC - dueC))) + '</dd></div>' : '') +
         (feeC ? '<div class="kv"><dt>Long-distance fee (accepted)</dt><dd>$' + esc(money(fromCents(feeC))) + '</dd></div>' : '') +
         '<div class="kv"><dt><strong>Final price</strong></dt><dd><strong>' +
-          (s.sharedStopId && !paymentDue(s) ? 'NO PAYMENT DUE'
+          (s.sharedStopId && !paymentDue(s) ? esc(noPayWords(s))
             : '$' + esc(money(fromCents(s.sharedStopId ? stopDueCents(s) : dueC + feeC)))) + '</strong></dd></div>' +
       '</dl>' +
       '<div class="note note--ok small">Count wrong? Adjust it above — the price recalculates. ' +
@@ -7015,7 +7044,7 @@
      * put "Payment: UNPAID $0.00" in front of the Operator for a delivery HSF
      * chose to give away. The obligation is the authority here too. */
     if (!paymentDue(s)) {
-      payment = 'NO PAYMENT DUE' + (isMakeGood(s) ? ' (make-good)' : '');
+      payment = noPayWords(s) + (isMakeGood(s) ? ' (make-good)' : '');
     } else if (r.payMethod === 'UNPAID' || !r.payMethod) {
       payment = 'UNPAID $' + money(fromCents(stopDueCents(s)));
     } else if (String(r.amountCollected || '').trim() === '') {

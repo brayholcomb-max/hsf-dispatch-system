@@ -60,8 +60,17 @@ function invariants(label, p, orders) {
   const got = servedIds(p);
   const un = unassignedIds(p);
   const seen = new Set(got);
-  ok(label + ': no customer is delivered twice  ' + got.length + '/' + seen.size,
-     got.length === seen.size, got);
+  /* A customer may appear more than once ONLY as the trips of one split order (order-split-trips-1):
+     every appearance a trip, all with one driver, carrying the order between them. */
+  const tripsOk = [...seen].every((id) => {
+    const appearances = (p.assignments || []).flatMap((a) =>
+      (a.stops || []).filter((s) => s.order_id === id).map((s) => ({ driver: a.driver_id, visit: s.visit })));
+    if (appearances.length <= 1) return true;
+    return appearances.every((x) => x.visit && x.visit.count === appearances.length) &&
+      new Set(appearances.map((x) => x.driver)).size === 1;
+  });
+  ok(label + ': no customer is delivered twice (trips of one split order excepted)  ' + got.length + '/' + seen.size,
+     tripsOk, got);
   const accounted = new Set([...got, ...un]);
   const missing = ids.filter((id) => !accounted.has(id));
   ok(label + ': nobody is silently dropped', missing.length === 0, { missing });
@@ -211,6 +220,11 @@ console.log('\n== I. one order larger than the truck that would carry it ==');
   const orders = [huge, J(2)];
   const p = plan({ orders, drivers: [drv(1)], trucks: [trk(1, 1)], availability: [av(1)] });
   invariants('I', p, orders);
+  /* Since order-split-trips-1 the 3-Junior order comes in trips of the one driver whose truck holds
+     one Junior, rather than being left behind. */
+  const trips = (p.assignments || []).flatMap((a) => (a.stops || []).filter((s) => s.order_id === 'ord_1'));
+  ok('I: the oversized order comes in 3 trips of one driver, each within the truck',
+     trips.length === 3 && trips.every((s) => s.visit && s.junior_equivalent <= 1), trips.map((s) => s.junior_equivalent));
   ok('I: the oversized order is not crammed onto a truck that cannot hold it',
      !servedIds(p).includes('ord_1') || (p.assignments || []).every((a) =>
        (a.load_segments || []).every((s) => s.capacity_used <= s.capacity_juniors)),

@@ -26,6 +26,7 @@ import { solve, repairFinalLoads } from './vendor/optimizer/solve.ts';
 import { evaluate } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions, cloneSolution, pruneEmptyLoads } from './vendor/optimizer/model.ts';
 import { deriveBarnEvents } from './vendor/optimizer/count.ts';
+import { planVisits, visitId, numberVisits, visitWords } from '../order-visits.mjs';
 
 /* THE DAY HSF ASSUMES WHEN A CONFIRMED DRIVER GAVE NO HOURS (named in LC1, 2026-09-23).
  *
@@ -367,7 +368,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
   const objectiveMode = objective || OBJECTIVE.SERVE_ALL;
 
   /* Point 0 is the barn; each order gets its own point index. */
-  const stops = orders.map((o, i) => {
+  let stops = orders.map((o, i) => {
     const pkg = String(o.package || 'SOPHOMORE').toUpperCase();
     const svc = String(o.service || 'STACKED').toUpperCase();
     /* MIXED ITEMS (0018): an item-carrying order arrives with its additive
@@ -514,6 +515,83 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     };
   }).filter(Boolean);
 
+  /* ONE ORDER, SEVERAL TRIPS BY THE SAME DRIVER (order-split-trips-1). An order bigger than the
+     biggest truck driving today cannot go in one load, and it used to be left unassigned for that
+     reason alone. It is divided here into portions of whole packages that each fit that truck (see
+     _lib/order-visits.mjs), and each portion is a stop of its own at the same address: `<id>#v<k>`.
+     recommendPlan keeps every portion with ONE driver and maps them back to the order. An order
+     that fits some truck is untouched, so every other day plans exactly as before. */
+  const splitCap = optDrivers.reduce((m, d) => Math.max(m, Number(d.capacityJuniors) || 0), 0);
+  const visitGroups = new Map();
+  if (splitCap > 0) {
+    const juniorPieces = (standards && standards.packages && standards.packages.JUNIOR &&
+      Number(standards.packages.JUNIOR.count)) || 210;
+    const expanded = [];
+    stops.forEach((st, i) => {
+      if (!(st.juniorEquivalent > splitCap + 1e-9)) { expanded.push(st); return; }
+      const o = orders[i];
+      const lines = Array.isArray(o.items) && o.items.length ? o.items
+        : [{ package: o.package, quantity: 1, custom_pieces: o.custom_pieces }];
+      const plan = planVisits(lines, splitCap, {
+        jeOf: (pkg, cp) => juniorEquivalent(pkg, standards, cp), piecesPerJe: juniorPieces });
+      if (!plan || !plan.ok) { expanded.push(st); return; }
+      const svc = String(o.service || 'STACKED').toUpperCase();
+      const ids = [];
+      for (const portion of plan.portions) {
+        const id = visitId(o.id, portion.key);
+        ids.push(id);
+        const label = itemsSummary(portion.items) + (svc === 'DUMPED' ? ' (dumped)' : '');
+        const minutes = serviceMinutesForItems(portion.items, svc, a, standards);
+        /* THE PROMISE IS KEPT BY THE FIRST PORTION (order-visits.mjs rule 5). */
+        const keeps = portion.key === 1;
+        expanded.push({
+          ...st,
+          orderId: id,
+          parentOrderId: o.id,
+          visitKey: portion.key,
+          visitCount: plan.portions.length,
+          visitItems: portion.items,
+          juniorEquivalent: portion.je,
+          serviceMinutes: minutes !== null ? minutes : st.serviceMinutes,
+          hardStart: keeps ? st.hardStart : null,
+          hardEnd: keeps ? st.hardEnd : null,
+          hardIntervals: keeps ? st.hardIntervals : null,
+          isCommitted: keeps ? st.isCommitted : false,
+          timeCommitmentText: keeps ? st.timeCommitmentText : '',
+          /* The later trips keep the customer's hours as a PREFERENCE, so the planner brings the rest
+             of the order as soon as it reasonably can rather than at the end of the day. */
+          softStart: keeps ? st.softStart : (st.softStart ?? st.hardStart ?? null),
+          softEnd: keeps ? st.softEnd : (st.softEnd ?? st.hardEnd ?? null),
+          pieces: piecesFor({ items: portion.items }, standards),
+          packageLabel: label,
+          physicalLabel: physicalWords({ items: portion.items }, standards, label),
+          parentPackageLabel: st.packageLabel
+        });
+      }
+      visitGroups.set(o.id, ids);
+    });
+    stops = expanded;
+  }
+  /* A route decision names the ORDER; on a split order it applies to its portions. */
+  const allVisits = (id) => visitGroups.get(id) || [id];
+  const firstVisit = (id) => (visitGroups.get(id) || [id])[0];
+  if (visitGroups.size) {
+    seed = (seed || []).map((sl) => ({ ...sl,
+      stops: (sl.stops || []).map((x) => (x && visitGroups.has(x.orderId) ? { ...x, orderId: firstVisit(x.orderId) } : x)) }));
+    firstPins = (firstPins || []).map((x) => (x && visitGroups.has(x.orderId) ? { ...x, orderId: firstVisit(x.orderId) } : x));
+    driverPins = (driverPins || []).flatMap((x) => (x && visitGroups.has(x.orderId)
+      ? allVisits(x.orderId).map((orderId) => ({ ...x, orderId })) : [x]));
+    sequencePins = (sequencePins || []).map((g) => (g ? { ...g, orderIds: (g.orderIds || []).flatMap(allVisits) } : g));
+    loadCaps = (loadCaps || []).flatMap((c) => (c && visitGroups.has(c.orderId)
+      ? allVisits(c.orderId).map((orderId) => ({ ...c, orderId })) : [c]));
+    separations = (separations || []).flatMap((x) => {
+      if (!x) return [x];
+      const out = [];
+      for (const A of allVisits(x.orderIdA)) for (const B of allVisits(x.orderIdB)) out.push({ ...x, orderIdA: A, orderIdB: B });
+      return out;
+    });
+  }
+
   const barn = {
     id: (loadPoint && loadPoint.id) || 'barn',
     pointIndex: 0,
@@ -599,6 +677,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     drivers: optDrivers,
     loadPoints: [barn, ...extraPoints],
     homeBaseId: barn.id,
+    /* order id -> its portions' planner ids, for recommendPlan (order-split-trips-1). */
+    visitGroups: Object.fromEntries(visitGroups),
     reloadPins: (reloadPins || []).filter(
       (x) => x && x.driverId && x.loadPointId && Number(x.loadIndex) >= 2),
     /* THE OWNER'S ROUTE-ORDER DECISIONS (5.0H.79F). `seed` places a pinned
@@ -768,6 +848,73 @@ function windowMinutes(w) {
    `commitmentInterval` in _lib/commitments.mjs is now the only reader of a
    customer's promised time anywhere in the system. */
 
+/* ONE WORKER PER ORDER, FOR A SPLIT ORDER (order-split-trips-1).
+ *
+ * The solver places each portion of a split order wherever it is cheapest, which on a day with two
+ * drivers could be one trip on each truck. That is two workers on one order, which the owner ruled out
+ * (10/14). So: if a split order's portions landed on more than one driver, the day is solved once
+ * more with every portion pinned to the driver already carrying most of it. Whatever still does not
+ * hold together — portions on two drivers, or some placed and some not — is taken off the day as a
+ * whole and reported unassigned. Never half an order, never two drivers. */
+export function keepVisitsTogether(solution, input, opts = {}) {
+  const groups = input.visitGroups || {};
+  const parents = Object.keys(groups);
+  if (!parents.length) return { changed: false, solution, input };
+  const indexOf = new Map(input.stops.map((s, i) => [s.orderId, i]));
+  const where = (sol) => {
+    const at = new Map();
+    (sol.driverLoads || []).forEach((loads, d) => (loads || []).forEach((l) => (l.stops || []).forEach((si) => at.set(si, d))));
+    return at;
+  };
+  const broken = (sol) => {
+    const at = where(sol);
+    const out = [];
+    for (const p of parents) {
+      const idx = groups[p].map((id) => indexOf.get(id)).filter((i) => i !== undefined);
+      const drivers = new Set(idx.filter((i) => at.has(i)).map((i) => at.get(i)));
+      const placed = idx.filter((i) => at.has(i)).length;
+      if (drivers.size > 1 || (placed > 0 && placed < idx.length)) out.push({ parent: p, idx, at });
+    }
+    return out;
+  };
+  let bad = broken(solution);
+  if (!bad.length) return { changed: false, solution, input };
+
+  let curInput = input, curSol = solution;
+  const pins = [];
+  for (const b of bad) {
+    const weight = new Map();
+    for (const i of b.idx) if (b.at.has(i)) {
+      const d = b.at.get(i);
+      weight.set(d, (weight.get(d) || 0) + (Number(input.stops[i].juniorEquivalent) || 0));
+    }
+    const best = [...weight.entries()].sort((x, y) => y[1] - x[1] || x[0] - y[0])[0];
+    if (!best) continue;
+    const driverId = input.drivers[best[0]].driverId;
+    for (const id of groups[b.parent]) pins.push({ orderId: id, driverId });
+  }
+  if (pins.length) {
+    curInput = { ...input, driverPins: [...(input.driverPins || []), ...pins] };
+    const again = solve(curInput, {
+      seed: opts.seed !== undefined ? opts.seed : curInput.assumptions.optimizerSeed,
+      restarts: opts.restarts, maxPasses: opts.maxPasses });
+    curSol = again.solution;
+    bad = broken(curSol);
+  }
+  if (bad.length) {
+    curSol = cloneSolution(curSol);
+    const drop = new Set(bad.flatMap((b) => b.idx));
+    for (const loads of curSol.driverLoads || []) for (const l of loads || []) {
+      l.stops = (l.stops || []).filter((si) => !drop.has(si));
+      l.lockedStops = (l.lockedStops || []).filter((si) => !drop.has(si));
+    }
+    curSol.unassigned = [...new Set([...(curSol.unassigned || []), ...drop])];
+    repairFinalLoads(curSol, curInput);
+    pruneEmptyLoads(curSol);
+  }
+  return { changed: true, solution: curSol, input: curInput };
+}
+
 /* ---------------------------------------------------------------------------
    Run the engine and translate the solution back into HSF terms.
    --------------------------------------------------------------------------- */
@@ -786,6 +933,16 @@ export function recommendPlan(input, opts = {}) {
   const crew = input.drivers.some((d) => d.ownerRequired)
     ? ensureOwnerCrew(solution, input) : { solution, idle: [], moved: [], changed: false };
   if (crew.changed) { solution = crew.solution; evaluation = evaluate(solution, input, true); }
+  /* ONE WORKER PER ORDER (owner 10/14; order-split-trips-1). A split order's portions all go to one
+     driver, or none of them go. */
+  {
+    const kept = keepVisitsTogether(solution, input, opts);
+    if (kept.changed) {
+      input = kept.input;
+      solution = kept.solution;
+      evaluation = evaluate(solution, input, true);
+    }
+  }
 
   /* Solution.driverLoads[driverIndex] is an ordered list of loads; each load's
      `stops` are INDICES into input.stops. Translate both back to HSF ids. */
@@ -799,7 +956,17 @@ export function recommendPlan(input, opts = {}) {
         const s = input.stops[stopIndex];
         if (!s) return;
         stops.push({
-          order_id: s.orderId,
+          order_id: s.parentOrderId || s.orderId,
+          /* A PORTION OF A SPLIT ORDER (order-split-trips-1): which wood, and later which trip. The
+             planner id is kept so this stop's own times are found below. */
+          ...(s.parentOrderId ? {
+            visit_id: s.orderId,
+            visit: { key: s.visitKey, count: s.visitCount, je: round3(s.juniorEquivalent),
+                     pieces: s.pieces === undefined ? null : s.pieces,
+                     items: (s.visitItems || []).map((it) => ({ package: it.package,
+                       quantity: it.quantity, custom_pieces: it.custom_pieces ?? null })),
+                     order_label: s.parentPackageLabel || null }
+          } : {}),
           customer_name: s.customerName,
           package_label: s.packageLabel,
           /* 5.0H.80: what physically goes on the truck for this stop. */
@@ -830,6 +997,16 @@ export function recommendPlan(input, opts = {}) {
     });
     if (!stops.length) return;
     stops.forEach((st, i) => { st.stop_sequence = i + 1; });
+    /* Trip 1 of 2 is the one the driver reaches first; the LAST trip carries the payment. */
+    numberVisits(stops);
+    for (const st of stops) {
+      if (!st.visit) continue;
+      const words = visitWords(st.visit);
+      st.visit.label = words;
+      st.package_label = words + ' · ' + st.package_label;
+      st.physical_label = words + ' · ' + (st.physical_label || '');
+      if (!st.visit.final) st.amount_due_cents = 0;
+    }
 
     /* WHEN EACH CUSTOMER IS DUE (5.0H.44).
 
@@ -860,7 +1037,7 @@ export function recommendPlan(input, opts = {}) {
       }
     }
     stops.forEach((st) => {
-      const t = stopTimes.get(st.order_id);
+      const t = stopTimes.get(st.visit_id || st.order_id);
       st.planned_arrival_min = t ? t.arrival : null;
       st.planned_departure_min = t ? t.departure : null;
       st.planned_arrival = t ? clockFromMinutes(t.arrival) : null;
@@ -991,9 +1168,15 @@ export function recommendPlan(input, opts = {}) {
     });
   });
 
+  const unassignedSeen = new Set();
   const unassigned = (solution.unassigned || []).map((idx) => {
-    const s = input.stops[idx];
-    if (!s) return null;
+    const raw = input.stops[idx];
+    if (!raw) return null;
+    /* A split order is ONE customer left out, said once, in its whole size. */
+    const parent = raw.parentOrderId || null;
+    if (parent && unassignedSeen.has(parent)) return null;
+    if (parent) unassignedSeen.add(parent);
+    const s = parent ? { ...raw, orderId: parent, packageLabel: raw.parentPackageLabel || raw.packageLabel } : raw;
     /* Carried through so the Operator screen can say WHY this customer and not
        another, in the customer's own terms, without re-deriving the policy. */
     const j = (opts.judgements || []).find((x) => x && x.order_id === s.orderId) || null;

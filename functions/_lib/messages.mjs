@@ -89,6 +89,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     tomorrowStops: quiet(db.prepare(
         `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
                 s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
+                s.visit_key, s.visit_index, s.visit_count,
                 r.route_date, r.id AS route_id, r.version AS route_version,
                 r.driver_id, d.display_name AS driver_name
            FROM route_stops s
@@ -268,7 +269,17 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
      Nagging someone into a 10pm text to a stranger is bad advice. */
   const TOO_LATE = '21:15';
 
+  /* ONE TEXT PER ORDER, NOT PER TRIP (order-split-trips-1). A split order has a stop for each trip;
+     the customer gets one text naming every trip, built on the first trip's stop. */
+  const tripsOf = new Map();
   for (const o of tomorrowStops) {
+    if (!(Number(o.visit_count) > 1)) continue;
+    if (!tripsOf.has(o.id)) tripsOf.set(o.id, []);
+    tripsOf.get(o.id).push(o);
+  }
+  for (const o of tomorrowStops) {
+    const trips = tripsOf.get(o.id) || null;
+    if (trips && trips[0] !== o) continue;
     const overdue = nowHHMM > cfg.day_before_send_by;
     const tooLate = nowHHMM > TOO_LATE;
 
@@ -278,9 +289,15 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    const range = promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
+    /* Each trip's range; the customer's promise is kept by the trip carrying the first portion. */
+    const tripRanges = trips ? trips.map((t) => promiseWindow({ plannedArrivalMin: t.planned_arrival_min,
+      plannedDepartureMin: t.planned_departure_min,
+      commitmentText: Number(t.visit_key) === 1 ? commitment : null })) : null;
+    const range0 = promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
                                   plannedDepartureMin: o.planned_departure_min,
-                                  commitmentText: commitment });
+                                  commitmentText: trips && Number(o.visit_key) !== 1 ? null : commitment });
+    const range = tripRanges && tripRanges.some((r) => r.needs_review)
+      ? tripRanges.find((r) => r.needs_review) : range0;
     const when = whenWords(o.route_date, today);
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
@@ -331,11 +348,15 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
                      : 'Send before ' + cfg.day_before_send_by + '.')),
       /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
          draft is better than a confident wrong one; the card says what to fix. */
+      /* The trips of a split order, in the order the driver reaches them. */
+      trips: tripRanges ? tripRanges.map((r, i) => ({ route_stop_id: trips[i].route_stop_id,
+        trip: i + 1, range_start_min: r.start, range_end_min: r.end })) : null,
       suggested_text: needsReview ? null : dayBeforeRouteText({
         customerName: o.customer_name, customerTitle: o.title,
         driverFirstName: driverFirst, when,
         rangeStart: range.start, rangeEnd: range.end, actor,
-        gap: appointmentGap({ commitmentText: commitment, rangeStart: range.start,
+        trips: tripRanges ? tripRanges.map((r) => ({ start: r.start, end: r.end })) : null,
+        gap: tripRanges ? null : appointmentGap({ commitmentText: commitment, rangeStart: range.start,
                               rangeEnd: range.end, notes: o.notes })
       })
     });
