@@ -3014,7 +3014,7 @@
     ROUTE_VERSION_STALE:   { rank: 1, what: 'The route changed and this phone has the old one.',
                              fix: 'Stay on signal for a moment so the new one comes down.' },
     STOP_COUNT_MISMATCH:   { rank: 1, what: 'This phone has a different number of stops than the plan.',
-                             fix: 'Stay on signal. If it does not settle, tell Lyle before Saturday.' },
+                             fix: 'Stay on signal. If it does not settle, tell Lyle before you drive.' },
     ROUTE_DATE_WRONG:      { rank: 1, what: 'This phone is holding a different day.',
                              fix: 'Stay on signal for a moment.' },
     CACHE_INCOMPLETE:      { rank: 2, what: 'The app is not fully saved on this phone yet.',
@@ -3024,9 +3024,9 @@
     MIXED_GENERATION:      { rank: 2, what: 'An app update only half finished.',
                              fix: 'On wifi, close HSF completely and open it again.' },
     QUEUE_CORRUPT:         { rank: 3, what: 'Work saved on this phone cannot be read.',
-                             fix: 'Tell Bray before Saturday. Do not clear anything yourself.' },
+                             fix: 'Tell Bray before you drive. Do not clear anything yourself.' },
     DEAD_EVENTS:           { rank: 3, what: 'Something you recorded was refused and will not send by itself.',
-                             fix: 'Tell Bray before Saturday.' },
+                             fix: 'Tell Bray before you drive.' },
     STORAGE_PROBE_FAILED:  { rank: 3, what: 'This phone cannot save anything right now.',
                              fix: 'The phone is probably full. Free up space, then check again.' },
     QUEUE_PROBE_FAILED:    { rank: 3, what: 'This phone cannot save anything right now.',
@@ -3061,7 +3061,7 @@
    * a tick. */
   var CHECK_UNKNOWN = { rank: 2.5,
     what: 'This phone reported a problem this screen does not have words for.',
-    fix: 'Tell Lyle or Bray before Saturday, and say what the app showed.' };
+    fix: 'Tell Lyle or Bray before you drive, and say what the app showed.' };
 
   function checkWords(code) {
     /* The iPhone app is already installed: "open it in Safari" would be wrong there. */
