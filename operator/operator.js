@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.11';
+  var OPERATOR_BUILD = 'Operator 5.0H.120.12';
 
   var state = {
     screen: 'today',
@@ -2651,7 +2651,14 @@
         (MSGQ_DAY_AFTER[it.type] ? ' data-followup="' + esc(it.order_id) + '"' : '') +
         (it.reorder_id ? ' data-rr="' + esc(it.reorder_id) + '" data-rrstate="' + esc(it.reorder_state || '') + '"' : '') + '>' +
       '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
-      '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') + '</p>' +
+      '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') +
+        /* OWNER 10/16: the customer's number is on the card itself, so Lyle can see it and text from his phone without
+           opening anything first. Tapping it copies the 10 digits. */
+        (phoneWords(it.phone)
+          ? ' · <button type="button" class="linkish msgq-num" data-act="msgq-copynum" data-key="' + esc(it.key) +
+            '" aria-label="Copy the number ' + esc(phoneWords(it.phone)) + '">' + esc(phoneWords(it.phone)) + '</button>'
+          : '') + '</p>' +
+
       '<div class="rowcard-actions msgq-act">' +
         (p && p.act === 'msgq-text' && phoneWords(it.phone)
           ? '<button type="button" class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>'
@@ -2884,6 +2891,12 @@
         textInGoogleVoice(text, it.phone, it.display_name || it.customer_name || it.customer_first_name || it.first_name || null)
           .then(function (went) { if (went) afterText(); });
       } else { copyText(text, 'No number on file, copied instead'); setTimeout(afterText, 300); }
+      return true;
+    }
+    if (act === 'msgq-copynum') {
+      var nd = String(it.phone || '').replace(/[^0-9]/g, '');
+      if (nd.length === 11 && nd.charAt(0) === '1') nd = nd.slice(1);
+      copyRaw(nd).then(function (ok) { toast(ok ? 'Number copied' : 'Could not copy. Type it by hand.'); });
       return true;
     }
     if (act === 'msgq-copy') {

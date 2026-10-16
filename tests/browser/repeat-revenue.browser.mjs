@@ -108,6 +108,9 @@ try {
       primary: prim ? prim.getAttribute('data-act') : null,
       skip: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="SKIP"]')), hold: !!(row && row.querySelector('[data-act="msgq-rr"][data-rr="HOLD"]')),
       copy: has('msgq-copy'), sent: has('msgq-sent'),
+      phoneShown: row && row.querySelector('.msgq-num') ? row.querySelector('.msgq-num').textContent : null,
+      phoneOutsideMore: !!(row && row.querySelector('.msgq-num') && !row.querySelector('.msgq-num').closest('.msgq-more')),
+      copyNum: has('msgq-copynum'),
       copySite: has('rr-copy-site') || /COPY WEBSITE/i.test(row ? row.textContent : ''),
       state: row ? row.getAttribute('data-rrstate') : null, id: row ? row.getAttribute('data-rr') : null,
       landed: !!document.querySelector('[data-msgq^="REORDER"][data-landed="1"]'),
@@ -127,6 +130,11 @@ try {
   ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
   ok('  and no separate COPY WEBSITE button (the website is in the text)', card.copySite === false, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
+  /* OWNER 10/16: Lyle could not see past customers' numbers. The number is on the card, not behind MORE or TEXT. */
+  const digits = phone.replace(/[^0-9]/g, '');
+  eq('  the customer\'s number is shown on the card', card.phoneShown, digits.slice(0, 3) + '-' + digits.slice(3, 6) + '-' + digits.slice(6));
+  ok('  on the card itself, not behind MORE', card.phoneOutsideMore, card);
+  ok('  and tapping the number copies it', card.copyNum, card);
   artifacts.push(await chrome.screenshot('repeat-revenue-card'));
   eq('opening it sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${card.id}'`), '0');
 
