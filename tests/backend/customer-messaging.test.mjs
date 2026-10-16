@@ -304,7 +304,8 @@ console.log('\n== 5. day-before: waiting on an approved plan, then a draft, then
   const rw = q.items.find((i) => i.order_id === w && i.type === 'DAY_BEFORE');
   const rl = q.items.find((i) => i.order_id === later && i.type === 'DAY_BEFORE');
   ok('an approved route: READY with a draft from the approved arrival', ra && ra.status === 'READY' && /Hi Ms\. Approved,/.test(ra.draft) &&
-     /Lowell is scheduled/.test(ra.draft) && /between 9:30 AM and 10:55 AM/.test(ra.draft), ra && ra.draft);
+     /Lowell will be your driver, arriving between 9:30 AM and 10:55 AM/.test(ra.draft) &&
+     /your Junior tomorrow, for a total of \$295\./.test(ra.draft), ra && ra.draft);
   eq('  drafted from route version 3', ra.plan_version, 3);
   /* owner 2026-10-06: one TEXT button; the window is recorded by the send sheet that follows it. */
   eq('  primary action TEXT (then the window-recording sheet)', ra.primary, { act: 'msgq-text', label: 'TEXT' });

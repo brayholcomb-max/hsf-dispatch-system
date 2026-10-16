@@ -14,7 +14,10 @@ import { hasNoPackage } from './no-package.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
-         materialChanges, dayBeforeDeliveryDate, appointmentGap, updateKind } from './day-before.mjs';
+         materialChanges, dayBeforeDeliveryDate, appointmentGap, updateKind, dayBeforeWhat } from './day-before.mjs';
+import { isFillMySpace } from './order-items.mjs';
+import { customerAmountFor } from './price-truth.mjs';
+import { mentionedOrderIds, arePartners, isZeroTrip } from './split-trips.mjs';
 
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
@@ -89,6 +92,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     tomorrowStops: quiet(db.prepare(
         `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
                 s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
+                s.finalized_amount_cents,
                 r.route_date, r.id AS route_id, r.version AS route_version,
                 r.driver_id, d.display_name AS driver_name
            FROM route_stops s
@@ -120,6 +124,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       ).bind(tomorrow, DAY_BEFORE_SENT, todayWindow.startIso, todayWindow.endIso, today).all()),
     sentDayBefore: quiet(db.prepare(
         `SELECT m.*, o.customer_name, o.title AS customer_title, o.phone, o.id AS order_id,
+                o.package AS order_package, o.custom_pieces AS order_custom_pieces, o.fill_mode AS order_fill_mode,
+                o.amount_override_reason AS order_override_reason,
                 s.id AS now_route_stop_id,
                 s.planned_arrival_min AS now_planned_arrival_min,
                 s.planned_departure_min AS now_planned_departure_min,
@@ -268,7 +274,60 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
      Nagging someone into a 10pm text to a stranger is bad advice. */
   const TOO_LATE = '21:15';
 
+  /* WHAT EACH CUSTOMER IS GETTING AND WHAT THEY OWE (day-before-style-1). The lines of every order on tomorrow's
+     routes, read once, and the figure the DRIVER collects: the stop's frozen amount (price-truth.mjs keeps it equal to
+     the wood plus any accepted long-distance fee), or, for a stop frozen without one, the same rule from the order. */
+  const stopItems = tomorrowStops.length ? await prefetchItems(db, tomorrowStops.map((o) => o.id)) : new Map();
+  const linesOf = (o) => {
+    const it = stopItems.get(o.id);
+    return it && it.length ? it : [{ package: o.package, quantity: 1, custom_pieces: o.custom_pieces }];
+  };
+  const totalOf = (o) => {
+    const f = o.finalized_amount_cents;
+    if (f !== null && f !== undefined && f !== '' && Number.isFinite(Number(f))) return Number(f);
+    return customerAmountFor(o).customer_amount_cents;
+  };
+
+  /* ONE ORDER IN TWO TRUCKLOADS IS ONE TEXT (split-trips.mjs). The halves are found only when each names the other;
+     a half whose partner is not on tomorrow's routes is read from the orders table, so it is still recognised. */
+  const byId = new Map(tomorrowStops.map((o) => [o.id, o]));
+  const outsideIds = [...new Set(tomorrowStops.flatMap((o) => mentionedOrderIds(o)).filter((id) => !byId.has(id)))];
+  const outside = new Map();
+  if (outsideIds.length) {
+    try {
+      const { results = [] } = await db.prepare(
+        `SELECT id, amount_override_cents, amount_override_reason FROM orders
+          WHERE id IN (${outsideIds.map(() => '?').join(',')})`).bind(...outsideIds).all();
+      for (const r of results) outside.set(r.id, r);
+    } catch { /* unreadable: a half whose partner cannot be read is held for a person below */ }
+  }
+  const partnerOf = new Map();
   for (const o of tomorrowStops) {
+    for (const id of mentionedOrderIds(o)) {
+      const other = byId.get(id) || outside.get(id);
+      if (other && arePartners(o, other)) { partnerOf.set(o.id, { partner: other, inBatch: byId.has(id) }); break; }
+    }
+  }
+  const rangeOf = (o) => promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
+    plannedDepartureMin: o.planned_departure_min, commitmentText: o.time_commitment || null });
+  /* Both halves tomorrow, with the same driver, each with an honest window: one text, on the paying half's card. */
+  const pairedTogether = (o) => {
+    const sp = partnerOf.get(o.id);
+    if (!sp || !sp.inBatch) return false;
+    const p = sp.partner;
+    return !!o.driver_id && o.driver_id === p.driver_id && o.route_date === p.route_date &&
+      !rangeOf(o).needs_review && !rangeOf(p).needs_review;
+  };
+  const SPLIT_WHY = 'This order is delivered in two trips, and the other trip is not on tomorrow\u2019s approved routes ' +
+    'with the same driver, so HSF will not guess what to tell them about the trips or the total. Write this text by hand.';
+
+  for (const o of tomorrowStops) {
+    const split = partnerOf.get(o.id) || null;
+    const together = split ? pairedTogether(o) : false;
+    /* The $0 first trip is told inside the paying trip's text. */
+    if (together && isZeroTrip(o)) continue;
+    const companion = together ? split.partner : null;
+
     const overdue = nowHHMM > cfg.day_before_send_by;
     const tooLate = nowHHMM > TOO_LATE;
 
@@ -278,17 +337,29 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    const range = promiseWindow({ plannedArrivalMin: o.planned_arrival_min,
-                                  plannedDepartureMin: o.planned_departure_min,
-                                  commitmentText: commitment });
+    const own = rangeOf(o);
+    /* A two-trip text gives ONE window that holds both loads: the earliest start to the latest end of the two honest
+       windows. One window, so the words the send reads back (sent-window.mjs) are never two different promises. */
+    const range = companion ? (() => {
+      const other = rangeOf(companion);
+      return { ...own, start: Math.min(own.start, other.start), end: Math.max(own.end, other.end),
+        basis: 'TWO_TRIPS', companion_range: { start: other.start, end: other.end } };
+    })() : own;
     const when = whenWords(o.route_date, today);
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
     const named = customerSalutation(o.customer_name, { title: o.title }).ok;
-    /* A card that cannot be sent truthfully for EITHER reason is one piece of work for a person. */
-    const needsReview = range.needs_review || !named;
-    const reviewWhy = !named ? LAST_NAME_WORDS_WHY : range.why;
+    /* A half of a two-trip order that cannot be told together with its other half is a person's job. */
+    const splitAlone = !!split && !together;
+    /* A card that cannot be sent truthfully for ANY of these reasons is one piece of work for a person. */
+    const needsReview = range.needs_review || !named || splitAlone;
+    const reviewWhy = !named ? LAST_NAME_WORDS_WHY : (splitAlone ? SPLIT_WHY : range.why);
+
+    const lines = companion ? linesOf(companion).concat(linesOf(o)) : linesOf(o);
+    const fill = isFillMySpace(o, lines) || (companion ? isFillMySpace(companion, lines) : false);
+    const what = dayBeforeWhat(lines, { fillMySpace: fill });
+    const total = totalOf(o);
 
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
@@ -313,6 +384,14 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       range_policy: range.policy || null,
       customer_window_start_min: range.customer_window ? range.customer_window.start : null,
       customer_window_end_min: range.customer_window ? range.customer_window.end : null,
+      /* What the text says they are getting and what they owe (day-before-style-1). */
+      package_words: what.fill ? 'Fill My Space' : (what.words || null),
+      total_cents: what.fill ? null : (total === null || total === undefined ? null : total),
+      /* A TWO-TRIP ORDER: the other half, told in this same text and recorded with it. */
+      trips: companion ? 2 : (split ? 2 : 1),
+      companion_order_id: companion ? companion.id : null,
+      companion_route_stop_id: companion ? companion.route_stop_id : null,
+      split_alone: splitAlone,
       needs_review: needsReview,
       last_name_needed: !named,
       review_reason: needsReview ? reviewWhy : null,
@@ -322,7 +401,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       action_label: reachable && !needsReview ? 'I SENT THIS TEXT' : null,
       blocked_reason: !reachable ? 'PHONE NEEDED'
         : (!named ? LAST_NAME_NEEDED_WORDS
-          : (range.needs_review ? 'TIMING NEEDS REVIEW' : null)),
+          : (splitAlone ? 'TWO TRIPS: WRITE THIS TEXT BY HAND'
+            : (range.needs_review ? 'TIMING NEEDS REVIEW' : null))),
       recommended_action: needsReview
         ? reviewWhy
         : (tooLate
@@ -333,10 +413,11 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
          draft is better than a confident wrong one; the card says what to fix. */
       suggested_text: needsReview ? null : dayBeforeRouteText({
         customerName: o.customer_name, customerTitle: o.title,
-        driverFirstName: driverFirst, when,
+        driverFirstName: o.driver_name ? driverFirst : null, when,
         rangeStart: range.start, rangeEnd: range.end, actor,
         gap: appointmentGap({ commitmentText: commitment, rangeStart: range.start,
-                              rangeEnd: range.end, notes: o.notes })
+                              rangeEnd: range.end, notes: o.notes }),
+        what: what.words, fillMySpace: what.fill, totalCents: total, twoTrips: !!companion
       })
     });
   }
@@ -353,6 +434,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
      matters. `materialChanges` is the list of things a customer could actually
      act on. */
   const { results: sentDayBefore = [] } = await pre.sentDayBefore;
+  /* The lines of the orders that may need an update, read once (only when there are any). */
+  const updateItems = sentDayBefore.length ? await prefetchItems(db, sentDayBefore.map((m) => m.order_id)) : new Map();
 
   for (const m of sentDayBefore) {
     const nowFirst = firstName(m.now_driver_name);
@@ -418,8 +501,14 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
             clockWords(m.range_end_min) + '. Send the update.'),
       suggested_text: !timingOk || !named ? null : dayBeforeUpdateText({
         customerName: m.customer_name, customerTitle: m.customer_title,
-        driverFirstName: nowFirst || m.driver_first_name, when,
-        rangeStart: range.start, rangeEnd: range.end, actor, kind
+        driverFirstName: m.now_driver_name ? nowFirst : (m.driver_first_name || null), when,
+        rangeStart: range.start, rangeEnd: range.end, actor, kind,
+        /* What they are getting, as the first text said it. Half of a two-trip order is said as "your delivery":
+           its own lines are only part of what they ordered. */
+        what: mentionedOrderIds({ id: m.order_id, amount_override_reason: m.order_override_reason }).length ? null
+          : dayBeforeWhat(updateItems.get(m.order_id) && updateItems.get(m.order_id).length ? updateItems.get(m.order_id)
+              : [{ package: m.order_package, quantity: 1, custom_pieces: m.order_custom_pieces }],
+            { fillMySpace: String(m.order_fill_mode || '').toUpperCase() === 'FILL_SPACE' }).words
       })
     });
   }

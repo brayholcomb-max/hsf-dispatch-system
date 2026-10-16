@@ -35,6 +35,8 @@ import { clockWords } from './delivery-window.mjs';
 import { parseCommitment, commitmentInterval } from './commitments.mjs';
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
 import { customerSalutation, withoutEmDash } from './customer-name.mjs';
+import { PACKAGE_NAMES } from './ack-context.mjs';
+import { feeSaid } from './long-distance.mjs';
 
 /* THE UNCERTAINTY POLICY, stated once and in one place.
 
@@ -269,17 +271,17 @@ export function whenWords(deliveryDate, businessTodayDate) {
     { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
 }
 
-/* THE "ROUTES CAN CHANGE" LINE, behind ONE switch (owner, 2026-10-09: "Hey, this could change. We will notify
-   you if it does."). The owner is still deciding whether EVERY Friday text carries it, so it is built and OFF.
-   Turn it on by flipping `enabled` here, nowhere else; dayBeforeRouteText also takes a `changeLine` override so
-   both settings are tested. When on, it sits just before "Thanks for choosing us!". "We" in the person and the
-   company voice alike, so the line is the same whoever sends it. No em dash.
+/* THE "THIS COULD CHANGE" LINE (owner 2026-10-09, C1; ON since day-before-style-1, owner 2026-10-16).
+
+   The owner's rule: every Friday text says the time could change and that we will say so if it does. It was built OFF
+   while he decided; his own day-before wording (2026-10-16) carries it, so it is ON. One switch, here; dayBeforeRouteText
+   also takes a `changeLine` override so both settings stay tested. "We" in the person and the company voice alike. No em dash.
 
    THE FOLLOW-UP DOES NOT DEPEND ON THIS SWITCH: dayBeforeUpdateText and the whole material-change path below
    work whether or not the first text promised one. */
 export const FRIDAY_CHANGE_LINE = {
-  enabled: false,
-  text: 'Routes can sometimes change the day before; if yours does, we will text you right away.'
+  enabled: true,
+  text: 'This could change, and we\'ll let you know if it does.'
 };
 
 /* WHEN THE CUSTOMER'S OWN WINDOW HAS A HOLE IN IT (owner C2, 2026-10-09).
@@ -310,62 +312,110 @@ export function appointmentGap({ commitmentText = null, rangeStart, rangeEnd, no
   return null;
 }
 
-/* THE MESSAGE. Built only from things that are true: the customer's name, the
-   driver actually assigned on the approved route, the day, and a range the plan
-   supports.
+/* WHAT THE CUSTOMER IS GETTING, in their words (day-before-style-1).
 
-   THE OWNER'S FIELD-PROVEN COPY (FIELD RELIABILITY SPRINT 1). The owner sent this
-   by hand on 2026-09-25, signed with his own name, and it is the wording the
-   template now follows, sentence for sentence, with only the facts parameterised
-   ({sender} is whoever is signed in, from sender-identity.mjs):
+   From the order's lines: "Junior", "3 Juniors", "Junior and Sophomore", "30 pieces of firewood". Read with "your"
+   in front ("your 3 Juniors"), so no article. The PACKAGE only, never how it is loaded: the owner ruled "stacked" /
+   "dumped" out of the customer texts (2026-10-12), so nothing here says it.
 
-     "Hi Mr. Webb, this is {sender} with High School Firewood. Lowell is scheduled to
-      deliver your firewood tomorrow, and we expect to arrive between 8:00 AM and
-      2:00 PM. Lowell will text you a more exact arrival time tomorrow before
-      heading your way. If you need a narrower time, let me know and I'll do my
-      best to make it work. Thanks for choosing us!"
+     { fill: true }      a Fill My Space line: "filling your space" (the app's customer wording, no-package.mjs), and
+                         no total, because what fits is counted at the door
+     { words: '...' }    every line could be named
+     { words: null }     a line that cannot be said plainly (an unknown package, a custom line with no count): the
+                         text says "your firewood"
 
-   2026-10-09 (owner, C1): the "routes can sometimes change" line (FRIDAY_CHANGE_LINE, off until the owner decides)
-   sits before the thanks.
-   2026-10-09 (owner, C2): a customer with a hole in their window hears about it ("after it").
+   Lines of the same package add up, so the two halves of a split order read as one ("3 Juniors"). */
+export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
+  const counts = new Map();
+  let pieces = 0, unknown = false, fill = false;
+  for (const l of lines || []) {
+    const p = String((l && l.package) || '').toUpperCase();
+    const q = Math.round(Number(l && l.quantity) || 1);
+    if (q < 1) { unknown = true; continue; }
+    if (PACKAGE_NAMES[p]) counts.set(p, (counts.get(p) || 0) + q);
+    else if (p === 'CUSTOM' && fillMySpace) fill = true;
+    else if (p === 'CUSTOM' && Number(l.custom_pieces) > 0) pieces += q * Math.round(Number(l.custom_pieces));
+    else unknown = true;
+  }
+  if (fill) return { fill: true, words: null };
+  if (unknown || (!counts.size && !pieces)) return { fill: false, words: null };
+  const parts = [...counts].map(([p, q]) => (q === 1 ? PACKAGE_NAMES[p][0] : q + ' ' + PACKAGE_NAMES[p][1]));
+  if (pieces) parts.push(pieces + (pieces === 1 ? ' piece' : ' pieces') + ' of firewood');
+  const words = parts.length === 1 ? parts[0]
+    : parts.slice(0, -1).join(', ') + (parts.length > 2 ? ',' : '') + ' and ' + parts[parts.length - 1];
+  return { fill: false, words };
+}
 
-   THE NARROWER-TIME LINE IS AN OFFER, NOT A PROMISE. The window is the widest
-   honest one (promiseWindow); a customer who needs less of their Saturday tied
-   up is invited to say so, and a person decides. Whatever narrower window is then
-   texted is recorded from the text actually sent (see sent-window.mjs).
+/* THE DAY-BEFORE TEXT, IN LYLE'S STYLE (day-before-style-1, owner 2026-10-16).
 
-   MR. + LAST NAME, ALWAYS (owner rule 2026-09-25). With no usable last name this
-   returns null and the caller shows CUSTOMER LAST NAME NEEDED instead of a draft. */
+   Lyle's own words for it (his name written as {sender}, because the template never hard-codes one): "hi Mr. Ashcroft
+   this is {sender} with High School Firewood very much looking forward to making your delivery tomorrow for three juniors which will be a total of $900. Your driver will be Jed and Jed will text you
+   tomorrow with an updated ETA once he leaves the barn with your order... This tells them what they're getting and it
+   tells them again what they owe." Bray: make it sound better, and keep it that way. So, sentence by sentence:
+
+     Hi Mr. Willingham, this is {sender} with High School Firewood.
+     We're looking forward to delivering your 3 Juniors tomorrow, for a total of $885.
+     Tobin will be your driver, arriving between 8:00 AM and 2:00 PM, and he'll text you an updated arrival time when he
+       leaves the barn with your order.
+     This could change, and we'll let you know if it does.
+     Thank you!
+
+   WHAT EACH PART IS BUILT FROM, and nothing else:
+     greeting      customerSalutation, the one helper (obvious Mr./Ms. + last name, otherwise the first name; no usable
+                   name returns null and the card says the name is needed)
+     sender        senderPhrase(actor): Lyle signs as Lyle, Bray as Bray, the admin secret as the company
+     what          dayBeforeWhat (above), from the order's lines
+     total         `totalCents`, the figure the DRIVER COLLECTS (the stop's frozen amount, which includes an accepted
+                   long-distance fee). Left out when it is unknown, zero (a make-good is never "a total of $0"), or a
+                   Fill My Space estimate.
+     time          the promise window the app already computes (promiseWindow: the customer's own window up to six
+                   hours, or the 30-before / 55-after range), said as "between X and Y". A RANGE, not "around X": the
+                   send records the window read from these words (sent-window.mjs), and every later replan is judged
+                   against it. An appointment hole keeps its own sentence ("after it" / "before it").
+     the barn      the driver texts the precise time himself on the day (the Driver app's ETA text)
+
+   A TWO-TRIP ORDER (`twoTrips`) is one text: what they ordered in full, "in two trips", the single total "paid on the
+   last trip", and one window that holds both loads. */
 export function dayBeforeRouteText({
   customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
-  gap = null, changeLine = FRIDAY_CHANGE_LINE
+  gap = null, changeLine = FRIDAY_CHANGE_LINE,
+  what = null, fillMySpace = false, totalCents = null, twoTrips = false
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
-  const driver = driverFirstName || 'your driver';
-  const Driver = driver.charAt(0).toUpperCase() + driver.slice(1);
-  /* "let me know" is only honest when a person is writing; the company fallback
-     speaks as "us". */
-  const person = senderIsAPerson(actor);
+  const named = String(driverFirstName || '').trim();
+  const Driver = named ? named.charAt(0).toUpperCase() + named.slice(1) : null;
+  const day = when || 'soon';
   const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
-  const timing = gap
-    ? '. We know you have ' + gap.noun + ' from ' + clockWords(gap.gapStart) + ' to ' +
-      clockWords(gap.gapEnd) + ', so we will ' +
-      (gap.side === 'AFTER' ? 'make sure to get there after it, ' : 'be there before it, ') + between + '. '
-    : ', and we expect to arrive ' + between + '. ';
+  const total = Number(totalCents);
+  const saysTotal = !fillMySpace && totalCents !== null && totalCents !== undefined && totalCents !== '' &&
+    Number.isFinite(total) && total > 0;
+
+  const getting = fillMySpace ? 'filling your space ' + day
+    : 'delivering your ' + (what || 'firewood') + ' ' + day + (twoTrips ? ' in two trips' : '');
+  const owed = saysTotal ? ', for a total of ' + feeSaid(total) + (twoTrips ? ' paid on the last trip' : '') : '';
+
+  /* The precise time comes from the driver's own phone on the day. With no driver on the card (never on an approved
+     route, but a missing name must not read "There will be your driver"), the sentence names no one. */
+  const barn = (twoTrips ? 'each time ' : 'when ') + (Driver ? 'he leaves' : 'they leave') + ' the barn with your order.';
+  const tell = 'text you an updated arrival time ' + barn;
+  let driving;
+  if (gap) {
+    driving = (Driver ? Driver + ' will be your driver' + (twoTrips ? ' for both trips' : '') + '. ' : '') +
+      'We know you have ' + gap.noun + ' from ' + clockWords(gap.gapStart) + ' to ' + clockWords(gap.gapEnd) +
+      ', so we will ' + (gap.side === 'AFTER' ? 'make sure to get there after it, ' : 'be there before it, ') + between + '. ' +
+      (Driver ? 'He\'ll ' : 'Your driver will ') + tell;
+  } else if (Driver) {
+    driving = Driver + ' will be your driver' + (twoTrips ? ' for both trips' : '') + ', arriving ' + between +
+      ', and he\'ll ' + tell;
+  } else {
+    driving = 'Your driver will arrive ' + between + ' and will ' + tell;
+  }
+
   return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
-    Driver + ' is scheduled to deliver your firewood ' + (when || 'soon') + timing +
-    /* WHO SENDS THE PRECISE TIME (5.0H.83). The day-of ETA is texted from the
-       driver's phone just before they head out, signed by the driver. And
-       "tomorrow" is only true when the delivery is tomorrow. */
-    Driver + ' will text you a more exact arrival time ' +
-    (when === 'tomorrow' ? 'tomorrow' : (when === 'today' ? 'today' : 'that day')) +
-    ' before heading your way. ' +
-    (person
-      ? "If you need a narrower time, let me know and I'll do my best to make it work. "
-      : "If you need a narrower time, let us know and we'll do our best to make it work. ") +
+    'We\'re looking forward to ' + getting + owed + '. ' + driving + ' ' +
     (changeLine && changeLine.enabled ? changeLine.text + ' ' : '') +
-    'Thanks for choosing us!');
+    'Thank you!');
 }
 
 /* WHICH KIND OF UPDATE the changes call for: the customer's delivery is off (CANCEL), on another day
@@ -395,15 +445,21 @@ const dayDestination = (when) => {
      CANCEL  the delivery is off the route: says so and asks what day works. It states no time. */
 export function dayBeforeUpdateText({
   customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
-  kind = 'TIME'
+  kind = 'TIME', what = null
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
-  const driver = driverFirstName || 'your driver';
+  const named = String(driverFirstName || '').trim();
+  const Driver = named ? named.charAt(0).toUpperCase() + named.slice(1) : null;
   const person = senderIsAPerson(actor);
   const hello = 'Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ';
   const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
   const letKnow = 'Please let ' + (person ? 'me' : 'us') + ' know if that creates any issue.';
+  /* LYLE'S STYLE CARRIES INTO THE UPDATE (day-before-style-1): what they are getting, and that the driver texts the
+     precise time when he leaves the barn, as the first text said. The total is not repeated: it has not changed. */
+  const yours = 'your ' + (what || 'delivery');
+  const barn = Driver ? ', and he\'ll text you an updated arrival time when he leaves the barn with your order'
+    : ', and your driver will text you an updated arrival time when they leave the barn with your order';
   if (kind === 'CANCEL') {
     return withoutEmDash(hello + 'Quick update: we are not able to deliver your firewood ' +
       (when || 'on that day') + ' after all. Sorry for the change. Please let ' + (person ? 'me' : 'us') +
@@ -412,11 +468,10 @@ export function dayBeforeUpdateText({
   }
   if (kind === 'DAY') {
     return withoutEmDash(hello + 'Quick update: we need to move your delivery to ' + dayDestination(when) +
-      '. ' + driver.charAt(0).toUpperCase() + driver.slice(1) + ' is expected ' + between +
-      ' that day. Sorry for the change. ' + letKnow);
+      '. ' + (Driver || 'Your driver') + ' is expected ' + between + ' that day' + barn + '. Sorry for the change. ' + letKnow);
   }
-  return withoutEmDash(hello + 'Quick update on your delivery ' +
-    (when || 'soon') + ': ' + driver + ' is now expected ' + between + '. ' +
+  return withoutEmDash(hello + 'Quick update on ' + yours + ' ' +
+    (when || 'soon') + ': ' + (Driver || 'your driver') + ' is now expected ' + between + barn + '. ' +
     'Sorry for the change. ' + letKnow);
 }
 

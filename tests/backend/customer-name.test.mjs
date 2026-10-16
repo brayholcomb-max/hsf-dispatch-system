@@ -264,17 +264,17 @@ console.log('\n== 3b. the sender is who is signed in, never hard-coded ==');
   ok('Lyle signs as Lyle', /this is Lyle with High School Firewood\./.test(lyle) && !/Bray/.test(lyle), lyle);
   ok('Bray signs as Bray', /this is Bray with High School Firewood\./.test(bray) && !/Lyle/.test(bray), bray);
   const nobody = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'ADMIN' });
-  ok('with no person signed in it is the company, and says "us"', /this is High School Firewood\./.test(nobody) &&
-     /let us know and we'll do our best/.test(nobody), nobody);
+  ok('with no person signed in it is the company, and names nobody', /this is High School Firewood\./.test(nobody) &&
+     !/Lyle|Bray/.test(nobody), nobody);
 }
 
-console.log('\n== 3c. the day-before text is the owner\'s field-proven copy ==');
+console.log('\n== 3c. the day-before text is Lyle\'s style (owner 2026-10-16) ==');
 eq('word for word, with Lowell, tomorrow, 8 to 2, from Bray',
-  dayBeforeRouteText({ customerName: 'Mark Webb', customerTitle: 'Mr.', ...route }),
-  "Hi Mr. Webb, this is Bray with High School Firewood. Lowell is scheduled to deliver your firewood " +
-  "tomorrow, and we expect to arrive between 8:00 AM and 2:00 PM. Lowell will text you a more exact " +
-  "arrival time tomorrow before heading your way. If you need a narrower time, let me know and I'll " +
-  "do my best to make it work. Thanks for choosing us!");
+  dayBeforeRouteText({ customerName: 'Mark Webb', customerTitle: 'Mr.', ...route, what: 'Junior', totalCents: 29500 }),
+  "Hi Mr. Webb, this is Bray with High School Firewood. We're looking forward to delivering your Junior " +
+  "tomorrow, for a total of $295. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he'll " +
+  "text you an updated arrival time when he leaves the barn with your order. This could change, and we'll " +
+  "let you know if it does. Thank you!");
 
 console.log('\n== 3e. names typed in one case are capitalised in EVERY template (owner 2026-10-08: "Mr. dave", "Hey dave") ==');
 {

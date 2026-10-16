@@ -122,15 +122,15 @@ eq('all four are due a Friday text', cards.length, 4);
   if (c && c.suggested_text) {
     ok('  "appointment", because their notes say so, and the hole is named',
        /We know you have an appointment from 10:00 AM to 11:00 AM, so we will (make sure to get there after it|be there before it), between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)\./.test(c.suggested_text), c.suggested_text);
-    ok('  and no bare "we expect to arrive"', !/we expect to arrive/.test(c.suggested_text), c.suggested_text);
-    ok('  the optional change line is off until the owner decides', !/Routes can sometimes change/.test(c.suggested_text) && /Thanks for choosing us!$/.test(c.suggested_text), c.suggested_text);
+    ok('  and no bare "arriving between"', !/arriving between/.test(c.suggested_text), c.suggested_text);
+    ok('  the change line is on (owner 2026-10-16) and the text ends with the thanks', /This could change, and we'll let you know if it does\. Thank you!$/.test(c.suggested_text), c.suggested_text);
     ok('  the card\'s own range is the one promised (11:00 on the far side of the hole)',
        (/after it/.test(c.suggested_text) ? c.range_start_min >= 660 : c.range_end_min <= 600), [c.range_start_min, c.range_end_min]);
   }
   ok('another appointment-hole customer, no "appointment" in notes, says something',
      d && d.suggested_text && /We know you have something from 10:00 AM to 11:00 AM/.test(d.suggested_text), d && d.suggested_text);
   ok('a plain-window customer keeps the plain sentence, unchanged',
-     a && /we expect to arrive between/.test(a.suggested_text) && !/Routes can sometimes change/.test(a.suggested_text) &&
+     a && /will be your driver, arriving between/.test(a.suggested_text) && /This could change/.test(a.suggested_text) &&
      !/We know you have/.test(a.suggested_text), a && a.suggested_text);
   /* The recorded window is the promise, not the customer's own busy time. */
   const rc = c && await send(c);
@@ -163,7 +163,7 @@ console.log('\n== a delivery handed to another driver: one update, aimed at the 
     ok('  it names the driver change', (u[0].changes || []).some((c) => c.what === 'DRIVER_CHANGED'), u[0].changes);
     eq('  same-day wording', u[0].update_kind, 'TIME');
     eq('  aimed at the stop the delivery is on now', u[0].route_stop_id, now.stop.id);
-    ok('  with the text ready', /Quick update on your delivery tomorrow: \w+ is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)\. Sorry for the change\./.test(u[0].suggested_text), u[0].suggested_text);
+    ok('  with the text ready', /Quick update on your [\w ]+ tomorrow: \w+ is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves the barn with your order\. Sorry for the change\./.test(u[0].suggested_text), u[0].suggested_text);
     ok('  and it can be sent', u[0].action_label === 'I SENT THIS TEXT' && !u[0].needs_review, u[0]);
     const row = await queueRow(A, 'DAY_BEFORE_UPDATE');
     ok('  the message queue holds it with the TEXT THE UPDATE button', row && row.primary && row.primary.act === 'msgq-text' && row.primary.label === 'TEXT THE UPDATE', row);
@@ -239,7 +239,7 @@ console.log('\n== a delivery moved to another day says so ==');
   if (u[0]) {
     eq('  of the day kind', u[0].update_kind, 'DAY');
     ok('  it names the new day', /we need to move your delivery to \w+, \w+ \d+\./.test(u[0].suggested_text) && !/now expected/.test(u[0].suggested_text), u[0].suggested_text);
-    ok('  and gives the window for that day', /is expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM) that day\./.test(u[0].suggested_text), u[0].suggested_text);
+    ok('  and gives the window for that day', /is expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM) that day, and he'll text you an updated arrival time when he leaves the barn with your order\./.test(u[0].suggested_text), u[0].suggested_text);
     ok('  no em dash', !/[\u2014\u2013]/.test(u[0].suggested_text));
     eq('  recorded', (await send(u[0])).data.recorded, true);
     eq('  and closes', (await updates(A)).length, 0);

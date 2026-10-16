@@ -5,8 +5,9 @@
  *   ACKNOWLEDGEMENT  Lyle, when the order arrives. The owner's wording, word for
  *                    word, promises delivery details "the day before your
  *                    order" and nothing more.
- *   DAY-BEFORE       Lyle, the day before. A general window, and that a precise
- *                    time is coming. It used to say "I'll send you a more
+ *   DAY-BEFORE       Lyle, the day before, in his own style (2026-10-16): what they
+ *                    are getting, the total they owe, the driver, a general window,
+ *                    and that the driver texts the precise time from the barn. It used to say "I'll send you a more
  *                    precise arrival time tomorrow", signed by Lyle; the precise
  *                    time is texted from the DRIVER's phone, so that was a
  *                    promise in the wrong name. And "tomorrow" was said even
@@ -76,27 +77,35 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   }
 }
 
-console.log('\n== 2. day-before: a general window, and who sends the precise time ==');
+console.log('\n== 2. day-before: Lyle\'s style (owner 2026-10-16): what they get, what they owe, who, when ==');
 {
   /* owner rule 2026-10-06: Mr. is recorded, so "Mr. Customer". */
-  const base = { customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR' };
+  const base = { customerName: 'ZZ Test Customer', customerTitle: 'Mr.', driverFirstName: 'Sam', rangeStart: 540, rangeEnd: 630, actor: 'OPERATOR',
+    what: '3 Juniors', totalCents: 88500 };
   const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 20));
   ok('signed by Lyle', /this is Lyle with High School Firewood\./.test(t), t);
-  ok('names the assigned driver', /Sam is scheduled to deliver your firewood tomorrow, /.test(t), t);
-  ok('gives a general window', /we expect to arrive between 9:00 AM and 10:30 AM\./.test(t), t);
-  ok('says the DRIVER texts the precise time, tomorrow', /Sam will text you a more exact arrival time tomorrow before heading your way\./.test(t), t);
-  ok('offers a narrower time, in the owner\'s words', /If you need a narrower time, let me know and I'll do my best to make it work\. Thanks for choosing us!$/.test(t), t);
+  ok('says what they are getting and when', /We're looking forward to delivering your 3 Juniors tomorrow, /.test(t), t);
+  ok('says again what they owe, once, in the owner\'s words', /, for a total of \$885\. /.test(t) && (t.match(/\$/g) || []).length === 1, t);
+  ok('names the assigned driver and gives a general window', /Sam will be your driver, arriving between 9:00 AM and 10:30 AM, /.test(t), t);
+  ok('says the DRIVER texts the precise time, from the barn', /and he'll text you an updated arrival time when he leaves the barn with your order\./.test(t), t);
+  ok('says it could change, then thanks them', /This could change, and we'll let you know if it does\. Thank you!$/.test(t), t);
   ok('no longer promises a text in Lyle\'s name', !/I[’']ll send you/.test(t), t);
   ok('no review language', !REVIEW.test(t));
-  ok('no payment language', !PAYMENT.test(t));
+  /* The total is the one payment fact this text carries on purpose (owner 2026-10-16); nothing else about paying. */
+  ok('no payment language beyond the total', !PAYMENT.test(t.replace(/, for a total of \$[\d,]+(\.\d\d)?/, '')), t);
   ok('no em dash', !EM_DASH.test(t));
+  ok('names how nothing is loaded (no stacked / dumped)', !/\bstack|\bdump/i.test(t), t);
 
   const later = dayBeforeRouteText({ ...base, when: 'on Saturday, September 19' });
   ok('when the delivery is not tomorrow, it never says tomorrow', !/tomorrow/.test(later), later);
-  ok('  it says that day', /exact arrival time that day before heading your way/.test(later), later);
+  ok('  it says that day', /delivering your 3 Juniors on Saturday, September 19, for a total/.test(later), later);
   const noDriver = dayBeforeRouteText({ ...base, driverFirstName: null, when: 'tomorrow' });
-  ok('with no driver name, the sentence still starts with a capital', /Your driver will text you a more exact arrival time/.test(noDriver), noDriver);
+  ok('with no driver name, the sentence still starts with a capital and names no one', /\. Your driver will arrive between 9:00 AM and 10:30 AM and will text you an updated arrival time when they leave the barn/.test(noDriver), noDriver);
+  const free = dayBeforeRouteText({ ...base, totalCents: 0, when: 'tomorrow' });
+  ok('a $0 delivery (a make-good) is never "a total of $0"', !/\$/.test(free) && !/total/.test(free), free);
+  const unknown = dayBeforeRouteText({ ...base, totalCents: null, what: null, when: 'tomorrow' });
+  ok('an unknown package and price: "your firewood", and no total', /delivering your firewood tomorrow\. Sam will be/.test(unknown), unknown);
 }
 
 console.log('\n== 3. the day-of ETA, from the driver\'s phone ==');

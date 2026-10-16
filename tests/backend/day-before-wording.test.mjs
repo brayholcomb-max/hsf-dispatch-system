@@ -1,7 +1,7 @@
-/* THE FRIDAY TEXT'S WORDS (owner-review-train-3, C1 and C2, 2026-10-09).
+/* THE FRIDAY TEXT'S WORDS (owner-review-train-3, C1 and C2, 2026-10-09; Lyle's style, day-before-style-1, 2026-10-16).
 
-   C1  every day-before text carries "Routes can sometimes change the day before; if yours does, we will text you
-       right away." before the thanks, and the change follow-up has a wording for each thing that can change:
+   C1  every day-before text carries "This could change, and we'll let you know if it does." before the thanks (ON since
+       the owner's own wording, 2026-10-16), and the change follow-up has a wording for each thing that can change:
        the time or driver, the DAY, or the delivery being off.
    C2  a customer whose window has a hole in it (an appointment) hears "after it" / "before it".
 
@@ -19,32 +19,31 @@ function ok(label, cond, extra) {
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
 const EM = /[\u2014\u2013]/;
 
-const LINE = 'Routes can sometimes change the day before; if yours does, we will text you right away.';
+const LINE = 'This could change, and we\'ll let you know if it does.';
 eq('the line is the owner\'s words', FRIDAY_CHANGE_LINE.text, LINE);
-eq('and it is OFF until the owner decides', FRIDAY_CHANGE_LINE.enabled, false);
+eq('and it is ON (owner 2026-10-16)', FRIDAY_CHANGE_LINE.enabled, true);
 const ON = { ...FRIDAY_CHANGE_LINE, enabled: true };
+const OFF = { ...FRIDAY_CHANGE_LINE, enabled: false };
 
 const base = { customerName: 'Lyllingham, Colin', customerTitle: 'Mr.', driverFirstName: 'Lowell', when: 'tomorrow' };
 const lyle = 'OPERATOR';
 
-console.log('\n== C1: a plain-window customer, exactly, with the change line OFF (the default) and ON ==');
+console.log('\n== C1: a plain-window customer, exactly, with the change line ON (the default) and OFF ==');
 {
-  const args = { ...base, customerName: 'Colin Lyllingham', rangeStart: 480, rangeEnd: 840, actor: lyle };
-  const off = dayBeforeRouteText(args);
-  eq('default (line off): the field-proven copy, unchanged', off,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Lowell is scheduled to deliver your firewood tomorrow, ' +
-    'and we expect to arrive between 8:00 AM and 2:00 PM. Lowell will text you a more exact arrival time tomorrow ' +
-    'before heading your way. If you need a narrower time, let me know and I\'ll do my best to make it work. ' +
-    'Thanks for choosing us!');
-  const on = dayBeforeRouteText({ ...args, changeLine: ON });
-  eq('line on: it sits right before the thanks', on, off.replace(' Thanks for choosing us!', ' ' + LINE + ' Thanks for choosing us!'));
+  const args = { ...base, customerName: 'Colin Lyllingham', rangeStart: 480, rangeEnd: 840, actor: lyle, what: '3 Juniors', totalCents: 88500 };
+  const on = dayBeforeRouteText(args);
+  eq('default (line on): Lyle\'s style, exactly', on,
+    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, ' +
+    'for a total of $885. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated ' +
+    'arrival time when he leaves the barn with your order. This could change, and we\'ll let you know if it does. Thank you!');
+  const off = dayBeforeRouteText({ ...args, changeLine: OFF });
+  eq('line off: it is the only difference, and it sat right before the thanks', off, on.replace(' ' + LINE + ' Thank you!', ' Thank you!'));
   ok('line on: no em dash', !EM.test(on), on);
-  ok('line off: the line is absent', !off.includes('Routes can sometimes change'), off);
-  eq('the explicit off setting is the default', dayBeforeRouteText({ ...args, changeLine: { ...FRIDAY_CHANGE_LINE, enabled: false } }), off);
-  const co = dayBeforeRouteText({ ...args, actor: 'ADMIN', changeLine: ON });
-  ok('the company voice carries the same line, and says "us" elsewhere',
-    co.includes(LINE + ' Thanks for choosing us!') && /let us know and we'll do our best/.test(co) && /this is High School Firewood\./.test(co), co);
-  const bray = dayBeforeRouteText({ ...args, actor: 'BRAY', changeLine: ON });
+  ok('line off: the line is absent', !off.includes('This could change'), off);
+  eq('the explicit on setting is the default', dayBeforeRouteText({ ...args, changeLine: ON }), on);
+  const co = dayBeforeRouteText({ ...args, actor: 'ADMIN' });
+  ok('the company voice carries the same line', co.includes(LINE + ' Thank you!') && /this is High School Firewood\./.test(co), co);
+  const bray = dayBeforeRouteText({ ...args, actor: 'BRAY' });
   ok('Bray signs as Bray and the line is the same', /this is Bray with/.test(bray) && bray.includes(LINE), bray);
   eq('a plain customer has no appointment gap', appointmentGap({ commitmentText: '8am-4pm', rangeStart: 480, rangeEnd: 960, notes: null }), null);
   eq('nor one with no commitment at all', appointmentGap({ commitmentText: null, rangeStart: 480, rangeEnd: 960, notes: 'appointment' }), null);
@@ -57,14 +56,14 @@ const SPLIT = '8:00am-10:00am or 11:00am-6:00pm';
   eq('window starting at the end of the gap is AFTER', after && after.side, 'AFTER');
   eq('the gap is 10:00 to 11:00', after && (after.gapStart + '-' + after.gapEnd), '600-660');
   eq('"appointment" in the notes says an appointment', after && after.noun, 'an appointment');
-  const t = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after });
-  eq('appointment, after the gap, exactly (change line off)', t,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Lowell is scheduled to deliver your firewood tomorrow. ' +
-    'We know you have an appointment from 10:00 AM to 11:00 AM, so we will make sure to get there after it, between 11:00 AM and 12:00 PM. ' +
-    'Lowell will text you a more exact arrival time tomorrow before heading your way. ' +
-    'If you need a narrower time, let me know and I\'ll do my best to make it work. Thanks for choosing us!');
-  const tOn = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after, changeLine: ON });
-  eq('and with the change line on', tOn, t.replace(' Thanks for choosing us!', ' ' + LINE + ' Thanks for choosing us!'));
+  const t = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after, what: 'Junior', totalCents: 29500 });
+  eq('appointment, after the gap, exactly', t,
+    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your Junior tomorrow, for a total of $295. ' +
+    'Lowell will be your driver. We know you have an appointment from 10:00 AM to 11:00 AM, so we will make sure to get there after it, between 11:00 AM and 12:00 PM. ' +
+    'He\'ll text you an updated arrival time when he leaves the barn with your order. ' +
+    LINE + ' Thank you!');
+  const tOff = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after, what: 'Junior', totalCents: 29500, changeLine: OFF });
+  eq('and with the change line off', tOff, t.replace(' ' + LINE + ' Thank you!', ' Thank you!'));
   ok('  no em dash', !EM.test(t), t);
 
   const some = appointmentGap({ commitmentText: SPLIT, rangeStart: 660, rangeEnd: 720, notes: 'gate code 1234' });
@@ -83,7 +82,7 @@ const SPLIT = '8:00am-10:00am or 11:00am-6:00pm';
   const tb = dayBeforeRouteText({ ...base, rangeStart: 480, rangeEnd: 600, actor: lyle, gap: before });
   ok('appointment, before the gap',
     tb.includes('We know you have an appointment from 10:00 AM to 11:00 AM, so we will be there before it, between 8:00 AM and 10:00 AM.'), tb);
-  ok('  and the rest is the same', tb.endsWith(' Thanks for choosing us!') && !/we expect to arrive/.test(tb), tb);
+  ok('  and the rest is the same', tb.endsWith(LINE + ' Thank you!') && !/arriving between/.test(tb), tb);
 
   eq('a window that straddles the hole says nothing special',
     appointmentGap({ commitmentText: SPLIT, rangeStart: 540, rangeEnd: 720, notes: 'appointment' }), null);
@@ -116,12 +115,16 @@ console.log('\n== C1: the follow-up, in the three cases ==');
 {
   const time = dayBeforeUpdateText({ ...base, rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'TIME' });
   eq('the time or driver changed', time,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update on your delivery tomorrow: Lowell is now expected between 10:00 AM and 11:30 AM. Sorry for the change. Please let me know if that creates any issue.');
+    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update on your delivery tomorrow: Lowell is now expected between 10:00 AM and 11:30 AM, ' +
+    'and he\'ll text you an updated arrival time when he leaves the barn with your order. Sorry for the change. Please let me know if that creates any issue.');
+  eq('the time changed, with what they are getting named', dayBeforeUpdateText({ ...base, rangeStart: 600, rangeEnd: 690, actor: lyle, what: '3 Juniors' }),
+    time.replace('your delivery tomorrow', 'your 3 Juniors tomorrow'));
   eq('no kind given is the same text', dayBeforeUpdateText({ ...base, rangeStart: 600, rangeEnd: 690, actor: lyle }), time);
 
   const day = dayBeforeUpdateText({ ...base, when: 'on Saturday, October 17', rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'DAY' });
   eq('the day moved', day,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update: we need to move your delivery to Saturday, October 17. Lowell is expected between 10:00 AM and 11:30 AM that day. Sorry for the change. Please let me know if that creates any issue.');
+    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update: we need to move your delivery to Saturday, October 17. Lowell is expected between 10:00 AM and 11:30 AM that day, ' +
+    'and he\'ll text you an updated arrival time when he leaves the barn with your order. Sorry for the change. Please let me know if that creates any issue.');
   ok('  it does not say "now expected"', !/now expected/.test(day), day);
   const dayTomorrow = dayBeforeUpdateText({ ...base, when: 'tomorrow', rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'DAY' });
   ok('  moved to tomorrow reads "to tomorrow"', /move your delivery to tomorrow\./.test(dayTomorrow), dayTomorrow);

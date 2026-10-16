@@ -38,7 +38,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const js = (e) => chrome.eval(e);
 const waitFor = async (expr, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await js(expr)) return true; await sleep(150); } return false; };
 
-const MESSAGE = 'Hi Mr. Webb, this is Lyle with High School Firewood. Lowell is scheduled to deliver your firewood tomorrow, and we expect to arrive between 8:00 AM and 2:00 PM. Lowell will text you a more exact arrival time tomorrow before heading your way. If you need a narrower time, let me know and I\'ll do my best to make it work. Thanks for choosing us!';
+const MESSAGE = 'Hi Mr. Webb, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, for a total of $885. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated arrival time when he leaves the barn with your order. This could change, and we\'ll let you know if it does. Thank you!';
 const NAME = 'Mark Webb-Hendricks';
 const PHONE = '(770) 555-0142';
 
@@ -115,7 +115,7 @@ try {
   ok('step 1 first: the customer\'s name and the number, written out', m.step === '1' && m.who === NAME && m.number && m.number.text === '770-555-0142', m);
   ok('  the number is LARGE (at least 28px at the normal text size)', m.number.px >= 28, m.number.px);
   ok('  the only things to tap are COPY NUMBER, NEXT and Cancel', m.buttons.map((b) => b.id).join() === 'gvCopyNumber,gvNext,gvCancel', m.buttons.map((b) => b.id));
-  ok('  the message is not on this step', !m.msg && !/Thanks for choosing us/.test(m.text), m.text);
+  ok('  the message is not on this step', !m.msg && !/This could change, and we/.test(m.text), m.text);
   ok('  nothing has been copied or opened yet', (await js('window.__copied.length')) === 0 && (await js('window.__hsfGvLog.length')) === 0);
   await chrome.screenshot('gv-step1-390');
   await click('gvCopyNumber');
