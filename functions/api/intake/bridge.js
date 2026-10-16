@@ -54,6 +54,7 @@ async function bridgeAuthorized(context) {
    before **Order Notes** (column 21), and the customer's actual message was
    thrown away in favour of their gate code. Trying "order notes" before "notes"
    fixes that without needing the two columns to be in any particular order. */
+const PACKAGE_NEEDLES = ['your order', 'line items', 'items', 'package', 'bundle', 'product'];
 const FIELD_MAP = [
   ['customer_name', ['customer name', 'your name', 'full name', 'first and last', 'name', 'customer']],
   ['phone', ['phone', 'mobile', 'cell', 'contact number', 'number', 'contact']],
@@ -64,7 +65,11 @@ const FIELD_MAP = [
      because the old CUSTOM test was a substring, anyone who wrote the word
      "customer" got an order priced as CUSTOM at $0. That is how a real
      $109 delivery arrived worth nothing. */
-  ['package', ['line items', 'items', 'package', 'bundle', 'product']],
+  /* 'your order' FIRST (old-sheet-intake-1, 2026-10-16): the old Google Form ("Old Order to Check") asks
+     "Your order" and answers Senior / Junior / Sophomore / Freshman. Nothing matched it, so its orders arrived
+     with no package — or, worse, with whatever was typed into the add-on question below. No website header
+     contains "your order", so the website is unaffected. */
+  ['package', PACKAGE_NEEDLES],
   ['service', ['stacking', 'stacked', 'stack or dump', 'dumped', 'service', 'delivery type']],
   ['requested_date', ['preferred date', 'requested date', 'delivery date', 'date', 'when']],
   ['time_window', ['time window', 'window', 'time', 'morning', 'afternoon', 'preference']],
@@ -85,7 +90,16 @@ const FIELD_MAP = [
    the wood goes, how to get in and how to write to them are other answers;
    a missing address stays missing, and the existing guards say ADDRESS NEEDED. */
 const NOT_A_FIELD = {
-  address: ['stack', 'placement', 'where should', 'access', 'instructions', 'notes', 'email', 'e-mail']
+  address: ['stack', 'placement', 'where should', 'access', 'instructions', 'notes', 'email', 'e-mail'],
+  /* THE OLD FORM'S QUESTIONS THAT LOOK LIKE FIELDS (old-sheet-intake-1, 2026-10-16). Its real headers:
+     "Would you like to add any additional firewood packages to your order? ..." contains 'package' and was read
+     as THE package, so "No" became the order (10/14). "Do you have any questions or concerns ... prefer a
+     delivery date that is not listed above?" contains 'delivery date' and was read as the requested date, so a
+     customer's question was stored as the day to deliver. The second-choice date is not the requested date, and
+     no date or choice question is a time window ('preference' matched them). What these say goes to the notes. */
+  package: ['additional', 'add any'],
+  requested_date: ['second', '2nd', 'question', 'not listed'],
+  time_window: ['date', 'choice']
 };
 
 /* Headers that look like a field but are not. "Timestamp" contains "time" and
@@ -160,8 +174,89 @@ export function centsFrom(raw) {
   return neg ? -cents : cents;
 }
 
-function mapRow(values) {
+/* THE OLD FORM'S ANSWERS THAT ARE NOT AN ORDER FIELD (old-sheet-intake-1, owner 2026-10-16).
+
+   "Old Order to Check" is the old website's Google Form, and customers still find it. Its rows are SOURCE_B. It asks
+   who referred them, whether they want add-on packages, what questions they have, and two delivery choices — none
+   of which is a column on the order. They used to be dropped. Now each non-empty answer is kept in the notes,
+   labelled, where Lyle and the driver read it. An add-on request is NOT priced: "2 Freshman bundles please" is a
+   customer's sentence, not a cart line, so a person adds it.
+
+   The requested date must be an ISO day: the backend matches it with SQL equality, so "October 25" stored as typed is
+   a day that never arrives. A single "Month D" (or "Sat, 10/25") answer becomes YYYY-MM-DD in the year it was asked,
+   or the next year when that day had already passed; anything else ("September 25, October 18") is kept in the notes
+   and no date is invented.
+
+   Only the old form (SOURCE_B) does this. The website sheet has status, money and tracking columns that are not the
+   customer's words, and its notes stay exactly its Order Notes. */
+const NO_ANSWER = ['no', 'na', 'n/a', 'none', 'nope', 'no thanks', 'no thank you', 'nobody', 'no one', 'not applicable',
+  'nothing', 'n.a.', '-', '\u2014', '(none)', '(n/a)', '(not provided)'];
+const FORM_LABELS = [
+  [['referred'], 'Referred by'],
+  [['additional', 'add any'], 'Add-on packages (not priced)'],
+  [['questions or concerns'], 'Customer asked'],
+  [['didn\u2019t place', "didn't place", 'did not place'], 'Why not ordering'],
+  [['second preference', '2nd choice', 'second choice'], 'Second choice'],
+  [['first preference', '1st choice'], 'First choice']
+];
+function formLabel(key) {
+  if (/^col\d+$/.test(key)) return 'Other answer';
+  const hit = FORM_LABELS.find(([needles]) => needles.some((n) => key.indexOf(n) !== -1));
+  if (hit) return hit[1];
+  const t = key.replace(/\s+/g, ' ').replace(/[:?.\s]+$/, '');
+  return t.charAt(0).toUpperCase() + (t.length > 60 ? t.slice(1, 57) + '\u2026' : t.slice(1));
+}
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+export function formDate(text, askedIso) {
+  const s = String(text || '').trim().replace(/^(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i, '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  let m = /^([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?$/i.exec(s);
+  let month = null, day = null;
+  if (m) {
+    const i = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
+    if (i === -1 || (m[1].length > 3 && !/^(january|february|march|april|may|june|july|august|september|sept|october|november|december)$/i.test(m[1]))) return null;
+    month = i + 1; day = Number(m[2]);
+  } else if ((m = /^(\d{1,2})\/(\d{1,2})$/.exec(s))) {
+    month = Number(m[1]); day = Number(m[2]);
+  } else return null;
+  const asked = /^\d{4}-\d{2}-\d{2}$/.test(String(askedIso || '')) ? String(askedIso) : new Date().toISOString().slice(0, 10);
+  const iso = (y) => {
+    const d = new Date(Date.UTC(y, month - 1, day));
+    return d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString().slice(0, 10) : null;
+  };
+  let y = Number(asked.slice(0, 4));
+  let out = iso(y);
+  if (!out) return null;
+  /* A week of slack: "October 12" asked on the 14th is a late answer about this year, not next October. */
+  if (Date.parse(out) < Date.parse(asked) - 7 * 86400000) out = iso(y + 1);
+  return out;
+}
+function formAnswers(out, values, lower, used) {
+  const lines = [];
+  const askedRaw = Object.entries(values || {}).find(([k]) => String(k).toLowerCase().trim() === 'timestamp');
+  const asked = askedRaw ? String(askedRaw[1] || '').slice(0, 10) : null;
+  if (out.requested_date !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(out.requested_date)) {
+    const iso = formDate(out.requested_date, asked);
+    if (iso) out.requested_date = iso;
+    else {
+      const k = Object.keys(lower).find((key) => used.has(key) && String(lower[key]).trim() === out.requested_date);
+      if (k) used.delete(k);                               // kept below, labelled, as the customer wrote it
+      delete out.requested_date;
+    }
+  }
+  for (const [key, value] of Object.entries(lower)) {
+    if (used.has(key)) continue;
+    const v = String(value === null || value === undefined ? '' : value).trim();
+    if (!v || NO_ANSWER.includes(v.toLowerCase().replace(/[.!]+$/, ''))) continue;
+    lines.push(formLabel(key) + ': ' + v);
+  }
+  if (lines.length) out.notes = [out.notes, ...lines].filter(Boolean).join(' \u00b7 ');
+}
+
+export function mapRow(values, { form = false } = {}) {
   const out = {};
+  /* Which columns an order field was read from: the old form's other answers go to the notes. */
+  const used = new Set();
   const lower = {};
   /* `lower` drops nothing, `lowerAll` keeps blanks too — the difference between
      "this sheet has no package column" and "this row left it empty" is the
@@ -182,7 +277,7 @@ function mapRow(values) {
       for (const [key, value] of Object.entries(lower)) {
         if (isBlank(value)) continue;
         if ((NOT_A_FIELD[field] || []).some((n) => key.indexOf(n) !== -1)) continue;
-        if (key.indexOf(needle) !== -1) { out[field] = String(value).trim(); break; }
+        if (key.indexOf(needle) !== -1) { out[field] = String(value).trim(); used.add(key); break; }
       }
     }
   }
@@ -203,6 +298,7 @@ function mapRow(values) {
     };
     const stack = answer('stack location');
     const access = answer('access notes');
+    for (const k of Object.keys(lower)) if (k.indexOf('stack location') !== -1 || k.indexOf('access notes') !== -1) used.add(k);
     if (stack && access && stack.toLowerCase() !== access.toLowerCase()) {
       out.placement_access = 'Stack location: ' + stack + ' | Access notes: ' + access;
     }
@@ -224,11 +320,13 @@ function mapRow(values) {
      delivered. Identity is exactly what the sparse row is reliable about, which
      is why it is still worth importing rather than discarding. */
   const packageColumn = Object.keys(lowerAll).find((k) =>
-    ['line items', 'items', 'package', 'bundle', 'product'].some((n) => k.indexOf(n) !== -1));
+    PACKAGE_NEEDLES.some((n) => k.indexOf(n) !== -1) && !NOT_A_FIELD.package.some((n) => k.indexOf(n) !== -1));
   if (packageColumn && isBlank(lowerAll[packageColumn])) {
     delete out.service;
     delete out.time_window;
   }
+
+  if (form) formAnswers(out, values, lower, used);
 
   /* Normalise the few values the rest of the system reasons about. */
   if (out.package) {
@@ -360,7 +458,7 @@ export const onRequestPost = handler(async (context) => {
       continue;
     }
 
-    const mapped = mapRow(row.values);
+    const mapped = mapRow(row.values, { form: sourceId === 'SOURCE_B' });
     const hasSomething = mapped.customer_name || mapped.phone || mapped.address;
 
     if (!hasSomething) {
