@@ -2546,24 +2546,39 @@
   /* Did this phone's driver confirm the gear for this date? Read by the shared layer for the receipt. */
   function gearConfirmedFor(date) { return gearAll('night', date || readinessDate()); }
 
+  /* NO WHEELBARROW OR STRAP = YOU CAN'T DRIVE (owner 2026-10-17, after Bowman reached the barn with no
+     wheelbarrow). The `must` items (wheelbarrow, strap) come first, big and red, under the owner's plain
+     words; the leaf blower or broom stays, quieter, after them. Still three real checkboxes and nothing
+     else: a tick is a statement, not a commit. */
+  function gearMustLine(words) {
+    return '<p class="gear-must-line" data-gear="must-line">' + esc(words) + '</p>';
+  }
   function youBringHtml(ctx) {
     var y = (window.HSF && HSF.YOU_BRING) || null;
     if (!y) return '';
     var date = ctx === 'night' ? readinessDate() : '';
     var ticks = gearTicks(ctx, date);
-    var rows = (y.items || []).map(function (it) {
+    var row = function (it) {
       var on = !!ticks[it.id];
-      return '<label class="check check--gear' + (on ? ' check--on' : '') + '" data-gear-item="' + esc(it.id) + '">' +
+      return '<label class="check check--gear ' + (it.must ? 'check--gear-must' : 'check--gear-quiet') + (on ? ' check--on' : '') +
+          '" data-gear-item="' + esc(it.id) + '">' +
         '<input type="checkbox" class="gear-cb" data-act="gear-tick" data-key="' + esc(it.id) + '" data-ctx="' + esc(ctx || 'setup') + '"' +
           (on ? ' checked' : '') + '>' +
         '<span class="check-txt">' + esc(it.text) + '</span></label>';
-    }).join('');
+    };
+    var items = y.items || [];
+    var must = items.filter(function (it) { return it.must; });
+    var rest = items.filter(function (it) { return !it.must; });
     return '<div data-gear="youbring">' +
       '<div class="note note--warn" role="note" style="margin-bottom:8px">' +
         '<strong>' + esc(y.title) + '</strong>' +
         '<p class="mb0" style="margin-top:4px">' + esc(y.text) + '</p>' +
       '</div>' +
-      '<div class="gear-ticks" role="group" aria-label="' + esc(y.title) + '" style="margin-bottom:12px">' + rows + '</div>' +
+      '<div class="gear-ticks" role="group" aria-label="' + esc(y.title) + '" style="margin-bottom:12px">' +
+        (must.length ? '<div class="gear-must" data-gear="must">' + (y.must ? gearMustLine(y.must) : '') +
+          must.map(row).join('') + '</div>' : '') +
+        rest.map(row).join('') +
+      '</div>' +
     '</div>';
   }
 
@@ -3776,11 +3791,30 @@
     var hit = SOP.START_CHECKLIST.filter(function (i) { return i.departure === key && i.required && i.hint; })[0];
     return hit ? hit.hint : '';
   }
-  var DEPARTURE_AT_BARN = { HSF_SHIRT: 1, MOISTURE_METER: 1, LOCATION: 1 };
+  var DEPARTURE_AT_BARN = { HSF_SHIRT: 1, MOISTURE_METER: 1, LOCATION: 1, WHEELBARROW: 1, STRAPS: 1 };
+  /* IN MY TRUCK RIGHT NOW (owner 2026-10-17). The wheelbarrow and the strap are asked fresh at the barn, in
+     START TODAY's red block, and a tick counts only on the business day it was made: one from last night
+     (on the server list, or on this phone) is not an answer this morning. The server judges the same
+     (readiness.mjs today_only). Both days are read from instants, so a suite that pretends "today" is a
+     fixture Saturday still compares a tap with the moment it is now. */
+  var BARN_NOW = { WHEELBARROW: 1, STRAPS: 1 };
+  function saidToday(at) {
+    var t = Date.parse(at || '');
+    if (!isFinite(t)) return true;
+    return HSFBusinessDate.today(t) >= HSFBusinessDate.today(Date.now());
+  }
   /* A reported problem is an answer: the Operator has it, and the gate on leaving still refuses. */
   function departureAnswered(item) {
     var st = item && item.state;
+    if (st === 'CONFIRMED' && (item.today_only || BARN_NOW[item.key]) && !saidToday(item.confirmed_at)) return false;
     return st === 'CONFIRMED' || st === 'NOT_APPLICABLE' || st === 'PROBLEM';
+  }
+  /* The same rule for a phone with no server list: a `today` SOP item is ticked with the day it was ticked.
+     A plain `true` is a day started on an older build (legacyStartComplete), which this build never writes. */
+  function localTicked(item) {
+    var v = shift.startChecklist[item.id];
+    if (!item.today || v === true) return !!v;
+    return typeof v === 'string' && v === HSFBusinessDate.today(Date.now());
   }
 
   /* A day started on an older build ticked every item on the whole SOP list. That is still a
@@ -3788,12 +3822,12 @@
   function legacyStartComplete() {
     return SOP.START_CHECKLIST.every(function (item) {
       if (!startChecklistApplicable(item) || isSystemStartItem(item)) return true;
-      return !!shift.startChecklist[item.id];
+      return localTicked(item);
     });
   }
 
   function startChecklistRemaining() {
-    var n = localStartItems().filter(function (i) { return !shift.startChecklist[i.id]; }).length;
+    var n = localStartItems().filter(function (i) { return !localTicked(i); }).length;
     if (!departureListOn()) return n;
     var rd = readinessData();
     if (!rd) return n + 1;
@@ -3817,7 +3851,8 @@
     if (!rd) return '<div class="note small">Checking the list with HSF\u2026</div>';
     var date = readinessDate(), routeId = readinessRouteId();
     return (rd.items || []).filter(function (i) {
-      return !i.system && ((DEPARTURE_AT_BARN[i.key] ? 'barn' : 'pre') === stage);
+      /* The wheelbarrow and the strap are drawn once, in the red block (barnGearHtml). */
+      return !i.system && !BARN_NOW[i.key] && ((DEPARTURE_AT_BARN[i.key] ? 'barn' : 'pre') === stage);
     }).map(function (i) {
       var problem = i.state === 'PROBLEM';
       return checkRow(i.key, i.label + (problem ? ' \u2014 PROBLEM REPORTED' : ''),
@@ -3827,6 +3862,31 @@
           data: { date: date, route: routeId }
         });
     }).join('');
+  }
+
+  /* WHEELBARROW AND STRAP, IN THE TRUCK, RIGHT NOW (owner 2026-10-17). The first thing on START TODAY, big
+     and red, under the owner's words: two rows on HSF's departure list (WHEELBARROW, STRAPS: Lyle sees them),
+     or on this phone's own list when it has none. Separate from the night-before YOU BRING ticks, which do
+     not count here, and the route does not start without both (startChecklistComplete). */
+  function barnGearHtml() {
+    var y = (window.HSF && HSF.YOU_BRING) || {};
+    var rows;
+    if (departureListOn()) {
+      var rd = readinessData();
+      if (!rd) return '';
+      var date = readinessDate(), routeId = readinessRouteId();
+      rows = (rd.items || []).filter(function (i) { return !!BARN_NOW[i.key]; }).map(function (i) {
+        return checkRow(i.key, i.label + (i.state === 'PROBLEM' ? ' \u2014 PROBLEM REPORTED' : ''),
+          departureAnswered(i), 'rdy-toggle', { required: true, hint: departureHint(i.key), data: { date: date, route: routeId } });
+      }).join('');
+    } else {
+      rows = SOP.START_CHECKLIST.filter(function (i) { return !!i.today; }).map(function (i) {
+        return checkRow(i.id, i.text, localTicked(i), 'toggle-start', { required: true, hint: i.hint });
+      }).join('');
+    }
+    if (!rows) return '';
+    return '<div class="gear-must gear-must--barn" data-gear="barn">' +
+      (y.must ? gearMustLine(y.must) : '') + rows + '</div>';
   }
 
   /* One verified fact, drawn the same way everywhere: a tick with what HSF
@@ -3893,14 +3953,14 @@
           '<span class="check-txt"><span class="strike">' + esc(item.text) + '</span>' +
           '<small>Not applicable yet. No Zelle recipient is configured in Settings.</small></span></button>';
       }
-      return checkRow(item.id, item.text, !!shift.startChecklist[item.id], 'toggle-start', {
+      return checkRow(item.id, item.text, localTicked(item), 'toggle-start', {
         required: item.required, hint: item.hint, needsNet: item.needsNet
       });
     };
     var stageDone = function (stage) {
       var local = SOP.START_CHECKLIST.every(function (i) {
         return (i.stage || 'barn') !== stage || !startChecklistApplicable(i) || isSystemStartItem(i) ||
-          isDepartureStartItem(i) || !!shift.startChecklist[i.id];
+          isDepartureStartItem(i) || localTicked(i);
       });
       if (!local || !departureListOn()) return local;
       var rd = readinessData();
@@ -3922,7 +3982,7 @@
       '<p class="small muted">With the Operator, at the load point.</p>' +
       startSystemTruthHtml() +
       SOP.START_CHECKLIST.filter(function (i) {
-        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i) && !isDepartureStartItem(i);
+        return (i.stage || 'barn') !== 'pre' && !isSystemStartItem(i) && !isDepartureStartItem(i) && !i.today;
       }).map(rowFor).join('') +
       departureRowsHtml('barn') +
       (departureListOn()
@@ -3961,7 +4021,7 @@
           extLinkAction('CHECK WEATHER ' + netTag('Needs signal'), 'https://weather.com', 'btn--ghost btn--sm') +
           '<p class="small muted mb0">On iPhone, the built-in <strong>Apple Weather</strong> app is the preferred way to check manually — the button above is a reliable web fallback. Once checked, weather never blocks the route offline.</p>' +
         '</div>' +
-        '<div class="note note--danger"><strong>The route does not start</strong> without YOUR OWN tie-down strap and one working cleanup tool (leaf blower or broom). Confirm each item is physically in the truck.</div>' +
+        barnGearHtml() +
         (!complete
           ? '<div class="note note--warn">' + remaining + ' item' + (remaining === 1 ? '' : 's') + ' left to confirm.</div>'
           : (offlineState.checked && !offlineState.ready
@@ -10210,9 +10270,10 @@
       var wasSetup = !!(prev && (!prev.driver || String(prev.driver) === id) && prev.setup);
       gearWrite({ driver: id, items: cur, on: gearToday(), 'for': date, setup: ctx === 'night' ? (wasSetup || all) : all });
       render();
-      /* Tell HSF the night-before ticks are done, the same way the check tells it (best effort). */
+      /* Tell HSF the night-before ticks are done, the same way the check tells it (best effort), FOR THE
+         DAY THEY ARE ABOUT: Lyle's 7 PM gear card (gear-check.mjs) clears on a receipt for that date. */
       if (ctx === 'night' && all) {
-        try { if (window.HSF && HSF.shared && HSF.shared.reportReadiness) HSF.shared.reportReadiness().then(null, function () {}); } catch (e) { /* fine */ }
+        try { if (window.HSF && HSF.shared && HSF.shared.reportReadiness) HSF.shared.reportReadiness({ date: date }).then(null, function () {}); } catch (e) { /* fine */ }
       }
       /* Keep the thumb where it was: a re-draw drops focus. */
       try {
@@ -10384,7 +10445,10 @@
     },
 
     'toggle-start': function (d) {
-      shift.startChecklist[d.key] = !shift.startChecklist[d.key];
+      /* A `today` item (wheelbarrow, strap) keeps the day it was ticked, so last night's tick is not this morning's. */
+      var item = SOP.START_CHECKLIST.filter(function (i) { return i.id === d.key; })[0];
+      if (item && item.today) shift.startChecklist[d.key] = localTicked(item) ? false : HSFBusinessDate.today(Date.now());
+      else shift.startChecklist[d.key] = !shift.startChecklist[d.key];
       saveShift();
       render();
     },

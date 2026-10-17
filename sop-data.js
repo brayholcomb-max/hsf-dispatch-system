@@ -74,15 +74,19 @@ HSF.PACKAGE_META = {
    setup screen, at the start of Practice Mode and on READY FOR TOMORROW, so a new driver
    never has to text anyone to ask, with three tick boxes under it that a driver must tick
    (setup, Practice and the night-before check). It matches the START_CHECKLIST items below,
-   which stay the required check-off at the barn (the server departure list). */
+   which stay the required check-off at the barn (the server departure list).
+   THE WHEELBARROW AND THE STRAP COME FIRST (owner 2026-10-17, after Bowman came to the barn with no
+   wheelbarrow): `must` items are drawn first, big and red, under the `must` words; the leaf blower
+   or broom stays, quieter, after them. */
 HSF.YOU_BRING = {
   title: 'YOU BRING',
-  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.',
+  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.',
+  must: 'No wheelbarrow or strap = you can\u2019t drive',
   /* The three tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
      they have to bring"). Ids are the Driver's own; START TODAY keeps its server items. */
   items: [
-    { id: 'barrow', text: 'I have my own wheelbarrow' },
-    { id: 'strap',  text: 'I have my own tie-down strap' },
+    { id: 'barrow', text: 'I have my own wheelbarrow', must: true },
+    { id: 'strap',  text: 'I have my own tie-down strap', must: true },
     { id: 'blower', text: 'I have a leaf blower or broom' }
   ]
 };
@@ -99,9 +103,13 @@ HSF.START_CHECKLIST = [
   { id: 'water',     stage: 'pre', departure: 'WATER', text: 'Water' },
   { id: 'gloves',    stage: 'pre', departure: 'GLOVES_BOOTS', text: 'YOUR OWN gloves' },
   { id: 'footwear',  stage: 'pre', departure: 'GLOVES_BOOTS', text: 'Proper footwear' },
-  { id: 'barrow',    stage: 'pre', departure: 'WHEELBARROW', text: 'YOUR OWN wheelbarrow' },
-  { id: 'strap',     stage: 'pre', departure: 'STRAPS', text: 'YOUR OWN tie-down strap', required: true,
-    hint: 'Physically confirm it is in the truck. Do not assume. No strap, no route.' },
+  /* AT THE BARN, RIGHT NOW (owner 2026-10-17). Asked fresh on the route's morning in START TODAY's red
+     block, never satisfied by a tick from the night before (`today`: a tick counts only on the business
+     day it was made). The server's WHEELBARROW and STRAPS items record them (readiness.mjs today_only). */
+  { id: 'barrow',    stage: 'barn', departure: 'WHEELBARROW', text: 'Wheelbarrow is in my truck right now', required: true, today: true,
+    hint: 'Look in your truck. A tick from last night does not count.' },
+  { id: 'strap',     stage: 'barn', departure: 'STRAPS', text: 'Strap is in my truck right now', required: true, today: true,
+    hint: 'Look in your truck. A tick from last night does not count.' },
   { id: 'cleanup',   stage: 'pre', departure: 'BLOWER_BROOM', text: 'One working cleanup tool: leaf blower OR broom', required: true,
     hint: 'Physically in the truck. You are responsible for bringing it — the route does not start without one.' },
   { id: 'weather',   stage: 'pre', departure: 'WEATHER_GEAR', text: 'Needed weather gear / weather checked' },

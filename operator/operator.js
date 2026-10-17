@@ -3972,6 +3972,14 @@
           : deadBtn('SEE HIS LOCATION', 'now-open', { date: isoOf(nx.route_date), driver: nx.driver_id })) +
         locPhoneDetailsHtml(nx.location_phone);
     }
+    if (t === 'DRIVER_GEAR_NOT_CONFIRMED') {
+      /* release-c gear: ONE action, TEXT him (his number, then the prepared words, then Google Voice; HSF sends
+         nothing). No number on file: the words are copied instead. */
+      var gearFirst = String(nx.driver_first || locFirstUpper(nx.title)).toUpperCase();
+      return deadRow(nx.driver_phone
+        ? deadBtn('TEXT ' + esc(gearFirst), 'gear-text', { route: nx.route_id })
+        : deadBtn('COPY THE TEXT', 'gear-text', { route: nx.route_id }));
+    }
     if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') {
       var d2 = isoOf(nx.for_date) || cardDayOf(nx, 'for_date');
       return deadRow(deadBtn('SEE THE PHONES', 'cycle-phones', { date: d2, driver: nx.driver_id }));
@@ -9635,7 +9643,7 @@
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -9808,6 +9816,17 @@
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
     if (act === 'nopkg-copy' || act === 'nopkg-sms') return noPackageSend(id, act === 'nopkg-sms');
+    /* release-c gear: text a driver who has not confirmed his wheelbarrow and strap. Nothing is recorded: the card
+       clears when his phone confirms them. */
+    if (act === 'gear-text') {
+      var gr = t.getAttribute('data-route');
+      var gx = ((state.todayData && state.todayData.needs_you) || []).filter(function (n) {
+        return n.type === 'DRIVER_GEAR_NOT_CONFIRMED' && n.route_id === gr; })[0];
+      if (!gx || !gx.gear_text) { toast('That text is not ready. Pull to refresh.'); return; }
+      if (!phoneWords(gx.driver_phone)) { copyText(gx.gear_text, 'No usable number for him. Copied instead.'); return; }
+      textInGoogleVoice(gx.gear_text, gx.driver_phone, gx.driver_first || null);
+      return;
+    }
     if (act === 'nopkg-outside') return noPackageOutside(id);
     if (act === 'nopkg-follow') return noPackageFollow(id);
     if (act === 'fee-copy') return feeCopy();

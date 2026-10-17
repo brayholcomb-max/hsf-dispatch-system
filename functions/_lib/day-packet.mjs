@@ -43,6 +43,7 @@ import { committedPlan, repairSignals } from './committed-plan.mjs';
 import { phoneReadinessForDay, currentDriverGeneration } from './phone-readiness.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 import { businessToday } from './business-date.mjs';
+import { isStaleToday } from './readiness.mjs';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -414,10 +415,12 @@ export async function dayPacketFacts(db, date, { env = null, requestUrl = null, 
        FROM driver_availability WHERE delivery_date = ? AND driver_id IN (${marks})`
   ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []) : [];
   const gear = driverIds.length ? ((await db.prepare(
-    `SELECT driver_id, item_key, state FROM driver_readiness
+    `SELECT driver_id, item_key, state, confirmed_at FROM driver_readiness
       WHERE delivery_date = ? AND driver_id IN (${marks}) AND item_key IN ('STRAPS', 'WHEELBARROW')
         AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []) : [];
+  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || [])
+    /* "In my truck right now" said on an earlier day is not said (release-c gear, readiness.mjs). */
+    .map((g) => (isStaleToday(g.item_key, g.state, g.confirmed_at, now) ? { ...g, state: 'PENDING' } : g)) : [];
   const departed = new Set(driverIds.length ? ((await db.prepare(
     `SELECT driver_id FROM route_departures WHERE delivery_date = ? AND driver_id IN (${marks})`
   ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []).map((r) => r.driver_id) : []);

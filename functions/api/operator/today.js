@@ -42,6 +42,8 @@ import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
 import { locationProblems } from '../../_lib/location-permission.mjs';
+import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
+import { testNowMs } from '../../_lib/send-check.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -184,6 +186,9 @@ export const onRequestGet = handler(async (context) => {
   /* release-c location: a driver on this day's or the next day's route whose phone is not sharing location
      properly. Started with the other early reads. */
   const locationP = quiet(locationProblems(db, { days: [date, tomorrow] }));
+  /* release-c gear: from 7 PM, a driver on tomorrow's route (or today's) who has not confirmed his wheelbarrow and
+     strap. Judged on the clock, not on the day being looked at (the test clock only where test controls are on). */
+  const gearP = quiet(gearNotConfirmed(db, { now: testNowMs(context) }));
   /* WHAT EACH DRIVER IS DOING, read once and reused — and the moment the last
      delivery was recorded, for the ones whose closeout is still open. */
   const workP = quiet(routesP.then(async ({ results: rs = [] }) => {
@@ -655,6 +660,16 @@ export const onRequestGet = handler(async (context) => {
       { driver_id: p.driver_id, route_id: p.route_id, route_date: p.route_date, for_date: p.route_date,
         driver_phone: p.driver_phone, location_problem: p.problem, location_problems: p.problems,
         location_phone: p.phone, recommended_action: p.tell });
+  }
+
+  /* WHEELBARROW AND STRAP NOT CONFIRMED (release-c gear, owner 2026-10-17: Bowman reached the barn with no
+     wheelbarrow). On Lyle's AND Bray's TODAY (task-ownership SHARED_TYPES), one per driver per day, in the owner's
+     words; ONE action, TEXT him (the words are prepared; HSF sends nothing). It clears by itself when his phone
+     confirms the gear for that date (gear-check.mjs). Tomorrow's is a warning; the morning of, it is hard. */
+  for (const g of (await gearP.catch(() => [])) || []) {
+    add(g.is_today ? 'HARD' : 'WARN', 'DRIVER_GEAR_NOT_CONFIRMED', g.headline, g.detail,
+      { driver_id: g.driver_id, route_id: g.route_id, route_date: g.route_date, for_date: g.route_date,
+        driver_phone: g.driver_phone, driver_first: g.driver_first, gear_text: g.text });
   }
 
   /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY

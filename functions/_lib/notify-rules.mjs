@@ -91,6 +91,12 @@ export const NOTIFY_KINDS = [
      per day (notification_sends keys it on the route), cleared by itself when the phone is back on Always. */
   { category: 'DRIVER_LOCATION_OFF', owner: 'OPERATOR', urgent: false, default_to: 'BOTH',
     label: 'A driver\u2019s phone is not sharing location properly (not on Always, location off, or sharing turned off)' },
+  /* release-c gear (owner 2026-10-17, after Bowman reached the barn with no wheelbarrow): from 7 PM the evening
+     before, Lyle and Bray both hear about a driver on tomorrow's route who has not confirmed his wheelbarrow and
+     strap. Once per driver per day (notification_sends keys it on the route), cleared by itself when his phone
+     confirms them (gear-check.mjs). */
+  { category: 'DRIVER_GEAR_NOT_CONFIRMED', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
+    label: 'A driver on tomorrow\u2019s route has not confirmed his wheelbarrow and strap (from 7 PM the night before)' },
   /* ops-lane-1 (owner 2026-10-05): both of them are reminded, whoever acts first wins. Once an
      evening at most, never in quiet hours (reorder-notify.mjs). */
   { category: 'REORDER_DUE', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
@@ -250,6 +256,7 @@ export function decide(rules, ev, nowMs = Date.now()) {
  *   drop:<route id>        a driver who dropped out
  *   late:<route id>        a driver who has not left the barn
  *   loc:<route id>         a driver whose phone is not sharing location properly
+ *   gear:<route id>        a driver who has not confirmed his wheelbarrow and strap for the day
  *   stop:<route stop id>   a customer's promise at risk */
 export function cardKeyFor(ev) {
   if (!ev) return null;
@@ -261,6 +268,7 @@ export function cardKeyFor(ev) {
     case 'ROUTE': return 'drop:' + id;
     case 'ROUTE_LATE': return 'late:' + id;
     case 'ROUTE_LOCATION': return 'loc:' + id;
+    case 'ROUTE_GEAR': return 'gear:' + id;
     case 'PROMISE_RISK': return 'stop:' + id;
     default: return null;
   }
@@ -275,6 +283,7 @@ export function cardKeysOfNeed(n) {
   if (n.type === 'DRIVER_DROPPED_OUT' && n.route_id) keys.push('drop:' + n.route_id);
   if (n.type === 'ROUTE_NOT_STARTED' && n.route_id) keys.push('late:' + n.route_id);
   if (n.type === 'DRIVER_LOCATION_NOT_ALWAYS' && n.route_id) keys.push('loc:' + n.route_id);
+  if (n.type === 'DRIVER_GEAR_NOT_CONFIRMED' && n.route_id) keys.push('gear:' + n.route_id);
   if (n.type === 'PROMISE_AT_RISK' && n.route_stop_id) keys.push('stop:' + n.route_stop_id);
   return keys;
 }

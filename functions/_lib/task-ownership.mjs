@@ -177,6 +177,10 @@ const AREA_BY_TYPE = {
      card is Lyle's to act on. */
   DRIVER_LOCATION_NOT_ALWAYS: AREAS.OPERATIONS,
 
+  /* A DRIVER WHO HAS NOT CONFIRMED HIS WHEELBARROW AND STRAP (release-c gear, owner 2026-10-17): a text to the
+     driver the evening before, so operations; on Lyle's AND Bray's TODAY (SHARED_TYPES), whoever texts first. */
+  DRIVER_GEAR_NOT_CONFIRMED: AREAS.OPERATIONS,
+
   /* ---- problems a driver reported from the road: Lyle ----
      These are `exceptions` rows, prefixed PROBLEM_. Access, a cancellation, a
      reload, an order that changed after the route was approved: every one of
@@ -342,7 +346,9 @@ export function assignOwnership(needs) {
 /* Referrals (owner, 10/8): a referred customer whose referrer is not driving is on both Lyle's and Bray's TODAY. */
 /* A customer who has an issue (day-after-1): Bray raises it from the day-after sheet and Lyle plans the make-good,
    so the case is on both of their TODAYs and ranks above the routine texts on each. */
-export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE']);
+/* A driver who has not confirmed his wheelbarrow and strap (release-c gear): "a TODAY card for both". */
+export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
+  'DRIVER_GEAR_NOT_CONFIRMED']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

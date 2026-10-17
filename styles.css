@@ -824,6 +824,21 @@ mark { background: #ffe680; color: inherit; padding: 0 2px; border-radius: 3px; 
 .check--gear .check-txt { overflow-wrap: anywhere; }
 .check--gear.check--on { background: var(--ok-tint); border-color: var(--ok); }
 .gear-cb { flex: 0 0 auto; width: 30px; height: 30px; margin: 0; accent-color: var(--ok); cursor: pointer; }
+/* NO WHEELBARROW OR STRAP = YOU CAN'T DRIVE (owner 2026-10-17). The two a driver cannot work without, first,
+   big and red, under the owner's words (YOU BRING, and START TODAY's "in my truck right now"); the leaf
+   blower or broom after them, quieter. A ticked row still turns green. */
+.gear-must {
+  border: 3px solid var(--danger); border-left-width: 8px; border-radius: var(--r);
+  background: var(--danger-tint); padding: 12px; margin-bottom: 10px;
+}
+.gear-must-line { margin: 0 0 10px; font-size: 22px; line-height: 1.2; font-weight: 900; color: var(--danger); overflow-wrap: anywhere; }
+.gear-must .check { font-size: 20px; border-color: var(--danger); }
+.gear-must .check-txt { font-weight: 800; overflow-wrap: anywhere; }
+.gear-must .check:last-child { margin-bottom: 0; }
+.gear-must .check--on, .gear-must .check[aria-pressed="true"] { border-color: var(--ok); }
+.gear-must--barn { margin-bottom: 14px; }
+.check--gear-quiet { font-size: 15px; }
+.check--gear-quiet .check-txt { font-weight: 500; }
 .rowlink[disabled] { opacity: 0.5; cursor: not-allowed; }
 
 /* ---------- Say this to the customer (livefix-3-store-4, Driver 4.20.14) ----------
