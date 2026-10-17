@@ -1,0 +1,17 @@
+-- 0104: STACKED BY DEFAULT, AND REMEMBERED AS A DEFAULT (owner 2026-10-16, release C change 6).
+--
+-- Every new order that does not state its service is written STACKED (functions/_lib/orders.mjs). This column
+-- records that the STACKED was the intake default and not something the customer or a person said, because the
+-- difference decides two things at intake:
+--
+--   * DUPLICATE DETECTION reads a defaulted service as "not stated" (a blank matches any service), so the same
+--     order arriving in both sheets (the old form asks nothing about stacking, the website does) or as the
+--     website's sparse + complete rows is still ONE delivery, never a "different service" conflict;
+--   * a later row of the SAME submission that states a service replaces the default, with the price it was
+--     quoted at, so a stated DUMPED is never blocked by a default.
+--
+-- An Operator's service change is recorded in order_changes (field 'service') and ends the default's standing
+-- without touching this column; a later intake row that states a service clears it.
+--
+-- Additive. Every existing order reads 0: no existing order is rewritten.
+ALTER TABLE orders ADD COLUMN service_defaulted INTEGER NOT NULL DEFAULT 0 CHECK (service_defaulted IN (0, 1));

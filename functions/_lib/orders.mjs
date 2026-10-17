@@ -101,20 +101,25 @@ export function validateOrderPayload(p) {
   return null;
 }
 
+/* A SERVICE NOBODY STATED (2026-10-16, migration 0104): the order's STACKED is the intake default and no Operator
+   has changed the service since (order_changes records every Operator service change). Read on `orders`. */
+const UNSTATED_SERVICE_SQL = `(orders.service_defaulted = 1 AND NOT EXISTS (
+  SELECT 1 FROM order_changes c WHERE c.order_id = orders.id AND c.field = 'service'))`;
+
 /* The canonical-order INSERT as a statement, so it can join the import batch. */
 function orderInsertStatement(db, id, key, fields, ts) {
   return db.prepare(
     `INSERT INTO orders
-       (id, canonical_key, customer_name, title, phone, email, address, package, service,
+       (id, canonical_key, customer_name, title, phone, email, address, package, service, service_defaulted,
         custom_pieces, amount_due_cents, amount_override_cents, amount_override_reason,
         expected_home, review_status, placement_access, time_window, time_commitment,
         notes, requested_date, planned_date, payment_preference, burn_by_context,
         quoted_amount_cents, quoted_amount_source,
         order_status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?)`
   ).bind(
     id, key, fields.customer_name, fields.title, fields.phone, fields.email, fields.address,
-    fields.package, fields.service, fields.custom_pieces,
+    fields.package, fields.service, fields.service_defaulted ? 1 : 0, fields.custom_pieces,
     fields.amount_due_cents, fields.amount_override_cents, fields.amount_override_reason,
     fields.expected_home, fields.review_status, fields.placement_access, fields.time_window,
     fields.time_commitment, fields.notes, fields.requested_date, fields.planned_date,
@@ -188,13 +193,31 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
 
      An explicit amount in the payload still wins: a legacy import that carries
      its own historical price must not be silently repriced at today's rates. */
+  /* STACKED UNLESS THE ORDER SAYS OTHERWISE (owner 2026-10-16, release C).
+
+     Every new order that does not state its service is STACKED: the website, the old Google form, a by-hand
+     Operator order, any import. The Driver and the Operator switch it to DUMPED when that is what happens.
+     Money does not move: a blank service was already priced as stacked (the no-stacking discount applies only
+     to DUMPED), and a stated DUMPED is never replaced by the default.
+
+     The order REMEMBERS that it was a default (orders.service_defaulted, migration 0104), because one
+     submission arrives as several rows: the website's sparse row and its complete twin, and the old form
+     (which asks nothing about stacking) beside the website row. So:
+       - duplicate detection reads a defaulted service as not stated (UNSTATED_SERVICE_SQL), so the default
+         never turns a twin into a "different service" conflict or a second delivery;
+       - the canonical key is built from the row as it arrived, exactly as before;
+       - a later row of the same submission that states a service replaces the default, with the price that
+         row was quoted at (the replay below). */
+  const writtenService = fields.service || 'STACKED';
+  const serviceDefaulted = !fields.service;
+
   if ((fields.amount_due_cents === null || fields.amount_due_cents === undefined) &&
       fields.package) {
     try {
       const std = await getActiveStandards(db);
       const priced = priceStop(std, {
         pkg: fields.package,
-        service: fields.service,
+        service: writtenService,
         customPieces: fields.custom_pieces,
         amountOverrideCents: null,
         atDoorDump: false
@@ -261,7 +284,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
   /* 2. Compare against recent canonical orders. */
   const cutoff = new Date(Date.now() - CANDIDATE_WINDOW_DAYS * 86400000).toISOString();
   const { results: candidates = [] } = await db.prepare(
-    `SELECT id, customer_name, phone, address, package, service, amount_due_cents, created_at
+    `SELECT id, customer_name, phone, address, package,
+            CASE WHEN ${UNSTATED_SERVICE_SQL} THEN NULL ELSE service END AS service, amount_due_cents, created_at
        FROM orders
       WHERE order_status != 'CANCELED' AND created_at >= ?`
   ).bind(cutoff).all();
@@ -344,13 +368,30 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
      For a replay the order id is already known and fixed, so one call is
      correct. A NEW import mints a fresh id per attempt, so its extras are
      rebuilt inside the loop from a pure builder. */
-  /* A KNOWN TITLE CARRIES ONLY THROUGH A CONFIRMED IDENTITY (owner 2026-10-06, title-carryover.mjs):
-     a NEW order with no title of its own takes the one its confirmed canonical customer recorded, and
-     nothing otherwise. The audit row says where it came from. */
+  /* Mr./Ms. CARRIES OVER (owner 2026-10-16, title-carryover.mjs): a NEW order with no title of its own takes
+     the one recorded for the same person (same phone, same first name) on an earlier order or through their
+     confirmed identity, the Operator's latest edit winning; conflicting titles carry nothing. A stated title
+     always wins. The audit row says where it came from. */
   let titleCarry = null;
   if (verdict.decision === 'NEW' && !fields.title) {
     titleCarry = await carriedTitle(db, fields).catch(() => null);
     if (titleCarry && titleCarry.title) fields.title = titleCarry.title;
+  }
+
+  /* A STATED SERVICE THE REPLAY MAY NOT APPLY IS SAID, NOT DROPPED (2026-10-16). The default gives way to a
+     stated service only before the order is on a route; after that the frozen stop holds STACKED, so the row
+     is flagged for a person instead. */
+  if (verdict.decision === 'DUPLICATE' && fields.service && orderId) {
+    const cur = await db.prepare(
+      `SELECT service, ${UNSTATED_SERVICE_SQL} AS unstated,
+              EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = orders.id) AS routed
+         FROM orders WHERE id = ?`).bind(orderId).first().catch(() => null);
+    if (cur && Number(cur.unstated) && Number(cur.routed) && cur.service !== fields.service) {
+      reviewFlag = 1;
+      reviewReasonExtra = [reviewReasonExtra, 'This row says ' + fields.service + ', but the order is already on a route as ' +
+        cur.service + ' (the default: nobody had said). Check with the customer and change it on the order.']
+        .filter(Boolean).join(' · ');
+    }
   }
 
   const replayExtras = (extra && verdict.decision !== 'NEW')
@@ -366,7 +407,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
         : (attempt <= 5 ? baseKey + '-' + attempt
           : baseKey + '-' + Math.random().toString(36).slice(2, 8));
       candidateOrderId = newId('ord');
-      statements.push(orderInsertStatement(db, candidateOrderId, key, fields, ts));
+      statements.push(orderInsertStatement(db, candidateOrderId, key,
+        { ...fields, service: writtenService, service_defaulted: serviceDefaulted ? 1 : 0 }, ts));
     } else if (candidateOrderId) {
       /* A SECOND ROW FOR THE SAME ORDER FILLS IN WHAT THE FIRST ONE LACKED.
 
@@ -386,13 +428,29 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
          The amount rides along: `fields.amount_due_cents` was priced from THIS
          row's package against the active standards further up, so an order
          that gains a package here gains the matching price in the same
-         statement, and never a package without one. */
+         statement, and never a package without one.
+
+         ONE EXCEPTION, THE STACKED DEFAULT (2026-10-16). A service this order only has because nobody
+         stated one (service_defaulted, and no Operator change since) gives way to a DUPLICATE row of the
+         same submission that states one, and the amount follows from that row's own price in the same
+         statement, so the service and the money always agree. Never once the order is on a route (a stop
+         holds its frozen copy), and never without a price unless the order has none either. A row that
+         states no service changes nothing: the default is only ever WRITTEN for a new order. */
+      const stated = fields.service || null;
+      const priceOfRow = fields.amount_due_cents === undefined ? null : fields.amount_due_cents;
+      const replaceDefault = `(? = 1 AND ${UNSTATED_SERVICE_SQL} AND ? IS NOT NULL AND ? IS NOT service
+          AND (? IS NOT NULL OR amount_due_cents IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM route_stops s WHERE s.order_id = orders.id))`;
+      const rArgs = [verdict.decision === 'DUPLICATE' ? 1 : 0, stated, stated, priceOfRow];
       statements.push(db.prepare(
         `UPDATE orders SET
             package            = COALESCE(package, ?),
-            service            = COALESCE(service, ?),
+            service            = CASE WHEN ${replaceDefault} THEN ? ELSE COALESCE(service, ?) END,
             custom_pieces      = COALESCE(custom_pieces, ?),
-            amount_due_cents   = COALESCE(amount_due_cents, ?),
+            amount_due_cents   = CASE WHEN ${replaceDefault} THEN COALESCE(?, amount_due_cents)
+                                      ELSE COALESCE(amount_due_cents, ?) END,
+            service_defaulted  = CASE WHEN ${replaceDefault} OR (? IS NOT NULL AND ? = service) THEN 0
+                                      ELSE service_defaulted END,
             standards_rev      = COALESCE(standards_rev, ?),
             phone              = COALESCE(NULLIF(TRIM(phone), ''), ?),
             email              = COALESCE(NULLIF(TRIM(email), ''), ?),
@@ -413,8 +471,12 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
            mention them — standards_rev in particular, which only exists once
            something has been priced. An unmentioned field must bind as NULL so
            the COALESCE keeps whatever is already stored. */
-        ...[fields.package, fields.service, fields.custom_pieces,
-            fields.amount_due_cents, fields.standards_rev,
+        ...[fields.package,
+            ...rArgs, stated, stated,
+            fields.custom_pieces,
+            ...rArgs, priceOfRow, priceOfRow,
+            ...rArgs, stated, stated,
+            fields.standards_rev,
             fields.phone, fields.email, fields.address,
             fields.requested_date, fields.time_window, fields.time_commitment,
             fields.notes, fields.placement_access, fields.payment_preference,
@@ -439,7 +501,9 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       action: 'ORDER_IMPORT_' + verdict.decision,
       entityType: 'order', entityId: candidateOrderId,
       after: { raw_id: rawId, source_type: sourceType, source_key: sourceKey, reason: verdict.reason,
-        ...(titleCarry && titleCarry.title ? { title_carried: titleCarry.title, title_from_identity: titleCarry.identity_id } : {}) }
+        ...(titleCarry && titleCarry.title ? { title_carried: titleCarry.title, title_from_identity: titleCarry.identity_id,
+          title_carry: { why: titleCarry.why, from_orders: titleCarry.from_orders } } : {}),
+        ...(verdict.decision === 'NEW' && serviceDefaulted ? { service_defaulted: 'STACKED' } : {}) }
     }));
 
     if (extra) {
@@ -517,7 +581,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
         const key = attempt === 1 ? baseKey
           : (attempt <= 5 ? baseKey + '-' + attempt : null);
         const winner = key ? await db.prepare(
-          `SELECT id, customer_name, phone, address, package, service, amount_due_cents, created_at
+          `SELECT id, customer_name, phone, address, package,
+                  CASE WHEN ${UNSTATED_SERVICE_SQL} THEN NULL ELSE service END AS service, amount_due_cents, created_at
              FROM orders WHERE canonical_key = ?`).bind(key).first() : null;
 
         /* AND THE SAME EXEMPTION APPLIES HERE (5.0H.74).

@@ -451,7 +451,7 @@ console.log('\n== 8c. titles: only Mr. and Ms. are active; "Dr." stored reads un
     ["Ms. O'Brannigan", 'Nancy', null]);
 }
 
-console.log('\n== 8d. a title carries into a new order ONLY through a confirmed identity (owner 2026-10-06) ==');
+console.log('\n== 8d. a recorded title carries to the same person\'s new order: same phone + same first name, or a confirmed identity (owner 2026-10-16, was 10-06) ==');
 {
   const ordersApi = await import('../../functions/api/operator/orders.js');
   const { raw, db } = world();
@@ -487,16 +487,16 @@ console.log('\n== 8d. a title carries into a new order ONLY through a confirmed 
   eq('  an explicit title on the new order wins', await newOrder('Dana Carryover', '404-555-0201', { title: 'Mr.' }), 'Mr.');
   eq('shared household phone (a different first name): unknown', await newOrder('Eli Carryover', '404-555-0201'), null);
   identity('4045550202', 'Sam Suggested', ['Mr.'], { state: 'SUGGESTED' });
-  eq('an unconfirmed (SUGGESTED) link: unknown', await newOrder('Sam Suggested', '404-555-0202'), null);
+  eq('an unconfirmed (SUGGESTED) link proves nothing, but the same person\'s earlier order on this phone does (10/16): Mr.', await newOrder('Sam Suggested', '404-555-0202'), 'Mr.');
   identity('4045550203', 'Ray Rejected', ['Mr.'], { state: 'REJECTED' });
-  eq('a REJECTED link: unknown', await newOrder('Ray Rejected', '404-555-0203'), null);
+  eq('a REJECTED legacy link: the same person\'s earlier order on this phone still carries (10/16): Mr.', await newOrder('Ray Rejected', '404-555-0203'), 'Mr.');
   identity('4045550204', 'Cam Conflict', ['Mr.', 'Ms.']);
   eq('conflicting titles on the linked orders: unknown', await newOrder('Cam Conflict', '404-555-0204'), null);
   identity('4045550205', 'Dot Doctor', ['Dr.']);
   eq('only an inactive "Dr." on the linked orders: unknown', await newOrder('Dot Doctor', '404-555-0205'), null);
   order(raw, { name: 'Nina Namesake', title: 'Ms.', date: '2025-10-01', status: 'COMPLETED', phone: '404-555-0206' });
   eq('same name, no identity (name similarity is not a link): unknown', await newOrder('Nina Namesake', '404-555-0207'), null);
-  eq('  same phone, no identity (a phone alone is not a link): unknown', await newOrder('Nina Namesake', '404-555-0206'), null);
+  eq('  same phone + same first name, no identity: the earlier order\'s title carries (owner 2026-10-16): Ms.', await newOrder('Nina Namesake', '404-555-0206'), 'Ms.');
   const { carriedTitle } = await import('../../functions/_lib/title-carryover.mjs');
   eq('the reason is said, not guessed', (await carriedTitle(db, { phone: '404-555-0201', customer_name: 'Eli Carryover' })).why, 'DIFFERENT_PERSON_ON_PHONE');
   ok('  and the carried title is in the import audit', /title_carried/.test(JSON.stringify(raw.prepare(`SELECT after_json FROM audit_log WHERE action LIKE 'ORDER_IMPORT_%' ORDER BY rowid`).all())));

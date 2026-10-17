@@ -345,8 +345,9 @@ export function reasonWords(o) {
 /* THE REORDER GREETING USES THE ONE NAME RULE (customer-name.mjs, owner rule 2026-10-06).
    The app's own customer record: its name and recorded title. A linked identity (migration 0083):
    the SURNAME the owner confirmed, and no surname at all when the importer flagged surname_missing.
-   An identity carries no title, so an identity customer is greeted by first name unless the anchor
-   order recorded Mr. or Ms. Nothing is inferred: no "Mr." default, no title read from a first name. */
+   The title is the customer's LATEST RECORDED one (owner 2026-10-16): the endpoint sets `title` from
+   title-carryover.mjs (same phone, same first name, any of their orders or their confirmed identity). With none
+   recorded, the canonical greeting decides as for every other draft. */
 /* The importer stores surnames lower-cased (a match key). The spelling a customer reads comes from
    their own name when it carries that surname; a surname typed in one case is title-cased. */
 const oneCase = (w) => (w === w.toLowerCase() || w === w.toUpperCase()
