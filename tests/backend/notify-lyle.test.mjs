@@ -76,7 +76,9 @@ async function raiseNeed(db, { kind = 'NEED', date }) {
     ? { type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: date, urgency: 'HIGH', summary: 'A new plan needs approval' }
     : { type: 'DAY_STAFFING', entityType: 'delivery_date', entityId: date, urgency: 'HIGH', summary: 'STAFFING SHORT' }]);
 }
-const quietOff = (db) => writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
+/* The 7 PM wheelbarrow-and-strap alert (release-c gear) is off here: these fixtures put drivers on tomorrow's routes
+   with no phone, so after 7 PM Eastern it would buzz beside the kinds this suite is about (gear-night-before holds it). */
+const quietOff = (db) => writeRules(db, { quiet: { on: false }, kinds: { DRIVER_GEAR_NOT_CONFIRMED: { on: false } } }, { actor: 'TEST' });
 
 /* A day with one approved route for one driver, one customer, and nothing done yet. */
 function routeDay(raw, { date, leaves = '09:35', id = 'r1', said = 'YES' }) {

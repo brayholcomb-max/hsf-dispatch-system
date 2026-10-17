@@ -19,6 +19,7 @@
    never have to read fourteen items out loud down a phone. */
 
 import { newId, nowIso, auditStatement } from './db.mjs';
+import { businessDate } from './business-date.mjs';
 
 /* The list is data, not code, so adding "chains in December" is one line and
    the Operator's screen, the Driver's screen and the gate all move together. */
@@ -27,8 +28,11 @@ export const DEPARTURE_ITEMS = [
   { key: 'PHONE',         label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
   { key: 'WATER',         label: 'Water',                        ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
   { key: 'GLOVES_BOOTS',  label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
-  { key: 'WHEELBARROW',   label: 'Your own wheelbarrow',          ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.' },
-  { key: 'STRAPS',        label: 'Your own tie-down strap',       ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.' },
+  /* IN MY TRUCK RIGHT NOW (release-c gear, owner 2026-10-17: Bowman reached the barn with no wheelbarrow).
+     `today_only`: a confirmation counts only on the business day it was made, so a tick from the night
+     before does not let the truck leave in the morning (isStaleToday). */
+  { key: 'WHEELBARROW',   label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
+  { key: 'STRAPS',        label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
   { key: 'BLOWER_BROOM',  label: 'Blower or broom',              ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
   { key: 'WEATHER_GEAR',  label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.' },
@@ -63,8 +67,17 @@ export const RETURN_ITEMS = [
 ];
 
 const REQUIRED_DEPARTURE = DEPARTURE_ITEMS.filter((i) => !i.optional).map((i) => i.key);
+export const TODAY_ONLY = DEPARTURE_ITEMS.filter((i) => i.today_only).map((i) => i.key);
 
-export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTION' } = {}) {
+/* A wheelbarrow or strap CONFIRMED on an earlier business day than `now` is not an answer now: it is
+   still to confirm, and the time it was last said is kept beside it (earlier_confirmed_at). */
+export function isStaleToday(itemKey, state, confirmedAt, now = Date.now()) {
+  if (state !== 'CONFIRMED' || TODAY_ONLY.indexOf(itemKey) === -1) return false;
+  const t = Date.parse(confirmedAt || '');
+  return Number.isFinite(t) && businessDate(t) < businessDate(now);
+}
+
+export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const { results = [] } = await db.prepare(
     `SELECT item_key, state, note, confirmed_by, confirmed_at
        FROM driver_readiness
@@ -74,15 +87,18 @@ export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTIO
 
   const items = DEPARTURE_ITEMS.map((def) => {
     const row = byKey.get(def.key);
+    const stale = !!row && isStaleToday(def.key, row.state, row.confirmed_at, now);
     return {
       key: def.key, label: def.label, why: def.why,
       ownership: def.ownership, optional: !!def.optional,
       /* The phone answers this one from real state; it is never drawn as a question. */
       system: !!def.system,
-      state: row ? row.state : 'PENDING',
+      today_only: !!def.today_only,
+      state: stale ? 'PENDING' : (row ? row.state : 'PENDING'),
       note: row ? row.note : null,
-      confirmed_by: row ? row.confirmed_by : null,
-      confirmed_at: row ? row.confirmed_at : null
+      confirmed_by: row && !stale ? row.confirmed_by : null,
+      confirmed_at: row && !stale ? row.confirmed_at : null,
+      ...(stale ? { earlier_confirmed_at: row.confirmed_at } : {})
     };
   });
 
@@ -115,7 +131,7 @@ export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTIO
    drift apart.
 
    Returns a Map of driver_id → { ready, missing, summary }. */
-export async function readinessForDrivers(db, driverIds, date, { dataMode = 'PRODUCTION' } = {}) {
+export async function readinessForDrivers(db, driverIds, date, { dataMode = 'PRODUCTION', now = Date.now() } = {}) {
   const out = new Map();
   const ids = [...new Set((driverIds || []).filter(Boolean))];
   if (!ids.length) return out;
@@ -133,13 +149,14 @@ export async function readinessForDrivers(db, driverIds, date, { dataMode = 'PRO
     const slice = ids.slice(i, i + CHUNK);
     const q = slice.map(() => '?').join(',');
     const { results = [] } = await db.prepare(
-      `SELECT driver_id, item_key, state
+      `SELECT driver_id, item_key, state, confirmed_at
          FROM driver_readiness
         WHERE delivery_date = ? AND data_mode = ? AND driver_id IN (${q})`
     ).bind(date, dataMode, ...slice).all();
     for (const r of results) {
       if (!byDriver.has(r.driver_id)) byDriver.set(r.driver_id, new Map());
-      byDriver.get(r.driver_id).set(r.item_key, r.state);
+      byDriver.get(r.driver_id).set(r.item_key,
+        isStaleToday(r.item_key, r.state, r.confirmed_at, now) ? 'PENDING' : r.state);
     }
   }
 

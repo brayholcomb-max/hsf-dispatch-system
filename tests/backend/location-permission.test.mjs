@@ -149,7 +149,9 @@ console.log('\n== 3. the judgement ==');
 console.log('\n== 4-7. who is asked about, TODAY, the push, NOW ==');
 {
   const { raw, db } = freshDb();
-  await writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
+  /* The 7 PM wheelbarrow-and-strap alert (release-c gear) is off here: tomorrow's drivers below have no gear receipt,
+     so after 7 PM Eastern it would buzz Lyle and Bray beside the location alerts this suite counts. */
+  await writeRules(db, { quiet: { on: false }, kinds: { DRIVER_GEAR_NOT_CONFIRMED: { on: false } } }, { actor: 'TEST' });
   const at = iso();
   for (const [sid, ident] of [['lyle', 'OPERATOR'], ['bray', 'BRAY'], ['drv', 'DRIVER']]) {
     ins(raw, 'push_subscriptions', { id: 'sub_' + sid, identity: ident, endpoint: 'https://push.test/' + sid,

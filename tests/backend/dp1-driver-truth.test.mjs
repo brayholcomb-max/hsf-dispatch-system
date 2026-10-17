@@ -77,12 +77,16 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   const shaven = sop.START_CHECKLIST.filter((i) => i.id === 'shaven')[0] || {};
   ok('the grooming item says no piercings (owner 2026-10-13)', /clean-shaven/i.test(shaven.text || '') && /no piercings/i.test(shaven.text || ''), shaven.text);
   /* YOU BRING (owner 2026-10-14): HSF provides no wheelbarrow, strap or cleanup tool. One sentence, in the SOP data, shown word for word on three screens. */
-  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.');
+  /* release-c gear (owner 2026-10-17): the "you do not leave" half is now the red must line over the wheelbarrow and strap. */
+  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.');
+  eq('  and the red line over the two is the owner\'s plain words', (sop.YOU_BRING || {}).must, 'No wheelbarrow or strap = you can\u2019t drive');
+  eq('  the wheelbarrow and the strap are the must items, the blower or broom is not', ((sop.YOU_BRING || {}).items || []).map((i) => !!i.must), [true, true, false]);
   eq('  headed YOU BRING', (sop.YOU_BRING || {}).title, 'YOU BRING');
   ok('  no em dash', !/[\u2014\u2013]/.test((sop.YOU_BRING || {}).text || ''));
   const gear = ['barrow', 'strap', 'cleanup'].map((id) => sop.START_CHECKLIST.filter((i) => i.id === id)[0] || {});
-  ok('  the three checklist items it matches are still there and still say YOUR OWN / leaf blower OR broom',
-    /YOUR OWN wheelbarrow/.test(gear[0].text || '') && /YOUR OWN tie-down strap/.test(gear[1].text || '') && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
+  ok('  the three checklist items it matches are still there: in my truck right now (asked today), and leaf blower OR broom',
+    gear[0].text === 'Wheelbarrow is in my truck right now' && gear[1].text === 'Strap is in my truck right now' && gear[0].today === true &&
+    gear[1].today === true && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
   /* Driver 4.20.10: the notice is a check-off. Three tick boxes, the owner's plain words, in the SOP data. */
   eq('the YOU BRING check-off has three tick boxes with the exact labels',
     ((sop.YOU_BRING || {}).items || []).map((i) => i.text),
@@ -92,7 +96,8 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
   ok('START TODAY\'s departure list requires the wheelbarrow, the strap and the blower or broom (none optional)',
     ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => byKey[k] && !byKey[k].optional && byKey[k].ownership === 'DRIVER_OWNED'));
-  eq('  and says "your own" for the wheelbarrow and the strap', [byKey.WHEELBARROW.label, byKey.STRAPS.label], ['Your own wheelbarrow', 'Your own tie-down strap']);
+  eq('  and asks the wheelbarrow and the strap fresh at the barn (release-c gear)', [byKey.WHEELBARROW.label, byKey.STRAPS.label, !!byKey.WHEELBARROW.today_only, !!byKey.STRAPS.today_only],
+    ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', true, true]);
 }
 
 console.log('\n== one departure ==');

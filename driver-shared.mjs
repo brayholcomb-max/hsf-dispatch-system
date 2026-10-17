@@ -1269,8 +1269,8 @@ export const DEPARTURE_ITEMS_LOCAL = [
   { key: 'PHONE', label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
   { key: 'WATER', label: 'Water', ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
   { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
-  { key: 'WHEELBARROW', label: 'Your own wheelbarrow', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.' },
-  { key: 'STRAPS', label: 'Your own tie-down strap', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.' },
+  { key: 'WHEELBARROW', label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
+  { key: 'STRAPS', label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
   { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
   { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.' },
@@ -1295,7 +1295,7 @@ export const RETURN_ITEMS_LOCAL = [
 export function readinessSkeleton(date) {
   const items = DEPARTURE_ITEMS_LOCAL.map((d) => ({
     key: d.key, label: d.label, why: d.why, ownership: d.ownership,
-    optional: !!d.optional, system: !!d.system,
+    optional: !!d.optional, system: !!d.system, today_only: !!d.today_only,
     state: 'PENDING', note: null, confirmed_by: null, confirmed_at: null
   }));
   return {
@@ -1406,13 +1406,18 @@ function mergeLocalReadiness(server, date) {
     return dep ? { ...r, departed: true, departed_at: dep.clientDepartedAt, departure_pending_sync: true } : r;
   };
   const mine = localReadiness()[date];
-  if (!mine || !server) return withDeparture(server);
+  if (!server) return withDeparture(server);
+  if (!mine && !(server.items || []).some(staleToday)) return withDeparture(server);
+  /* The later of the two times: a tap here this morning is newer than HSF's copy of last night's. */
+  const later = (a, b) => (!a ? b : (!b ? a : (String(a) > String(b) ? a : b)));
   const apply = (list, phase) => (list || []).map((i) => {
-    const rec = mine[phase + ':' + i.key];
+    const rec = mine && mine[phase + ':' + i.key];
     return rec ? { ...i, state: rec.state, note: rec.note || i.note,
-      confirmed_at: i.confirmed_at || rec.at, pending_sync: true } : i;
+      confirmed_at: rec.state === 'CONFIRMED' ? later(i.confirmed_at, rec.at) : (i.confirmed_at || rec.at), pending_sync: true } : i;
   });
-  const items = apply(server.items, 'DEPARTURE');
+  /* IN MY TRUCK RIGHT NOW (release-c gear): a wheelbarrow or strap tick from an earlier day is still to do. */
+  const items = apply(server.items, 'DEPARTURE').map((i) => (staleToday(i)
+    ? { ...i, state: 'PENDING', earlier_confirmed_at: i.confirmed_at, confirmed_at: null } : i));
   const required = items.filter((i) => !i.optional);
   return withDeparture({
     ...server,
@@ -1423,6 +1428,21 @@ function mergeLocalReadiness(server, date) {
     ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE') &&
       !items.some((i) => i.state === 'PROBLEM')
   });
+}
+
+/* The business day of an instant, and of now (Georgia's, from the page's HSFBusinessDate). */
+const TODAY_ONLY_KEYS = DEPARTURE_ITEMS_LOCAL.filter((d) => d.today_only).map((d) => d.key);
+function businessDayOf(ms) {
+  try {
+    if (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) return HSFBusinessDate.today(ms);
+  } catch { /* fall through */ }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+/* A CONFIRMED wheelbarrow or strap said on an earlier day than now (readiness.mjs isStaleToday). */
+function staleToday(i) {
+  if (!i || i.state !== 'CONFIRMED' || !(i.today_only || TODAY_ONLY_KEYS.indexOf(i.key) !== -1)) return false;
+  const t = Date.parse(i.confirmed_at || '');
+  return Number.isFinite(t) && businessDayOf(t) < businessDayOf(Date.now());
 }
 
 async function confirmReadiness(itemKey, opts = {}) {
@@ -1436,7 +1456,10 @@ async function confirmReadiness(itemKey, opts = {}) {
   const phase = opts.phase || 'DEPARTURE';
   const date = opts.date || '';
   const st = opts.state || 'CONFIRMED';
-  const key = 'rdy_' + itemKey + '_' + date + '_' + phase + '_' + st;
+  /* A wheelbarrow or strap tick carries the day it was made (release-c gear): this morning's is a new fact,
+     never a replay of last night's, so the server records its time and lets the truck leave. */
+  const key = 'rdy_' + itemKey + '_' + date + '_' + phase + '_' + st +
+    (phase === 'DEPARTURE' && TODAY_ONLY_KEYS.indexOf(itemKey) !== -1 ? '_' + businessDayOf(Date.now()) : '');
 
   /* LOCAL FIRST. The tick belongs to the driver the moment they tap it. */
   const all = localReadiness();

@@ -32,7 +32,9 @@ const CATEGORIES = [
   /* delivery-fee-economics-1 */
   'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER', 'LONG_DISTANCE_UNMEASURED',
   /* release-c location */
-  'DRIVER_LOCATION_OFF'
+  'DRIVER_LOCATION_OFF',
+  /* release-c gear */
+  'DRIVER_GEAR_NOT_CONFIRMED'
 ];
 
 export const onRequestPost = handler(async (context) => {

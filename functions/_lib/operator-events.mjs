@@ -46,6 +46,7 @@ import { snoozedTasks, SUPPRESS_PREFIX, suppressKey } from './task-actions.mjs';
 import { PUSH_KINDS, isPushKind, notificationFor, loadFacts, targetFor, notifyUrl, shortDay } from './notify-target.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
 import { locationProblems } from './location-permission.mjs';
+import { gearNotConfirmed } from './gear-check.mjs';
 import { reorderEvent } from './reorder-notify.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
 
@@ -193,7 +194,7 @@ async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, gearRows, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
@@ -238,6 +239,8 @@ async function deriveDesired(db, { today, now }) {
     routesNotStarted(db, { date: today, nowMs: Date.parse(now) }).catch(() => []),
     /* A driver on today's or tomorrow's route whose phone is not sharing location properly (release-c location). */
     locationProblems(db, { days: [today, tomorrow], now: Date.parse(now) }).catch(() => []),
+    /* A driver on tomorrow's route (from 7 PM) or today's who has not confirmed his wheelbarrow and strap (release-c gear). */
+    gearNotConfirmed(db, { now: Date.parse(now) }).catch(() => []),
     /* delivery-fee-economics-1: an order measured past the free limit whose fee text has not been
        sent yet. The policy sets the fee; Lyle is told to text it. */
     q(`SELECT b.id AS obligation_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
@@ -325,6 +328,16 @@ async function deriveDesired(db, { today, now }) {
       /* NEWS WHEN HSF FIRST SEES IT MATTER (no occurred_at: the moment of this sync). A phone that has said
          While Using since last month becomes news the day he is put on a route, not never. */
       push_category: 'DRIVER_LOCATION_OFF' });
+  }
+  /* WHEELBARROW AND STRAP NOT CONFIRMED (release-c gear, owner 2026-10-17). One state per route, so one per driver
+     per day; the push goes once per route (notification_sends) to Lyle and Bray (notify-rules.mjs). When his
+     phone confirms the gear for that date (or he says it at the barn, or leaves) the state is no longer derived
+     and the row resolves by itself. */
+  for (const g of gearRows) {
+    put({ source: 'ROUTE_GEAR', event_type: 'DRIVER_GEAR_NOT_CONFIRMED', severity: 'ACTION_REQUIRED', action_required: 1,
+      subject_type: 'route', subject_id: g.route_id, delivery_date: g.route_date,
+      owner: ownerFor('DRIVER_GEAR_NOT_CONFIRMED'), open_screen: 'today',
+      summary: g.headline, state_key: 'GEAR:' + g.route_id, push_category: 'DRIVER_GEAR_NOT_CONFIRMED' });
   }
   const noAnswerMs = (await noAnswerHours(db)) * 3600000;
   for (const r of ldNoAnswer) {
@@ -1046,6 +1059,7 @@ export const EVENT_WORDS = {
   PLANNER_FAILURE: 'Staffing answer failed',
   ROUTE_NOT_STARTED: 'Driver has not left',
   DRIVER_LOCATION_NOT_ALWAYS: 'Driver location setting',
+  DRIVER_GEAR_NOT_CONFIRMED: 'Wheelbarrow and strap not confirmed',
   CUSTOMER_COMPLAINT: 'Customer complaint',
   PAYMENT_MISMATCH: 'Payment does not match',
   REORDER_DUE: 'Reorder texts due',

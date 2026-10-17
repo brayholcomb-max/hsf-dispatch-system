@@ -15,8 +15,9 @@
  *       start empty on a new date; the receipt the Operator reads says whether the driver ticked;
  *   (c) PRACTICE: the same three ticks sit above the scenarios, which cannot be started until they are
  *       ticked; ticks made there count for setup;
- *   (d) START TODAY keeps the server departure list as its required check-off, worded "your own", and
- *       does not ask the same thing a second time;
+ *   (d) START TODAY keeps the server departure list as its required check-off ("Wheelbarrow is in my truck
+ *       right now", "Strap is in my truck right now" since release-c gear), and does not ask the same thing a
+ *       second time;
  *   and the boxes are real checkboxes, large tap targets, plain words, no em dash, nothing clipped, no
  *   sideways scroll, and no button or link in the block (a tick is not a commit).
  *
@@ -50,7 +51,9 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
   console.log('\nNOT RUN — no dev server'); console.log('PASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
 
-const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom. No strap or cleanup tool means you do not leave on the route.';
+/* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
+   wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
+const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.';
 const LABELS = ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have a leaf blower or broom'];
 const KEYS = ['barrow', 'strap', 'blower'];
 const tail = String(Date.now()).slice(-6);
@@ -315,11 +318,12 @@ try {
   await ev(`(function(){ HSFBusinessDate.today = window.__realToday; var r = HSFApp.getShift().sharedRoute; r.routeDate = ${J(DAY)}; HSFApp.render(); return 1; })()`);
   await wait(400);
 
-  console.log('\n== (d) START TODAY: already a required check-off, worded "your own", not asked twice ==');
+  /* release-c gear (owner 2026-10-17): the wheelbarrow and the strap are asked fresh at the barn, "in my truck right now". */
+  console.log('\n== (d) START TODAY: already a required check-off, "in my truck right now", not asked twice ==');
   await ev(`location.hash = '#/start'`); await wait(1800);
   const start = await bodyText();
-  ok('the barn list has "Your own wheelbarrow"', /Your own wheelbarrow/.test(start), start.slice(0, 500));
-  ok('  and "Your own tie-down strap"', /Your own tie-down strap/.test(start), start.slice(0, 500));
+  ok('the barn list has "Wheelbarrow is in my truck right now"', /Wheelbarrow is in my truck right now/.test(start), start.slice(0, 500));
+  ok('  and "Strap is in my truck right now"', /Strap is in my truck right now/.test(start), start.slice(0, 500));
   ok('  and the blower or broom', /blower or broom/i.test(start), start.slice(0, 500));
   eq('  and the three tick boxes are NOT repeated there', Number(await ev(`document.querySelectorAll('[data-gear="youbring"]').length`)), 0);
   ok('  the strap and cleanup rows are the required ones', Number(await ev(`document.querySelectorAll('#main .check--required').length`)) >= 2);

@@ -139,6 +139,10 @@ export const WORDS = {
   DRIVER_LOCATION_OFF: (ev, f) => ({
     title: f.driverFirst + ' ' + (LOCATION_PUSH[ev.level] || 'is not sharing location properly'),
     body: 'HSF may not see his truck ' + dayWords(ev.delivery_date, f.today) + '. Tap to see what to tell him.' }),
+  /* release-c gear: from 7 PM the night before (gear-check.mjs). Opens his card on TODAY, whose one action is TEXT him. */
+  DRIVER_GEAR_NOT_CONFIRMED: (ev, f) => ({
+    title: f.driverFirst + ' hasn\u2019t confirmed his wheelbarrow and strap',
+    body: 'For ' + dayWords(ev.delivery_date, f.today) + '. No wheelbarrow or strap = he can\u2019t drive. Tap to text him.' }),
   ROUTE_NO_SHOW: (ev, f) => ({
     title: f.driverFirst + ' hasn’t started his route',
     body: 'It is 45 minutes past the planned start. Tap to call ' + f.driverFirst + '.' }),
@@ -226,8 +230,8 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
   const evs = (events || []).filter(Boolean);
   const stopIds = evs.filter((e) => e.source === 'PROMISE_RISK').map((e) => e.subject_id);
   const excIds = evs.filter((e) => e.source === 'EXCEPTION').map((e) => e.subject_id);
-  const routeIds = evs.filter((e) => e.source === 'ROUTE' || e.source === 'ROUTE_LATE' || e.source === 'ROUTE_LOCATION')
-    .map((e) => e.subject_id);
+  const routeIds = evs.filter((e) => e.source === 'ROUTE' || e.source === 'ROUTE_LATE' || e.source === 'ROUTE_LOCATION' ||
+    e.source === 'ROUTE_GEAR').map((e) => e.subject_id);
   const oblIds = evs.map((e) => e.obligation_id).filter(Boolean);
   const recoveryIds = evs.filter((e) => e.source === 'RECOVERY').map((e) => e.subject_id);
 
@@ -284,7 +288,7 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
     } else if (ev.source === 'EXCEPTION') {
       const x = excBy.get(ev.subject_id);
       if (x) { f.exc = x; f.excType = x.type; f.order_id = x.order_id; f.route_date = x.route_date; order = orderBy.get(x.order_id) || null; }
-    } else if (ev.source === 'ROUTE' || ev.source === 'ROUTE_LATE' || ev.source === 'ROUTE_LOCATION') {
+    } else if (ev.source === 'ROUTE' || ev.source === 'ROUTE_LATE' || ev.source === 'ROUTE_LOCATION' || ev.source === 'ROUTE_GEAR') {
       const r = routeBy.get(ev.subject_id);
       if (r) { f.route = r; f.driver_id = r.driver_id; f.driverFirst = firstOf(r.driver_name, 'A driver'); f.driver_phone = r.driver_phone; f.route_date = r.route_date; }
     } else if (ev.source === 'RECOVERY') {
