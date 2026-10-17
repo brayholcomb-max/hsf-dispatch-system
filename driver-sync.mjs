@@ -80,6 +80,9 @@ export function stopSeedFromSnapshot(remoteStop) {
       orderAmountDueCents: remoteStop.visit.order_amount_due_cents == null ? null
         : Number(remoteStop.visit.order_amount_due_cents)
     } : null,
+    /* ANOTHER TRIP OF THIS ORDER COMES AFTER THIS ONE (release-c-1): an earlier planner trip, or the $0 first
+       truckload of a hand-split order. The review step is on the last trip only (owner 2026-10-16). */
+    laterTripFollows: remoteStop.later_trip_follows === true,
 
     /* A STOP THE SERVER ALREADY KNOWS IS DELIVERED STAYS DELIVERED (4.20.3, livefix-2).
        This seed never carried the stop's status, so a phone that downloaded a finished route again (it had
@@ -432,7 +435,10 @@ export function routeShapeFromRemote(remote) {
     stopOrderBasis: r.stop_order_basis || 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
     routeVersion: r.version == null ? null : Number(r.version),
     routeId: r.route_id || '',
-    routeDate: r.route_date || ''
+    routeDate: r.route_date || '',
+    /* When he is due at the barn, as approved ("6:45 AM", 405). Null when the route was approved without one. */
+    barnStartClock: r.starts_at_barn || null,
+    barnStartMin: Number.isFinite(Number(r.starts_at_barn_min)) && r.starts_at_barn_min !== null ? Number(r.starts_at_barn_min) : null
   };
 }
 

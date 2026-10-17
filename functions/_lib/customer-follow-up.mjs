@@ -46,6 +46,7 @@ import { salutationOrNull } from './customer-name.mjs';
 import { readConsent, suppressionFor } from './contact-consent.mjs';
 import { thankYouText } from './review-match.mjs';
 import { reviewRequestText } from './review-request.mjs';
+import { splitPartner, isZeroTrip, mentionedOrderIds } from './split-trips.mjs';
 import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil, reviewLinkRead, linkSentContext,
          REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, STAGES }
   from './review-consent.mjs';
@@ -383,7 +384,7 @@ async function candidates(db, { today, limit }) {
   const since = addDays(today, -(EXPIRED_COUNT_DAYS + 3));
   const sinceIso = (businessDayRange(since) || {}).startIso || (since + 'T00:00:00.000Z');
   const cols = `o.id, o.customer_name, o.title, o.phone, o.order_status, o.archived_at, o.planned_date,
-                o.requested_date, o.service`;
+                o.requested_date, o.service, o.amount_override_cents, o.amount_override_reason`;
   const live = `o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL`;
   const base = `o.order_status = 'COMPLETED' AND ${live}`;
   const [recent, owed] = await Promise.all([
@@ -413,7 +414,13 @@ async function candidates(db, { today, limit }) {
   const seen = new Set();
   const out = [];
   for (const o of [...(recent.results || []), ...(owed.results || [])]) {
-    if (!seen.has(o.id)) { seen.add(o.id); out.push(o); }
+    if (seen.has(o.id)) continue;
+    seen.add(o.id);
+    /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER IS NOT ITS OWN DELIVERY (release-c-1, owner 2026-10-16: the review is
+       asked on the LAST trip only). Its $0 half (split-trips.mjs: two orders naming each other) gets no check-in and
+       no review request; the paying half, the last trip, carries both. */
+    if (isZeroTrip(o) && mentionedOrderIds(o).length && await splitPartner(db, o).catch(() => null)) continue;
+    out.push(o);
   }
   return out;
 }
@@ -427,6 +434,8 @@ export async function dayAfterStates(db, orders, { today, actor = null } = {}) {
 /* ONE DELIVERY (the order sheet). */
 export async function followUpFor(db, order, { today, actor = null } = {}) {
   if (!order || !order.id || !today) return null;
+  /* The first truckload of a hand-split order: its follow-up is the paying (last) trip's (release-c-1). */
+  if (isZeroTrip(order) && mentionedOrderIds(order).length && await splitPartner(db, order).catch(() => null)) return null;
   const [s] = await dayAfterStates(db, [order], { today, actor });
   return s;
 }

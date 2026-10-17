@@ -168,6 +168,29 @@ try {
       follow: document.querySelectorAll('[data-followup]').length,
       firstFollowGreets: (function () { var r = document.querySelector('[data-followup]'); return r ? r.innerText : ''; })() }); })()`));
   ok('every row has at most ONE primary action', shape.onePrimary, shape);
+  /* QUIET CARDS (release-c-1, owner 2026-10-16: the message cards "look a little busy"). On the card: the name and the
+     number (tap to copy) on one line, then the kind of message and when it is due, in plain words; a status pill only
+     when something is wrong; why it is due, behind MORE with everything else. */
+  const quiet = JSON.parse(await js(`JSON.stringify((function(){
+    var rows = Array.prototype.slice.call(document.querySelectorAll('.msgq-row'));
+    var visiblePills = function (r) { return Array.prototype.filter.call(r.querySelectorAll('.pill'), function (p) { return !p.closest('.msgq-more'); }); };
+    return {
+      noReadyPill: rows.every(function (r) { return !visiblePills(r).some(function (p) { return /^(READY|NEEDS APPROVAL)$/.test(p.textContent.trim()); }); }),
+      noTypePill: rows.every(function (r) { return !r.querySelector('.rowcard-top .pill'); }),
+      kindPlain: rows.every(function (r) { var k = r.querySelector('.msgq-why .msgq-kind'); return !!k && !k.closest('.pill') && /^[A-Z][a-z]/.test(k.textContent); }),
+      numberOnTop: rows.filter(function (r) { return !!r.querySelector('.msgq-num'); }).every(function (r) { return !!r.querySelector('.rowcard-top .msgq-num'); }),
+      numbers: document.querySelectorAll('.msgq-row .rowcard-top .msgq-num').length,
+      whyBehindMore: rows.every(function (r) { var d = r.querySelector('.msgq-due'); return !d || !!d.closest('.msgq-more'); }),
+      whyKept: document.querySelectorAll('.msgq-row .msgq-more .msgq-due').length,
+      wrongStillShown: !!document.querySelector('.msgq-row .msgq-why [data-status="WAITING_ON_PLAN"]'),
+      visibleLines: Math.max.apply(null, rows.map(function (r) { return Array.prototype.filter.call(r.children, function (c) { return !c.hidden && !c.classList.contains('msgq-more'); }).length; }))
+    }; })())`));
+  ok('  quiet cards: no READY / NEEDS APPROVAL pill and no type pill on the card', quiet.noReadyPill && quiet.noTypePill, quiet);
+  ok('  the kind of message in plain words ("Day-after check-in", "Day before")', quiet.kindPlain, quiet);
+  ok('  the number on the name line, tap to copy, on every row that has one (' + quiet.numbers + ')', quiet.numberOnTop && quiet.numbers > 0, quiet);
+  ok('  why it is due is kept, behind MORE (' + quiet.whyKept + ' rows)', quiet.whyBehindMore && quiet.whyKept > 0, quiet);
+  ok('  what is wrong still shows on the card (WAITING ON APPROVED PLAN)', quiet.wrongStillShown, quiet);
+  ok('  three things on a card: who, what and when, the actions', quiet.visibleLines <= 3, quiet);
   ok('  and the words are behind MORE, so rows stay compact', shape.wordsHidden, shape);
   ok('  no row is taller than a quarter of a 390 screen (' + shape.tallest + 'px)', shape.tallest <= 230, shape);
   /* owner 2026-10-06: what blocks today's deliveries first, then overdue, due today, upcoming. */

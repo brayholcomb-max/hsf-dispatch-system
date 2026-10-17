@@ -16,7 +16,7 @@ import {
   configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan,
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
-  applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops,
+  applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
   fetchMyAvailability, sendMyAvailability
 } from './driver-sync.mjs';
@@ -2100,6 +2100,7 @@ async function sync({ manual = false } = {}) {
   reconcileDecidedCorrections(result.remote);
 
   if (plan.action === 'UP_TO_DATE') {
+    refreshRouteFacts(result.remote);
     if (manual) toast('Route is up to date');
     return { ok: true, action: 'UP_TO_DATE' };
   }
@@ -2172,6 +2173,23 @@ async function sync({ manual = false } = {}) {
   a.render();
   if (manual) toast('UPDATED ROUTE AVAILABLE — review it before accepting');
   return { ok: true, action: 'UPDATE_AVAILABLE' };
+}
+
+/* THE SAME ROUTE, A FACT ADDED SINCE IT WAS DOWNLOADED (release-c-1). A phone that already holds tonight's route at its
+   approved version is "up to date" and never re-applies it, so a route-level fact this release sends for the first
+   time (the barn time) is copied onto the held route here. Stops are never touched. */
+function refreshRouteFacts(remote) {
+  const a = app();
+  if (!a || !remote || !remote.route) return;
+  const shift = a.getShift();
+  const held = shift && shift.sharedRoute;
+  if (!held || (held.route_id || held.routeId) !== remote.route.route_id) return;
+  const facts = routeShapeFromRemote(remote);
+  if (held.barnStartMin === facts.barnStartMin && held.barnStartClock === facts.barnStartClock) return;
+  held.barnStartMin = facts.barnStartMin;
+  held.barnStartClock = facts.barnStartClock;
+  if (a.saveShift) a.saveShift();
+  if (a.renderIfIdle) a.renderIfIdle();
 }
 
 function apply(remote, plan) {

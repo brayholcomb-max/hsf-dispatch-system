@@ -127,9 +127,12 @@ try {
   ok('  and no START TODAY', !/START TODAY/.test(home));
   const prep = await js(`(function(){ var w = document.querySelector('#main [data-night-before]'); var b = w && w.querySelector('button');
     return b ? { act: b.getAttribute('data-act'), text: b.innerText.replace(/\\s+/g, ' ').trim(), cls: b.className, day: w.getAttribute('data-night-before') } : null; })()`);
-  ok('the one primary card says Prepare for <customer>', !!prep && prep.text.indexOf('Prepare for ' + MIKE) === 0 && /btn--primary/.test(prep.cls), prep);
+  /* release-c-1 (owner 2026-10-16): the card is redesigned: the customer's name on the card, the day above it, and the one
+     button says Prepare for tomorrow (release-c-driver.browser.mjs walks the card itself). */
   const dayName = new Date(DAY + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  ok('  with the route\'s day under it (' + dayName + ')', !!prep && prep.text.indexOf(dayName) > 0 && prep.day === DAY, prep);
+  const cardText = await js(`(document.querySelector('#main .nightcard') || {}).innerText || ''`);
+  ok('the one primary card names the customer and the day, and its button says Prepare for tomorrow',
+    !!prep && prep.text === 'Prepare for tomorrow' && /btn--primary/.test(prep.cls) && cardText.indexOf(MIKE) > -1 && cardText.toLowerCase().indexOf(dayName.toLowerCase()) > -1 && prep.day === DAY, [prep, cardText]);
   eq('  it is the only primary button on Home', await js(`document.querySelectorAll('#main .btn--primary').length`), 1);
   ok('  no em dash in what it says', !!prep && prep.text.indexOf('—') === -1, prep);
   const tile = await js(`(function(){ var b = document.querySelector('#main .hubgrid [data-act="goto-stops"]'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : null; })()`);
@@ -148,7 +151,7 @@ try {
   ok('  which has the YOU BRING check-off and the route and offline checks', /YOU BRING/i.test(await mainText()) && /Offline ready/.test(await mainText()));
   await render('#/stops'); await wait(500);
   const bar = await js(`(function(){ var b = document.querySelector('#actionbar button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
-  ok('the Stops screen\'s big button is Prepare, not Go to', bar.indexOf('Prepare for ' + MIKE) === 0, bar);
+  ok('the Stops screen\'s big button is Prepare, not Go to', bar.indexOf('Prepare for tomorrow') === 0, bar);
   const sid = sh.stops[0].id;
   await render('#/stop/' + sid); await wait(500);
   ok('the customer can be looked at the night before', await js(`!!document.querySelector('[data-stop-preview]')`));
@@ -195,11 +198,12 @@ try {
   await syncNow(); await render('#/home'); await wait(400);
   const dayName2 = new Date(DAY2 + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
   let label = await js(`(function(){ var b = document.querySelector('#main [data-night-before] button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
-  eq('two stops, days away: Prepare for ' + dayName2 + ': 2 stops (the day not said twice)', label, 'Prepare for ' + dayName2 + ': 2 stops');
+  eq('two stops, days away: Prepare for ' + dayName2, label, 'Prepare for ' + dayName2);
+  eq('  and the card names both customers', await js(`Array.prototype.map.call(document.querySelectorAll('#main .nightcard-who a'), function (a) { return a.textContent; }).length`), 2);
   const eve = await js(`HSFBusinessDate.addDays(${J(DAY2)}, -1)`);
   await setToday(eve); await render('#/home'); await wait(300);
   label = await js(`(function(){ var b = document.querySelector('#main [data-night-before] button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
-  eq('the evening before: Prepare for tomorrow: 2 stops, with the day under it', label, 'Prepare for tomorrow: 2 stops ' + dayName2);
+  eq('the evening before: Prepare for tomorrow', label, 'Prepare for tomorrow');
   await chrome.screenshot('night-before-home-two-stops-390');
   await setToday(null);
 
@@ -207,12 +211,12 @@ try {
   await setToday(DAY2);
   const s2 = (await shiftNow()).stops[0].id;
   await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); s.flow.parked = true; s.flow.startedDriving = true; s.flow.present = true; s.flow.cardReviewed = true;
-    s.flow.enoughWood = true; s.flow.step = 'placement'; s.flow.far = 'placement'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(s2)}; HSFApp.render(); return 1; })()`);
+    s.flow.enoughWood = true; s.flow.step = 'agenda'; s.flow.far = 'agenda'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(s2)}; HSFApp.render(); return 1; })()`);
   await wait(500);
   const say = await js(`(function(){ var b = document.querySelector('.saythis[data-say="agenda"]'); if (!b) return null; var w = b.querySelector('.saythis-words');
     return { head: b.querySelector('.saythis-head').textContent, words: w.textContent, size: parseFloat(getComputedStyle(w).fontSize), folded: !!b.closest('details'),
       top: b.getBoundingClientRect().top, bg: getComputedStyle(b).backgroundColor, color: getComputedStyle(w).color }; })()`);
-  ok('the agenda is on the screen under SAY THIS TO THE CUSTOMER, not folded away', !!say && say.head === 'SAY THIS TO THE CUSTOMER' && !say.folded, say);
+  ok('the agenda is on the screen under "Say something like this to the customer", not folded away', !!say && say.head === 'Say something like this to the customer' && !say.folded, say);
   ok('  with the one example in the owner\'s words, on the screen', !!say && say.words.indexOf('In order to make the best use of your time, I\'d love to show you to the truck') > -1 &&
     /100% satisfied, we.ll collect payment\. Does that work for you\? Let me know if you have any questions\./.test(say.words) && say.words.indexOf('—') === -1, say);
   ok('  large (20px or more) and white on dark', !!say && say.size >= 20 && say.color === 'rgb(255, 255, 255)', say);
@@ -227,17 +231,18 @@ try {
   ok('  none ticked yet', pts.every((p) => p.on === 'false'));
   ok('  the example and the note sit below the points, visible', await js(`(function(){ var e = document.querySelector('.saythis-example'); var p = document.querySelectorAll('.saypoint'); return !!e && e.getBoundingClientRect().top > p[p.length - 1].getBoundingClientRect().top && !e.closest('details'); })()`));
   ok('  "Your own words are fine. Hit all five points." is said small', /Your own words are fine\. Hit all five points\./.test(await mainText()) && await js(`parseFloat(getComputedStyle(document.querySelector('.saythis-note')).fontSize) <= 14`));
-  ok('  and placement keeps its own tap', await js(`!!document.querySelector('[data-act="flow-work-check"][data-key="placement"]')`));
+  ok('  and placement is the next step, with its own tap (release-c-1: the agenda comes first)', !(await js(`!!document.querySelector('[data-act="flow-work-check"][data-key="placement"]')`)));
   ok('no sideways scroll on the agenda step at 390', !(await hScroll()));
   await chrome.screenshot('agenda-step-390');
-  await click('[data-act="flow-work-check"][data-key="placement"]'); await wait(400);
   for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(350); }
   const stuck = await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); var b = document.querySelector('#actionbar .btn--primary'); return { step: s.flow.step, agenda: !!s.flow.checks.agenda, bar: b ? b.innerText.trim() : '', dis: b ? b.disabled : null }; })()`);
-  ok('placement and four of five points do not move on: the agenda is not said yet', stuck.step === 'placement' && !stuck.agenda && /Tick all five agenda points/.test(stuck.bar) && stuck.dis === true, stuck);
+  ok('four of five points do not move on: the agenda is not said yet', stuck.step === 'agenda' && !stuck.agenda && /Tick all five agenda points/.test(stuck.bar) && stuck.dis === true, stuck);
   await chrome.goto(API + '/#/stop/' + s2); await wait(2000);
   ok('a reload keeps the four ticks', await js(`document.querySelectorAll('.saypoint[aria-pressed="true"]').length`) === 4);
   await click('[data-key="agenda_payment"]'); await wait(500);
-  eq('with all five ticked the step moves on to moisture', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'moisture');
+  eq('with all five ticked the step moves on to placement', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'placement');
+  await click('[data-act="flow-work-check"][data-key="placement"]'); await wait(400);
+  eq('  and the placement tap moves on to moisture', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'moisture');
   eq('  and the agenda counts as said', await js(`!!HSFApp.stopById(${J(s2)}).flow.checks.agenda`), true);
   const ms = await js(`(function(){ var b = document.querySelector('.saythis[data-say="moisture"]'); if (!b) return null; return { words: b.querySelector('.saythis-words').textContent, folded: !!b.closest('details'),
     size: parseFloat(getComputedStyle(b.querySelector('.saythis-words')).fontSize) }; })()`);

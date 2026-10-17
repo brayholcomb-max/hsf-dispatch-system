@@ -3152,7 +3152,11 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    the phone's text setting works (tests/backend/operator-os.test.mjs counts px font sizes). */
 .msgq-row { padding: 0.625rem 0.75rem; margin-bottom: 0.5rem; }
 .msgq-row .rowcard-top strong { font-size: 1rem; }
-.msgq-why { overflow-wrap: anywhere; }
+/* Quiet cards (release-c-1): the name and the number on one line, the kind of message in plain muted words. */
+.msgq-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.25rem 0.75rem; }
+.msgq-top .msgq-num { font-size: 1rem; }
+.msgq-why { overflow-wrap: anywhere; margin-top: 0.125rem; }
+.msgq-kind { color: var(--muted, #5a6270); }
 .msgq-num { font: inherit; font-weight: 700; font-variant-numeric: tabular-nums; color: inherit; background: none; border: 0; padding: 0; margin: 0; text-decoration: underline; cursor: pointer; white-space: nowrap; }
 .msgq-why .pill { margin-right: 0.25rem; white-space: normal; }
 .msgq-act { margin-top: 0.5rem; }

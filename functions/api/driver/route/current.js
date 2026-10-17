@@ -35,6 +35,22 @@ import { getActiveStandards } from '../../../_lib/standards.mjs';
 import { customerAmountFor } from '../../../_lib/price-truth.mjs';
 import { isFillMySpace } from '../../../_lib/order-items.mjs';
 import { driverGreetName } from '../../../_lib/customer-name.mjs';
+import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split-trips.mjs';
+
+/* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
+   they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
+   from the plan's `starts_at_barn`, "6:45 AM"). The phone shows it rounded DOWN to the quarter hour and 15 minutes
+   earlier (barnByMin in app.js), so this sends the plan's own figure and nothing invented: a route approved without
+   one sends null and the phone says no barn time. */
+export function barnStartOf(plannedScheduleJson) {
+  let p = null;
+  try { p = plannedScheduleJson ? JSON.parse(plannedScheduleJson) : null; } catch { p = null; }
+  const clock = p && p.starts_at_barn ? String(p.starts_at_barn).trim() : '';
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(clock);
+  if (!m) return { starts_at_barn: null, starts_at_barn_min: null };
+  const h = Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0);
+  return { starts_at_barn: clock, starts_at_barn_min: h * 60 + Number(m[2]) };
+}
 
 const newDownloadId = () => newId('dl');
 
@@ -142,7 +158,7 @@ export const onRequestGet = handler(async (context) => {
             s.load_index, s.load_je, s.finalized_amount_cents,
             s.planned_arrival_min, s.planned_departure_min,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
-            o.pricing_treatment, o.service_recovery_id, o.fill_mode,
+            o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
             o.customer_name AS live_customer_name, o.title AS live_title,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
@@ -282,6 +298,8 @@ export const onRequestGet = handler(async (context) => {
         at_home_base: false
       })),
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
+      /* When he is due at the barn, as approved (release-c-1). */
+      ...barnStartOf(route.planned_schedule_json),
       /* COUNT OR NO COUNT, AS APPROVED (5.0H.81E). Frozen with the load bands at
          approval, from the one derivation. The phone never works it out; a
          route approved before this pass carries null, which means unknown. */
@@ -320,6 +338,16 @@ export const onRequestGet = handler(async (context) => {
       };
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
+      /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER (split-trips.mjs: two orders naming each other, this one at $0).
+         Another trip of the same order follows, so the review is asked on that last trip, not here (owner
+         2026-10-16: "review asked only on the LAST trip"). The planner's own trips say so in `visit`. */
+      const firstOfPair = new Set();
+      for (const s of stops) {
+        if (!isZeroTrip(s) || !mentionedOrderIds({ id: s.order_id, amount_override_reason: s.amount_override_reason }).length) continue;
+        const partner = await splitPartner(db, { id: s.order_id, amount_override_cents: s.amount_override_cents,
+          amount_override_reason: s.amount_override_reason }).catch(() => null);
+        if (partner) firstOfPair.add(s.id);
+      }
       return stops.map((s, i) => {
         let snap = {};
         try { snap = s.operational_snapshot_json ? JSON.parse(s.operational_snapshot_json) : {}; }
@@ -400,6 +428,9 @@ export const onRequestGet = handler(async (context) => {
             order_amount_due_cents: snap.visit.order_amount_due_cents == null ? null
               : Number(snap.visit.order_amount_due_cents)
           } : null,
+          /* ANOTHER TRIP OF THIS ORDER COMES AFTER THIS ONE (release-c-1): an earlier planner trip, or the $0 first
+             truckload of a hand-split pair. The review is asked on the last trip only. Not personal data. */
+          later_trip_follows: !!((snap.visit && Number(snap.visit.count) > 1 && !snap.visit.final) || firstOfPair.has(s.id)),
           /* The address is always visible: the driver needs to see the whole
              route order to drive it sensibly. */
           address: snap.address || ''

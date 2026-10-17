@@ -162,7 +162,8 @@ ok('and states it holds no customer information',
 /* ===================== PAYMENT BEFORE REVIEW ===================== */
 console.log('\n== payment comes before review, in every branch ==');
 const seqBlock = appJs.slice(appJs.indexOf('function stepSequence'), appJs.indexOf('function stepSequence') + 1200);
-const present = seqBlock.match(/seq = seq\.concat\(\['placement'[^\]]*\]\)/)[0];
+/* release-c-1: the agenda is its own step at the door, before placement. */
+const present = seqBlock.match(/seq = seq\.concat\(\['agenda', 'placement'[^\]]*\]\)/)[0];
 const absent = seqBlock.match(/seq = seq\.concat\(\['count'[^\]]*\]\)/)[0];
 ok('customer-present: payment then review',
   present.indexOf("'payment'") < present.indexOf("'review'") && present.includes("'payment'"));

@@ -2584,13 +2584,20 @@
     var u = String(identity || '').toUpperCase();
     return u === 'BRAY' ? 'Bray' : (u === 'OPERATOR' ? 'Lyle' : (identity || 'someone'));
   }
+  /* A STATUS ONLY WHEN SOMETHING IS WRONG (release-c-1, owner 2026-10-16: the cards "look a little busy"; owner rule
+     10/5: status is shown only when something is wrong). A ready row says nothing about being ready; a reorder not yet
+     approved says so behind MORE (sending it is the approval). */
   function msgqStatusHtml(it) {
     if (it.status === 'WAITING_ON_PLAN') return '<span class="pill pill--soft" data-status="WAITING_ON_PLAN">WAITING ON APPROVED PLAN</span>';
     if (it.stale_kind === 'PLAN_CHANGED') return '<span class="pill pill--bad" data-status="STALE">STALE · REVIEW UPDATE</span>';
     if (it.stale_kind === 'DRAFT_MAY_BE_STALE') return '<span class="pill pill--warn" data-status="STALE">DRAFT MAY BE STALE</span>';
     if (it.blocked_reason) return '<span class="pill pill--warn" data-status="BLOCKED">' + esc(it.blocked_reason) + '</span>';
-    if (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE') return '<span class="pill pill--soft" data-status="READY">NEEDS APPROVAL</span>';
-    return '<span class="pill pill--ok" data-status="READY">READY</span>';
+    return '';
+  }
+  /* "DAY BEFORE" -> "Day before": the kind of message, said quietly. */
+  function msgqKindWords(it) {
+    var w = String(MSGQ_TYPE[it.type] || it.type || '').toLowerCase();
+    return w.charAt(0).toUpperCase() + w.slice(1);
   }
   /* A test and styling hook, never shown: only these known words can reach the attribute. */
   var MSGQ_STATUS_KEYS = { READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', STALE: 'STALE', SUPPRESSED: 'SUPPRESSED' };
@@ -2609,6 +2616,9 @@
       ? '<p class="rowcard-meta">Edited by ' + esc(msgqWho(it.owner_edit.by)) + ' ' + esc(niceStamp(it.owner_edit.at)) + '</p>' : '';
     var more =
       (it.customer ? '<p class="rowcard-meta">Greets them as: <strong>' + esc(it.customer) + '</strong></p>' : '') +
+      /* Why it is due, and a reorder that is not approved yet: kept, behind MORE. */
+      (it.why_due ? '<p class="rowcard-meta msgq-due">' + esc(it.why_due) + '</p>' : '') +
+      (it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE' ? '<p class="rowcard-meta" data-status="NEEDS_APPROVAL">Not approved yet. Sending it is the approval.</p>' : '') +
       (it.stale_reason ? '<p class="note-inline note-inline--warn">' + esc(it.stale_reason) + '</p>' : '') +
       (it.detail ? '<p class="rowcard-meta">' + esc(it.detail) + '</p>' : '') +
       (draft || it.auto_draft
@@ -2650,14 +2660,16 @@
         '" data-msgq-status="' + msgqStatusKey(it) + '"' +
         (MSGQ_DAY_AFTER[it.type] ? ' data-followup="' + esc(it.order_id) + '"' : '') +
         (it.reorder_id ? ' data-rr="' + esc(it.reorder_id) + '" data-rrstate="' + esc(it.reorder_state || '') + '"' : '') + '>' +
-      '<div class="rowcard-top"><strong>' + esc(name) + '</strong><span class="pill pill--quiet">' + esc(MSGQ_TYPE[it.type] || it.type) + '</span></div>' +
-      '<p class="rowcard-meta msgq-why">' + msgqStatusHtml(it) + ' ' + esc(msgqWhen(it)) + ' · ' + esc(it.why_due || '') +
-        /* OWNER 10/16: the customer's number is on the card itself, so Lyle can see it and text from his phone without
-           opening anything first. Tapping it copies the 10 digits. */
+      /* THREE THINGS ON THE CARD (release-c-1): who, their number (tap to copy; owner 10/16: visible without opening
+         anything), and what kind of message is due when, with a status only when something is wrong. Everything else is
+         behind MORE. */
+      '<div class="rowcard-top msgq-top"><strong>' + esc(name) + '</strong>' +
         (phoneWords(it.phone)
-          ? ' · <button type="button" class="linkish msgq-num" data-act="msgq-copynum" data-key="' + esc(it.key) +
+          ? '<button type="button" class="linkish msgq-num" data-act="msgq-copynum" data-key="' + esc(it.key) +
             '" aria-label="Copy the number ' + esc(phoneWords(it.phone)) + '">' + esc(phoneWords(it.phone)) + '</button>'
-          : '') + '</p>' +
+          : '') + '</div>' +
+      '<p class="rowcard-meta msgq-why">' + (msgqStatusHtml(it) ? msgqStatusHtml(it) + ' ' : '') +
+        '<span class="msgq-kind">' + esc(msgqKindWords(it)) + '</span> · ' + esc(msgqWhen(it)) + '</p>' +
 
       '<div class="rowcard-actions msgq-act">' +
         (p && p.act === 'msgq-text' && phoneWords(it.phone)

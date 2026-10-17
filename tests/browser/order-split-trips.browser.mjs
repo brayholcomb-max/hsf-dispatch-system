@@ -195,12 +195,14 @@ try {
   ok('  and never asks how they paid', !/How did they pay/i.test(card1));
   const payTab1 = await js(`(function(){ var n = document.querySelector('.stepper'); return n ? /\\bPay\\b/.test(n.textContent) : false; })()`);
   eq('the progress bar has no Pay step on trip 1', payTab1, false);
+  eq('  and no Review step on trip 1 (the review is on the last trip)', await js(`(function(){ var n = document.querySelector('.stepper'); return n ? /\\bReview\\b/.test(n.textContent) : null; })()`), false);
   await chrome.screenshot('split-2-driver-trip1-390');
   eq('trip 1: from the last delivery step', stops[0] ? await standAt(stops[0].id, 'final') : 'NO_STOP', 'OK');
   await sleep(600);
   eq('  he can move on', await tapNext(), 'OK');
   await sleep(700);
-  eq('  and the next step is the review, not payment', stops[0] ? await stepOf(stops[0].id) : null, 'review');
+  /* release-c-1 (owner 2026-10-16): the review is asked on the LAST trip only, so trip 1 has no review step either. */
+  eq('  and the next step is pull away: no payment and no review on trip 1', stops[0] ? await stepOf(stops[0].id) : null, 'pullaway');
 
   console.log('\n== trip 2: the payment is here ==');
   eq('he can stand at trip 2', stops[1] ? await standAt(stops[1].id, 'card') : 'NO_STOP', 'OK');

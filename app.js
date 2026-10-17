@@ -1472,20 +1472,60 @@
     return d && d === tm ? 'tomorrow' : routeDayName(d);
   }
   /* THE NIGHT BEFORE (owner 2026-10-15): "The only thing these guys need to see the night before is: what do I
-     need to prepare. It should just say Prepare for Mike Dallingham." One button; it opens Ready for tomorrow. */
+     need to prepare." Redesigned 2026-10-16 (release-c-1): the owner did not like a button with the weekday under it.
+     Now ONE card: the day, who he is delivering to (each name opens that order, read only), when to be at the barn,
+     and one primary button that opens Ready for tomorrow. */
   function prepareLabel() {
-    var d = heldRouteDate();
-    var n = shift.stops.length;
-    var first = nextPendingStop() || shift.stops[0] || null;
-    if (n === 1 && first && first.name) return 'Prepare for ' + first.name;
-    return 'Prepare for ' + routeDayWord(d) + ': ' + n + ' stop' + (n === 1 ? '' : 's');
+    return 'Prepare for ' + routeDayWord(heldRouteDate());
   }
-  function prepareButtonHtml(cls) {
+  /* BE AT THE BARN BY (owner 2026-10-16: "show the barn time, a little overestimated so they arrive early"). The
+     approved barn start rounded DOWN to the quarter hour, then 15 minutes earlier: 6:45 -> 6:30, 6:52 -> 6:30,
+     7:00 -> 6:45. Null when the route carries no barn time; the card then says nothing about the barn. */
+  function barnByMin(startMin) {
+    var m = Number(startMin);
+    if (startMin === null || startMin === undefined || startMin === '' || !isFinite(m)) return null;
+    return Math.max(0, Math.floor(m / 15) * 15 - 15);
+  }
+  function clockOfMin(min) {
+    var h24 = Math.floor(min / 60) % 24, mm = min % 60;
+    var h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+    return h12 + ':' + (mm < 10 ? '0' : '') + mm + ' ' + (h24 < 12 ? 'AM' : 'PM');
+  }
+  /* The customers of the held route, in route order, each once (the trips of one order are one customer). */
+  function nightCustomers() {
+    var seen = {}, out = [];
+    shift.stops.forEach(function (st) {
+      var key = st.sharedOrderId || st.id;
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(st);
+    });
+    return out;
+  }
+  function nightCustomerLinks(cls) {
+    return '<ul class="' + (cls || 'nightcard-who') + '">' + nightCustomers().map(function (st) {
+      /* A plain link, not a data-act: looking at an order records nothing. */
+      return '<li><a href="#/stop/' + esc(st.id) + '" data-night-customer="' + esc(st.id) + '">' +
+        esc(st.name || st.address || 'Customer') + '</a></li>';
+    }).join('') + '</ul>';
+  }
+  function nightCardHtml() {
     var d = heldRouteDate();
-    var label = prepareLabel(), day = routeDayName(d);
-    /* The day under it, unless the label already names it. A barn time would go here; the route carries none. */
-    return '<div data-night-before="' + esc(d) + '">' +
-      btn(esc(label) + (label.indexOf(day) === -1 ? '<small>' + esc(day) + '</small>' : ''), 'goto-checkapp', cls || 'btn--primary btn--big') +
+    var word = routeDayWord(d), day = routeDayName(d);
+    var by = barnByMin(routeShape().barnStartMin);
+    return '<section class="nightcard" data-night-before="' + esc(d) + '">' +
+      '<p class="nightcard-day">' + esc(word === 'tomorrow' ? 'Tomorrow, ' + day : day) + '</p>' +
+      nightCustomerLinks('nightcard-who') +
+      (by === null ? ''
+        : '<p class="nightcard-barn" data-barn-by="' + esc(clockOfMin(by)) + '">Be at the barn by <strong>' +
+            esc(clockOfMin(by)) + '</strong></p>') +
+      btn(esc(prepareLabel()), 'goto-checkapp', 'btn--primary btn--big') +
+    '</section>';
+  }
+  /* The same one action, in a screen's bottom bar (Stops, a customer looked at the night before). */
+  function prepareButtonHtml(cls) {
+    return '<div data-night-before="' + esc(heldRouteDate()) + '">' +
+      btn(esc(prepareLabel()), 'goto-checkapp', cls || 'btn--primary btn--big') +
       '</div>';
   }
   function notYetWords() {
@@ -1861,6 +1901,7 @@
     modalOnConfirm = opts.onConfirm || null;
     modalOnCancel = opts.onCancel || null;
     el('modalBackdrop').hidden = false;
+    decorateZoomables();
     var first = actions.querySelector('button');
     if (first) first.focus();
   }
@@ -2152,13 +2193,13 @@
   function agendaPointsHtml(s) {
     var f = s.flow;
     return '<div class="saythis" data-say="agenda">' +
-      '<div class="saythis-head">SAY THIS TO THE CUSTOMER</div>' +
+      '<div class="saythis-head">Say something like this to the customer</div>' +
       '<div class="saythis-points">' + AGENDA_POINTS.map(function (p, i) {
         var on = agendaPointOn(f, p.k);
         return '<button type="button" class="saypoint' + (p.important ? ' saypoint--important' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" ' +
           'data-act="flow-work-check" data-key="agenda_' + p.k + '" data-id="' + esc(s.id) + '">' +
           '<span class="saypoint-box" aria-hidden="true">&#10003;</span>' +
-          '<span class="saypoint-txt">' + (p.important ? '<span class="saypoint-flag">IMPORTANT</span>' : '') +
+          '<span class="saypoint-txt">' + (p.important ? '<span class="saypoint-flag">\u26a0 IMPORTANT</span>' : '') +
             (i + 1) + '. ' + esc(p.q) + '</span></button>';
       }).join('') + '</div>' +
       '<div class="saythis-example"><div class="saythis-exlabel">FOR EXAMPLE</div>' +
@@ -2169,7 +2210,7 @@
 
   function sayThisHtml(kind, words) {
     return '<div class="saythis" data-say="' + esc(kind) + '">' +
-      '<div class="saythis-head">SAY THIS TO THE CUSTOMER</div>' +
+      '<div class="saythis-head">Say something like this to the customer</div>' +
       '<p class="saythis-words">\u201c' + esc(words) + '\u201d</p>' +
       '<p class="saythis-note">Your own words are fine. Cover every part.</p>' +
     '</div>';
@@ -3125,6 +3166,8 @@
       routeWords = '<strong>' + truth.stops + ' stop' + (truth.stops === 1 ? '' : 's') + '</strong>' +
         (truth.date ? ' for ' + esc(truth.date) : '') + '. Route downloaded.' +
         (truth.pendingUpdate ? ' An updated route is waiting: tap USE UPDATED ROUTE on Home.' : '');
+      /* Tap a customer to look at the order, read only (release-c-1). */
+      if (shift.stops.length) routeExtra = nightCustomerLinks('nightcard-who nightcard-who--list');
     } else if (truth.syncing || APP_CHECK.running) {
       routeWords = 'Getting your route\u2026';
     } else {
@@ -3463,8 +3506,8 @@
     var primary;
     var truth = routeTruthNow();
     if (ahead) {
-      /* TOMORROW'S ROUTE, THE NIGHT BEFORE (owner 2026-10-15): what to prepare, nothing to start. */
-      primary = prepareButtonHtml();
+      /* TOMORROW'S ROUTE, THE NIGHT BEFORE (owner 2026-10-15, card 2026-10-16): what to prepare, nothing to start. */
+      primary = nightCardHtml();
     } else if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
       /* DEPARTURE MUST NOT OUTRUN ROUTE TRUTH (5.0H.81 Stage A). With no route
          on this phone the morning starts by getting it, automatically when
@@ -5167,7 +5210,7 @@
 
   var STEP_LABELS = {
     navigate: 'Navigate & send ETA', parked: 'Park', card: 'Review customer',
-    presentQ: 'Customer here?', absent: 'Absent customer',
+    presentQ: 'Customer here?', absent: 'Absent customer', agenda: 'The agenda',
     placement: 'Placement', moisture: 'Moisture demo', count: 'Count & deliver',
     photomatch: 'Photo match', cleanup: 'Cleanup', photo: 'Completion photo',
     final: 'Talk with customer',
@@ -5177,7 +5220,7 @@
 
   var STEP_GROUPS = [
     { id: 'arrive', label: 'Arrive', steps: ['navigate', 'parked', 'card'] },
-    { id: 'customer', label: 'Customer', steps: ['presentQ', 'absent'] },
+    { id: 'customer', label: 'Customer', steps: ['presentQ', 'absent', 'agenda'] },
     { id: 'deliver', label: 'Deliver', steps: ['placement', 'moisture', 'count', 'photomatch', 'cleanup', 'photo', 'final', 'video'] },
     { id: 'pay', label: 'Pay', steps: ['payment'] },
     { id: 'review', label: 'Review', steps: ['review'] },
@@ -5204,6 +5247,11 @@
   function isEarlierTrip(s) {
     var v = s && s.visit;
     return !!(v && v.count > 1 && !v.final);
+  }
+  /* Another trip of this order comes after this one: an earlier planner trip, or the $0 first truckload of a
+     hand-split order (the server's later_trip_follows). */
+  function laterTripFollows(s) {
+    return isEarlierTrip(s) || !!(s && s.laterTripFollows);
   }
   /* What a stop with nothing to collect says. An earlier trip is not free: it is paid on the last trip. */
   function noPayWords(s) {
@@ -5238,7 +5286,14 @@
       /* v4.6: the completion photo and the final customer conversation are
          distinct moments — finish the delivery work, THEN go back to the
          customer. */
-      seq = seq.concat(['placement', 'moisture', 'count', 'photomatch', 'cleanup', 'photo', 'final', 'payment', 'review', 'pullaway', 'complete']);
+      /* THE AGENDA AT THE DOOR (release-c-1, owner 2026-10-16): "the agenda is said as soon as they walk up to the
+         door, the first time they see the customer". Its own step, first, before placement. */
+      seq = seq.concat(['agenda', 'placement', 'moisture', 'count', 'photomatch', 'cleanup', 'photo', 'final', 'payment', 'review', 'pullaway', 'complete']);
+    }
+    /* THE REVIEW IS ASKED ON THE LAST TRIP ONLY (release-c-1, owner 2026-10-16). An earlier trip of the same order,
+       planner-split or hand-split, has no review step; the last trip asks. */
+    if (laterTripFollows(s)) {
+      seq = seq.filter(function (x) { return x !== 'review'; });
     }
     if (s.pkg === 'CUSTOM') {
       seq = seq.filter(function (x) { return x !== 'photomatch'; });
@@ -5282,10 +5337,10 @@
       if (String(s.result.issue || '').trim() === MOVED_ON_ISSUE) s.result.issue = '';
     }
     var land = from;
-    if (from === 'presentQ' || from === 'absent') land = 'placement';
+    if (from === 'presentQ' || from === 'absent') land = 'agenda';
     else if (from === 'video') land = s.flow.checks.photo ? 'final' : 'photo';
     var seq = stepSequence(s);
-    if (seq.indexOf(land) === -1) land = 'placement';
+    if (seq.indexOf(land) === -1) land = 'agenda';
     s.flow.step = land;
     var far = seq.indexOf(s.flow.far);
     if (far === -1 || far < seq.indexOf(land)) s.flow.far = land;
@@ -5303,7 +5358,8 @@
      the method tap would skip it. */
   var AUTO_ADVANCE = {
     card: ['cardReviewed', 'enoughWood'],
-    placement: ['placement', 'agenda'],
+    agenda: ['agenda'],
+    placement: ['placement'],
     moisture: ['moisture'],
     count: ['delivered'],
     cleanup: ['cleanup'],
@@ -5347,9 +5403,11 @@
    * one and jump-group sends the driver to the wrong screen. One function
    * returns the list; every caller takes its index from that. */
   function groupsFor(s) {
-    return paymentDue(s)
-      ? STEP_GROUPS
-      : STEP_GROUPS.filter(function (g) { return g.id !== 'pay'; });
+    /* ...and a trip after which another trip of the order follows has no Review group (release-c-1). */
+    var later = laterTripFollows(s);
+    return STEP_GROUPS.filter(function (g) {
+      return (g.id !== 'pay' || paymentDue(s)) && (g.id !== 'review' || !later);
+    });
   }
 
   function stepGroupIndex(step, s) {
@@ -5490,9 +5548,9 @@
         ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
         why: 'Finish the absent-customer decision'
       };
-      /* Two required taps since 4.20.14 (owner 2026-10-15): the agenda said out loud, and the placement. */
-      case 'placement': return { ok: !!(f.checks.placement && f.checks.agenda),
-        why: !f.checks.agenda ? 'Tick all five agenda points' : 'Confirm the placement' };
+      /* The agenda said out loud, all five points, is its own step at the door (release-c-1); placement follows. */
+      case 'agenda': return { ok: !!f.checks.agenda, why: 'Tick all five agenda points' };
+      case 'placement': return { ok: !!f.checks.placement, why: 'Confirm the placement' };
       case 'moisture': return { ok: !!f.checks.moisture, why: 'Say it and let them test a piece' };
       case 'count': return {
         ok: !!(f.checks.delivered && f.checks.neat) && countSatisfied(s) &&
@@ -5537,6 +5595,38 @@
     }
   }
 
+  /* THE ORDER, READ ONLY, THE NIGHT BEFORE (release-c-1, owner 2026-10-16: "the driver should be able to view the
+     customer's order the night before, read only, not an edit screen"). What he will deliver and what the customer
+     asked for, nothing to type, tick or change: no Edit card, no Change order, no Call, no ETA. The one control
+     opens the same order full screen. */
+  function orderReadOnlyHtml(s) {
+    var lines = stopLines(s);
+    var fee = stopSurchargeCents(s);
+    var rows = [
+      [lines.length > 1 ? 'Packages' : 'Package', lines.length > 1
+        ? lines.map(function (l) { return (l.quantity > 1 ? l.quantity + ' × ' : '') + lineLabel(l); }).join('\n')
+        : pkgLabel(s)],
+      ['Pieces', isFillStop(s) ? 'Fill the space' : (totalPieces(s) ? String(totalPieces(s)) : 'Not set')],
+      ['Service', s.service === 'DUMPED' ? 'Dumped' : (s.service === 'STACKED' ? 'Stacked' : (s.service || 'Not set'))],
+      fee > 0 ? ['Delivery fee', '$' + money(fromCents(fee))] : null,
+      [paymentDue(s) ? 'Amount due' : 'Payment', amountDueWords(s).replace(/\s*\u2014\s*/g, ', ')],
+      tripWords(s) ? ['Trip', tripWords(s)] : null,
+      s.windowPart ? ['Window', s.windowPart] : null,
+      s.timeCommit ? ['Time promise', s.timeCommit] : null,
+      s.expectedHome ? ['Expected home', s.expectedHome] : null
+    ].filter(Boolean);
+    return '<div class="card orderview" data-stop-preview="1" data-order-readonly="' + esc(s.id) + '">' +
+      '<div class="card-head"><h3>' + esc(s.name || 'Customer') + '</h3></div>' +
+      (s.address ? '<p class="lead orderview-addr">' + esc(s.address) + '</p>' : '') +
+      '<dl class="kvlist">' + rows.map(function (r) {
+        return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]).replace(/\n/g, '<br>') + '</dd></div>';
+      }).join('') + '</dl>' +
+      (s.placement ? '<div class="note note--info" style="margin-top:12px"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
+      (s.notes ? '<div class="note" style="margin-top:0"><strong>Notes:</strong> ' + esc(s.notes) + '</div>' : '') +
+      '<button type="button" class="btn btn--ghost btn--sm zoom-order-btn" data-zoom-order="' + esc(s.id) + '">Show full screen</button>' +
+    '</div>';
+  }
+
   /* The Amount due row, said one way wherever it is shown (the card and the full-screen order). */
   function amountDueWords(s, overridden) {
     var dueC = stopDueCents(s);
@@ -5574,7 +5664,7 @@
          the Driver to work out a price and collect it, at the one door where he
          must do neither. The obligation decides this row now. */
       ['Amount due', amountDueWords(s, overridden)],
-      ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')],
+      ['Review', laterTripFollows(s) ? 'On the last trip' : (s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—'))],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
       ['Window', s.windowPart || '—'],
@@ -5756,6 +5846,7 @@
       case 'card': body = renderStepCard(s); break;
       case 'presentQ': body = renderStepPresentQ(s); break;
       case 'absent': body = renderAbsent(s); break;
+      case 'agenda': body = renderStepAgenda(s); break;
       case 'placement': body = renderStepPlacement(s); break;
       case 'moisture': body = renderStepMoisture(s); break;
       case 'count': body = renderStepCount(s); break;
@@ -5771,6 +5862,8 @@
       default: body = renderStepNavigate(s);
     }
 
+    /* The order looked at the night before is read only (release-c-1): no progress bar to jump into, no tools. */
+    if (body.readOnly) return { title: s.name || 'Stop', showBack: true, html: body.html, actionbar: body.actionbar || '' };
     return {
       title: s.name || 'Stop',
       showBack: true,
@@ -5866,13 +5959,8 @@
        drive or texts the customer: an ETA sent at 9 PM for a Friday morning is a wrong text to a real person. */
     if (routeDayAhead() && !shift.startedAt) {
       return {
-        html:
-          '<div class="card" data-stop-preview="1">' +
-            '<div class="card-head"><h3>' + esc(s.name || 'Next stop') + '</h3>' +
-              '<span class="pill pill--out">' + esc(s.service) + '</span></div>' +
-            '<p class="lead" style="font-size:19px">' + esc(s.address) + '</p>' +
-            '<p class="small muted">' + esc(pkgLabel(s)) + (dueWords(s) ? ' · ' + esc(dueWords(s)) : '') + '</p>' +
-          '</div>' +
+        readOnly: true,
+        html: orderReadOnlyHtml(s) +
           '<div class="note note--info"><strong>' + esc(notYetWords()) + '</strong> ' +
             'Tonight, just get ready for it.</div>',
         actionbar: prepareButtonHtml('btn--primary')
@@ -5985,13 +6073,20 @@
     };
   }
 
+  /* IN THEIR FACE (owner 2026-10-15: "Hey, did you say this stuff? The agenda statement is really important."), and
+     FIRST (owner 2026-10-16: said at the door, the first time he sees the customer). The words are on the screen,
+     big, not folded away; the step moves on when all five points are ticked. */
+  function renderStepAgenda(s) {
+    return {
+      html: agendaPointsHtml(s),
+      actionbar: (function () { var g = stepGate(s); return stepBar(s, g.ok ? 'CONTINUE' : (g.why || 'CONTINUE'), !g.ok); })()
+    };
+  }
+
   function renderStepPlacement(s) {
     var f = s.flow;
     return {
       html:
-        /* IN THEIR FACE (owner 2026-10-15: "Hey, did you say this stuff? The agenda statement is really
-           important."). The words are on the screen, big, not folded away, and saying them is its own tap. */
-        agendaPointsHtml(s) +
         (s.placement ? '<div class="note note--info"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
         checkRow('placement', 'TAP TO CONFIRM: exact placement confirmed with the customer',
           !!f.checks.placement, 'flow-work-check', { data: { id: s.id }, required: true }),
@@ -6708,7 +6803,15 @@
             var count = k === 'SENIOR' ? Pricing.seniorTotalCount(pk) : pk[k].count;
             var label = SOP.PACKAGE_META[k].label + ' — ' +
               (k === 'FRESHMAN' ? 'exactly ' : '~') + count + ' pieces · $' + money(fromCents(pkgPriceCents(k, pk)));
-            return btn(esc(label), 'change-pick-pkg', 'btn--dark', { id: id, v: k });
+            /* THE PICTURE OF WHAT HE IS SELLING (release-c-1, owner 2026-10-16: "package pictures when selling a
+               Sophomore" open full screen). Beside the choice, not inside it: tapping the picture shows it to the
+               customer; tapping the button picks it. */
+            var meta = SOP.PACKAGE_META[k === 'SENIOR' ? 'JUNIOR' : k];
+            return '<div class="pkgpick">' +
+              (meta && meta.photo ? '<img class="pkgpick-img" src="' + meta.photo + '" alt="Official ' + esc(meta.label) +
+                ' package reference photo' + (k === 'SENIOR' ? ' (each Senior section)' : '') + '">' : '') +
+              btn(esc(label), 'change-pick-pkg', 'btn--dark', { id: id, v: k }) +
+            '</div>';
           }).join('') +
           (c.type === 'DOWNSIZE'
             ? '<div class="note note--info small">Downsizing: keep your running count and remove wood as practical until the new count/photo standard is met.</div>' : '') +
@@ -7347,7 +7450,7 @@
       customer: s.name || '[CUSTOMER]',
       pkg: pkgLabel(s),
       payment: payment,
-      review: r.reviewOutcome || 'NOT ASKED',
+      review: laterTripFollows(s) ? 'ON THE LAST TRIP' : (r.reviewOutcome || 'NOT ASKED'),
       issue: issue ? issue : 'NONE'
     });
   }
@@ -10483,7 +10586,7 @@
           delete s.flow.checks.moisture;
           delete s.flow.checks.shown;
         }
-        s.flow.step = newVal ? 'placement' : 'absent';
+        s.flow.step = newVal ? 'agenda' : 'absent';
         s.flow.far = s.flow.step;
         saveShift();
         closeModal();
@@ -11467,7 +11570,13 @@
      It is deliberately NOT a data-act. The click delegation ends every action with saveShift() and a
      server checkpoint; looking at a picture is not work and records nothing (like the logo).
      ============================================================= */
-  var ZOOM_IMG_SEL = '.refphoto img, figure.qr img, img[data-zoom]';
+  /* EVERY PICTURE (release-c-1, owner 2026-10-16: "it should apply to everything"): any image on any Driver screen or
+     sheet opens full screen, not only the ones a selector happened to list. Only the app's own logo is left alone. */
+  var ZOOM_IMG_SEL = 'img';
+  function zoomableImg(img) {
+    return !!img && !!img.matches && img.matches(ZOOM_IMG_SEL) && !img.closest('#zoomView') &&
+      !img.classList.contains('appbar-mark') && !img.closest('.hero') && !img.closest('[data-act]');
+  }
   var Zoom = (function () {
     var box = null, pushed = false, lastFocus = null;
     function ensure() {
@@ -11548,7 +11657,7 @@
   function decorateZoomables() {
     try {
       Array.prototype.forEach.call(document.querySelectorAll(ZOOM_IMG_SEL), function (img) {
-        if (img.closest('#zoomView') || img.closest('[data-act]')) return;
+        if (!zoomableImg(img)) return;
         if (img.getAttribute('data-zoomable') === '1') return;
         img.setAttribute('data-zoomable', '1');
         img.setAttribute('role', 'button');
@@ -11563,7 +11672,7 @@
     var ord = e.target.closest('[data-zoom-order]');
     if (ord) { e.preventDefault(); zoomOrder(getStop(ord.getAttribute('data-zoom-order'))); return; }
     var img = e.target.closest('img');
-    if (img && img.matches && img.matches(ZOOM_IMG_SEL) && !img.closest('[data-act]')) { e.preventDefault(); zoomImage(img); }
+    if (zoomableImg(img)) { e.preventDefault(); zoomImage(img); }
   });
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter' && e.key !== ' ') return;

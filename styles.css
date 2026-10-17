@@ -863,7 +863,6 @@ body.zoom-open { overflow: hidden; }
 .zoom-order dl { margin: 0; }
 .zoom-order dt { font-size: 16px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: #555; margin: 14px 0 2px; }
 .zoom-order dd { font-size: 30px; font-weight: 800; line-height: 1.2; margin: 0; overflow-wrap: anywhere; }
-.refphoto img[data-zoomable], figure.qr img[data-zoomable], img[data-zoom][data-zoomable] { cursor: zoom-in; }
 .zoom-order-btn { width: 100%; margin: -6px 0 14px; }
 /* The five agenda points, each a question to the driver, ticked one by one on the dark card. */
 .saythis-points { display: grid; gap: 8px; margin: 0 0 12px; }
@@ -879,14 +878,40 @@ body.zoom-open { overflow: hidden; }
 .saypoint[aria-pressed="true"] { border-color: var(--ok); background: #1f3a2a; }
 .saypoint[aria-pressed="true"] .saypoint-box { background: var(--ok); border-color: var(--ok); color: #fff; }
 .saypoint-txt { overflow-wrap: anywhere; }
-.saypoint--important { border-color: #ffcc00; border-width: 3px; }
+/* THE PAYMENT POINT IS IMPORTANT, AND IT SHOWS (release-c-1: the owner did not notice the small tag). A yellow band
+   across the top of the point, big black letters, and the point itself on a yellow-tinted ground. */
+.saypoint--important { border-color: #ffcc00; border-width: 4px; background: #3d3300; }
 .saypoint-flag {
-  display: inline-block; background: #ffcc00; color: #000; font-size: 13px; font-weight: 900;
-  letter-spacing: 0.08em; padding: 2px 8px; border-radius: 6px; margin: 0 0 6px; 
+  display: block; background: #ffcc00; color: #000; font-size: 18px; font-weight: 900; line-height: 1.2;
+  letter-spacing: 0.1em; padding: 6px 10px; border-radius: 6px; margin: 0 0 8px;
 }
-.saypoint--important .saypoint-flag { display: table; }
 .saythis-example { border-top: 1px solid #4a505c; padding-top: 10px; }
 .saythis-exlabel { font-size: 13px; font-weight: 900; letter-spacing: 0.08em; color: #ffd7df; margin: 0 0 6px; }
-/* The night-before card: the day sits under the customer's name, not beside it. */
-[data-night-before] .btn { flex-direction: column; }
-[data-night-before] .btn small { display: block; margin-top: 4px; font-size: 17px; font-weight: 700; opacity: 0.92; }
+/* ---------- The night-before card (release-c-1, owner 2026-10-16) ----------
+   The day, who he delivers to (each name opens that order, read only), when to be at the barn, one primary button. */
+.nightcard {
+  background: var(--bg); border: 2px solid var(--line-strong); border-top: 8px solid var(--brand);
+  border-radius: var(--r-lg); padding: 16px 16px 14px; margin: 0 0 14px;
+}
+.nightcard-day { margin: 0 0 6px; font-size: 15px; font-weight: 900; letter-spacing: 0.08em; text-transform: uppercase; color: var(--brand); }
+.nightcard-who { list-style: none; margin: 0 0 12px; padding: 0; }
+.nightcard-who li { margin: 0; }
+.nightcard-who a {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 48px;
+  font-size: 24px; font-weight: 800; line-height: 1.2; color: var(--ink); text-decoration: none;
+  border-bottom: 1px solid var(--line); padding: 6px 0; overflow-wrap: anywhere;
+}
+.nightcard-who a::after { content: '\203A'; flex: 0 0 auto; font-size: 30px; color: var(--muted); }
+.nightcard-who--list a { font-size: 19px; }
+.nightcard-barn {
+  margin: 0 0 14px; padding: 12px 14px; background: var(--surface); border-radius: var(--r);
+  font-size: 20px; font-weight: 700; color: var(--ink);
+}
+.nightcard-barn strong { font-size: 26px; font-weight: 900; white-space: nowrap; }
+.nightcard .btn { margin-bottom: 0; }
+.orderview-addr { font-size: 19px; }
+img[data-zoomable] { cursor: zoom-in; }
+/* Upgrade / downsize: the package's picture beside each choice (release-c-1). */
+.pkgpick { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+.pkgpick-img { flex: 0 0 auto; width: 76px; height: 76px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
+.pkgpick .btn { flex: 1 1 auto; margin: 0; }

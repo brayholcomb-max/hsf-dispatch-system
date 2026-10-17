@@ -183,7 +183,7 @@ try {
     } else if (st === 'presentQ') {
       await tap('[data-act="flow-present"][data-v="yes"]', 'here');
       if (await still(st)) await tap('[data-act="step-next"]', 'next');
-    } else if (['placement', 'moisture', 'cleanup', 'final', 'count'].indexOf(st) > -1) {
+    } else if (['agenda', 'placement', 'moisture', 'cleanup', 'final', 'count'].indexOf(st) > -1) {
       if (st === 'count' && !(await chrome.eval(`(function(){ var l = HSFApp.stopById(${J(id)}).flow.loads || {}; return Object.keys(l).some(function (k) { return (l[k] || []).length > 0; }); })()`))) {
         /* THE COUNT AT THE DOOR: still asked, still typed. */
         const target = await chrome.eval(`(function(){ var m=(document.querySelector('.counter-target')||{}).innerText||''; var x=/target (\\d+)/i.exec(m); return x?Number(x[1]):0; })()`);
