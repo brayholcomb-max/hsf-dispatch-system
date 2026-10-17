@@ -12,12 +12,15 @@
  *   POST { id, action }         APPROVE | SKIP (reason?) | HOLD | RELEASE
  *                               SENT             the approved initial ask was sent by hand
  *                               FOLLOW_UP_SENT   the one follow-up was sent by hand
+ *                               REMINDER_SENT    the one friendly reminder was sent by hand (owner change 9)
  *                               REPLY (text, answer) | STOP (text?) | NOT_THIS_YEAR
  *   POST { phone, action: 'STOP', text? }   record an opt-out for any number
  *
- * CADENCE: one initial ask and at most one follow-up per phone per season, the follow-up 10 to 14
- * days after the ask and only while there is no reply and no order. The database holds the limit
- * (one opportunity per phone and season; one message row per idempotency key). */
+ * CADENCE: one initial ask, at most one follow-up (10 to 14 days after the ask) and at most one
+ * friendly reminder (14 to 21 days after the follow-up) per phone per season, each only while there is
+ * no reply and no order. The database holds the limit (one opportunity per phone and season; one
+ * message row per idempotency key). The GET carries TODAY'S BATCH (owner change 9): every row has
+ * in_batch, and `batch` says the owner's daily number, how many went today and how many wait. */
 
 import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
@@ -25,8 +28,9 @@ import { newId, nowIso, dollarStringFromCents, audit } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
 import {
-  derive, rank, draftFor, followUpDraftFor, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
-  suggestedPackage, lastPurchaseMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD, FOLLOW_UP_KEY
+  derive, rank, draftFor, followUpDraftFor, reminderDraftFor, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
+  suggestedPackage, lastPurchaseMonth, lastOrderMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD,
+  FOLLOW_UP_KEY, REMINDER_KEY, batchOf, readBatchSize, textedToday
 } from '../../_lib/repeat-revenue.mjs';
 
 const todayFor = (context, url) => {
@@ -38,11 +42,12 @@ const todayFor = (context, url) => {
    anchor is a live app order, else the identity the owner confirmed (migration 0083). */
 const ROW_SQL = `SELECT r.*, o.customer_name AS order_name, o.title AS order_title, o.phone AS order_phone,
        o.archived_at AS order_archived_at, ci.canonical_name, ci.surname AS identity_surname, ci.surname_missing,
-       f.occurred_at AS follow_up_at
+       f.occurred_at AS follow_up_at, m.occurred_at AS reminder_at
   FROM reorder_opportunities r
   LEFT JOIN orders o ON o.id = r.anchor_order_id
   LEFT JOIN customer_identities ci ON ci.phone_key = r.phone_key
-  LEFT JOIN communication_events f ON f.idempotency_key = 'repeat:' || r.id || ':follow-up'`;
+  LEFT JOIN communication_events f ON f.idempotency_key = 'repeat:' || r.id || ':follow-up'
+  LEFT JOIN communication_events m ON m.idempotency_key = 'repeat:' || r.id || ':reminder'`;
 
 function shape(r) {
   const appName = r.order_name && !r.order_archived_at ? r.order_name : null;
@@ -80,20 +85,23 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   const judged = await derive(db, today);
   const season = seasonOf(today);
   const byPhone = new Map(judged.map((j) => [j.phone_key, j]));
-  const { results: raw = [] } = await db.prepare(ROW_SQL +
-    ` WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state IN ('ELIGIBLE','APPROVED','SENT_MANUALLY')`).bind(season).all();
+  const [{ results: raw = [] }, size, texted] = await Promise.all([
+    db.prepare(ROW_SQL +
+      ` WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state IN ('ELIGIBLE','APPROVED','SENT_MANUALLY')`).bind(season).all(),
+    readBatchSize(db), textedToday(db, today)]);
   const rows = raw.map((r) => {
     const s = shape(r), j = byPhone.get(r.phone_key);
-    /* Today's judgement carries both kinds of evidence and the anniversary for the words. */
+    /* Today's judgement carries every kind of evidence, the dates and the priority for the words. */
     return j ? { ...s, evidence_kinds: j.evidence_kinds, anniversary_date: s.anniversary_date || j.anniversary_date,
-      current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
+      last_order_date: j.last_order_date, last_delivered_date: j.last_delivered_date, past_orders: j.past_orders,
+      priority: j.priority, current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
   });
   const item = (r) => {
     const d = draftFor(r, actor), g = reorderGreeting(r);
     return {
       id: r.id, state: r.state, on_hold: r.blocker === HOLD, evidence: r.evidence, evidence_kinds: r.evidence_kinds,
       customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone, phone_key: r.phone_key,
-      trigger_model: r.trigger_model, last_purchase_month: lastPurchaseMonth(r),
+      trigger_model: r.trigger_model, last_purchase_month: lastPurchaseMonth(r), last_order_month: lastOrderMonth(r),
       last_package: r.last_package, package: packageWords(r.last_package),
       suggested_package: suggestedPackage(r) ? packageWords(suggestedPackage(r)) : null,
       suggested_package_words: suggestedPackage(r) ? packageWords(suggestedPackage(r)) + ' (same as last time)'
@@ -101,39 +109,50 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
       last_paid_date: r.last_paid_date, last_amount_display: dollarStringFromCents(r.last_amount_cents || 0),
       reason: reasonWords(r), why: whyWords(r), window_closes_on: r.window_closes_on,
       eligible_on: r.eligible_on || null, approved_by: r.approved_by || null, approved_at: r.approved_at || null,
-      anchor_order_id: r.anchor_order_id || null,
+      anchor_order_id: r.anchor_order_id || null, priority: r.priority || null, sendable: d.ok,
       draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words
     };
   };
+  /* NOBODY IS TEXTED TWICE IN A DAY (owner change 9): a phone that got a reorder text or any other
+     customer text today is not offered another today. It comes back tomorrow. */
+  const offered = (r) => !texted.phones.has(r.phone_key);
   const live = rows.filter((r) => r.state === 'ELIGIBLE' || r.state === 'APPROVED');
-  const queue = rank(live.filter((r) => r.blocker !== HOLD)).map(item);
-  const held = rank(live.filter((r) => r.blocker === HOLD)).map(item);
-  const followUps = [];
+  const asks = rank(live.filter((r) => r.blocker !== HOLD && offered(r)).map(item));
+  const held = rank(live.filter((r) => r.blocker === HOLD).map(item));
+  const touches = [];
   let waiting = 0;
   for (const r of rows.filter((x) => x.state === 'SENT_MANUALLY')) {
     const next = nextMessage(r, today);
-    if (next.kind === 'FOLLOW_UP') {
-      const d = followUpDraftFor(r, actor), g = reorderGreeting(r);
-      followUps.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
+    if ((next.kind === 'FOLLOW_UP' || next.kind === 'REMINDER') && offered(r)) {
+      const d = next.kind === 'REMINDER' ? reminderDraftFor(r, actor) : followUpDraftFor(r, actor), g = reorderGreeting(r);
+      touches.push({ id: r.id, touch: next.kind, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
         phone_key: r.phone_key, anchor_order_id: r.anchor_order_id || null, trigger_model: r.trigger_model,
-        sent_at: r.sent_at, sent_by: r.sent_by || null, opens_on: next.opens_on || null, closes_on: next.closes_on,
-        last_purchase_month: lastPurchaseMonth(r), package: packageWords(r.last_package),
+        sent_at: r.sent_at, sent_by: r.sent_by || null, follow_up_at: r.follow_up_at || null,
+        opens_on: next.opens_on || null, closes_on: next.closes_on,
+        last_purchase_month: lastPurchaseMonth(r), last_order_month: lastOrderMonth(r), package: packageWords(r.last_package),
         draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
     } else if (!r.response && !r.converted_order_id) waiting++;
   }
+  /* TODAY'S BATCH: due follow-ups and reminders first, then the best new asks, up to the owner's
+     daily number less every reorder text already marked sent today. The rest wait behind MORE. */
+  const batch = batchOf(touches, asks, size, texted.reorder_sent);
   const suppressed = {};
   for (const j of judged) if (j.state === 'SUPPRESSED') suppressed[j.suppress_reason] = (suppressed[j.suppress_reason] || 0) + 1;
-  const upcoming = judged.filter((j) => j.state === 'UPCOMING' && j.next_date)
-    .sort((a, b) => (a.next_date < b.next_date ? -1 : 1));
+  const textedOut = live.filter((r) => r.blocker !== HOLD && !offered(r)).length +
+    rows.filter((r) => r.state === 'SENT_MANUALLY' && !offered(r)).length;
+  if (textedOut) suppressed.TEXTED_TODAY = textedOut;
   return {
-    today, season, count: queue.length, opportunities: queue, on_hold: held,
-    follow_ups: followUps, waiting_on_reply: waiting,
-    upcoming: { count: upcoming.length, next: upcoming.slice(0, 10).map((u) => ({ date: u.next_date, customer_name: u.customer_name })) },
+    today, season, count: batch.asks.length, opportunities: batch.asks, on_hold: held,
+    follow_ups: batch.touches, waiting_on_reply: waiting,
+    batch: { size: batch.size, sent_today: batch.sent_today, open: batch.open, in_batch: batch.in_batch, rest: batch.rest,
+      setting: 'operator_settings reorder.daily_batch (' + POLICY.daily_batch_range[0] + ' to ' + POLICY.daily_batch_range[1] + ')' },
     not_asked: suppressed,
-    paid_customers: judged.length,
+    contacts: judged.length,
     metrics: withMetrics ? await metrics(db, season) : null,
     policy: { timing: POLICY.timing_mode, offer: POLICY.offer, approval: 'OWNER APPROVES EACH DRAFT',
-      cadence: 'one ask and at most one follow-up ' + POLICY.follow_up_after_days + ' to ' + POLICY.follow_up_until_days + ' days later, per season',
+      cadence: 'one ask, at most one follow-up ' + POLICY.follow_up_after_days + ' to ' + POLICY.follow_up_until_days +
+        ' days later, and at most one friendly reminder ' + POLICY.reminder_after_days + ' to ' + POLICY.reminder_until_days +
+        ' days after that, per season',
       sending: 'MANUAL: nothing is sent by HSF' }
   };
 }
@@ -229,7 +248,7 @@ export const onRequestPost = handler(async (context) => {
     const j = judged.find((x) => x.phone_key === row.phone_key);
     const next = nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today);
     if (row.follow_up_at || next.why === 'LIMIT_REACHED') {
-      return ok({ id: row.id, already: true, note: 'The follow-up is already recorded. Two texts a season is the limit.' });
+      return ok({ id: row.id, already: true, note: 'The follow-up is already recorded.' });
     }
     if (next.kind !== 'FOLLOW_UP') {
       const why = { NOT_YET: 'The follow-up opens on ' + next.opens_on + '.', REPLIED: 'They already replied.',
@@ -247,7 +266,35 @@ export const onRequestPost = handler(async (context) => {
     if (!(res.meta && res.meta.changes)) return ok({ id: row.id, already: true, note: 'The follow-up is already recorded.' });
     await db.prepare(`UPDATE reorder_opportunities SET updated_at = ? WHERE id = ?`).bind(ts, row.id).run();
     await note(row.id, 'REORDER_FOLLOW_UP_SENT', null, { sent_at: ts, comm_id: commId });
-    return ok({ id: row.id, follow_up_sent: true, note: 'Follow-up marked sent. That is the last text for this season.' });
+    return ok({ id: row.id, follow_up_sent: true, note: 'Follow-up marked sent. One friendly reminder may follow in about two weeks if they do not answer.' });
+  }
+
+  /* THE ONE FRIENDLY REMINDER (owner change 9): 14 to 21 days after the follow-up, no reply, no
+     order, nothing in the way. Its own idempotency key, so a fourth text can never be recorded. */
+  if (action === 'REMINDER_SENT') {
+    const judged = await derive(db, today);
+    const j = judged.find((x) => x.phone_key === row.phone_key);
+    const next = nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today);
+    if (row.reminder_at || next.why === 'LIMIT_REACHED') {
+      return ok({ id: row.id, already: true, note: 'The reminder is already recorded. Three texts a season is the limit.' });
+    }
+    if (next.kind !== 'REMINDER') {
+      const why = { NOT_YET: next.opens_on ? 'The reminder opens on ' + next.opens_on + '.' : 'Not yet.', REPLIED: 'They already replied.',
+        ORDERED: 'They already ordered.', REMINDER_WINDOW_PASSED: 'The reminder window has passed; no more texts this season.' };
+      return badRequest(why[next.why] || 'No reminder for this one (' + words(next.why) + ').');
+    }
+    const d = reminderDraftFor(row, actor);
+    if (!d.ok) return badRequest(d.words);
+    const commId = newId('com');
+    const res = await db.prepare(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status,
+                    occurred_at, created_at, idempotency_key)
+                  VALUES (?, ?, 'REORDER_REMINDER_SENT', 'SMS', ?, 'OPERATOR', ?, 'SENT', ?, ?, ?)
+                  ON CONFLICT DO NOTHING`)
+      .bind(commId, row.anchor_order_id, String(body.text || d.text), who, ts, ts, REMINDER_KEY(row.id)).run();
+    if (!(res.meta && res.meta.changes)) return ok({ id: row.id, already: true, note: 'The reminder is already recorded.' });
+    await db.prepare(`UPDATE reorder_opportunities SET updated_at = ? WHERE id = ?`).bind(ts, row.id).run();
+    await note(row.id, 'REORDER_REMINDER_SENT', null, { sent_at: ts, comm_id: commId });
+    return ok({ id: row.id, reminder_sent: true, note: 'Reminder marked sent. That is the last text for this season.' });
   }
 
   if (action === 'NOT_THIS_YEAR') {
@@ -275,5 +322,5 @@ export const onRequestPost = handler(async (context) => {
       .bind(answer, text || null, ts, ts, answer, row.id).run();
     return ok({ id: row.id, response: answer });
   }
-  return badRequest('action must be APPROVE, SKIP, HOLD, RELEASE, SENT, FOLLOW_UP_SENT, REPLY, STOP or NOT_THIS_YEAR');
+  return badRequest('action must be APPROVE, SKIP, HOLD, RELEASE, SENT, FOLLOW_UP_SENT, REMINDER_SENT, REPLY, STOP or NOT_THIS_YEAR');
 });

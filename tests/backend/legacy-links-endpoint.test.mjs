@@ -120,9 +120,7 @@ const fingerprint = (t) => sql(`SELECT COUNT(*) || ':' || COALESCE(SUM(LENGTH(CA
 const money = () => sql(`SELECT COUNT(*), COALESCE(SUM(amount_cents),0), COALESCE(SUM(received_cents),0), COALESCE(SUM(tip_cents),0) FROM revenue_entries`)
   + ' | tips ' + sql(`SELECT COUNT(*), COALESCE(SUM(tip_cents),0) FROM payment_status`);
 const AS_OF = '2033-10-20';
-/* Who the queue OFFERS (Repeat Revenue 2 reads CONFIRMED links, so its counts of paid customers and
-   of reasons not to ask may grow; these fixtures are years outside 18 months, so the import itself
-   must offer nobody new). */
+/* Who the queue OFFERS (owner change 9: every contact, linked history included; see section 7). */
 const queue = async () => { const d = (await req('/api/operator/repeat-revenue?as_of=' + AS_OF)).data || {};
   return JSON.stringify({ count: d.count, opportunities: d.opportunities, on_hold: d.on_hold, follow_ups: d.follow_ups }); };
 /* The driver probe for the unauthorized-apply proof is made BEFORE the snapshot: it is fixture,
@@ -458,10 +456,22 @@ console.log('\n== 6. MONEY and 7. MARKETING ISOLATION, and nothing else written 
      [counts.legacy_ledger_rows, counts.customer_identities, counts.purchase_evidence_links], totals3());
   eq('revenue: rows, amount, received, tips; payment tips: unchanged', money(), before.money);
   for (const t of PROTECTED) eq(t + ' is exactly as it was', fingerprint(t), before.prot[t]);
-  eq('the repeat-revenue queue offers exactly the same customers', await queue(), before.queue);
+  /* Counted BEFORE the queue is read: reading the queue derives reorder rows, which is the queue's
+     own work, not the import's. */
   const after = tableCounts();
   const moved = allTables.filter((t) => after[t] !== before.counts[t]);
   eq('the only tables that changed: the three new ones and audit_log', moved.sort(), ['audit_log', 'customer_identities', 'legacy_ledger_rows', 'purchase_evidence_links']);
+  /* OWNER CHANGE 9 (2026-10-16): every past contact is offered, linked history included, with no
+     18-month cutoff. So the queue may now offer the import's CONFIRMED and parked contacts, but never
+     a phone whose only evidence is a REJECTED link, and everyone it offered before is still offered. */
+  const offered = (q) => (JSON.parse(q).opportunities || []).map((o) => o.phone_key);
+  const was = offered(before.queue), now = offered(await queue());
+  const kept = new Set(links.filter((l) => l.state !== 'REJECTED').map((l) => l.phone_key));
+  const rejectedOnly = new Set(links.filter((l) => l.state === 'REJECTED' && !kept.has(l.phone_key)).map((l) => l.phone_key));
+  const added = now.filter((k) => !was.includes(k));
+  ok('the repeat-revenue queue keeps everyone it offered, adds only imported contacts, and never a phone whose only link was rejected',
+    was.every((k) => now.includes(k)) && added.every((k) => kept.has(k)) && !now.some((k) => rejectedOnly.has(k)) && rejectedOnly.size > 0,
+    { added, rejectedOnly: [...rejectedOnly], kept: [...kept] });
 }
 
 console.log('\n== the script: --apply refuses a count that is not the approved one ==');

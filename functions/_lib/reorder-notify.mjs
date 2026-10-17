@@ -16,7 +16,7 @@
  * The count is read from the queue table; the queue itself is kept current by repeat-revenue.mjs
  * derive(), which the event sync runs once a business day and every sync in the evening window. */
 
-import { derive, seasonOf, HOLD } from './repeat-revenue.mjs';
+import { derive, seasonOf, HOLD, readBatchSize, textedToday } from './repeat-revenue.mjs';
 import { businessMinutes } from './business-date.mjs';
 import { inQuiet, FRESH_MINUTES } from './notify-rules.mjs';
 
@@ -52,6 +52,18 @@ export async function reordersDue(db, today) {
         AND COALESCE(blocker, '') <> ? AND (window_closes_on IS NULL OR window_closes_on >= ?)`
   ).bind(seasonOf(today), HOLD, today).all().catch(() => ({ results: [] }));
   return results;
+}
+
+/* TODAY'S BATCH (owner change 9): what is left of the owner's daily number after every reorder text
+   already marked sent today. The card and the evening reminder count at most this many, so they
+   name the same batch Customer messages shows, never the whole contact list. */
+export async function batchLeft(db, today) {
+  const [size, texted] = await Promise.all([readBatchSize(db), textedToday(db, today)]);
+  return Math.max(0, size - texted.reorder_sent);
+}
+export async function dueTodayCount(db, today, due) {
+  const rows = due || await reordersDue(db, today);
+  return rows.length ? Math.min(rows.length, await batchLeft(db, today)) : 0;
 }
 
 /* When a reorder reminder last reached a phone. Due rows created after it are NEW. */
@@ -90,8 +102,10 @@ export async function reorderEvent(db, { today, now, rules }) {
   const since = await lastReorderNotice(db);
   const fresh = since ? due.filter((r) => String(r.created_at || '') > since) : due;
   if (!fresh.length) return null;
+  const n = await dueTodayCount(db, today, due);
+  if (!n) return null;
   return { source: 'REORDER', event_type: 'REORDER_DUE', severity: 'ATTENTION', action_required: 1,
     subject_type: 'reorder_day', subject_id: today, delivery_date: null, owner: 'OPERATOR', open_screen: 'reorders',
-    level: 'DUE', summary: dueWords(due.length), count: due.length, new_count: fresh.length,
+    level: 'DUE', summary: dueWords(n), count: n, new_count: fresh.length,
     occurred_at: now, state_key: 'REORDER_DUE:' + today, push_category: 'REORDER_DUE' };
 }

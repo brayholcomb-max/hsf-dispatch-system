@@ -37,7 +37,7 @@ import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
 import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
-import { reordersDue, dueWords } from '../../_lib/reorder-notify.mjs';
+import { dueTodayCount, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
@@ -645,12 +645,13 @@ export const onRequestGet = handler(async (context) => {
      (customer-messaging-1, owner bug 2026-10-06: never ORDERS). Only on the business today: the
      queue is about now. Never contacts a customer. */
   if (date === bizToday) {
-    const dueRows = await quiet(reordersDue(db, date)) || [];
-    if (dueRows.length) {
-      add('WARN', 'REORDERS_DUE', dueWords(dueRows.length).replace(/^./, (c) => c.toUpperCase()),
+    /* At most today's batch (owner change 9): the number Customer messages shows before SHOW THE REST. */
+    const dueN = await quiet(dueTodayCount(db, date)) || 0;
+    if (dueN) {
+      add('WARN', 'REORDERS_DUE', dueWords(dueN).replace(/^./, (c) => c.toUpperCase()),
         'Approve, skip or send them from Customer messages. Lyle and Bray both see this; ' +
           'whoever handles a customer first takes them off the list for both.',
-        { reorders_due: dueRows.length, open_screen: 'reorders',
+        { reorders_due: dueN, open_screen: 'reorders',
           recommended_action: 'Open the reorder list. HSF sends nothing: copy an approved text and send it from your phone.' });
     }
   }
