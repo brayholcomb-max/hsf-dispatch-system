@@ -101,7 +101,8 @@ console.log('\n== 2. day-before: Lyle\'s style (owner 2026-10-16): what they get
   ok('when the delivery is not tomorrow, it never says tomorrow', !/tomorrow/.test(later), later);
   ok('  it says that day', /delivering your 3 Juniors on Saturday, September 19, for a total/.test(later), later);
   const noDriver = dayBeforeRouteText({ ...base, driverFirstName: null, when: 'tomorrow' });
-  ok('with no driver name, the sentence still starts with a capital and names no one', /\. Your driver will arrive between 9:00 AM and 10:30 AM and will text you an updated arrival time when they leave the barn/.test(noDriver), noDriver);
+  /* Every HSF driver is a guy (owner 10/16): "he'll", even with no first name on the card. */
+  ok('with no driver name, the sentence still starts with a capital, names no one, and says he', /\. Your driver will arrive between 9:00 AM and 10:30 AM, and he'll text you an updated arrival time when he leaves the barn/.test(noDriver), noDriver);
   const free = dayBeforeRouteText({ ...base, totalCents: 0, when: 'tomorrow' });
   ok('a $0 delivery (a make-good) is never "a total of $0"', !/\$/.test(free) && !/total/.test(free), free);
   const unknown = dayBeforeRouteText({ ...base, totalCents: null, what: null, when: 'tomorrow' });

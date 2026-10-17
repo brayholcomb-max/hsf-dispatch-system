@@ -93,6 +93,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
         `SELECT o.*, s.id AS route_stop_id, s.stop_sequence,
                 s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
                 s.finalized_amount_cents,
+                s.visit_key, s.visit_index, s.visit_count,
                 r.route_date, r.id AS route_id, r.version AS route_version,
                 r.driver_id, d.display_name AS driver_name
            FROM route_stops s
@@ -321,8 +322,22 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
   const SPLIT_WHY = 'This order is delivered in two trips, and the other trip is not on tomorrow\u2019s approved routes ' +
     'with the same driver, so HSF will not guess what to tell them about the trips or the total. Write this text by hand.';
 
+  /* ONE ORDER IN TRIPS BY ONE DRIVER (order-split-trips-1, release-c-1). The planner's own split gives the order one
+     stop per trip (visit_count > 1); the customer gets ONE text on the first trip's card, in the same words as a
+     hand-split pair: "in 2 trips", one window from the first trip's start to the last trip's end, the whole total
+     "paid on the last trip". */
+  const tripsOf = new Map();
   for (const o of tomorrowStops) {
-    const split = partnerOf.get(o.id) || null;
+    if (!(Number(o.visit_count) > 1)) continue;
+    if (!tripsOf.has(o.id)) tripsOf.set(o.id, []);
+    tripsOf.get(o.id).push(o);
+  }
+  for (const t of tripsOf.values()) t.sort((a, b) => (Number(a.visit_index) || 0) - (Number(b.visit_index) || 0));
+
+  for (const o of tomorrowStops) {
+    const trips = tripsOf.get(o.id) || null;
+    if (trips && trips[0] !== o) continue;
+    const split = trips ? null : (partnerOf.get(o.id) || null);
     const together = split ? pairedTogether(o) : false;
     /* The $0 first trip is told inside the paying trip's text. */
     if (together && isZeroTrip(o)) continue;
@@ -337,14 +352,22 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    const own = rangeOf(o);
-    /* A two-trip text gives ONE window that holds both loads: the earliest start to the latest end of the two honest
-       windows. One window, so the words the send reads back (sent-window.mjs) are never two different promises. */
-    const range = companion ? (() => {
-      const other = rangeOf(companion);
-      return { ...own, start: Math.min(own.start, other.start), end: Math.max(own.end, other.end),
-        basis: 'TWO_TRIPS', companion_range: { start: other.start, end: other.end } };
-    })() : own;
+    /* Each trip's range; the customer's own promise is kept by the trip carrying the first portion. */
+    const tripRanges = trips ? trips.map((t) => promiseWindow({ plannedArrivalMin: t.planned_arrival_min,
+      plannedDepartureMin: t.planned_departure_min,
+      commitmentText: Number(t.visit_key) === 1 ? commitment : null })) : null;
+    const own = tripRanges ? (tripRanges.find((r) => r.needs_review) || tripRanges[0]) : rangeOf(o);
+    /* A text about trips gives ONE window that holds every load: the earliest start to the latest end. One window,
+       so the words the send reads back (sent-window.mjs) are never two different promises. */
+    const range = (tripRanges && !own.needs_review) ? {
+      ...own, start: Math.min(...tripRanges.map((r) => r.start)), end: Math.max(...tripRanges.map((r) => r.end)),
+      basis: 'TRIPS' }
+      : companion ? (() => {
+        const other = rangeOf(companion);
+        return { ...own, start: Math.min(own.start, other.start), end: Math.max(own.end, other.end),
+          basis: 'TWO_TRIPS', companion_range: { start: other.start, end: other.end } };
+      })() : own;
+    const tripCount = trips ? trips.length : (companion || split ? 2 : 1);
     const when = whenWords(o.route_date, today);
     const driverFirst = firstName(o.driver_name);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
@@ -359,7 +382,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const lines = companion ? linesOf(companion).concat(linesOf(o)) : linesOf(o);
     const fill = isFillMySpace(o, lines) || (companion ? isFillMySpace(companion, lines) : false);
     const what = dayBeforeWhat(lines, { fillMySpace: fill });
-    const total = totalOf(o);
+    /* The trips' total is the paying (last) trip's figure; the earlier trips are frozen at $0. */
+    const total = trips ? totalOf(trips[trips.length - 1]) : totalOf(o);
 
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
@@ -388,7 +412,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       package_words: what.fill ? 'Fill My Space' : (what.words || null),
       total_cents: what.fill ? null : (total === null || total === undefined ? null : total),
       /* A TWO-TRIP ORDER: the other half, told in this same text and recorded with it. */
-      trips: companion ? 2 : (split ? 2 : 1),
+      trips: tripCount,
       companion_order_id: companion ? companion.id : null,
       companion_route_stop_id: companion ? companion.route_stop_id : null,
       split_alone: splitAlone,
@@ -411,13 +435,16 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
                      : 'Send before ' + cfg.day_before_send_by + '.')),
       /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
          draft is better than a confident wrong one; the card says what to fix. */
+      /* The trips of a planner-split order, in the order the driver reaches them. */
+      trip_ranges: tripRanges ? tripRanges.map((r, i) => ({ route_stop_id: trips[i].route_stop_id,
+        trip: i + 1, range_start_min: r.start, range_end_min: r.end })) : null,
       suggested_text: needsReview ? null : dayBeforeRouteText({
         customerName: o.customer_name, customerTitle: o.title,
         driverFirstName: o.driver_name ? driverFirst : null, when,
         rangeStart: range.start, rangeEnd: range.end, actor,
-        gap: appointmentGap({ commitmentText: commitment, rangeStart: range.start,
+        gap: tripRanges ? null : appointmentGap({ commitmentText: commitment, rangeStart: range.start,
                               rangeEnd: range.end, notes: o.notes }),
-        what: what.words, fillMySpace: what.fill, totalCents: total, twoTrips: !!companion
+        what: what.words, fillMySpace: what.fill, totalCents: total, tripCount: tripCount > 1 && (trips || companion) ? tripCount : 1
       })
     });
   }

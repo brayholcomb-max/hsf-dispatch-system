@@ -64,8 +64,12 @@
    before the route's day is taken back; the night before, Home says Prepare for <customer> (owner 10/15);
    the agenda and moisture wording said out loud with their own confirm; any photo, QR or the order opens
    full screen. No server change, no migration.
+   v81: 4.21.0 - order-split-trips-1 (release-c-1, on livefix-3-store-4): an order bigger than the truck comes in trips by
+   the same driver. Each trip is its own stop ("Trip 1 of 2"), an earlier trip has no payment step and
+   says payment is on the last trip, and route sync keys a stop by order AND trip so two trips of one
+   order no longer overwrite each other.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v80';
+self.HSF_CACHE = 'hsf-driver-v81';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

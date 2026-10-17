@@ -108,7 +108,17 @@ export async function issuePlanArtifact(db, {
     stops: (a.stops || []).map((s) => ({
       order_id: String(s.order_id),
       planned_arrival_min: num(s.planned_arrival_min),
-      planned_departure_min: num(s.planned_departure_min)
+      planned_departure_min: num(s.planned_departure_min),
+      /* A PORTION OF A SPLIT ORDER (order-split-trips-1), computed by the server's planner like the
+         times above and read back by approval from here, never from the request. The fingerprint
+         still reads driver and ordered order ids only, so the order id appears once per trip. */
+      ...(s.visit ? { visit: {
+        key: num(s.visit.key), index: num(s.visit.index), count: num(s.visit.count),
+        final: !!s.visit.final, je: Number(s.visit.je) || 0,
+        pieces: s.visit.pieces === null || s.visit.pieces === undefined ? null : num(s.visit.pieces),
+        items: (s.visit.items || []).map((it) => ({ package: String(it.package || '').toUpperCase(),
+          quantity: num(it.quantity) || 1, custom_pieces: it.custom_pieces == null ? null : num(it.custom_pieces) })),
+        label: s.visit.label || null, order_label: s.visit.order_label || null } } : {})
     }))
   }));
 

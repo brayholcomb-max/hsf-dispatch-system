@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.120.12';
+  var OPERATOR_BUILD = 'Operator 5.0H.121.0';
 
   var state = {
     screen: 'today',
@@ -5787,7 +5787,10 @@
         events.push({
           kind: 'STOP', order_id: st.order_id, seq: st.stop_sequence,
           name: st.customer_name || 'Customer',
-          wood: r.physical_label || st.package_label || '',
+          /* A split order's trips share an order id, so the raw stop by order cannot tell them apart:
+             each trip says its own words ("Trip 1 of 2 · 2× Junior", order-split-trips-1). */
+          wood: (st.visit ? st.package_label : (r.physical_label || st.package_label)) || '',
+          trip: st.visit && st.visit.label ? st.visit.label : null,
           promise: st.time_commitment ? promiseWords(st.time_commitment) : null,
           keeps: st.keeps_promise, window: st.expected_window || null,
           amount: st.amount_due_cents, load: seg.load_number
@@ -6543,7 +6546,8 @@
           'aria-expanded="' + (open ? 'true' : 'false') + '">' +
           '<span class="ev-title">' + esc(e.name) + '</span>' +
           (referrals[e.order_id] ? '<span class="ev-sub">' + refBadge(e.order_id) + '</span>' : '') +
-          '<span class="ev-sub">' + esc(e.wood) + (e.amount === 0 ? ' · NO PAYMENT DUE' : '') + '</span>' +
+          '<span class="ev-sub"' + (e.trip ? ' data-trip="' + esc(e.trip) + '"' : '') + '>' + esc(e.wood) +
+            (e.amount === 0 ? (e.trip ? ' · payment on the last trip' : ' · NO PAYMENT DUE') : '') + '</span>' +
           (e.window ? '<span class="ev-sub">Arrives ' + esc(e.window) + '</span>' : '') + promiseBit +
         '</button>' +
         (editing

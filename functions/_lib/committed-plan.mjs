@@ -165,7 +165,17 @@ export async function committedPlan(db, date) {
         order_id: s.order_id,
         stop_sequence: Number(s.stop_sequence),
         customer_name: snap.name || null,
-        package_label: packageWords(snap.pkg, snap),
+        package_label: (snap.visit && Number(snap.visit.count) > 1 && snap.visit.label
+          ? snap.visit.label + ' · ' : '') + packageWords(snap.pkg, snap),
+        /* One trip of a split order (order-split-trips-1), carried so a re-send keeps the trips. */
+        ...(snap.visit && Number(snap.visit.count) > 1 ? { visit: {
+          key: Number(snap.visit.key), index: Number(snap.visit.index) || null,
+          count: Number(snap.visit.count), final: !!snap.visit.final, label: snap.visit.label || null,
+          je: s.load_je === null || s.load_je === undefined ? null : Number(s.load_je),
+          pieces: snap.visit.pieces === undefined ? null : snap.visit.pieces,
+          items: Array.isArray(snap.items) ? snap.items.map((it) => ({ package: it.package,
+            quantity: it.quantity, custom_pieces: it.custom_pieces ?? null })) : [],
+          order_label: snap.visit.order_items_summary || null } } : {}),
         junior_equivalent: s.load_je === null || s.load_je === undefined ? null : Number(s.load_je),
         amount_due_cents: amount,
         /* The customer's own promise, as it stood when the day was sent. */

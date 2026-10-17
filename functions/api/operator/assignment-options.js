@@ -215,8 +215,9 @@ export const onRequestGet = handler(async (context) => {
     if (tooBig) {
       blockers.push({ kind: 'TOO_BIG',
         what: 'This order is ' + (Math.round(orderJe * 100) / 100) +
-          ' Junior-equivalents and their truck holds ' + capacity,
-        action: 'SPLIT OR ANOTHER TRUCK' });
+          ' Junior-equivalents and their truck holds ' + capacity +
+          '. HSF\u2019s plan brings an order like this in trips by one driver; assigning it by hand cannot.',
+        action: 'USE HSF\u2019S PLAN (TRIPS) OR ANOTHER TRUCK' });
     }
     if (cur.approved) {
       blockers.push({ kind: 'APPROVED',

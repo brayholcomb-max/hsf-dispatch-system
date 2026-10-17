@@ -42,6 +42,18 @@ export function configureSharedData(opts = {}) {
 
 export function sharedDataEnabled() { return !!config.enabled; }
 
+/* WHICH STOP IS WHICH, ACROSS A SYNC (order-split-trips-1). It was the order id, and a split order
+   has one stop per trip, so its trips overwrote each other in every map below. A trip is its order
+   plus its portion; every ordinary stop keys exactly as before, by its order id. */
+export function syncKeyLocal(ls) {
+  if (!ls || !ls.sharedOrderId) return '';
+  return ls.sharedOrderId + (ls.visit && ls.visit.key ? '#v' + ls.visit.key : '');
+}
+export function syncKeyRemote(rs) {
+  if (!rs) return '';
+  return String(rs.order_id || '') + (rs.visit && Number(rs.visit.count) > 1 && rs.visit.key ? '#v' + rs.visit.key : '');
+}
+
 /* ---------- transform ---------- */
 
 /* Map the server's operational snapshot onto the Driver app's stop-card fields.
@@ -57,6 +69,17 @@ export function stopSeedFromSnapshot(remoteStop) {
     sharedStopId: remoteStop.stop_id || '',
     sharedOrderId: remoteStop.order_id || '',
     sharedRouteVersion: s.route_version || null,
+    /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1): "Trip 1 of 2", and whether this is the trip
+       that collects. Null for every ordinary stop. */
+    visit: remoteStop.visit && Number(remoteStop.visit.count) > 1 ? {
+      key: Number(remoteStop.visit.key) || null,
+      index: Number(remoteStop.visit.index) || null,
+      count: Number(remoteStop.visit.count),
+      final: remoteStop.visit.final === true,
+      orderItemsSummary: remoteStop.visit.order_items_summary || '',
+      orderAmountDueCents: remoteStop.visit.order_amount_due_cents == null ? null
+        : Number(remoteStop.visit.order_amount_due_cents)
+    } : null,
 
     /* A STOP THE SERVER ALREADY KNOWS IS DELIVERED STAYS DELIVERED (4.20.3, livefix-2).
        This seed never carried the stop's status, so a phone that downloaded a finished route again (it had
@@ -250,12 +273,12 @@ export function planRouteSync(local, remote) {
        when set, so every other stop fingerprints exactly as before. */
     const localPrint = localStops
       .filter((ls) => ls.sharedOrderId)
-      .map((ls) => [ls.sharedOrderId, ls.sharedStopId || '',
+      .map((ls) => [syncKeyLocal(ls), ls.sharedStopId || '',
         ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~') +
         (ls.fillMySpace ? '~FMS' : ''))
       .join('|');
     const remotePrint = remoteStops
-      .map((rs) => [rs.order_id, rs.stop_id || '',
+      .map((rs) => [syncKeyRemote(rs), rs.stop_id || '',
         rs.load_index === undefined || rs.load_index === null ? 1 : rs.load_index].join('~') +
         (rs.snapshot && rs.snapshot.fill_mode === 'FILL_SPACE' ? '~FMS' : ''))
       .join('|');
@@ -275,18 +298,18 @@ export function planRouteSync(local, remote) {
 
   /* Either a new version of the same route, or a different route entirely. */
   const byOrder = new Map();
-  localStops.forEach((ls) => { if (ls.sharedOrderId) byOrder.set(ls.sharedOrderId, ls); });
+  localStops.forEach((ls) => { if (ls.sharedOrderId) byOrder.set(syncKeyLocal(ls), ls); });
 
   const add = [], update = [], protectedStops = [];
   remoteStops.forEach((rs) => {
-    const localMatch = byOrder.get(rs.order_id);
+    const localMatch = byOrder.get(syncKeyRemote(rs));
     if (!localMatch) { add.push(rs); return; }
     if (stopStarted(localMatch)) { protectedStops.push({ remote: rs, local: localMatch, why: 'ALREADY_STARTED' }); return; }
     update.push({ remote: rs, local: localMatch });
   });
 
-  const remoteOrderIds = new Set(remoteStops.map((rs) => rs.order_id));
-  const remove = localStops.filter((ls) => ls.sharedOrderId && !remoteOrderIds.has(ls.sharedOrderId))
+  const remoteOrderIds = new Set(remoteStops.map(syncKeyRemote));
+  const remove = localStops.filter((ls) => ls.sharedOrderId && !remoteOrderIds.has(syncKeyLocal(ls)))
     .map((ls) => ({ local: ls, started: stopStarted(ls) }));
 
   return {
@@ -372,10 +395,10 @@ export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed }
     if (!DATE.test(localDate) || !DATE.test(remoteDate) || !DATE.test(String(today || ''))) return null;
     if (!(localDate < remoteDate) || !(localDate < String(today))) return null;
     if (typeof dayClosed !== 'function' || !dayClosed(lr.route_id || lr.routeId || '')) return null;
-    const remoteOrders = new Set((remote.stops || []).map((rs) => rs.order_id));
+    const remoteOrders = new Set((remote.stops || []).map(syncKeyRemote));
     return Object.assign({}, plan, {
       remove: ((local && local.stops) || [])
-        .filter((ls) => ls.sharedOrderId && !remoteOrders.has(ls.sharedOrderId))
+        .filter((ls) => ls.sharedOrderId && !remoteOrders.has(syncKeyLocal(ls)))
         .map((ls) => ({ local: ls, started: false })),
       keptBecauseStarted: []
     });
@@ -422,20 +445,17 @@ export function applyRouteSync(local, remote, plan, makeStop) {
   }
 
   const stops = ((local && local.stops) || []).slice();
-  const indexByOrder = new Map();
-  stops.forEach((s, i) => { if (s.sharedOrderId) indexByOrder.set(s.sharedOrderId, i); });
-
   /* Remove only unstarted stops the operator took off the route. */
-  const removeIds = new Set((plan.remove || []).map((r) => r.local.sharedOrderId));
+  const removeIds = new Set((plan.remove || []).map((r) => syncKeyLocal(r.local)));
   /* ...and any unstarted stop typed on this phone for another route or another day (livefix-3-store-4). */
-  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(s.sharedOrderId)))
+  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(syncKeyLocal(s))))
     .filter((s) => !staleLocalStop(s, remote && remote.route));
   const droppedLocal = stops.length - (plan.remove || []).length - kept.length;
 
   /* Rewrite unstarted stops in place — same local id, so anything referencing
      the stop (resume card, outbox entries) keeps pointing at the right thing. */
   (plan.update || []).forEach(({ remote: rs, local: ls }) => {
-    const target = kept.find((s) => s.sharedOrderId === ls.sharedOrderId);
+    const target = kept.find((s) => syncKeyLocal(s) === syncKeyLocal(ls));
     if (target) Object.assign(target, stopSeedFromSnapshot(rs));
   });
 
@@ -448,9 +468,9 @@ export function applyRouteSync(local, remote, plan, makeStop) {
 
   /* A stop the server finished that this phone never did (4.20.5): keep what HSF recorded for it current, so the
      phone can show the payment HSF has instead of guessing. A stop with a local completion is never touched. */
-  const remoteByOrder = new Map((remote.stops || []).map((rs) => [rs.order_id, rs]));
+  const remoteByOrder = new Map((remote.stops || []).map((rs) => [syncKeyRemote(rs), rs]));
   kept.forEach((ls) => {
-    const rs = ls.sharedOrderId ? remoteByOrder.get(ls.sharedOrderId) : null;
+    const rs = ls.sharedOrderId ? remoteByOrder.get(syncKeyLocal(ls)) : null;
     if (rs && rs.status === 'COMPLETE' && ls.status === 'COMPLETE' && ls.result
         && !ls.result.completedAt && !ls.result.payMethod) {
       const seed = stopSeedFromSnapshot(rs);
@@ -460,8 +480,8 @@ export function applyRouteSync(local, remote, plan, makeStop) {
   });
 
   /* Order by the operator's sequence, with any locally-added manual stops last. */
-  const seqOf = new Map((remote.stops || []).map((rs) => [rs.order_id, Number(rs.stop_sequence) || 999]));
-  kept.sort((a, b) => (seqOf.get(a.sharedOrderId) ?? 999) - (seqOf.get(b.sharedOrderId) ?? 999));
+  const seqOf = new Map((remote.stops || []).map((rs) => [syncKeyRemote(rs), Number(rs.stop_sequence) || 999]));
+  kept.sort((a, b) => (seqOf.get(syncKeyLocal(a)) ?? 999) - (seqOf.get(syncKeyLocal(b)) ?? 999));
 
   return {
     changed: true,

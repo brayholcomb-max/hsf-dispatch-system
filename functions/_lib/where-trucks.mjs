@@ -266,10 +266,12 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
     /* THE NEXT STOP, from the driver's own progress, with the time the plan gave it. */
     const ordered = model.timeline.stops;
     let next = null;
+    const settled = (s) => ['COMPLETE', 'CANCELED'].includes(String(s.status).toUpperCase());
     if (activity.code === 'DRIVING_TO_STOP' || activity.code === 'AT_STOP') {
-      next = ordered.find((s) => s.order_id === activity.ref) || null;
+      /* A split order has a stop per trip (order-split-trips-1): the trip still to do is the one. */
+      next = ordered.find((s) => s.order_id === activity.ref && !settled(s)) ||
+        ordered.find((s) => s.order_id === activity.ref) || null;
     } else if (activity.code !== 'DAY_FINISHED' && activity.code !== 'BACK_AT_BARN') {
-      const settled = (s) => ['COMPLETE', 'CANCELED'].includes(String(s.status).toUpperCase());
       next = ordered.find((s) => !settled(s)) || null;
     }
     let eta = null;

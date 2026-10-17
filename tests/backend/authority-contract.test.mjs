@@ -53,7 +53,9 @@ console.log('trigger fields:', trgFields.join(', '));
 
    Now it runs from the start of the mapping to the line that closes it, so it
    grows with the code it is reading. */
-const optStart = adapter.indexOf('const stops = orders.map(');
+/* `let` since order-split-trips-1: an order bigger than every truck is replaced by its trips right
+   after this mapping (same fields, read again from the same order). */
+const optStart = adapter.search(/(?:const|let) stops = orders\.map\(/);
 const optEnd = adapter.indexOf('\n  });', optStart);
 const optBlock = optStart >= 0 && optEnd > optStart
   ? adapter.slice(optStart, optEnd)

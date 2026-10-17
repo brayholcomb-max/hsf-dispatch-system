@@ -379,7 +379,7 @@ export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
 export function dayBeforeRouteText({
   customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
   gap = null, changeLine = FRIDAY_CHANGE_LINE,
-  what = null, fillMySpace = false, totalCents = null, twoTrips = false
+  what = null, fillMySpace = false, totalCents = null, tripCount = 1, twoTrips = false
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
@@ -387,29 +387,35 @@ export function dayBeforeRouteText({
   const Driver = named ? named.charAt(0).toUpperCase() + named.slice(1) : null;
   const day = when || 'soon';
   const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
+  /* HOW MANY TRUCKLOADS (release-c-1): a hand-split pair (`twoTrips`) or the planner's split (`tripCount`), one
+     driver either way (owner 10/14: one worker per order). */
+  const nTrips = Math.max(twoTrips ? 2 : 1, Math.round(Number(tripCount)) || 1);
+  const inTrips = nTrips > 1;
+  const TRIP_WORDS = { 2: 'two', 3: 'three', 4: 'four', 5: 'five' };
+  const nWords = TRIP_WORDS[nTrips] || String(nTrips);
   const total = Number(totalCents);
   const saysTotal = !fillMySpace && totalCents !== null && totalCents !== undefined && totalCents !== '' &&
     Number.isFinite(total) && total > 0;
 
   const getting = fillMySpace ? 'filling your space ' + day
-    : 'delivering your ' + (what || 'firewood') + ' ' + day + (twoTrips ? ' in two trips' : '');
-  const owed = saysTotal ? ', for a total of ' + feeSaid(total) + (twoTrips ? ' paid on the last trip' : '') : '';
+    : 'delivering your ' + (what || 'firewood') + ' ' + day + (inTrips ? ' in ' + nWords + ' trips' : '');
+  const owed = saysTotal ? ', for a total of ' + feeSaid(total) + (inTrips ? ' paid on the last trip' : '') : '';
 
-  /* The precise time comes from the driver's own phone on the day. With no driver on the card (never on an approved
-     route, but a missing name must not read "There will be your driver"), the sentence names no one. */
-  const barn = (twoTrips ? 'each time ' : 'when ') + (Driver ? 'he leaves' : 'they leave') + ' the barn with your order.';
+  /* The precise time comes from the driver's own phone on the day. Every HSF driver is a guy (owner 10/16), so the
+     sentence says "he" even when no first name is on the card (never on an approved route). */
+  const barn = (inTrips ? 'each time ' : 'when ') + 'he leaves the barn with your order.';
   const tell = 'text you an updated arrival time ' + barn;
+  const forTrips = inTrips ? (nTrips === 2 ? ' for both trips' : ' for all ' + nWords + ' trips') : '';
   let driving;
   if (gap) {
-    driving = (Driver ? Driver + ' will be your driver' + (twoTrips ? ' for both trips' : '') + '. ' : '') +
+    driving = (Driver ? Driver + ' will be your driver' + forTrips + '. ' : '') +
       'We know you have ' + gap.noun + ' from ' + clockWords(gap.gapStart) + ' to ' + clockWords(gap.gapEnd) +
       ', so we will ' + (gap.side === 'AFTER' ? 'make sure to get there after it, ' : 'be there before it, ') + between + '. ' +
       (Driver ? 'He\'ll ' : 'Your driver will ') + tell;
   } else if (Driver) {
-    driving = Driver + ' will be your driver' + (twoTrips ? ' for both trips' : '') + ', arriving ' + between +
-      ', and he\'ll ' + tell;
+    driving = Driver + ' will be your driver' + forTrips + ', arriving ' + between + ', and he\'ll ' + tell;
   } else {
-    driving = 'Your driver will arrive ' + between + ' and will ' + tell;
+    driving = 'Your driver will arrive ' + between + ', and he\'ll ' + tell;
   }
 
   return withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
