@@ -32,6 +32,7 @@ import { customerMessagesDue, commsSettings } from '../../_lib/messages.mjs';
 import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 import { sentWindowToStore } from '../../_lib/sent-window.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
+import { splitPartner } from '../../_lib/split-trips.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -355,7 +356,7 @@ export const onRequestPost = handler(async (context) => {
      which is exactly where this feature stood before the row existed. */
   /* No snapshot without a window: a phone call HSF knows nothing about must not become the
      "latest" promise and erase the window the customer was actually texted. */
-  if (isPromise && promiseStopId && sentWindow && sentWindow.source) {
+  const writeSnapshot = async (communicationId, snapOrderId, stopId, occurredAt) => {
     try {
       const snap = await db.prepare(
         `SELECT s.id, s.planned_arrival_min, o.time_commitment,
@@ -366,7 +367,7 @@ export const onRequestPost = handler(async (context) => {
            JOIN orders o ON o.id = s.order_id
            LEFT JOIN drivers d ON d.id = r.driver_id
           WHERE s.id = ?`
-      ).bind(String(body.route_stop_id)).first();
+      ).bind(String(stopId)).first();
       if (snap) {
         const first = (n) => String(n || '').trim().split(/\s+/)[0] || null;
         await db.prepare(
@@ -378,7 +379,7 @@ export const onRequestPost = handler(async (context) => {
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
            ON CONFLICT(communication_id) DO NOTHING`
         ).bind(
-          rec.id, orderId, String(body.route_stop_id), snap.route_id, snap.version,
+          communicationId, snapOrderId, String(stopId), snap.route_id, snap.version,
           snap.driver_id || null, first(snap.driver_name), snap.route_date,
           /* THE WINDOW THE CUSTOMER ACTUALLY READ (FIELD RELIABILITY SPRINT 1): read from the
              final text, or confirmed by the Operator when the text states none. Never the
@@ -387,14 +388,55 @@ export const onRequestPost = handler(async (context) => {
           snap.planned_arrival_min === null || snap.planned_arrival_min === undefined
             ? null : Number(snap.planned_arrival_min),
           snap.time_commitment || null,
-          rec.occurred_at, nowIso()
+          occurredAt, nowIso()
         ).run();
       }
     } catch (e) { /* the text was sent; the snapshot is a convenience */ }
+  };
+  if (isPromise && promiseStopId && sentWindow && sentWindow.source) {
+    await writeSnapshot(rec.id, orderId, body.route_stop_id, rec.occurred_at);
+  }
+
+  /* ONE ORDER IN TWO TRUCKLOADS WAS ONE TEXT (day-before-style-1, split-trips.mjs). The day-before card for a two-trip
+     order is on the paying trip and speaks for both, so recording it records the other trip too: the same words, the
+     same window, its own stop. Only a partner that names this order back, on the same driver's approved route the same
+     day, still pending and not yet told. Best-effort like the snapshot: the text was sent either way. */
+  let companion = null;
+  if (type === DAY_BEFORE_SENT && promiseStopId) {
+    try {
+      const me = await db.prepare(
+        `SELECT id, amount_override_cents, amount_override_reason FROM orders WHERE id = ?`).bind(orderId).first();
+      const partner = me ? await splitPartner(db, me) : null;
+      const here = partner ? await db.prepare(
+        `SELECT r.route_date, r.driver_id FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.id = ?`)
+        .bind(promiseStopId).first() : null;
+      const theirs = here && here.driver_id ? await db.prepare(
+        `SELECT s.id FROM route_stops s JOIN routes r ON r.id = s.route_id
+          WHERE s.order_id = ? AND r.route_date = ? AND r.driver_id = ? AND r.status = 'APPROVED'
+            AND s.status = 'PENDING' AND r.practice_session_id IS NULL
+          ORDER BY r.version DESC LIMIT 1`).bind(partner.id, here.route_date, here.driver_id).first() : null;
+      const told = theirs ? await db.prepare(
+        `SELECT id FROM communication_events WHERE route_stop_id = ? AND type = ? AND status = 'SENT' LIMIT 1`)
+        .bind(theirs.id, DAY_BEFORE_SENT).first() : null;
+      if (theirs && !told) {
+        const rec2 = await recordCommunication(db, {
+          orderId: partner.id, routeStopId: theirs.id, type,
+          channel: handled ? (body.channel || 'CALL') : (body.channel || 'SMS'),
+          bodyText: handled
+            ? 'Handled directly: ' + String(body.note || 'spoke with the customer')
+            : (body.body_text || null),
+          actorType: 'OPERATOR', actorId: actor.identity, occurredAt: sentAt
+        });
+        if (sentWindow && sentWindow.source) await writeSnapshot(rec2.id, partner.id, theirs.id, rec2.occurred_at);
+        companion = { order_id: partner.id, route_stop_id: theirs.id, communication_id: rec2.id };
+      }
+    } catch (e) { /* the paying trip's record stands; the other trip's card asks again */ }
   }
 
   return ok({
     recorded: true, communication_id: rec.id, type,
+    /* The other trip of a two-trip order, recorded with this one (null otherwise). */
+    companion,
     already_handled: handled,
     occurred_at: rec.occurred_at, by: actor.identity,
     /* What was stored as the promise, so the sheet can show it back. */

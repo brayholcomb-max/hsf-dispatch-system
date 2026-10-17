@@ -26,8 +26,11 @@ import { orderPriceKnown } from './long-distance.mjs';
 import { readItems } from './order-items.mjs';
 import { customerSalutation } from './customer-name.mjs';
 
-const PKG = { FRESHMAN: ['Freshman', 'Freshmen'], SOPHOMORE: ['Sophomore', 'Sophomores'],
-  JUNIOR: ['Junior', 'Juniors'], SENIOR: ['Senior', 'Seniors'] };
+/* The package names a customer reads, singular and plural. Exported once so the day-before text (day-before.mjs)
+   names a package exactly as the confirmation does. */
+export const PACKAGE_NAMES = Object.freeze({ FRESHMAN: ['Freshman', 'Freshmen'], SOPHOMORE: ['Sophomore', 'Sophomores'],
+  JUNIOR: ['Junior', 'Juniors'], SENIOR: ['Senior', 'Seniors'] });
+const PKG = PACKAGE_NAMES;
 
 /* "a Junior and a Sophomore": what they ordered, in words a customer would use. The PACKAGE only: never how it is loaded
    ("stacked", "dumped"; owner 2026-10-12). Null when it cannot be said

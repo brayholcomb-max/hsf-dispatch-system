@@ -235,11 +235,13 @@ try {
       /* MR. + LAST NAME (owner rule 2026-09-25): "ZZ Friday UI Cust <stamp>" is Mr. Cust. */
       ok('the message names the customer as Mr. + last name', /^Hi Mr\. Cust,/.test(sheet.body), sheet.body.slice(0, 60));
       ok('  introduces the sender', /with High School Firewood\./.test(sheet.body), sheet.body.slice(0, 90));
-      ok('  names the driver', /is scheduled to deliver your firewood/.test(sheet.body), sheet.body);
+      ok('  says what they are getting (Lyle\'s style, owner 2026-10-16)', /We're looking forward to delivering your [^.]+ tomorrow/.test(sheet.body), sheet.body);
+      ok('  names the driver', /\b[A-Z]\w+ will be your driver, arriving between/.test(sheet.body), sheet.body);
       ok('  says tomorrow', /tomorrow/.test(sheet.body), sheet.body);
       ok('  gives a clock range', /between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)/.test(sheet.body),
          sheet.body);
-      ok('  invites a reply, in the owner\'s words', /If you need a narrower time, let me know/i.test(sheet.body), sheet.body);
+      ok('  says the driver texts from the barn, and that it could change, in the owner\'s words',
+         /he'll text you an updated arrival time when he leaves the barn with your order\. This could change, and we'll let you know if it does\. Thank you!$/.test(sheet.body), sheet.body);
       /* THE WINDOW IN THE WORDS IS SHOWN BACK (FIELD RELIABILITY SPRINT 1), because it is the one
          I SENT IT records. */
       ok('  and the sheet shows the window it will record, read from the words',

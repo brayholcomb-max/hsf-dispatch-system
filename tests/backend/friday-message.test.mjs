@@ -140,7 +140,8 @@ console.log('\n== the message comes from the approved route, not the order form 
       ok('  the times are clock times a person reads',
          /\d{1,2}:\d{2} (AM|PM)/.test(m.suggested_text), m.suggested_text);
       ok('  and not minutes from midnight', !/\b\d{3,4}\b(?! ?(AM|PM))/.test(
-        m.suggested_text.replace(/\(\d{3}\)|\d{3}-\d{4}/g, '')), m.suggested_text);
+        /* A dollar total ("for a total of $295", owner 2026-10-16) is money, not minutes. */
+        m.suggested_text.replace(/\(\d{3}\)|\d{3}-\d{4}/g, '').replace(/\$[\d,]+(\.\d\d)?/g, '')), m.suggested_text);
       /* THE RANGE IS WIDE ENOUGH TO BE HONEST AND NARROW ENOUGH TO BE USEFUL. */
       const wide = m.range_end_min - m.range_start_min;
       ok('  the window is between an hour and an hour and a half', wide >= 55 && wide <= 90, wide);
