@@ -72,7 +72,7 @@ export async function recordLocationPermission(db, { driverId, deviceId = null, 
   const entityId = deviceId || ('driver:' + driverId);
   const prev = await db.prepare(
     `SELECT after_json FROM audit_log WHERE entity_type = ? AND entity_id = ?
-      ORDER BY created_at DESC, id DESC LIMIT 1`).bind(ENTITY, entityId).first().catch(() => null);
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(ENTITY, entityId).first().catch(() => null);
   let before = null;
   try { before = prev ? JSON.parse(prev.after_json) : null; } catch { before = null; }
   if (sameState(before, state)) return { recorded: false, changed: false, state };
@@ -96,8 +96,11 @@ export async function latestReports(db, driverIds) {
       WHERE a.entity_type = ? AND a.actor_id IN (${marks})
         AND (a.entity_id LIKE 'driver:%' OR a.entity_id IN
               (SELECT v.id FROM driver_devices v WHERE v.driver_id = a.actor_id AND v.active = 1))
-        AND a.created_at = (SELECT MAX(b.created_at) FROM audit_log b
-                             WHERE b.entity_type = a.entity_type AND b.entity_id = a.entity_id)`
+        /* THE NEWEST ROW, ONE PER PHONE (release-c-1). Two reports in the same millisecond (the readiness check and the
+           change report arriving together) tie on created_at, and a random id is no order: insertion order is. */
+        AND a.rowid = (SELECT b.rowid FROM audit_log b
+                        WHERE b.entity_type = a.entity_type AND b.entity_id = a.entity_id
+                        ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1)`
   ).bind(ENTITY, ...ids).all().catch(() => ({ results: [] }));
   for (const r of results) {
     let state = null; try { state = JSON.parse(r.after_json); } catch { state = null; }

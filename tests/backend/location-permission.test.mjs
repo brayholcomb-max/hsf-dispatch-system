@@ -73,7 +73,7 @@ const ctx = (db, id, body) => ({ request: new Request('https://x/api/driver/loca
   env: { HSF_DB: db }, params: {}, waitUntil: () => {} });
 const tell = async (db, id, report) => (await (await locationPost(ctx(db, id, { action: 'PERMISSION', ...report }))).json());
 const reportRows = (raw, id) => raw.prepare(`SELECT after_json FROM audit_log WHERE entity_type = 'device_location_permission'
-  AND entity_id = ? ORDER BY created_at, id`).all('dev_' + id).map((r) => JSON.parse(r.after_json));
+  AND entity_id = ? ORDER BY created_at, rowid`).all('dev_' + id).map((r) => JSON.parse(r.after_json));
 const todayBody = async (db, date) => (await (await todayGet({ request: new Request('https://x/api/operator/today' +
   (date ? '?date=' + date : ''), { headers: { Authorization: 'Bearer t' } }), env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 't' },
   params: {}, waitUntil: () => {} })).json());
@@ -260,6 +260,27 @@ console.log('\n== 4-7. who is asked about, TODAY, the push, NOW ==');
   ok('NOW: his truck card carries the same judgement', row && row.location_check && row.location_check.problem === 'NOT_ALWAYS' &&
      row.location_check.tell === silas.recommended_action, row && row.location_check);
   globalThis.fetch = globalThis.__realFetch;
+}
+
+/* TWO ANSWERS IN THE SAME MILLISECOND (release-c-1 merge run): the readiness check and the change report can land
+   together. The newest is the one written last, never whichever random id sorts higher. */
+console.log('\n== two answers with the same timestamp: the one written last wins ==');
+{
+  const lp = await import('../../functions/_lib/location-permission.mjs');
+  const { raw, db } = freshDb();
+  ins(raw, 'drivers', { id: 'drv_tie', display_name: 'Tie Fixture', active: 1, training_status: 'READY', created_at: new Date().toISOString() });
+  const at = '2031-05-17T12:00:00.000Z';
+  let wrong = 0;
+  for (let i = 0; i < 40; i++) {
+    const id = 'driver:drv_tie';
+    raw.prepare(`DELETE FROM audit_log WHERE entity_id = ?`).run(id);
+    await lp.recordLocationPermission(db, { driverId: 'drv_tie', report: { provider: 'NATIVE_BACKGROUND', permission: 'WHEN_IN_USE' }, now: at });
+    await lp.recordLocationPermission(db, { driverId: 'drv_tie', report: { provider: 'NATIVE_BACKGROUND', permission: 'ALWAYS' }, now: at });
+    const third = await lp.recordLocationPermission(db, { driverId: 'drv_tie', report: { provider: 'NATIVE_BACKGROUND', permission: 'ALWAYS' }, now: at });
+    const latest = ((await lp.latestReports(db, ['drv_tie'])).get('drv_tie') || []);
+    if (third.recorded || latest.length !== 1 || latest[0].state.permission !== 'ALWAYS') wrong++;
+  }
+  eq('  40 tries: the same answer again is never a new row, and the newest is ALWAYS, one row per phone', wrong, 0);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
