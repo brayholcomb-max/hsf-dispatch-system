@@ -170,6 +170,13 @@ const AREA_BY_TYPE = {
      _lib/phone-readiness.mjs for exactly which complaints land here. */
   DRIVER_PHONE_BROKEN: AREAS.SYSTEM_MAINTENANCE,
 
+  /* A DRIVER WHOSE PHONE WILL NOT SHARE ITS LOCATION PROPERLY IS LYLE'S (release-c location, owner
+     2026-10-16: "very important for the operator to see and check with the guys"). Not on Always, location
+     off, Precise off, or sharing turned off mid-route: the fix is a call to the driver about a setting, which
+     is operations. Bray hears about it too, by push (notify-rules.mjs DRIVER_LOCATION_OFF, to BOTH); the
+     card is Lyle's to act on. */
+  DRIVER_LOCATION_NOT_ALWAYS: AREAS.OPERATIONS,
+
   /* ---- problems a driver reported from the road: Lyle ----
      These are `exceptions` rows, prefixed PROBLEM_. Access, a cancellation, a
      reload, an order that changed after the route was approved: every one of

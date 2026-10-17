@@ -30,7 +30,9 @@ const CATEGORIES = [
   /* ops-lane-1: the evening reorder reminder, to Lyle and Bray. */
   'REORDER_DUE',
   /* delivery-fee-economics-1 */
-  'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER', 'LONG_DISTANCE_UNMEASURED'
+  'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER', 'LONG_DISTANCE_UNMEASURED',
+  /* release-c location */
+  'DRIVER_LOCATION_OFF'
 ];
 
 export const onRequestPost = handler(async (context) => {

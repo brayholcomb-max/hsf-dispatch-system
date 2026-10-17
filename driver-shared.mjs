@@ -539,6 +539,9 @@ export async function reportReadiness(opts = {}) {
   let r;
   try { r = await phoneReadiness(opts); } catch { return null; }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return r;
+  /* What the phone is allowed to do with location rides with every check (release-c location). */
+  let loc = null;
+  try { loc = await location.checkPermission({ send: false }); } catch { loc = null; }
   try {
     await timedFetch('/api/driver/phone-ready', {
       method: 'POST',
@@ -561,7 +564,8 @@ export async function reportReadiness(opts = {}) {
         local_route_id: r.local_route_id, local_route_version: r.local_route_version,
         stop_count_server: r.stop_count_server, stop_count_local: r.stop_count_local,
         truck_matches: r.truck_matches,
-        unsent_events: r.unsent_events, dead_events: r.dead_events
+        unsent_events: r.unsent_events, dead_events: r.dead_events,
+        location: loc || undefined
       })
     });
   } catch { /* the local verdict is still useful */ }
@@ -1544,7 +1548,15 @@ async function flushReadiness() {
    --------------------------------------------------------------------------- */
 const location = createLocationSharing({
   post: (path, body, method) => locationRequest(body, method || 'POST'),
-  onChange: () => { const a = app(); if (a) a.renderIfIdle(); }
+  onChange: () => { const a = app(); if (a) a.renderIfIdle(); },
+  /* ALWAYS / WHILE USING / OFF, TOLD TO HSF WHEN IT CHANGES (release-c location). The Operator is shown a
+     driver whose phone is not on Always and precise; this is how HSF knows. Never in practice, never
+     unpaired, never a position. */
+  onPermissionReport: (report) => {
+    if (!sharedDataEnabled() || !token() || isPracticeMode()) return null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+    return locationRequest({ action: 'PERMISSION', ...report }).catch(() => null);
+  }
 });
 
 /** Start sharing for the route the driver is actually working. */
@@ -3673,6 +3685,11 @@ if (typeof window !== 'undefined') {
   };
   window.addEventListener('load', () => setTimeout(maybeSync, 1200));
   document.addEventListener('visibilitychange', maybeSync);
+  /* BACK FROM SETTINGS (release-c location): a driver told to set Always comes back to HSF, and that is when
+     the change is read and told to HSF. Sent only when it changed. */
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && sharedDataEnabled()) location.checkPermission().catch(() => null);
+  });
   window.addEventListener('online', () => {
     state.online = true;
     /* An unpaired phone waiting for the name list asks at once (DP1). */

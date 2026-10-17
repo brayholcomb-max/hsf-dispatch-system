@@ -39,6 +39,9 @@ import { customerSalutation } from './customer-name.mjs';
 import { businessToday, businessDate, addDays, businessClock } from './business-date.mjs';
 import { cardKeyFor } from './notify-rules.mjs';
 import { foldedFeeOrders } from './ack-context.mjs';
+import { PROBLEMS as LOCATION_PROBLEMS } from './location-permission.mjs';
+
+const LOCATION_PUSH = Object.fromEntries(Object.entries(LOCATION_PROBLEMS).map(([k, v]) => [k, v.push]));
 
 /* ------------------------------------------------------------------ the grammar */
 
@@ -132,6 +135,10 @@ export const WORDS = {
       title: f.driverFirst + ' hasn’t left the barn',
       body: (t ? 'He was due to leave at ' + t + '. ' : 'He is past the planned start. ') + 'Tap to see where he is.' };
   },
+  /* release-c location: the problem is the event's level; the words are the card's own (location-permission.mjs). */
+  DRIVER_LOCATION_OFF: (ev, f) => ({
+    title: f.driverFirst + ' ' + (LOCATION_PUSH[ev.level] || 'is not sharing location properly'),
+    body: 'HSF may not see his truck ' + dayWords(ev.delivery_date, f.today) + '. Tap to see what to tell him.' }),
   ROUTE_NO_SHOW: (ev, f) => ({
     title: f.driverFirst + ' hasn’t started his route',
     body: 'It is 45 minutes past the planned start. Tap to call ' + f.driverFirst + '.' }),
@@ -219,7 +226,8 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
   const evs = (events || []).filter(Boolean);
   const stopIds = evs.filter((e) => e.source === 'PROMISE_RISK').map((e) => e.subject_id);
   const excIds = evs.filter((e) => e.source === 'EXCEPTION').map((e) => e.subject_id);
-  const routeIds = evs.filter((e) => e.source === 'ROUTE' || e.source === 'ROUTE_LATE').map((e) => e.subject_id);
+  const routeIds = evs.filter((e) => e.source === 'ROUTE' || e.source === 'ROUTE_LATE' || e.source === 'ROUTE_LOCATION')
+    .map((e) => e.subject_id);
   const oblIds = evs.map((e) => e.obligation_id).filter(Boolean);
   const recoveryIds = evs.filter((e) => e.source === 'RECOVERY').map((e) => e.subject_id);
 
@@ -276,7 +284,7 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
     } else if (ev.source === 'EXCEPTION') {
       const x = excBy.get(ev.subject_id);
       if (x) { f.exc = x; f.excType = x.type; f.order_id = x.order_id; f.route_date = x.route_date; order = orderBy.get(x.order_id) || null; }
-    } else if (ev.source === 'ROUTE' || ev.source === 'ROUTE_LATE') {
+    } else if (ev.source === 'ROUTE' || ev.source === 'ROUTE_LATE' || ev.source === 'ROUTE_LOCATION') {
       const r = routeBy.get(ev.subject_id);
       if (r) { f.route = r; f.driver_id = r.driver_id; f.driverFirst = firstOf(r.driver_name, 'A driver'); f.driver_phone = r.driver_phone; f.route_date = r.route_date; }
     } else if (ev.source === 'RECOVERY') {
@@ -373,6 +381,8 @@ function rawTarget(ev, f) {
     case 'WORK_OFFER_SENT': case 'DRIVER_CONFIRMED': case 'DRIVER_DECLINED': case 'SOFT_AVAILABILITY_RECEIVED':
       return dayOr('outreach', { driver_id: f.driver_id });
     case 'ROUTE_NOT_STARTED':
+    case 'DRIVER_LOCATION_NOT_ALWAYS':
+      /* His card on NOW, for that day: what is wrong, what to tell him, and CALL. */
       return f.driver_id && date
         ? { screen: 'now', date, driver_id: f.driver_id, ...base }
         : { screen: 'today', ...base };

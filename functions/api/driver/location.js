@@ -8,6 +8,11 @@
  *        { action: 'STOP' }                              → close the session
  *        { action: 'APP_STATE', state: 'HIDDEN'|'VISIBLE', at } → the app left / came back to
  *                                                          the screen (driver-location-1)
+ *        { action: 'PERMISSION', provider, permission, precision, services, low_power, error }
+ *                                                        → what the phone says it is allowed to
+ *                                                          do (release-c location). Any time, with
+ *                                                          or without a route: it is a fact about the
+ *                                                          phone, never a position.
  *
  * THE ENDPOINT IS THE POLICY BOUNDARY. A phone can be wrong, malicious, or
  * simply left running by a driver who forgot; none of that is allowed to result
@@ -36,6 +41,8 @@ import { activityAt } from '../../_lib/location-activity.mjs';
 import { CADENCE, cadenceFor, freshness, PROVIDER_WORDS, haversineMetres }
   from '../../_lib/location.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { recordLocationPermission } from '../../_lib/location-permission.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const today = () => businessToday();
 const PROVIDERS = ['NATIVE_BACKGROUND', 'WEB_FOREGROUND', 'MANUAL_TEST'];
@@ -108,6 +115,15 @@ export const onRequestPost = handler(async (context) => {
     return ok({ ...instruction(session), ...res });
   }
 
+  /* ---- PERMISSION: Always / While Using / off, as the phone knows it (release-c location) ----
+     Stored only when it changed. A change can raise or clear the Operator's card and push at once. */
+  if (action === 'PERMISSION') {
+    const res = await recordLocationPermission(db, { driverId: who.driverId, deviceId: who.deviceId || null,
+      report: body });
+    if (res.changed) eventsInBackground(context, db);
+    return ok({ recorded: !!res.recorded, state: res.state || null });
+  }
+
   /* ---- STOP: the driver, or the app, closing the day ---- */
   if (action === 'STOP') {
     /* DAY_CLOSED is FINISH DAY. It used to arrive here and be filed as DRIVER_STOPPED, which
@@ -116,6 +132,7 @@ export const onRequestPost = handler(async (context) => {
       String(body.reason || '').toUpperCase())
       ? String(body.reason).toUpperCase() : 'DRIVER_STOPPED';
     const res = await stopTracking(db, who.driverId, endedBy);
+    if (res.ended && endedBy === 'DRIVER_STOPPED') eventsInBackground(context, db);
     if (res.ended) {
       const row = await db.prepare(
         `SELECT delivery_date FROM driver_tracking_sessions WHERE id = ?`).bind(res.session_id).first();

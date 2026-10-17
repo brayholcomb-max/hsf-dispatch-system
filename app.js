@@ -2409,6 +2409,14 @@
         'location points are deleted after 90 days; daily summaries are kept as work records. You can also ask ' +
         'HSF to delete your data sooner (Privacy and your data, below).</p>' +
       (on ? btn('Turn off sharing for this route', 'loc-stop', 'btn--ghost btn--sm') : '') +
+      /* TURNED OFF BY HIM, TURNED BACK ON BY HIM (release-c location). Lyle is told when a driver turns
+         sharing off mid-route and asks him to turn it back on; this is where. Only for the route he turned
+         it off on, and only while that day is today (the server refuses a past or finished day anyway). */
+      (!on && st && st.turned_off && st.turned_off.route_id &&
+        String(st.turned_off.date || '') >= bizToday()
+        ? '<p class="small"><strong>You turned location sharing off for this route.</strong></p>' +
+          btn('TURN LOCATION SHARING BACK ON', 'loc-restart', 'btn--primary btn--sm')
+        : '') +
       '<div class="btn-row">' + docLink('Privacy policy', PRIVACY_URL) + '</div>' +
     '</div>';
   }
@@ -9565,6 +9573,17 @@
     'loc-stop': function () {
       endLocationSharing('DRIVER_STOPPED');
       toast('Location sharing off');
+    },
+    'loc-restart': function () {
+      var st = null;
+      try { st = HSF.shared.locationState(); } catch (e) { st = null; }
+      var off = st && st.turned_off;
+      if (!off || !(window.HSF && HSF.shared && HSF.shared.startLocationSharing)) return;
+      HSF.shared.startLocationSharing({ routeId: off.route_id, date: off.date, startedBy: 'DRIVER_STARTED' })
+        .then(function (res) {
+          toast(res && res.ok ? 'Location sharing on' : ((res && res.why) || 'Location sharing could not start'));
+          render();
+        }, function () { toast('Location sharing could not start'); });
     },
 
     /* THE ONLY LOCATION BUTTON ON THE ROUTE SCREEN, and it appears only when

@@ -87,6 +87,10 @@ export const NOTIFY_KINDS = [
     label: 'A confirmed driver changed plans this week' },
   { category: 'SYSTEM_FAILURE', owner: 'BRAY', urgent: true,
     label: 'New orders are not arriving (order sync off)' },
+  /* release-c location (owner 2026-10-16): Lyle "should get a notification", and Bray too. Once per driver
+     per day (notification_sends keys it on the route), cleared by itself when the phone is back on Always. */
+  { category: 'DRIVER_LOCATION_OFF', owner: 'OPERATOR', urgent: false, default_to: 'BOTH',
+    label: 'A driver\u2019s phone is not sharing location properly (not on Always, location off, or sharing turned off)' },
   /* ops-lane-1 (owner 2026-10-05): both of them are reminded, whoever acts first wins. Once an
      evening at most, never in quiet hours (reorder-notify.mjs). */
   { category: 'REORDER_DUE', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
@@ -245,6 +249,7 @@ export function decide(rules, ev, nowMs = Date.now()) {
  *   exc:<exception id>     a problem a driver reported (complaint, damage, payment mismatch)
  *   drop:<route id>        a driver who dropped out
  *   late:<route id>        a driver who has not left the barn
+ *   loc:<route id>         a driver whose phone is not sharing location properly
  *   stop:<route stop id>   a customer's promise at risk */
 export function cardKeyFor(ev) {
   if (!ev) return null;
@@ -255,6 +260,7 @@ export function cardKeyFor(ev) {
     case 'EXCEPTION': return 'exc:' + id;
     case 'ROUTE': return 'drop:' + id;
     case 'ROUTE_LATE': return 'late:' + id;
+    case 'ROUTE_LOCATION': return 'loc:' + id;
     case 'PROMISE_RISK': return 'stop:' + id;
     default: return null;
   }
@@ -268,6 +274,7 @@ export function cardKeysOfNeed(n) {
   if (n.exception_id) keys.push('exc:' + n.exception_id);
   if (n.type === 'DRIVER_DROPPED_OUT' && n.route_id) keys.push('drop:' + n.route_id);
   if (n.type === 'ROUTE_NOT_STARTED' && n.route_id) keys.push('late:' + n.route_id);
+  if (n.type === 'DRIVER_LOCATION_NOT_ALWAYS' && n.route_id) keys.push('loc:' + n.route_id);
   if (n.type === 'PROMISE_AT_RISK' && n.route_stop_id) keys.push('stop:' + n.route_stop_id);
   return keys;
 }

@@ -15,6 +15,7 @@ import { PROVIDER_WORDS, sessionShouldEnd } from './location.mjs';
 import { closeSession } from './tracking.mjs';
 import { businessToday } from './business-date.mjs';
 import { customerSalutation } from './customer-name.mjs';
+import { latestReports, reportFor, judgeLocation } from './location-permission.mjs';
 
 /* THE CUSTOMER, AS LYLE'S NOW SCREEN NAMES THEM (ops-lane-1): the last name, or — when HSF has
    only one word for them (owner rule 2026-10-03) — that word. Never an invented surname, never
@@ -231,6 +232,8 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
 
   const today = businessToday(now);
   const drivers = [];
+  /* What each phone last said it is allowed to do (release-c location), one read for everyone. */
+  const permissionReports = await latestReports(db, routeRows.map((r) => r.driver_id)).catch(() => new Map());
   for (const row of routeRows) {
     const driverId = row.driver_id;
     const model = await loadActivityModel(db, driverId, date);
@@ -289,6 +292,13 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       { persist: true, samples, sessions });
     const provider = session ? session.provider : 'NONE';
     const showPosition = !!last && seen.state !== 'NOT_STARTED';
+    /* NOT ON ALWAYS, OFF, APPROXIMATE, OR TURNED OFF (release-c location): the same judgement TODAY and the
+       push use, so the card here and the card there say the same thing. Practice runs are not asked about. */
+    const realSession = session && !session.is_practice ? session : null;
+    const locationCheck = model.route ? judgeLocation({ driverName: row.display_name,
+      report: reportFor(permissionReports.get(driverId) || [], realSession),
+      samples: realSession && !realSession.ended_at ? samples.slice(-3) : [],
+      session: date === today ? realSession : null, departed, dayClosed: !!model.closedAt }) : null;
 
     drivers.push({
       driver_id: driverId,
@@ -326,6 +336,7 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       },
       provider,
       provider_says: PROVIDER_WORDS[provider] || PROVIDER_WORDS.NONE,
+      location_check: locationCheck,
       is_practice: !!(session && session.is_practice)
     });
   }
