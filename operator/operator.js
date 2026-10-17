@@ -5540,7 +5540,9 @@
           '<span class="fmark fmark--req" aria-hidden="true">\u2605</span>' +
           '<span class="fmark-t">Required</span></span></label>' +
         '<div class="pkglines" id="n_lines"></div>' +
-        selectHtml('n_service', 'Stacked or dumped', draft.n_service, SERVICES, { req: true }) +
+        /* STACKED UNLESS SOMEBODY SAYS OTHERWISE (release-c-1, owner 2026-10-16: default STACKED for every new order;
+           Lyle switches to DUMPED when the customer asks for it). */
+        selectHtml('n_service', 'Stacked or dumped', draft.n_service || 'STACKED', SERVICES, { req: true }) +
         fieldHtml('n_requested', 'Delivery date', draft.n_requested, { type: 'date', req: true }) +
         /* TIMING IS THE ONE THAT NEEDS NUANCE (Part 24). Most customers are
            flexible, and making them invent a window is how a plan ends up

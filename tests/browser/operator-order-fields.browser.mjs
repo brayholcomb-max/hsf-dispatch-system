@@ -95,6 +95,7 @@ const form = JSON.parse(String(await chrome.eval(`(function(){
     keyText: (s.querySelector('.fkey') || {}).innerText || '',
     name: mark('n_name'), phone: mark('n_phone'), address: mark('n_address'),
     service: mark('n_service'), date: mark('n_requested'),
+    serviceValue: (document.getElementById('n_service') || {}).value || null,
     /* The window became two real time inputs in 5.0H.57A — MORNING /
        AFTERNOON / EVENING never reached the planner at all. They are one
        question, so the helpful mark sits on the question rather than on each
@@ -116,6 +117,9 @@ const form = JSON.parse(String(await chrome.eval(`(function(){
     markWords: s.querySelectorAll('.fmark-t').length
   });
 })()`)));
+
+console.log('\n== a new order starts STACKED (release-c-1, owner 2026-10-16) ==');
+ok('the stacked-or-dumped picker starts on STACKED', form.serviceValue === 'STACKED', form.serviceValue);
 
 console.log('\n== the key is at the top, and says both things in words ==');
 ok('the form opens with a key', form.hasKey, form.text);
@@ -198,9 +202,11 @@ console.log('\n== an incomplete order is named ONCE, beside the field ==');
   })()`)));
 
   ok('the form stays open', after.stillOpen, after);
+  /* release-c-1: stacked-or-dumped starts on STACKED, so four fields are missing on an empty form, not five. */
   ok('  and every missing field says so under its own box',
-     after.fieldMsgs >= 5, after);
-  ok('  and each is marked', after.badFields >= 5, after);
+     after.fieldMsgs >= 4, after);
+  ok('  and each is marked', after.badFields >= 4, after);
+  ok('  stacked or dumped is not one of them (it starts on STACKED)', !after.texts.some((t) => /stacked or dumped/i.test(t)), after.texts);
 
   /* THE DEFECT THIS SUITE EXISTS FOR. The old form printed the whole list in a
      panel AND again under the button — the same sentence twice on a phone. */
@@ -216,8 +222,8 @@ console.log('\n== an incomplete order is named ONCE, beside the field ==');
   ok('  and focused', after.focused === 'n_phone', { focused: after.focused });
 
   console.log('\n== and a screen reader is told the same thing ==');
-  ok('missing fields are aria-invalid', after.ariaInvalid >= 4, after);
-  ok('  and point at their message', after.ariaDescribed >= 4, after);
+  ok('missing fields are aria-invalid', after.ariaInvalid >= 3, after);
+  ok('  and point at their message', after.ariaDescribed >= 3, after);
 
   console.log('\n== nothing typed is lost, and the screen says so ==');
   ok('what was typed is still there', after.nameKept === 'ZZ Fields Test', after.nameKept);
