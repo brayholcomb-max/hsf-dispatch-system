@@ -324,8 +324,8 @@ const partial8 = await findOrder(n8);
 ok('the partial row still creates the order', !!partial8);
 /* Owner 2026-10-16: every order with no stated service is STACKED by default. The sparse row's "no" is
    still not the customer's answer (not DUMPED); its STACKED is the default, remembered as one (0104). */
-eq('but it does NOT get to say how to deliver: its "no" is ignored, STACKED by default',
-   partial8 && [partial8.service, partial8.service_defaulted], ['STACKED', 1]);
+eq('but it does NOT get to say how to deliver: its "no" is ignored, STACKED by default', partial8 && partial8.service, 'STACKED');
+eq('  remembered as a default, not an answer', partial8 && partial8.service_defaulted, 1);
 ok('while the customer and address it does know are kept',
    partial8 && String(partial8.address || '').includes('Partial Pl'), partial8 && partial8.address);
 
