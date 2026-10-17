@@ -26,6 +26,7 @@ import { normalizeItems, priceItems, writeItemStatements, amountStatement, readI
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
 
@@ -219,7 +220,7 @@ export function formDate(text, askedIso) {
   } else if ((m = /^(\d{1,2})\/(\d{1,2})$/.exec(s))) {
     month = Number(m[1]); day = Number(m[2]);
   } else return null;
-  const asked = /^\d{4}-\d{2}-\d{2}$/.test(String(askedIso || '')) ? String(askedIso) : new Date().toISOString().slice(0, 10);
+  const asked = /^\d{4}-\d{2}-\d{2}$/.test(String(askedIso || '')) ? String(askedIso) : businessToday();
   const iso = (y) => {
     const d = new Date(Date.UTC(y, month - 1, day));
     return d.getUTCMonth() === month - 1 && d.getUTCDate() === day ? d.toISOString().slice(0, 10) : null;
