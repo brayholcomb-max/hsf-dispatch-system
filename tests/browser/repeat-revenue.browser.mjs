@@ -60,6 +60,10 @@ try {
     customer_name: name, title: 'Mr.', phone, address: '77 Zrrb Way, Cumming', service: 'STACKED', requested_date: delivered,
     items: [{ package: 'JUNIOR', quantity: 1 }] } });
   const OID = made.data.order_id;
+  /* OWNER CHANGE 9: every past contact is in the queue now, in daily batches. This suite's own
+     customer must be in today's batch for the first part, so the batch is set wide first. */
+  const wide = await api('/api/operator/settings', { body: { key: 'reorder', value: { daily_batch: 200 } } });
+  eq('the daily batch is a setting the owner can change', wide.status, 200);
   sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(OID)}`);
   sql(`UPDATE raw_order_sources SET source_timestamp = ${lit(ordered + 'T15:00:00.000Z')} WHERE canonical_order_id = ${lit(OID)}`);
   await api('/api/operator/past-delivery', { body: { order_id: OID, delivered_on: delivered, payment_state: 'PAID',
@@ -161,6 +165,57 @@ try {
   const gone = await chrome.eval(`!document.querySelector('[data-rr="${card.id}"]')`);
   ok('  and they leave the list', gone === true);
   artifacts.push(await chrome.screenshot('repeat-revenue-after-sent'));
+
+  /* OWNER CHANGE 9: TODAY'S BATCH. Three more past customers, then the owner sets the number a day on
+     the screen (CHANGE), and only that many reorder texts are in the list; the rest wait behind SHOW
+     THE REST, drawn only when opened. Every reorder text already marked sent today counts. */
+  for (const n of [1, 2, 3]) {
+    const m = await api('/api/operator/orders', { body: { source_type: 'MANUAL', submission_id: 'rrb-batch-' + stamp + '-' + n,
+      customer_name: 'ZZ Bea Rrbatch' + n + String(stamp).slice(-5), title: 'Ms.', phone: '(9' + String(stamp).slice(-2) + ') 555-016' + n,
+      address: n + ' Zrrb Batch Way, Cumming', service: 'STACKED', requested_date: delivered, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+    sql(`UPDATE orders SET created_at = ${lit(ordered + 'T15:00:00.000Z')} WHERE id = ${lit(m.data.order_id)}`);
+    await api('/api/operator/past-delivery', { body: { order_id: m.data.order_id, delivered_on: delivered, payment_state: 'PAID',
+      payment_method: 'CASH', reason: 'browser fixture: batch' } });
+  }
+  const sendsBefore = sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE 'repeat:%'`);
+  const before = (await api('/api/operator/repeat-revenue')).data;
+  const sentNow = before.batch.sent_today;
+  ok('the queue carries the batch: the number a day and the texts sent today (this suite sent one)', before.batch.size === 200 && sentNow >= 1, before.batch);
+  await chrome.eval(`(function(){ location.hash = ''; location.hash = 'reorders'; return 1; })()`);
+  await wait(4000);
+  const line0 = await chrome.eval(`(function(){ var p = document.getElementById('msgqBatch'); return p ? p.textContent : null; })()`);
+  ok('the screen says the number a day and how many went today', /Reorder texts: 200 a day\. \d+ sent today/.test(line0 || ''), line0);
+  await chrome.eval(`(function(){ document.querySelector('[data-act="msgq-batch-size"]').click(); return 1; })()`);
+  await wait(800);
+  const want = sentNow + 2;
+  const sheet = await chrome.eval(`(function(){ var i = document.getElementById('rr_batch'); if (!i) return null;
+    var v = i.value; i.value = '${want}'; document.querySelector('#opSheet [data-sheet-ok]').click(); return v; })()`);
+  eq('CHANGE opens a sheet with the current number', sheet, '200');
+  await wait(3500);
+  eq('  and saves the new number in operator_settings', sql(`SELECT json_extract(value_json, '$.daily_batch') FROM operator_settings WHERE key = 'reorder'`), String(want));
+  const b = await chrome.eval(`JSON.stringify((function(){
+    var listRows = Array.prototype.filter.call(document.querySelectorAll('#msgqList [data-msgq^="REORDER"]'), function (r) { return !r.closest('#msgqRest'); });
+    var rest = document.getElementById('msgqRest');
+    return { line: (document.getElementById('msgqBatch') || {}).textContent || '', inList: listRows.length,
+      restSummary: rest ? rest.querySelector('summary').textContent : null, restOpen: rest ? rest.open : null,
+      restRows: document.querySelectorAll('#msgqRestBody .msgq-row').length,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })())`).then(JSON.parse);
+  eq('only today\'s batch is in the list: the number less the texts sent today', b.inList, 2);
+  ok('  the rest wait behind SHOW THE REST, closed and not drawn yet', /^SHOW THE REST \u00b7 \d+ more reorder texts?$/.test(b.restSummary || '') && b.restOpen === false && b.restRows === 0, b);
+  ok('  the line says the new number', new RegExp('Reorder texts: ' + want + ' a day\\. ' + sentNow + ' sent today, 2 in today').test(b.line), b.line);
+  ok('  nothing runs off a phone screen', !b.overflow, b);
+  artifacts.push(await chrome.screenshot('repeat-revenue-batch'));
+  await chrome.eval(`(function(){ var d = document.getElementById('msgqRest'); d.open = true; d.scrollIntoView({ block: 'start' }); return 1; })()`);
+  await wait(800);
+  const r2 = await chrome.eval(`JSON.stringify((function(){ var rows = document.querySelectorAll('#msgqRestBody .msgq-row');
+    return { n: rows.length, text: rows[0] && rows[0].querySelector('[data-act="msgq-text"]') ? 1 : 0,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })())`).then(JSON.parse);
+  const restCount = Number(((b.restSummary || '').match(/(\d+) more/) || [])[1] || -1);
+  ok('SHOW THE REST draws the rest, each with its TEXT action', r2.n === restCount && r2.n >= 1 && r2.text === 1, { r2, restCount });
+  ok('  still nothing runs off a phone screen', !r2.overflow, r2);
+  artifacts.push(await chrome.screenshot('repeat-revenue-rest'));
+  eq('changing the batch and opening the rest sent nothing', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE 'repeat:%'`), sendsBefore);
+  await api('/api/operator/settings', { body: { key: 'reorder', value: { daily_batch: 25 } } });
 } finally {
   await chrome.close();
 }

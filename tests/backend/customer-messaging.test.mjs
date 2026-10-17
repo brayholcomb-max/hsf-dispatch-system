@@ -349,7 +349,8 @@ console.log('\n== 6. reorders live in the shared queue ==');
   ok('  the words use it: "Hi Mr. Reorder" and "Hi Nancy" (capitalized at render)', /^Hi Mr\. Reorder,/.test(a.draft) && /^Hi Nancy,/.test(b.draft), [a.draft, b.draft]);
   /* owner 2026-10-06: TEXT is the one action; sending it is the approval (APPROVE FOR LATER sits behind MORE). */
   eq('  TEXT is the one action', a.primary.label, 'TEXT');
-  eq('  past its due date it is OVERDUE', a.bucket, 'OVERDUE');
+  /* OWNER CHANGE 9: reorder asks come in a daily batch; one in today's batch is due today, never "late". */
+  eq('  a new ask in today\'s batch is due today, never late', [a.bucket, a.age_days, a.reorder_batch], ['TODAY', 0, 'TODAY']);
   const only = (await queue(db, 'OPERATOR', '?type=REORDER')).data;
   const { deepLinkFor } = await import('../../functions/_lib/notify-target.mjs');
   const { reorderEvent } = await import('../../functions/_lib/reorder-notify.mjs');
@@ -405,10 +406,12 @@ console.log('\n== 8. suppression: only what was recorded ==');
   const q = (await queue(db)).data;
   ok('a STOP takes every message off the send list', !q.items.some((i) => i.order_id === stopped) &&
      q.suppressed.some((s) => s.key === 'FOLLOW_UP:' + stopped && s.why === 'THEY SAID STOP'), q.suppressed);
+  /* OWNER CHANGE 9: every past contact is judged by the reorder rules, so "not interested" is held
+     back there (counted as OPTED_OUT), before the shared queue ever sees a row for it. */
   ok('"not interested" stops the reorder ask', !q.items.some((i) => i.key === 'REORDER:' + r) &&
-     q.suppressed.some((s) => s.key === 'REORDER:' + r && s.why === 'NOT INTERESTED'), q.suppressed);
+     !(q.reorders_rest || []).some((i) => i.key === 'REORDER:' + r) && q.reorders_not_asked.OPTED_OUT === 2 /* Stan (STOP) and Mia (not interested) */, [q.suppressed, q.reorders_not_asked]);
   ok('  but not their follow-up about a real delivery', q.items.some((i) => i.key === 'FOLLOW_UP:' + fine && i.status === 'READY'));
-  eq('the count says how many are held back', q.counts.suppressed, 2);
+  eq('the count says how many are held back (the STOP here; the reorder rules held the other)', q.counts.suppressed, 1);
   const { followUpQueue } = await import('../../functions/_lib/customer-follow-up.mjs');
   const fq = await followUpQueue(db, { today: TODAY });
   ok('TODAY\'s follow-up card counts the same people the queue shows (STOP excluded)',

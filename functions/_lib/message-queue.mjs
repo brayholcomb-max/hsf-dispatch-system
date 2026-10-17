@@ -12,7 +12,8 @@
  *   ACK / DAY_BEFORE / DAY_BEFORE_UPDATE   messages.mjs customerMessagesDue (route, snapshot)
  *   FOLLOW_UP / REVIEW_REQUEST / THANK_YOU customer-follow-up.mjs followUpQueue (the day-after: one item
  *                                          per delivery, always its single next step)
- *   REORDER / REORDER_FOLLOW_UP            repeat-revenue.js reorderView (reorder_opportunities)
+ *   REORDER / REORDER_FOLLOW_UP            repeat-revenue.js reorderView (reorder_opportunities); a
+ *                                          REORDER_FOLLOW_UP with reorder_touch REMINDER is the third text
  *   WAITING ON APPROVED PLAN               orders due tomorrow (and the next days) with no approved stop
  *   SENT / SKIPPED                         communication_events (and reorder_opportunities.state)
  *   SUPPRESSED                             contact_consent_events (STOP, wrong number, not interested)
@@ -238,17 +239,46 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   /* ---- reorders (owner bug 2026-10-06: they live here now, never on ORDERS) ---- */
   const rrItems = [];
   if (rr && !rr.error) {
-    for (const o of rr.opportunities || []) {
-      const dueDate = String(o.eligible_on || today).slice(0, 10);
+    /* TODAY'S BATCH (owner change 9): the server ranks and marks in_batch; a row outside today's
+       batch is kept apart (reorders_rest, behind SHOW THE REST) so it never counts as owed today. */
+    for (const o of rr.follow_ups || []) {
+      const dueDate = String(o.opens_on || today).slice(0, 10);
+      const reminder = o.touch === 'REMINDER';
       rrItems.push({
-        key: 'REORDER:' + o.id, type: 'REORDER', order_id: o.anchor_order_id || null, route_stop_id: null, reorder_id: o.id,
+        key: (reminder ? 'REORDER_REMINDER:' : 'REORDER_FOLLOW_UP:') + o.id, type: 'REORDER_FOLLOW_UP',
+        reorder_touch: reminder ? 'REMINDER' : 'FOLLOW_UP', type_label: reminder ? 'REORDER REMINDER' : 'REORDER FOLLOW-UP',
+        order_id: o.anchor_order_id || null,
+        route_stop_id: null, reorder_id: o.id, reorder_batch: o.in_batch === false ? 'REST' : 'TODAY',
         customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
         delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
-        bucket: dueDate < today ? BUCKETS.OVERDUE : (dueDate === today ? BUCKETS.TODAY : BUCKETS.UPCOMING),
-        urgent: false, due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
+        bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
+        due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
+        why_due: reminder ? 'Followed up ' + geoDay(o.follow_up_at, '') + ', no reply. Friendly reminder' : 'Asked ' + geoDay(o.sent_at, '') + ', no reply',
+        detail: reminder
+          ? 'The third and last reorder text this season, allowed until ' + (o.closes_on || '') + '.'
+          : 'One follow-up is allowed, until ' + (o.closes_on || '') + '. If they still do not answer, one friendly reminder about two weeks later, then no more texts this season.',
+        auto_draft: o.draft || null,
+        draft_version: draftVersion([reminder ? 'REORDER_REMINDER' : 'REORDER_FOLLOW_UP', o.customer, o.trigger_model || null]),
+        plan_version: null, prepared_at: (reminder ? o.follow_up_at : o.sent_at) || null,
+        blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
+        reorder_state: 'SENT_MANUALLY', source: o
+      });
+    }
+    for (const o of rr.opportunities || []) {
+      /* A new ask is due the day it is in the batch: never "late" (the batch is the cadence now). */
+      const dueDate = today;
+      const month = o.last_purchase_month ? 'Last bought in ' + o.last_purchase_month
+        : o.last_order_month ? 'Last ordered in ' + o.last_order_month : 'A past contact';
+      rrItems.push({
+        key: 'REORDER:' + o.id, type: 'REORDER', order_id: o.anchor_order_id || null, route_stop_id: null, reorder_id: o.id,
+        reorder_batch: o.in_batch === false ? 'REST' : 'TODAY',
+        customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
+        delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+        bucket: BUCKETS.TODAY,
+        urgent: false, due_date: dueDate, age_days: 0,
         /* One short line on the row; the full reason sits behind MORE (`detail`). */
         why_due: /* OWNER 10/13: no past package on a reorder row (last season's package read wrong); the month only. */
-        'Last bought in ' + (o.last_purchase_month || 'last season') +
+        month +
           (o.trigger_model === 'ANNIVERSARY' ? ', around this time' : '') +
           (o.state === 'APPROVED' ? ' (approved' + (o.approved_by ? ' by ' + (o.approved_by === 'BRAY' ? 'Bray' : o.approved_by === 'OPERATOR' ? 'Lyle' : o.approved_by) : '') + ')' : ''),
         detail: o.reason || null,
@@ -257,24 +287,6 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         plan_version: null, prepared_at: o.approved_at || o.eligible_on || null,
         blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
         reorder_state: o.state, source: o
-      });
-    }
-    for (const o of rr.follow_ups || []) {
-      const dueDate = String(o.opens_on || today).slice(0, 10);
-      rrItems.push({
-        key: 'REORDER_FOLLOW_UP:' + o.id, type: 'REORDER_FOLLOW_UP', order_id: o.anchor_order_id || null,
-        route_stop_id: null, reorder_id: o.id,
-        customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
-        delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
-        bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
-        due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
-        why_due: 'Asked ' + geoDay(o.sent_at, '') + ', no reply',
-        detail: 'One follow-up is allowed, until ' + (o.closes_on || '') + '. Then no more texts this season.',
-        auto_draft: o.draft || null,
-        draft_version: draftVersion(['REORDER_FOLLOW_UP', o.customer, o.trigger_model || null]),
-        plan_version: null, prepared_at: o.sent_at || null,
-        blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
-        reorder_state: 'SENT_MANUALLY', source: o
       });
     }
   }
@@ -310,7 +322,10 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     it.display_name = displayName(it.customer_name);
   }
 
-  const live = items.filter((i) => i.status !== STATUS.SUPPRESSED);
+  const notSuppressed = items.filter((i) => i.status !== STATUS.SUPPRESSED);
+  const live = notSuppressed.filter((i) => i.reorder_batch !== 'REST');
+  /* The rest travel without their source row (the screen never reads it for a reorder): there can be hundreds. */
+  const rest = notSuppressed.filter((i) => i.reorder_batch === 'REST').map((i) => ({ ...i, source: null }));
   /* ORDER (owner 2026-10-06). FIRST, what blocks today's operation: a message about a delivery today
      or tomorrow that still has to happen (a changed promise, tomorrow's day-before text, a day still
      waiting on its plan, an unacknowledged order delivering by tomorrow). THEN overdue, due today,
@@ -346,7 +361,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       stale: live.filter((i) => i.status === STATUS.STALE).length,
       reorders: live.filter((i) => PROMOTIONAL.has(i.type)).length,
       follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type)).length,
-      suppressed: items.length - live.length
+      suppressed: items.length - notSuppressed.length
     },
     /* Behind an expand on the screen. */
     suppressed: items.filter((i) => i.status === STATUS.SUPPRESSED)
@@ -354,7 +369,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     awaiting_reply: follow.awaiting_reply || [],
     expired_count: follow.expired_count || 0, window_days: follow.window_days || null,
     reorders_on_hold: rr && !rr.error ? (rr.on_hold || []) : [],
-    reorders_upcoming: rr && !rr.error ? rr.upcoming : null,
+    /* Reorder texts beyond today's batch, in priority order (owner change 9), and the batch itself. */
+    reorders_rest: rest,
+    reorder_batch: rr && !rr.error ? (rr.batch || null) : null,
     /* Past customers the reorder rules hold back (OPTED_OUT, HAS_OPEN_ORDER, ...), as counts. */
     reorders_not_asked: rr && !rr.error ? (rr.not_asked || {}) : {},
     reorder_error: rr && rr.error ? rr.error : null
@@ -400,7 +417,7 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
                          'REVIEW_REQUEST_SENT','THANK_YOU_SENT',
-                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','CUSTOMER_UPDATE_SENT')
+                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT')
         ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
     db.prepare(
       `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title

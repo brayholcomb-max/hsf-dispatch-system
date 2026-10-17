@@ -137,7 +137,7 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   eq('  surname_missing, no title: the first name', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname_missing: 1 }).salutation, 'Wren');
 }
 
-console.log('\n== cadence: one ask, at most one follow-up, never a third (pure) ==');
+console.log('\n== cadence: one ask, one follow-up, one friendly reminder, never a fourth (pure) ==');
 {
   const base = { state: 'SENT_MANUALLY', sent_at: '2033-10-20T15:00:00.000Z', follow_up_at: null, response: null, converted_order_id: null };
   eq('unsent and eligible: the initial ask', nextMessage({ state: 'ELIGIBLE' }, '2033-10-20').kind, 'INITIAL');
@@ -148,15 +148,19 @@ console.log('\n== cadence: one ask, at most one follow-up, never a third (pure) 
   eq('they replied: no follow-up', nextMessage({ ...base, response: 'OTHER' }, '2033-10-31').why, 'REPLIED');
   eq('they ordered: no follow-up', nextMessage({ ...base, converted_order_id: 'ord_x' }, '2033-10-31').why, 'ORDERED');
   eq('an order is open for them: no follow-up', nextMessage({ ...base, current_reason: 'HAS_OPEN_ORDER' }, '2033-10-31').why, 'HAS_OPEN_ORDER');
-  eq('two messages sent: nothing, ever, whatever the day', [0, 11, 12, 30, 200].map((d) => nextMessage({ ...base, follow_up_at: '2033-10-31T15:00:00.000Z' },
-    new Date(Date.parse('2033-10-20T12:00:00Z') + d * 86400000).toISOString().slice(0, 10)).kind), [null, null, null, null, null]);
-  eq('  and the reason is the limit', nextMessage({ ...base, follow_up_at: '2033-10-31T15:00:00.000Z' }, '2033-10-31').why, 'LIMIT_REACHED');
-  eq('the policy says two', POLICY.max_messages_per_season, 2);
+  /* OWNER CHANGE 9 (2026-10-16): a third text, one friendly reminder 14 to 21 days after the follow-up. */
+  eq('two messages sent: only the reminder, 14 to 21 days after the follow-up', [0, 11, 12, 30, 200].map((d) => nextMessage({ ...base, follow_up_at: '2033-10-31T15:00:00.000Z' },
+    new Date(Date.parse('2033-10-20T12:00:00Z') + d * 86400000).toISOString().slice(0, 10)).kind), [null, null, null, 'REMINDER', null]);
+  eq('  the day of the follow-up: not yet', nextMessage({ ...base, follow_up_at: '2033-10-31T15:00:00.000Z' }, '2033-10-31').why, 'NOT_YET');
+  eq('three messages sent: nothing, ever, whatever the day', [0, 25, 30, 33, 200].map((d) => nextMessage({ ...base, follow_up_at: '2033-10-31T15:00:00.000Z',
+    reminder_at: '2033-11-14T15:00:00.000Z' }, new Date(Date.parse('2033-10-20T12:00:00Z') + d * 86400000).toISOString().slice(0, 10)).why),
+    ['LIMIT_REACHED', 'LIMIT_REACHED', 'LIMIT_REACHED', 'LIMIT_REACHED', 'LIMIT_REACHED']);
+  eq('the policy says three', POLICY.max_messages_per_season, 3);
 }
 
 console.log('\n== one phone is one contact, however it bought (pure) ==');
 {
-  const rows = { paid: [{ id: 'ord_app', phone: '(970) 555-0100', customer_name: 'ZZ Mia Pureboth', package: 'JUNIOR',
+  const rows = { orders: [{ id: 'ord_app', order_status: 'COMPLETED', phone: '(970) 555-0100', customer_name: 'ZZ Mia Pureboth', package: 'JUNIOR',
       ordered_at: '2032-10-15T15:00:00Z', stop_date: '2032-10-18', entry_id: 'rev_1', revenue_cents: 29500 }],
     linked: [{ link_id: 'pel_1', phone_key: '9705550100', order_date: '2031-10-20', ledger_date: '2031-10-25', package: 'SOPHOMORE',
       canonical_name: 'ZZ Mia Pureboth', surname: 'Pureboth', surname_missing: 0, due_cents: 10900, paid_cents: 13000 },
@@ -175,30 +179,31 @@ console.log('\n== one phone is one contact, however it bought (pure) ==');
 
 console.log('\n== timing (owner 2026-10-05): due 14 days before the anniversary of the LAST order (pure) ==');
 {
-  const P = (over = {}) => ({ paid: [], linked: [], open: [], recovery: [], owed: [], consent: [], seasonRows: [], ...over });
-  const app = (id, phone, ordered, delivered, pkg = 'JUNIOR') => ({ id, phone, customer_name: 'ZZ Tim Puretime', package: pkg,
+  const P = (over = {}) => ({ orders: [], linked: [], open: [], recovery: [], owed: [], consent: [], seasonRows: [], ...over });
+  const app = (id, phone, ordered, delivered, pkg = 'JUNIOR') => ({ id, order_status: 'COMPLETED', phone, customer_name: 'ZZ Tim Puretime', package: pkg,
     ordered_at: ordered + 'T15:00:00Z', stop_date: delivered, entry_id: 'rev_' + id, revenue_cents: 29500 });
   eq('the policy says 14 days before', POLICY.anniversary_lead_days, 14);
-  const one = P({ paid: [app('o1', '(970) 555-0201', '2032-10-20', '2032-10-23')] });
+  const one = P({ orders: [app('o1', '(970) 555-0201', '2032-10-20', '2032-10-23')] });
   const at = (d) => judge(one, d)[0];
-  eq('15 days before the anniversary: not yet (UPCOMING, due on the 14th day before)', [at('2033-10-05').state, at('2033-10-05').next_date], ['UPCOMING', '2033-10-06']);
+  /* OWNER CHANGE 9: every past customer is askable all season; the anniversary only names the timing. */
+  eq('15 days before the anniversary: askable as a past customer, not yet by the anniversary', [at('2033-10-05').state, at('2033-10-05').trigger_model], ['ELIGIBLE', 'PAST_CUSTOMER']);
   eq('14 days before (Oct 6 for an Oct 20 order): DUE', [at('2033-10-06').state, at('2033-10-06').trigger_model, at('2033-10-06').eligible_on], ['ELIGIBLE', 'ANNIVERSARY', '2033-10-06']);
   eq('  still due on the anniversary itself', at('2033-10-20').state, 'ELIGIBLE');
   eq('  the window closes 21 days after it', [at('2033-11-10').state, at('2033-11-11').state === 'ELIGIBLE' && at('2033-11-11').trigger_model === 'ANNIVERSARY'], ['ELIGIBLE', false]);
-  const two = P({ paid: [app('o2', '(970) 555-0202', '2031-09-01', '2031-09-03'), app('o3', '(970) 555-0202', '2032-11-15', '2032-11-17')] });
+  const two = P({ orders: [app('o2', '(970) 555-0202', '2031-09-01', '2031-09-03'), app('o3', '(970) 555-0202', '2032-11-15', '2032-11-17')] });
   eq('the anniversary is of the LAST order (Nov 15), not an earlier one (Sep 1)',
-     [judge(two, '2033-09-01').map((x) => x.state)[0], judge(two, '2033-11-01').map((x) => [x.state, x.anniversary_date])[0]],
-     ['UPCOMING', ['ELIGIBLE', '2033-11-15']]);
-  const again = P({ paid: [app('o4', '(970) 555-0203', '2032-10-20', '2032-10-23'), app('o5', '(970) 555-0203', '2033-07-10', '2033-07-12')] });
+     [judge(two, '2033-09-01').map((x) => x.trigger_model)[0], judge(two, '2033-11-01').map((x) => [x.state, x.trigger_model, x.anniversary_date])[0]],
+     ['PAST_CUSTOMER', ['ELIGIBLE', 'ANNIVERSARY', '2033-11-15']]);
+  const again = P({ orders: [app('o4', '(970) 555-0203', '2032-10-20', '2032-10-23'), app('o5', '(970) 555-0203', '2033-07-10', '2033-07-12')] });
   const j = judge(again, '2033-10-08')[0];
   ok('ordered again this season: not due by the anniversary', j.trigger_model !== 'ANNIVERSARY' && j.anniversary_date === null && j.ordered_this_season === true, j);
-  const sup = P({ paid: [app('o6', '(970) 555-0204', '2032-10-20', '2032-10-23')], open: [{ phone: '(970) 555-0204' }] });
+  const sup = P({ orders: [app('o6', '(970) 555-0204', '2032-10-20', '2032-10-23')], open: [{ phone: '(970) 555-0204' }] });
   eq('every suppression still holds (an open order)', judge(sup, '2033-10-08')[0].suppress_reason, 'HAS_OPEN_ORDER');
-  const owed = P({ paid: [app('o7', '(970) 555-0205', '2032-10-20', '2032-10-23')], owed: [{ phone: '(970) 555-0205' }] });
+  const owed = P({ orders: [app('o7', '(970) 555-0205', '2032-10-20', '2032-10-23')], owed: [{ phone: '(970) 555-0205' }] });
   eq('  money owed', judge(owed, '2033-10-08')[0].suppress_reason, 'BALANCE_OWED');
-  const out = P({ paid: [app('o8', '(970) 555-0206', '2032-10-20', '2032-10-23')], consent: [{ phone_key: '9705550206', action: 'OPT_OUT' }] });
+  const out = P({ orders: [app('o8', '(970) 555-0206', '2032-10-20', '2032-10-23')], consent: [{ phone_key: '9705550206', action: 'OPT_OUT' }] });
   eq('  opted out', judge(out, '2033-10-08')[0].suppress_reason, 'OPTED_OUT');
-  eq('  two messages a season is still the cap', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z', follow_up_at: '2033-10-19T15:00:00Z' }, '2033-10-20').why, 'LIMIT_REACHED');
+  eq('  three messages a season is the cap', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z', follow_up_at: '2033-10-19T15:00:00Z', reminder_at: '2033-11-03T15:00:00Z' }, '2033-11-05').why, 'LIMIT_REACHED');
   eq('  the one follow-up still opens 10 days after the ask', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-18').kind, 'FOLLOW_UP');
 }
 
@@ -258,7 +263,7 @@ const act = (id, action, extra = {}, asOf = AS_OF) => req('/api/operator/repeat-
 const find = (q, name) => (q.opportunities || []).find((o) => o.customer_name === name);
 const rowOf = (n) => sql(`SELECT state || '|' || COALESCE(suppress_reason, '') || '|' || evidence FROM reorder_opportunities WHERE phone_key = '${pk(n)}' AND season = '2033-34'`);
 const rowsFor = (n) => Number(sql(`SELECT COUNT(*) FROM reorder_opportunities WHERE phone_key = '${pk(n)}'`));
-const sentCount = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE type IN ('REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT')`));
+const sentCount = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE type IN ('REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT')`));
 
 /* App customers (Repeat Revenue 1). */
 const A = 'ZZ Ann Rrsmith' + stamp, B = 'ZZ' + stamp, C = 'ZZ Dan Rropen' + stamp, D = 'ZZ Eve Rrfix' + stamp,
@@ -326,8 +331,11 @@ ok('a customer with an order already coming is not asked', !find(q1, C));
 ok('a customer with an open service issue is not asked', !find(q1, D));
 ok('a customer delivered 10 days ago is not asked yet', !find(q1, G));
 ok('the reasons are counted', (q1.not_asked.HAS_OPEN_ORDER || 0) >= 1 && (q1.not_asked.OPEN_SERVICE_ISSUE || 0) >= 1 && (q1.not_asked.TOO_SOON || 0) >= 1, q1.not_asked);
-ok('the anniversary customer ranks ahead of the time-since customer',
-  q1.opportunities.findIndex((o) => o.customer_name === A) < q1.opportunities.findIndex((o) => o.customer_name === F));
+/* OWNER CHANGE 9 priority: equal one-order Juniors, so the more recent season (F ordered this August) comes first. */
+ok('among equal one-order Juniors the most recent season ranks first',
+  q1.opportunities.findIndex((o) => o.customer_name === F) < q1.opportunities.findIndex((o) => o.customer_name === A));
+ok('the queue carries today\'s batch (25 a day unless the owner changed it)', q1.batch && Number.isInteger(q1.batch.size) && q1.batch.size >= 1 &&
+  q1.opportunities.every((o) => typeof o.in_batch === 'boolean'), q1.batch);
 eq('reading the queue sent nothing', sentCount(), s0);
 await queue();
 eq('reading it twice creates no second opportunity', sql(`SELECT COUNT(*) FROM reorder_opportunities WHERE phone_key = '${pk(1)}'`), '1');
@@ -344,17 +352,26 @@ ok('  and the reason says the order form and the paid ledger agree', l && /order
 const solo = (q1.opportunities || []).find((o) => o.customer_name === 'ZZ' + stamp + ' Solo');
 ok('a linked customer flagged with no surname and no usable first name: CUSTOMER NAME REQUIRED, no words, even with two words in the name', !!solo && solo.draft === null && solo.customer === null, solo);
 eq('  and it cannot be approved', (await act(solo.id, 'APPROVE')).status, 400);
-for (const [n, what] of [[24, 'a LATER (parked) link'], [25, 'a REJECTED link'], [26, 'an unpaid ledger row'], [27, 'a canceled ledger row'], [28, 'a free ledger row']]) {
-  eq(what + ' never qualifies: no opportunity', rowsFor(n), 0);
+/* OWNER CHANGE 9: every contact with a phone, not only paid purchases. A REJECTED link adds nothing
+   (it never resurrects what the owner rejected); money a ledger row says is unpaid is money owed. */
+eq('a REJECTED link never qualifies: no opportunity', rowsFor(25), 0);
+eq('an unpaid ledger row is money owed: no opportunity', rowsFor(26), 0);
+eq('a LATER (parked) link\'s form submission is a contact, with no money', [rowOf(24), sql(`SELECT COALESCE(last_paid_date, 'none') || '|' || last_amount_cents FROM reorder_opportunities WHERE phone_key = '${pk(24)}'`)],
+  ['ELIGIBLE||HISTORY_FORM', 'none|0']);
+for (const [n, what] of [[27, 'a canceled ledger row'], [28, 'a free ledger row']]) {
+  eq(what + ': a contact, never revenue', [rowOf(n), sql(`SELECT COALESCE(last_paid_date, 'none') || '|' || last_amount_cents FROM reorder_opportunities WHERE phone_key = '${pk(n)}'`)],
+    ['ELIGIBLE||HISTORY_LINKED', 'none|0']);
 }
+const free = find(q1, LN('free'));
+ok('  and its reason never says "Paid"', free && /^Ordered from HSF in Oct 2032 \(an order form you matched to your ledger; no payment on record\)\./.test(free.reason) && !/Paid/.test(free.reason), free && free.reason);
 const qm = (q1.opportunities || []).filter((o) => o.customer_name === 'ZZ Mo Rrboth' + stamp);
 eq('an app-paid + linked customer is ONE opportunity, not two', [qm.length, rowsFor(40)], [1, 1]);
 ok('  that knows both purchases', qm[0] && qm[0].evidence_kinds.join(',') === 'APP_PAID,HISTORY_LINKED' && /in the app, and last season's order form and paid ledger agree/.test(qm[0].reason), qm[0]);
 eq('  two paid orders in two seasons', sql(`SELECT paid_orders || '|' || seasons_bought FROM reorder_opportunities WHERE phone_key = '${pk(40)}'`), '2|2');
 
 console.log('\n== every suppression still blocks a linked customer ==');
-eq('last paid purchase more than 18 months ago: never offered', rowsFor(29), 0);
-ok('  counted as OUTSIDE_18_MONTHS', (q1.not_asked.OUTSIDE_18_MONTHS || 0) > (before.not_asked.OUTSIDE_18_MONTHS || 0), [before.not_asked, q1.not_asked]);
+eq('no 18-month cutoff any more (owner change 9): a purchase from April 2032 is offered', rowOf(29), 'ELIGIBLE||HISTORY_LINKED');
+ok('  and nothing is counted as OUTSIDE_18_MONTHS', !q1.not_asked.OUTSIDE_18_MONTHS, q1.not_asked);
 eq('the owner\'s ledger says no contact: never offered', rowsFor(30), 0);
 ok('  counted as NO_CONTACT', (q1.not_asked.NO_CONTACT || 0) > (before.not_asked.NO_CONTACT || 0), q1.not_asked);
 for (const n of [31, 32, 33, 34, 35]) eq('linked customer ' + n + ' starts eligible', rowOf(n), 'ELIGIBLE||HISTORY_LINKED');
@@ -448,6 +465,8 @@ ok('  it is not a new opportunity and not back in the approval queue', !find(q10
 const fs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-31');
 eq('I SENT THE FOLLOW-UP records it', [fs1.data.follow_up_sent, msgs()], [true, 2]);
 const fs2 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-11-01');
+/* The follow-up was sent on 2033-10-31 (the fixture season). */
+sql(`UPDATE communication_events SET occurred_at = '2033-10-31T15:00:00.000Z' WHERE idempotency_key = 'repeat:${lf.id}:follow-up'`);
 eq('a second follow-up tap records nothing', [fs2.data.already, msgs()], [true, 2]);
 const s3 = await act(lf.id, 'SENT', {}, '2033-11-01');
 eq('  nor does another I SENT IT', [s3.data.already, msgs()], [true, 2]);
@@ -456,7 +475,31 @@ for (const d of ['2033-11-01', '2033-11-03', '2033-11-07']) {
   ok('no third message is drafted on ' + d, !(q.follow_ups || []).some((o) => o.id === lf.id) && !(q.opportunities || []).some((o) => o.id === lf.id) &&
     !(q.on_hold || []).some((o) => o.id === lf.id));
 }
-eq('  one opportunity for the phone this season, two messages, ever', [rowsFor(36), msgs()], [1, 2]);
+eq('  one opportunity for the phone this season, two messages so far', [rowsFor(36), msgs()], [1, 2]);
+
+console.log('\n== owner change 9: one friendly reminder 14 to 21 days after the follow-up, then nothing ==');
+const allMsgs = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key IN ('repeat:${lf.id}', 'repeat:${lf.id}:follow-up', 'repeat:${lf.id}:reminder')`));
+eq('13 days after the follow-up: no reminder can be recorded', (await act(lf.id, 'REMINDER_SENT', {}, '2033-11-13')).status, 400);
+const q14 = await queue('2033-11-14');
+const rm = (q14.follow_ups || []).find((o) => o.id === lf.id);
+ok('14 days after the follow-up, no reply, no order: the reminder is drafted', !!rm && rm.touch === 'REMINDER' &&
+  /^Hi Lee, this is .*High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\.\n\nOrder anytime at highschoolfirewood\.com$/.test(rm.draft), rm);
+ok('  and it is in today\'s batch', rm && rm.in_batch === true, rm);
+const rs1 = await act(lf.id, 'REMINDER_SENT', {}, '2033-11-14');
+eq('I SENT THE REMINDER records it', [rs1.data.reminder_sent, allMsgs()], [true, 3]);
+eq('  with its own key and type', sql(`SELECT type FROM communication_events WHERE idempotency_key = 'repeat:${lf.id}:reminder'`), 'REORDER_REMINDER_SENT');
+const rs2 = await act(lf.id, 'REMINDER_SENT', {}, '2033-11-15');
+eq('a second reminder tap records nothing', [rs2.data.already, allMsgs()], [true, 3]);
+for (const d of ['2033-11-15', '2033-11-21', '2033-12-20']) {
+  const q = await queue(d);
+  ok('no fourth message is drafted on ' + d, !(q.follow_ups || []).some((o) => o.id === lf.id) && !(q.opportunities || []).some((o) => o.id === lf.id));
+}
+let dup4 = '';
+try { sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
+           VALUES ('com_zz4_${stamp}', 'REORDER_REMINDER_SENT', 'SMS', 'x', 'OPERATOR', 'TEST', 'SENT', '2033-11-16', '2033-11-16', 'repeat:${lf.id}:reminder')`); }
+catch (e) { dup4 = String(e.stderr || e.message); }
+ok('  the database itself refuses a second reminder row', /UNIQUE/.test(dup4), dup4);
+eq('  one opportunity, three messages, ever', [rowsFor(36), allMsgs()], [1, 3]);
 let dup = '';
 try { sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
            VALUES ('com_zz3_${stamp}', 'REORDER_FOLLOW_UP_SENT', 'SMS', 'x', 'OPERATOR', 'TEST', 'SENT', '2033-11-02', '2033-11-02', 'repeat:${lf.id}:follow-up')`); }
@@ -495,13 +538,13 @@ eq('the asked-and-reordered customer: eligible, approved, sent, ordered, deliver
   ma && [!!ma.eligible_at, !!ma.approved_at, !!ma.sent_at, ma.messages_sent, ma.ordered, ma.converted_order_id, ma.delivered, ma.paid, ma.reorder_revenue_cents],
   [true, true, true, 1, true, re.data.order_id, true, true, reorderPrice]);
 const mf = (m.opportunities || []).find((o) => o.id === lf.id);
-eq('the followed-up customer: two messages, no reply, no order', mf && [mf.messages_sent, !!mf.follow_up_at, mf.replied, mf.ordered], [2, true, false, false]);
+eq('the followed-up and reminded customer: three messages, no reply, no order', mf && [mf.messages_sent, !!mf.follow_up_at, !!mf.reminder_at, mf.replied, mf.ordered], [3, true, true, false, false]);
 const ml = (m.opportunities || []).find((o) => o.id === lp.id);
 eq('the customer who replied: replied', ml && [ml.replied, ml.response], [true, 'OTHER']);
 const mh = (m.opportunities || []).find((o) => o.id === held.id);
 eq('an untouched row: eligible only', mh && [mh.state, !!mh.approved_at, !!mh.sent_at, mh.ordered], ['ELIGIBLE', false, false, false]);
 const fun = q3.metrics.funnel;
-ok('the GET carries the season funnel: counts and reorder revenue', fun && fun.eligible >= 8 && fun.approved >= 3 && fun.sent >= 3 && fun.followed_up >= 1 &&
+ok('the GET carries the season funnel: counts and reorder revenue', fun && fun.eligible >= 8 && fun.approved >= 3 && fun.sent >= 3 && fun.followed_up >= 1 && fun.reminded >= 1 &&
   fun.replied >= 1 && fun.ordered >= 1 && fun.delivered >= 1 && fun.paid >= 1 && fun.reorder_revenue_cents >= reorderPrice && fun.skipped >= 1, fun);
 eq('  and it agrees with the per-opportunity rows', [m.funnel.eligible, m.funnel.sent, m.funnel.paid, m.funnel.reorder_revenue_cents],
   [m.opportunities.length, m.opportunities.filter((o) => o.sent_at).length, m.opportunities.filter((o) => o.paid).length,
@@ -520,7 +563,7 @@ eq('  the opportunity says why', sql(`SELECT state || '|' || suppress_reason FRO
 console.log('\n== STOP by number ==');
 const byPhone = await req('/api/operator/repeat-revenue', { body: { phone: phone(7), action: 'STOP' } });
 eq('a number can be opted out directly', byPhone.data.opted_out, true);
-eq('nothing in this whole suite was sent except three I SENT IT taps and one follow-up', sentCount(), s0 + 4);
+eq('nothing in this whole suite was sent except three I SENT IT taps, one follow-up and one reminder', sentCount(), s0 + 5);
 eq('the evidence tables were only read', sql(`SELECT COUNT(*) FROM purchase_evidence_links WHERE import_batch = '${BATCH}' AND updated_at != created_at`), '0');
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

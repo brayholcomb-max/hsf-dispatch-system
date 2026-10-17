@@ -1,42 +1,69 @@
-/* REPEAT REVENUE 1 — who to ask for another delivery, and what happened when HSF asked.
+/* REPEAT REVENUE — who to ask for another delivery, in what order, and what happened when HSF asked.
  *
- * Design: docs/REPEAT_REVENUE_1_DESIGN.md. Owner defaults (2026-09-27): timing BOTH, no discount,
- * approval queue first. NOTHING HERE SENDS. HSF drafts; a person copies the words, sends them from
- * their own phone, and taps I SENT IT. HSF has no SMS system and no inbound replies, so every
- * reply (including STOP) is something a person records.
+ * Design: docs/REPEAT_REVENUE_1_DESIGN.md, then OWNER CHANGE 9 (2026-10-16, below). Owner defaults
+ * (2026-09-27): no discount, approval queue first. NOTHING HERE SENDS. HSF drafts; a person copies the
+ * words, sends them from their own phone, and taps I SENT IT. HSF has no SMS system and no inbound
+ * replies, so every reply (including STOP) is something a person records.
  *
  * One contact = one 10-digit phone. One opportunity per phone per season (1 July to 30 June).
  *
- * QUALIFYING PURCHASE, two kinds of evidence:
- *   APP_PAID        a COMPLETED production order with a real CHARGED revenue entry where money
- *                   actually arrived (amount > 0, received > 0).
+ * WHO IS A CONTACT (OWNER CHANGE 9, 2026-10-16): EVERY past customer or contact HSF has a phone for,
+ * from every season and every source, not only paid purchases and not only customers whose
+ * anniversary or elapsed window is open today. There is no 18-month cutoff any more. Sources:
+ *   APP_PAID        a production app order with money that actually arrived (a CHARGED revenue entry,
+ *                   amount > 0, received > 0). Revenue is min(amount, received): a tip is never revenue.
+ *   APP_ORDER       any other production app order with that phone (delivered and unpaid in the app,
+ *                   canceled, ...). It makes the phone a contact; it carries no money. VOID orders are
+ *                   records that should never have existed and are not contacts.
+ *   HISTORY_ORDER   a pre-cutover order kept as preserved history (orders.archived_at). Its stored
+ *                   created_at / source_timestamp is the 2026-08-29 import, never an order date.
  *   HISTORY_LINKED  a CONFIRMED purchase_evidence_links row (migration 0083, owner-approved): last
- *                   season's order form and a paid Revenue Track row, on the phone's identity. The
- *                   date is the REAL order date on the link row (never the 2026-08-29 import time).
- *                   LATER, REJECTED and SUGGESTED links never qualify; neither does a canceled, free
- *                   or unpaid ledger row. Revenue is min(due, paid): a tip is never revenue.
- * Make-goods, tips and unclassified over-payments never qualify and never count as revenue. Past
- * sales have no phone and can never be asked. One phone is ONE contact however many purchases and
- * kinds of evidence it has: an app-paid and linked customer is one opportunity, not two.
+ *                   season's order form and a Revenue Track row on the phone's identity, dated by the
+ *                   link's REAL order date. Money only when the ledger row was paid and not canceled or
+ *                   free (min(due, paid)). A link whose submission is an order already read above adds
+ *                   its money and real date to THAT order (one purchase, never two).
+ *   HISTORY_FORM    a parked link (LATER or SUGGESTED): the form submission is real, so the phone is a
+ *                   contact, but the ledger row is unresolved and carries no money and no name.
+ * A REJECTED LINK ADDS NOTHING (owner: "a link Bray said is NOT the same person never comes back"):
+ * not its ledger money, not its date, not its name, not its no-contact flag, and not even its form
+ * submission as a contact. A phone whose only evidence is a rejected link is not a contact. An order
+ * the link pointed at still stands on its own, exactly as it did before any link existed.
+ * Fixture, test and practice data (data_mode not PRODUCTION, a practice session) never qualify.
+ * One phone is ONE contact however many orders and kinds of evidence it has.
  *
- * WHEN (timing BOTH, whichever window contains today):
- *   ANNIVERSARY  OWNER RULE 2026-10-05: due 14 days BEFORE the anniversary of their LAST order
- *                (last season's order date moved to this season, minus 14 days), and only if they
- *                have not ordered again this season. The window stays open until 21 days after
- *                the anniversary, then the row expires unasked.
- *   ELAPSED      last delivery + a per-package interval, for 30 days, inside the burn season
- *                (15 Oct to 28 Feb). The intervals are GUESSES until HSF has burn-rate data.
+ * NEVER ASK (checked in this order): opted out (STOP or "not interested"), wrong number, the owner's
+ * ledger says no contact (a CONFIRMED link, and also a PARKED one: when in doubt HSF does not text
+ * someone who asked not to be contacted; a REJECTED link's flag is someone else's), open service
+ * issue, money still owed (the app, or a confirmed ledger row with nothing paid), an order already
+ * open or coming, delivered in the last 21 days, already asked or skipped this season. And, for today
+ * only, nobody is offered a reorder text on a day their phone already got one or got any other HSF
+ * customer text recorded as sent (TEXTED_TODAY, in the view). An EXPIRED row from the old timing
+ * windows is not a reason: it was never asked, so it comes back.
  *
- * NEVER ASK (checked in this order): opted out, wrong number, the owner's ledger says no contact,
- * open service issue, money still owed, an order already open or coming, last paid purchase more
- * than 18 months ago, delivered in the last 21 days, already asked, skipped or expired this season.
+ * TIMING is words and priority now, not eligibility. ANNIVERSARY (owner 2026-10-05): 14 days before
+ * to 21 days after the anniversary of the last order. ELAPSED: last delivery + a per-package interval,
+ * for 30 days, inside the burn season. Anyone else is PAST_CUSTOMER, askable all season.
  *
- * APPROVAL AND CADENCE (Repeat Revenue 2). The owner approves each draft (APPROVE / SKIP / HOLD);
- * only an APPROVED row can be marked sent. Per phone per season there is ONE initial ask and at
- * most ONE follow-up, 10 to 14 days later, only while there is no reply and no order. The limit is
- * held by the database, not by the screen: one opportunity row per (phone, season) and one
- * communication_events row per idempotency key ('repeat:<id>' and 'repeat:<id>:follow-up'), so a
- * third message can never be recorded, and nextMessage() drafts nothing after the second. */
+ * PRIORITY (rank): best prospects first, by these keys in order, deterministic:
+ *   1. a row HSF can send (has words) before one blocked on a name
+ *   2. more past orders first (repeat buyers)
+ *   3. the bigger past order, in $50 steps (so a price change or a fee does not outrank the rest)
+ *   4. the most recent season they ordered in
+ *   5. the anniversary of their last order closest to today (either side; unknown date last)
+ *   6. phone number, so two equal rows always come out in the same order
+ *
+ * DAILY BATCH (owner change 9). Lyle works POLICY.daily_batch (25) a day by default; the owner sets
+ * it in operator_settings key 'reorder' { daily_batch } (1 to 200, Customer messages > CHANGE).
+ * Every reorder text already marked sent today counts against it. Follow-ups and reminders that are
+ * due go first (their windows close; a new ask keeps all season), then new asks in priority order.
+ * Today's batch is the first (batch - sent today) of that list; the rest sit behind SHOW THE REST.
+ *
+ * APPROVAL AND CADENCE. Per phone per season: ONE initial ask, at most ONE follow-up 10 to 14 days
+ * later, and at most ONE friendly reminder 14 to 21 days after the follow-up (owner change 9), each
+ * only while there is no reply, no order and no reason not to ask. The limit is held by the database,
+ * not by the screen: one opportunity row per (phone, season) and one communication_events row per
+ * idempotency key ('repeat:<id>', 'repeat:<id>:follow-up', 'repeat:<id>:reminder'), so a fourth
+ * message can never be recorded, and nextMessage() drafts nothing after the third. */
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
@@ -52,20 +79,27 @@ export const POLICY = {
   elapsed_window_days: 30,
   burn_season: ['10-15', '02-28'],
   min_days_since_delivery: 21,
-  ebr_days: 540,
   attribution_days: 45,
   follow_up_after_days: 10,
   follow_up_until_days: 14,
-  max_messages_per_season: 2,
+  /* Owner change 9: one friendly reminder 14 to 21 days after the follow-up. */
+  reminder_after_days: 14,
+  reminder_until_days: 21,
+  max_messages_per_season: 3,
+  daily_batch: 25,
+  daily_batch_range: [1, 200],
   offer: 'NONE'
 };
 
 /* The owner's HOLD: the row stays in the season, out of the queue, until released. */
 export const HOLD = 'OWNER_HOLD';
 export const FOLLOW_UP_KEY = (id) => 'repeat:' + id + ':follow-up';
+export const REMINDER_KEY = (id) => 'repeat:' + id + ':reminder';
+/* The day the pre-cutover history was imported: a stored date on it is the import, not the order. */
+const IMPORT_DAY = '2026-08-29';
 
 /* Calendar arithmetic on business dates: the shared helpers, never a UTC "today". */
-import { addDays as addBusinessDays, daysBetween as businessDaysBetween, businessDate, businessDayOf } from './business-date.mjs';
+import { addDays as addBusinessDays, daysBetween as businessDaysBetween, businessDate, businessDayOf, businessDayRange } from './business-date.mjs';
 /* THE GEORGIA DAY OF A STORED VALUE (ops-integrity-1). An order's created_at / source_timestamp and a
    text's sent_at are UTC instants: sliced, an order placed after 8 PM EDT had its anniversary (and so
    its reorder due day) a day late, and "days to order" counted a day too many. A bare date is kept. */
@@ -84,11 +118,18 @@ export function seasonOf(date) {
 function inSeason(mmdd, today) {
   const start = Number(seasonOf(today).slice(0, 4));
   const m = Number(mmdd.slice(0, 2));
-  return (m >= 7 ? start : start + 1) + '-' + mmdd;
+  return (m >= 7 ? start : start + 1) + '-' + (mmdd === '02-29' ? '02-28' : mmdd);
 }
 function inBurnSeason(date, [from, to]) {
   const md = String(date).slice(5, 10);
   return from <= to ? (md >= from && md <= to) : (md >= from || md <= to);
+}
+/* Days from today to the nearest anniversary of `date` (either side), or null. */
+export function anniversaryGap(date, today) {
+  if (!date) return null;
+  const md = String(date).slice(5, 10) === '02-29' ? '02-28' : String(date).slice(5, 10);
+  const y = Number(String(today).slice(0, 4));
+  return Math.min(...[y - 1, y, y + 1].map((yy) => Math.abs(daysBetween(yy + '-' + md, today))));
 }
 
 /* STOP, QUIT, END, REVOKE, OPT OUT, CANCEL, UNSUBSCRIBE (alone, as carriers treat them), and any
@@ -116,24 +157,27 @@ export function optOutFrom(text) {
 
 const OPEN_ORDER = `('NEW','ACKNOWLEDGED','ASSIGNED','SCHEDULED')`;
 const OWED = `('UNPAID','PARTIAL','PAYMENT_UNKNOWN','AWAITING_CONFIRMATION')`;
+/* Money that actually arrived for an order: CHARGED, not void, production, min(amount, received). */
+const PAID_ENTRY = `(e.order_id = o.id OR e.source_key = 'HSF-ORDER-' || o.id) AND e.status != 'VOID'
+  AND e.data_mode = 'PRODUCTION' AND COALESCE(e.charge_kind, 'CHARGED') != 'COMPLIMENTARY'
+  AND e.amount_cents > 0 AND e.received_cents > 0`;
 
 /* Everything the rules need, in seven reads. */
 export async function gather(db, season) {
-  const { results: paid = [] } = await db.prepare(
-    `SELECT o.id, o.phone, o.customer_name, o.title, o.package, o.created_at, o.requested_date, o.planned_date,
+  /* Every production order with a phone, all seasons, archived history included. */
+  const { results: orders = [] } = await db.prepare(
+    `SELECT o.id, o.phone, o.customer_name, o.title, o.package, o.order_status, o.archived_at, o.created_at,
+            o.requested_date, o.planned_date,
             (SELECT MIN(r.source_timestamp) FROM raw_order_sources r WHERE r.canonical_order_id = o.id) AS ordered_at,
             (SELECT MAX(rr.route_date) FROM route_stops s JOIN routes rr ON rr.id = s.route_id
               WHERE s.order_id = o.id AND s.status = 'COMPLETE') AS stop_date,
             (SELECT MAX(p.delivered_on) FROM past_deliveries p WHERE p.order_id = o.id) AS pd_date,
-            e.id AS entry_id, e.occurred_date,
-            CASE WHEN e.received_cents > e.amount_cents THEN e.amount_cents ELSE e.received_cents END AS revenue_cents
+            (SELECT MAX(e.occurred_date) FROM revenue_entries e WHERE ${PAID_ENTRY}) AS occurred_date,
+            (SELECT COALESCE(SUM(CASE WHEN e.received_cents > e.amount_cents THEN e.amount_cents ELSE e.received_cents END), 0)
+               FROM revenue_entries e WHERE ${PAID_ENTRY}) AS revenue_cents
        FROM orders o
-       JOIN revenue_entries e ON e.status != 'VOID' AND e.data_mode = 'PRODUCTION'
-            AND (e.order_id = o.id OR e.source_key = 'HSF-ORDER-' || o.id)
-      WHERE o.order_status = 'COMPLETED' AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND o.practice_session_id IS NULL
-        AND COALESCE(e.charge_kind, 'CHARGED') != 'COMPLIMENTARY'
-        AND e.amount_cents > 0 AND e.received_cents > 0`).all();
+      WHERE COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
+        AND o.order_status != 'VOID' AND o.phone IS NOT NULL AND TRIM(o.phone) != ''`).all();
   const { results: open = [] } = await db.prepare(
     `SELECT id, phone, created_at FROM orders
       WHERE order_status IN ${OPEN_ORDER} AND archived_at IS NULL
@@ -147,74 +191,114 @@ export async function gather(db, season) {
   const { results: consent = [] } = await db.prepare(
     `SELECT phone_key, action, occurred_at FROM contact_consent_events
       WHERE data_mode = 'PRODUCTION' ORDER BY occurred_at`).all();
-  /* Last season's paid purchases, owner-confirmed. Only CONFIRMED + owner_confirmed rows are read;
-     the ledger row must say money arrived and was not canceled or free (checked again in judge). */
+  /* Owner-decided history links. REJECTED rows are never read (see the header). CONFIRMED rows carry
+     the identity and the ledger row; parked rows (LATER, SUGGESTED) only their form submission and
+     the ledger's no-contact flag. */
   const { results: linked = [] } = await db.prepare(
-    `SELECT l.id AS link_id, l.phone_key, l.order_date, l.package, l.submission_key,
+    `SELECT l.id AS link_id, l.state, l.phone_key, l.order_date, l.package, l.submission_key,
             (SELECT o.id FROM orders o WHERE o.id = l.submission_key) AS anchor_order_id,
             ci.canonical_name, ci.surname, ci.surname_missing,
             lr.ledger_date, lr.due_cents, lr.paid_cents, lr.canceled, lr.free, lr.no_contact
        FROM purchase_evidence_links l
-       JOIN customer_identities ci ON ci.id = l.identity_id AND ci.phone_key = l.phone_key
-       JOIN legacy_ledger_rows lr ON lr.fingerprint = l.ledger_fingerprint
-      WHERE l.state = 'CONFIRMED' AND l.decision = 'YES' AND l.owner_confirmed = 1
-        AND COALESCE(l.data_mode, 'PRODUCTION') = 'PRODUCTION'
-        AND COALESCE(ci.data_mode, 'PRODUCTION') = 'PRODUCTION'`).all();
+       LEFT JOIN customer_identities ci ON ci.id = l.identity_id AND ci.phone_key = l.phone_key
+            AND COALESCE(ci.data_mode, 'PRODUCTION') = 'PRODUCTION'
+       LEFT JOIN legacy_ledger_rows lr ON lr.fingerprint = l.ledger_fingerprint
+      WHERE COALESCE(l.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND ((l.state = 'CONFIRMED' AND l.decision = 'YES' AND l.owner_confirmed = 1 AND ci.id IS NOT NULL)
+             OR l.state IN ('LATER', 'SUGGESTED'))`).all();
   /* This season's rows a person already acted on: one opportunity per phone per season. */
   const { results: seasonRows = [] } = season ? await db.prepare(
     `SELECT phone_key, state, sent_at FROM reorder_opportunities
       WHERE season = ? AND data_mode = 'PRODUCTION'`).bind(season).all() : { results: [] };
-  return { paid, open, recovery, owed, consent, linked, seasonRows };
+  return { orders, open, recovery, owed, consent, linked, seasonRows };
 }
 
 const key = (phone) => { const p = normalizePhone(phone); return p.length === 10 ? p : null; };
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '').slice(0, 10)) && Number.isFinite(t(d));
+/* A stored date as a business day, or null when there is none or it is the history import's date. */
+const realDay = (d) => { if (!d) return null; const x = day(d); return isDate(x) && x !== IMPORT_DAY ? x : null; };
 const PACKAGES = new Set(['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM', 'MIXED']);
 export const packageOf = (p) => { const u = String(p || '').trim().toUpperCase(); return PACKAGES.has(u) ? u : 'UNKNOWN'; };
 
-/* A linked purchase as the rules see it, or null when it does not qualify. Delivered date: the
-   ledger's date when it is a real date 0 to 60 days after the order (the paid record), else the
-   order date itself. The anniversary always uses the order date. */
+/* One app or history order as the rules see it. `counts` = it happened (delivered, or kept as
+   history), so it is a past order for priority; a canceled or still-open order does not count. */
+export function orderTouch(r) {
+  const archived = !!r.archived_at;
+  const completed = r.order_status === 'COMPLETED';
+  const revenue = Number(r.revenue_cents || 0);
+  const delivered = realDay(r.stop_date) || realDay(r.pd_date) ||
+    (completed ? realDay(r.planned_date) || realDay(r.requested_date) || realDay(r.occurred_date) : null);
+  /* A history row's own stamps are the import; only an app order's creation is its order date. */
+  const ordered = realDay(r.ordered_at) || (archived ? null : realDay(r.created_at));
+  const when = delivered || ordered || realDay(r.requested_date) || realDay(r.planned_date);
+  return { order_id: r.id, archived, evidence: archived ? 'HISTORY_ORDER' : revenue > 0 ? 'APP_PAID' : 'APP_ORDER',
+    entry_id: r.id, name: r.customer_name, title: r.title, package: packageOf(r.package || (archived ? '' : 'JUNIOR')),
+    ordered, delivered, when, revenue,
+    counts: r.order_status !== 'CANCELED' && (completed || archived), from_order: true,
+    no_contact: false, owed: false };
+}
+
+/* A linked purchase as the rules see it, or null when it adds nothing. CONFIRMED: the ledger row's
+   money when it was paid and not canceled or free; the delivered date is the ledger's when it is a
+   real date 0 to 60 days after the order, else the order date. PARKED: the form submission only. */
 export function linkedPurchase(r, policy = POLICY) {
-  const ordered = day(r.order_date || '');
-  if (!isDate(ordered) || ordered === '2026-08-29') return null;
+  const ordered = realDay(r.order_date || '');
+  if (r.state && r.state !== 'CONFIRMED') {
+    return { order_id: r.anchor_order_id || null, entry_id: r.link_id, evidence: 'HISTORY_FORM', name: null, title: null,
+      surname: null, surname_missing: 0, package: packageOf(r.package), delivered: null, ordered, when: ordered,
+      revenue: 0, counts: false, parked: true, no_contact: !!Number(r.no_contact || 0), owed: false };
+  }
+  if (!ordered) return null;
   const paid = Number(r.paid_cents || 0), due = Number(r.due_cents || 0);
-  if (!(paid > 0) || Number(r.canceled || 0) || Number(r.free || 0)) return null;
-  const ld = day(r.ledger_date || '');
-  const lag = isDate(ld) ? daysBetween(ordered, ld) : null;
-  const delivered = lag !== null && lag >= 0 && lag <= 60 ? ld : ordered;
+  const canceled = !!Number(r.canceled || 0), free = !!Number(r.free || 0);
+  const ld = realDay(r.ledger_date || '');
+  const lag = ld ? daysBetween(ordered, ld) : null;
+  const delivered = canceled ? null : (lag !== null && lag >= 0 && lag <= 60 ? ld : ordered);
+  const revenue = paid > 0 && !canceled && !free ? (due > 0 ? Math.min(due, paid) : paid) : 0;
   return { order_id: r.anchor_order_id || null, entry_id: r.link_id, evidence: 'HISTORY_LINKED',
     name: r.canonical_name || null, title: null, surname: Number(r.surname_missing || 0) ? null : (r.surname || null),
     surname_missing: Number(r.surname_missing || 0) ? 1 : 0,
-    package: packageOf(r.package), delivered, ordered, revenue: due > 0 ? Math.min(due, paid) : paid,
-    no_contact: !!Number(r.no_contact || 0) };
+    package: packageOf(r.package), delivered, ordered, when: delivered || ordered, revenue, counts: !canceled,
+    no_contact: !!Number(r.no_contact || 0),
+    /* The owner's own ledger says nothing was paid for a delivery that was neither canceled nor free. */
+    owed: !(paid > 0) && !canceled && !free && due > 0 };
 }
 
-/* Judge every paid customer for `today`. Pure given the gathered rows. */
+const maxDate = (xs) => xs.filter(Boolean).sort().pop() || null;
+
+/* Judge every contact for `today`. Pure given the gathered rows. */
 export function judge(rows, today, policy = POLICY) {
   const byPhone = new Map();
-  const appOrders = new Set();
-  for (const r of rows.paid) {
+  const byOrder = new Map();
+  const add = (k, x) => { const l = byPhone.get(k) || []; l.push(x); byPhone.set(k, l); };
+  for (const r of rows.orders || []) {
     const k = key(r.phone);
     if (!k) continue;
-    const delivered = day(r.stop_date || r.pd_date || r.planned_date || r.requested_date || r.occurred_date);
-    const ordered = day(r.ordered_at || r.created_at || delivered);
-    const list = byPhone.get(k) || [];
-    list.push({ order_id: r.id, entry_id: r.entry_id, evidence: 'APP_PAID', name: r.customer_name, title: r.title,
-      package: packageOf(r.package || 'JUNIOR'), delivered, ordered, revenue: Number(r.revenue_cents || 0) });
-    appOrders.add(r.id);
-    byPhone.set(k, list);
+    const x = orderTouch(r);
+    byOrder.set(r.id, x);
+    add(k, x);
   }
-  /* The same purchase is never counted twice: a link whose submission is an app-paid order adds
-     nothing (the app record already proves it). */
   for (const r of rows.linked || []) {
     const k = key(r.phone_key);
-    if (!k || (r.anchor_order_id && appOrders.has(r.anchor_order_id))) continue;
+    if (!k) continue;
     const p = linkedPurchase(r, policy);
     if (!p) continue;
-    const list = byPhone.get(k) || [];
-    list.push(p);
-    byPhone.set(k, list);
+    const same = p.order_id && byOrder.get(p.order_id);
+    if (same) {
+      /* The link is evidence ABOUT that order: one purchase, never two. The app's own money wins; a
+         history order gains the ledger's money and the link's real order date. */
+      if (p.parked) { same.no_contact = same.no_contact || p.no_contact; continue; }
+      same.no_contact = same.no_contact || p.no_contact;
+      same.owed = same.owed || (same.revenue === 0 && p.owed);
+      if (same.revenue === 0 && p.revenue > 0) {
+        Object.assign(same, { revenue: p.revenue, evidence: 'HISTORY_LINKED', entry_id: p.entry_id,
+          ordered: same.ordered || p.ordered, delivered: same.delivered || p.delivered });
+        same.when = same.delivered || same.ordered || same.when;
+      }
+      same.linked = p;
+      continue;
+    }
+    add(k, p);
   }
   const has = (list) => new Set(list.map((x) => key(x.phone)).filter(Boolean));
   const openPhones = has(rows.open), recoveryPhones = has(rows.recovery), owedPhones = has(rows.owed);
@@ -224,27 +308,44 @@ export function judge(rows, today, policy = POLICY) {
   for (const r of rows.seasonRows || []) {
     if (r.sent_at) acted.set(r.phone_key, 'ASKED_THIS_SEASON');
     else if (r.state === 'SKIPPED') acted.set(r.phone_key, 'SKIPPED_THIS_SEASON');
-    else if (r.state === 'EXPIRED') acted.set(r.phone_key, 'EXPIRED_THIS_SEASON');
   }
 
   const season = seasonOf(today);
+  const seasonEnd = (Number(season.slice(0, 4)) + 1) + '-06-30';
   const out = [];
   for (const [phone, list] of byPhone) {
-    list.sort((a, b) => (a.delivered < b.delivered ? -1 : a.delivered > b.delivered ? 1 : 0));
+    list.sort((a, b) => String(a.when || '').localeCompare(String(b.when || '')));
     const last = list[list.length - 1];
     /* The name a person reads: the app's own customer record when there is one (the owner's
-       precedence), else the identity the owner confirmed. Never invented. */
-    const app = list.filter((x) => x.evidence === 'APP_PAID').pop();
-    const linkedOne = list.filter((x) => x.evidence === 'HISTORY_LINKED').pop();
-    const seasons = new Set(list.map((x) => seasonOf(x.delivered)));
-    const since = daysBetween(last.delivered, today);
-    const base = { phone_key: phone, season, anchor_order_id: last.order_id, evidence: last.evidence,
-      evidence_ref: last.entry_id, evidence_kinds: [...new Set(list.map((x) => x.evidence))].sort(),
-      last_paid_date: last.delivered, last_ordered_date: last.ordered, last_package: last.package,
-      last_amount_cents: last.revenue, seasons_bought: seasons.size, paid_orders: list.length,
-      days_since_last: since, customer_name: app ? app.name : last.name, title: app ? app.title : null,
-      name_from: app ? 'APP' : 'IDENTITY', surname: linkedOne ? linkedOne.surname : null,
-      surname_missing: !app && linkedOne ? linkedOne.surname_missing : 0 };
+       precedence), else the identity the owner confirmed, else the history order. Never invented. */
+    const app = list.filter((x) => x.from_order && !x.archived).pop();
+    const linkedOne = list.map((x) => (x.from_order ? x.linked : x.evidence === 'HISTORY_LINKED' ? x : null)).filter(Boolean).pop();
+    const historyOrder = list.filter((x) => x.archived).pop();
+    const anchor = app || historyOrder || list.filter((x) => x.order_id).pop() || last;
+    const paidList = list.filter((x) => x.revenue > 0);
+    const lastPaid = paidList.slice().sort((a, b) => String(a.when || '').localeCompare(String(b.when || ''))).pop() || null;
+    const counted = list.filter((x) => x.counts);
+    const seasons = new Set(counted.map((x) => x.when && seasonOf(x.when)).filter(Boolean));
+    const lastOrderDate = maxDate(list.map((x) => x.when));
+    const lastDelivered = maxDate(list.map((x) => x.delivered));
+    const since = lastDelivered ? daysBetween(lastDelivered, today) : null;
+    const lastOrdered = list.filter((x) => x.ordered || x.when)
+      .sort((a, b) => String(a.ordered || a.when).localeCompare(String(b.ordered || b.when))).pop() || null;
+    const lastOrderedDate = lastOrdered ? (lastOrdered.ordered || lastOrdered.when) : null;
+    const name = app ? app.name : linkedOne ? linkedOne.name : historyOrder ? historyOrder.name : last.name;
+    const base = { phone_key: phone, season, anchor_order_id: anchor.order_id || null, evidence: (lastPaid || last).evidence,
+      evidence_ref: (lastPaid || last).entry_id, evidence_kinds: [...new Set(list.map((x) => x.evidence)
+        .concat(list.filter((x) => x.linked && !x.linked.parked).map(() => 'HISTORY_LINKED')))].sort(),
+      last_paid_date: lastPaid ? (lastPaid.delivered || lastPaid.when) : null, last_order_date: lastOrderDate,
+      last_delivered_date: lastDelivered, last_package: (lastPaid || last).package,
+      last_amount_cents: lastPaid ? lastPaid.revenue : 0, seasons_bought: seasons.size, paid_orders: paidList.length,
+      past_orders: counted.length, days_since_last: since,
+      customer_name: name || null, title: app ? app.title : null,
+      name_from: app ? 'APP' : linkedOne ? 'IDENTITY' : 'ORDER', surname: linkedOne ? linkedOne.surname : null,
+      surname_missing: !app && linkedOne ? linkedOne.surname_missing : 0,
+      priority: { past_orders: counted.length, biggest_cents: Math.max(0, ...list.map((x) => x.revenue)),
+        last_season: lastOrderDate ? seasonOf(lastOrderDate) : null,
+        anniversary_gap: anniversaryGap(lastOrderedDate, today) } };
 
     let reason = null;
     const c = consentState.get(phone);
@@ -252,94 +353,154 @@ export function judge(rows, today, policy = POLICY) {
     else if (c === 'WRONG_NUMBER') reason = 'WRONG_NUMBER';
     else if (list.some((x) => x.no_contact)) reason = 'NO_CONTACT';
     else if (recoveryPhones.has(phone)) reason = 'OPEN_SERVICE_ISSUE';
-    else if (owedPhones.has(phone)) reason = 'BALANCE_OWED';
+    else if (owedPhones.has(phone) || list.some((x) => x.owed)) reason = 'BALANCE_OWED';
     /* An order already open or coming is the customer answering before HSF asks. A delivery
-       earlier this season does NOT stop the ask: the time-since-last-order model exists exactly
-       for the customer who has burned through it. One ask per season still holds (below). */
+       earlier this season does NOT stop the ask; one ask per season still holds (below). */
     else if (openPhones.has(phone)) reason = 'HAS_OPEN_ORDER';
-    else if (since > policy.ebr_days) reason = 'OUTSIDE_18_MONTHS';
-    else if (since < policy.min_days_since_delivery) reason = 'TOO_SOON';
+    else if (since !== null && since < policy.min_days_since_delivery) reason = 'TOO_SOON';
     else if (acted.has(phone)) reason = acted.get(phone);
 
-    /* Both windows are computed even when one fires, so later analysis can compare them.
-       THE ANNIVERSARY OF THE LAST ORDER (owner 2026-10-05), and only for a customer who has not
-       ordered again this season: someone who already bought this season is not "due" by the
-       calendar (the time-since-last-order model still covers a customer who has burned through). */
-    const orderedThisSeason = list.some((x) => seasonOf(x.ordered) === season);
-    const lastPrior = orderedThisSeason ? null
-      : list.slice().sort((a, b) => (a.ordered < b.ordered ? 1 : a.ordered > b.ordered ? -1 : 0))[0] || null;
-    const annCandidate = lastPrior ? inSeason(lastPrior.ordered.slice(5, 10), today) : null;
+    /* THE ANNIVERSARY OF THE LAST ORDER (owner 2026-10-05), only for a customer who has not ordered
+       again this season, and the time since the last delivery: words and priority, not a gate. */
+    const orderedThisSeason = list.some((x) => (x.ordered || x.when) && seasonOf(x.ordered || x.when) === season);
+    const annCandidate = !orderedThisSeason && lastOrderedDate ? inSeason(lastOrderedDate.slice(5, 10), today) : null;
     const ann = annCandidate && daysBetween(annCandidate, today) <= policy.anniversary_trail_days ? annCandidate : null;
     const annOpen = ann ? addDays(ann, -policy.anniversary_lead_days) : null;
     const annClose = ann ? addDays(ann, policy.anniversary_trail_days) : null;
     const interval = policy.elapsed_days[last.package] || policy.elapsed_days.JUNIOR;
-    const due = addDays(last.delivered, interval);
-    const dueClose = addDays(due, policy.elapsed_window_days);
-    const annNow = ann && today >= annOpen && today <= annClose;
-    const elapsedNow = today >= due && today <= dueClose && inBurnSeason(today, policy.burn_season);
+    const due = lastDelivered ? addDays(lastDelivered, interval) : null;
+    const dueClose = due ? addDays(due, policy.elapsed_window_days) : null;
+    const annNow = !!ann && today >= annOpen && today <= annClose;
+    const elapsedNow = !!due && today >= due && today <= dueClose && inBurnSeason(today, policy.burn_season);
     const row = { ...base, anniversary_date: ann, elapsed_due_date: due, ordered_this_season: orderedThisSeason };
 
     if (reason) { out.push({ ...row, state: 'SUPPRESSED', suppress_reason: reason }); continue; }
-    if (annNow || elapsedNow) {
-      const model = annNow ? 'ANNIVERSARY' : 'ELAPSED';
-      out.push({ ...row, state: 'ELIGIBLE', trigger_model: model,
-        eligible_on: model === 'ANNIVERSARY' ? annOpen : due,
-        window_closes_on: model === 'ANNIVERSARY' ? annClose : dueClose });
-      continue;
-    }
-    const next = [annOpen && annOpen > today ? annOpen : null, due > today ? due : null].filter(Boolean).sort()[0] || null;
-    out.push({ ...row, state: 'UPCOMING', next_date: next });
+    const model = annNow ? 'ANNIVERSARY' : elapsedNow ? 'ELAPSED' : 'PAST_CUSTOMER';
+    out.push({ ...row, state: 'ELIGIBLE', trigger_model: model,
+      eligible_on: model === 'ANNIVERSARY' ? annOpen : model === 'ELAPSED' ? due : today,
+      window_closes_on: model === 'ANNIVERSARY' ? annClose : model === 'ELAPSED' ? dueClose : seasonEnd });
   }
   return out;
 }
 
-/* Business order, in words a person can check: around this time last season first (the most
-   reliable signal), then customers who have bought in more seasons, then bigger last orders,
-   then the most recent. No invented probabilities. */
+/* PRIORITY (header): sendable, more past orders, bigger past order in $50 steps, most recent season,
+   anniversary closest to today, then phone. Reads o.priority (today's judgement), falling back to
+   the stored row's columns. */
+export function priorityOf(o) {
+  const p = o.priority || {};
+  return {
+    sendable: o.sendable === false ? 0 : 1,
+    past_orders: Number(p.past_orders != null ? p.past_orders : (o.paid_orders || 0)),
+    amount_step: Math.floor(Number(p.biggest_cents != null ? p.biggest_cents : (o.last_amount_cents || 0)) / 5000),
+    last_season: p.last_season || (o.last_paid_date ? seasonOf(o.last_paid_date) : ''),
+    anniversary_gap: p.anniversary_gap != null ? p.anniversary_gap : 999
+  };
+}
 export function rank(list) {
-  return list.slice().sort((a, b) =>
-    (a.trigger_model === b.trigger_model ? 0 : a.trigger_model === 'ANNIVERSARY' ? -1 : 1) ||
-    (b.seasons_bought - a.seasons_bought) || (b.paid_orders - a.paid_orders) ||
-    (b.last_amount_cents - a.last_amount_cents) || (a.days_since_last - b.days_since_last));
+  return list.slice().sort((a, b) => {
+    const x = priorityOf(a), y = priorityOf(b);
+    return (y.sendable - x.sendable) || (y.past_orders - x.past_orders) || (y.amount_step - x.amount_step) ||
+      String(y.last_season).localeCompare(String(x.last_season)) || (x.anniversary_gap - y.anniversary_gap) ||
+      String(a.phone_key || '').localeCompare(String(b.phone_key || ''));
+  });
+}
+
+/* TODAY'S BATCH (owner change 9). `touches` are the due follow-ups and reminders, `asks` the ranked
+   new asks, both already without anyone texted today. Due touches go first (their windows close), and
+   every reorder text already marked sent today uses up one place. Marks each item in_batch. */
+export function batchOf(touches, asks, size, sentToday) {
+  let open = Math.max(0, Number(size) - Number(sentToday || 0));
+  const take = (x) => { x.in_batch = open > 0; if (open > 0) open--; return x; };
+  const t2 = touches.slice().sort((a, b) => String(a.closes_on || '').localeCompare(String(b.closes_on || '')) ||
+    String(a.phone_key || '').localeCompare(String(b.phone_key || ''))).map(take);
+  const a2 = asks.map(take);
+  const inBatch = t2.filter((x) => x.in_batch).length + a2.filter((x) => x.in_batch).length;
+  return { touches: t2, asks: a2, size: Number(size), sent_today: Number(sentToday || 0),
+    open: Math.max(0, Number(size) - Number(sentToday || 0)), in_batch: inBatch, rest: t2.length + a2.length - inBatch };
+}
+
+/* The owner's daily batch size: operator_settings 'reorder' { daily_batch }, 1 to 200, default 25. */
+export const validBatchSize = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= POLICY.daily_batch_range[0] && n <= POLICY.daily_batch_range[1] ? n : null;
+};
+export async function readBatchSize(db) {
+  const row = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'reorder'`).first().catch(() => null);
+  let v = null; try { v = row ? JSON.parse(row.value_json) : null; } catch { v = null; }
+  return (v && validBatchSize(v.daily_batch)) || POLICY.daily_batch;
+}
+
+/* WHO WAS TEXTED TODAY, and how many reorder texts were marked sent today. Any customer text recorded
+   as SENT by SMS on this business day counts: a reorder text by its opportunity's phone, any other by
+   its order's phone. */
+export async function textedToday(db, today) {
+  const w = businessDayRange(today);
+  if (!w) return { phones: new Set(), reorder_sent: 0 };
+  const { results = [] } = await db.prepare(
+    `SELECT c.idempotency_key, o.phone, r.phone_key
+       FROM communication_events c
+       LEFT JOIN orders o ON o.id = c.order_id
+       LEFT JOIN reorder_opportunities r ON c.idempotency_key LIKE 'repeat:%'
+            AND r.id = CASE WHEN instr(substr(c.idempotency_key, 8), ':') > 0
+                            THEN substr(c.idempotency_key, 8, instr(substr(c.idempotency_key, 8), ':') - 1)
+                            ELSE substr(c.idempotency_key, 8) END
+      WHERE c.status = 'SENT' AND c.channel = 'SMS' AND c.occurred_at >= ? AND c.occurred_at < ?`
+  ).bind(w.startIso, w.endIso).all().catch(() => ({ results: [] }));
+  const phones = new Set();
+  let reorderSent = 0;
+  for (const r of results) {
+    if (/^repeat:/.test(String(r.idempotency_key || ''))) reorderSent++;
+    for (const p of [r.phone_key, key(r.phone || '')]) if (p) phones.add(p);
+  }
+  return { phones, reorder_sent: reorderSent };
 }
 
 const PKG = { FRESHMAN: 'Freshman', SOPHOMORE: 'Sophomore', JUNIOR: 'Junior', SENIOR: 'Senior', CUSTOM: 'custom order', MIXED: 'mixed order' };
 export const packageWords = (p) => PKG[p] || 'package not recorded';
 const monthYear = (d) => new Date(t(d)).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 const monthDay = (d) => new Date(t(d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+/* The month money last arrived, and the month they last ordered (paid or not). */
 export const lastPurchaseMonth = (o) => (o.last_paid_date ? monthYear(o.last_paid_date) : null);
+export const lastOrderMonth = (o) => (o.last_order_date || o.last_paid_date ? monthYear(o.last_order_date || o.last_paid_date) : null);
 /* Same as last time; with no recorded package HSF suggests nothing and says so. */
 export const suggestedPackage = (o) => (PKG[o.last_package] && o.last_package !== 'MIXED' ? o.last_package : null);
 
+const pastOrders = (o) => Number(o.past_orders != null ? o.past_orders : (o.paid_orders || 0));
 export function whyWords(o) {
+  const n = pastOrders(o);
   return [
     /* OWNER 10/13: the past package is not shown; last season's package read wrong for customers. Month only. */
-    'Last order: ' + monthYear(o.last_paid_date),
-    o.seasons_bought > 1 ? 'Bought in ' + o.seasons_bought + ' seasons' : (o.paid_orders > 1 ? o.paid_orders + ' orders' : 'One order so far'),
+    'Last order: ' + (lastOrderMonth(o) || 'date not recorded'),
+    o.seasons_bought > 1 ? 'Bought in ' + o.seasons_bought + ' seasons' : (n > 1 ? n + ' orders' : n === 1 ? 'One order so far' : 'No delivered order on record'),
     o.trigger_model === 'ANNIVERSARY'
       ? 'Timing: due 14 days before ' + (o.anniversary_date ? monthDay(o.anniversary_date) : 'the date') + ', when they ordered last season'
-      : 'Timing: ' + o.days_since_last + ' days since their last delivery'
+      : o.trigger_model === 'ELAPSED' ? 'Timing: ' + o.days_since_last + ' days since their last delivery'
+        : 'Timing: a past customer, any time this season'
   ];
 }
 
-/* Why this customer may be asked, in words the owner can check against his own memory: the proof
-   of the paid purchase, the timing, and that every rule is clear. */
+/* Why this customer may be asked, in words the owner can check against his own memory: the proof,
+   the timing, and that every rule is clear. "Paid" only when money actually arrived. */
 export function reasonWords(o) {
   const kinds = Array.isArray(o.evidence_kinds) ? o.evidence_kinds : [o.evidence];
-  const proof = kinds.includes('APP_PAID') && kinds.includes('HISTORY_LINKED')
-    ? 'in the app, and last season\'s order form and paid ledger agree'
-    : kinds.includes('HISTORY_LINKED')
-      ? 'order form and your paid ledger agree (you confirmed the match)'
-      : 'in the app';
+  const appPaid = kinds.includes('APP_PAID'), linked = kinds.includes('HISTORY_LINKED');
+  const proof = appPaid && linked ? 'in the app, and last season\'s order form and paid ledger agree'
+    : linked ? 'order form and your paid ledger agree (you confirmed the match)' : 'in the app';
+  const lead = o.last_paid_date
+    ? 'Paid for firewood in ' + monthYear(o.last_paid_date) + ', ' + proof + '. '
+    : 'Ordered from HSF' + (lastOrderMonth(o) ? ' in ' + lastOrderMonth(o) : '') + ' (' +
+      (kinds.includes('HISTORY_LINKED') ? 'an order form you matched to your ledger' : kinds.includes('HISTORY_ORDER')
+        ? 'last season\'s order history' : kinds.includes('HISTORY_FORM') ? 'an order form' : 'in the app') +
+      '; no payment on record). ';
   const timing = o.trigger_model === 'ANNIVERSARY'
     ? 'Last season they ordered around ' + (o.anniversary_date ? monthDay(o.anniversary_date) : 'this time') +
       '; due from 14 days before that' + (o.anniversary_date ? ' (' + monthDay(addDays(o.anniversary_date, -POLICY.anniversary_lead_days)) + ')' : '') +
       ', and they have not ordered again this season.'
-    : o.days_since_last + ' days since their last delivery.';
+    : o.trigger_model === 'ELAPSED' ? o.days_since_last + ' days since their last delivery.'
+      : 'A past customer: asked once this season, best prospects first.';
   /* OWNER 10/13: no package words here (last season's package read wrong); 'firewood' only. */
-  return 'Paid for firewood in ' +
-    monthYear(o.last_paid_date) + ', ' + proof + '. ' + timing + ' Clear to ask: nothing owed, no open order or ' +
-    'service issue, no stop request, bought within 18 months, not asked this season.';
+  return lead + timing + ' Clear to ask: nothing owed, no open order or ' +
+    'service issue, no stop request, not texted today, not asked this season.';
 }
 
 /* THE REORDER GREETING USES THE ONE NAME RULE (customer-name.mjs, owner rule 2026-10-06).
@@ -380,13 +541,18 @@ export const REORDER_WEBSITE = 'highschoolfirewood.com';
 export const REORDER_WEBSITE_LINE = 'Order anytime at ' + REORDER_WEBSITE;
 const withWebsite = (body) => withoutEmDash(body) + '\n\n' + REORDER_WEBSITE_LINE;
 
-/* The words, rendered when read (the sender is whoever is signed in). Never guesses a name. */
+/* The words, rendered when read (the sender is whoever is signed in). Never guesses a name, and
+   never says "your last delivery" to a contact HSF has no delivery on record for. */
 export function draftFor(o, actor) {
   const g = reorderGreeting(o);
   if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
+  const delivered = o.trigger_model === 'ELAPSED' || !!o.last_delivered_date ||
+    (o.last_delivered_date === undefined && !!o.last_paid_date);
   const middle = o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
-    : 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.';
+    : delivered
+      ? 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.'
+      : 'It has been a little while since you ordered from us, so I wanted to check whether you need firewood this season.';
   return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) + ' ' + middle) };
 }
 
@@ -398,12 +564,22 @@ export function followUpDraftFor(o, actor) {
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }
 
-/* WHAT MAY BE DRAFTED NEXT for one opportunity: the initial ask, the one follow-up, or nothing.
-   Pure. `o` carries the row plus follow_up_at (from its communication_events row) and
-   current_reason (today's suppression for the phone, if any). The count is the rule: after two
-   messages in a season nothing is ever drafted again. */
+/* THE ONE FRIENDLY REMINDER (owner change 9, 2026-10-16), the third and last text of a season. The
+   owner's words: "Hey, friendly reminder: firewood season, we usually run out. Wanted to follow up
+   with you." Same greeting and sender rule as every reorder text, no discount, no offer. */
+export function reminderDraftFor(o, actor) {
+  const g = reorderGreeting(o);
+  if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
+  return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) +
+    ' Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you.') };
+}
+
+/* WHAT MAY BE DRAFTED NEXT for one opportunity: the initial ask, the one follow-up, the one
+   reminder, or nothing. Pure. `o` carries the row plus follow_up_at and reminder_at (from their
+   communication_events rows) and current_reason (today's suppression for the phone, if any). The
+   count is the rule: after three messages in a season nothing is ever drafted again. */
 export function nextMessage(o, today, policy = POLICY) {
-  const sent = (o.sent_at ? 1 : 0) + (o.follow_up_at ? 1 : 0);
+  const sent = (o.sent_at ? 1 : 0) + (o.follow_up_at ? 1 : 0) + (o.reminder_at ? 1 : 0);
   if (sent >= policy.max_messages_per_season) return { kind: null, why: 'LIMIT_REACHED' };
   if (!o.sent_at) {
     return o.state === 'ELIGIBLE' || o.state === 'APPROVED' ? { kind: 'INITIAL' } : { kind: null, why: o.state };
@@ -414,16 +590,28 @@ export function nextMessage(o, today, policy = POLICY) {
   if (o.current_reason && o.current_reason !== 'ASKED_THIS_SEASON') return { kind: null, why: o.current_reason };
   const sentOn = businessDate(Date.parse(o.sent_at));
   if (seasonOf(sentOn) !== seasonOf(today)) return { kind: null, why: 'SEASON_OVER' };
-  const d = daysBetween(sentOn, today);
-  const opens = addDays(sentOn, policy.follow_up_after_days), closes = addDays(sentOn, policy.follow_up_until_days);
-  if (d < policy.follow_up_after_days) return { kind: null, why: 'NOT_YET', opens_on: opens, closes_on: closes };
-  if (d > policy.follow_up_until_days) return { kind: null, why: 'FOLLOW_UP_WINDOW_PASSED' };
-  return { kind: 'FOLLOW_UP', opens_on: opens, closes_on: closes };
+  if (!o.follow_up_at) {
+    const d = daysBetween(sentOn, today);
+    const opens = addDays(sentOn, policy.follow_up_after_days), closes = addDays(sentOn, policy.follow_up_until_days);
+    if (d < policy.follow_up_after_days) return { kind: null, why: 'NOT_YET', opens_on: opens, closes_on: closes };
+    if (d > policy.follow_up_until_days) return { kind: null, why: 'FOLLOW_UP_WINDOW_PASSED' };
+    return { kind: 'FOLLOW_UP', opens_on: opens, closes_on: closes };
+  }
+  /* The reminder: 14 to 21 days after the follow-up went, still no reply and no order. */
+  const fuOn = businessDate(Date.parse(o.follow_up_at));
+  if (seasonOf(fuOn) !== seasonOf(today)) return { kind: null, why: 'SEASON_OVER' };
+  const d = daysBetween(fuOn, today);
+  const opens = addDays(fuOn, policy.reminder_after_days), closes = addDays(fuOn, policy.reminder_until_days);
+  if (d < policy.reminder_after_days) return { kind: null, why: 'NOT_YET', opens_on: opens, closes_on: closes };
+  if (d > policy.reminder_until_days) return { kind: null, why: 'REMINDER_WINDOW_PASSED' };
+  return { kind: 'REMINDER', opens_on: opens, closes_on: closes };
 }
 
 /* Rows a person has not acted on yet. HOLD is an ELIGIBLE row the owner parked (blocker). */
 const LIVE = new Set(['ELIGIBLE', 'APPROVED']);
 const PERMANENT = new Set(['OPTED_OUT', 'WRONG_NUMBER', 'NO_CONTACT']);
+const REFRESH = ['days_since_last', 'anchor_order_id', 'trigger_model', 'eligible_on', 'window_closes_on', 'anniversary_date',
+  'elapsed_due_date', 'last_paid_date', 'last_amount_cents', 'seasons_bought', 'paid_orders'];
 
 /* Bring the table in line with today's judgement. Idempotent; never touches a row a person acted
    on (SENT_MANUALLY, SKIPPED) except to attribute a conversion. An APPROVED row that is no longer
@@ -458,13 +646,23 @@ export async function derive(db, today) {
           .bind(j.suppress_reason, ts, cur.id));
       } else if (cur.window_closes_on && today > cur.window_closes_on && j.state !== 'ELIGIBLE') {
         stmts.push(db.prepare(`UPDATE reorder_opportunities SET state = 'EXPIRED', updated_at = ? WHERE id = ?`).bind(ts, cur.id));
-      } else if (j.state === 'ELIGIBLE') {
-        stmts.push(db.prepare(`UPDATE reorder_opportunities SET days_since_last = ?, anchor_order_id = ?, updated_at = ? WHERE id = ?`)
-          .bind(j.days_since_last, j.anchor_order_id, ts, cur.id));
+      } else if (j.state === 'ELIGIBLE' && REFRESH.some((c) => (cur[c] ?? null) !== (j[c] ?? null))) {
+        /* Today's facts and timing (an anniversary window that closed leaves a PAST_CUSTOMER row,
+           still askable all season, owner change 9). Written only when something moved: every contact
+           has a row now, and a read must not rewrite hundreds of unchanged rows. */
+        stmts.push(db.prepare(`UPDATE reorder_opportunities SET days_since_last = ?, anchor_order_id = ?, trigger_model = ?,
+                                 eligible_on = ?, window_closes_on = ?, anniversary_date = ?, elapsed_due_date = ?,
+                                 last_paid_date = ?, last_amount_cents = ?, seasons_bought = ?, paid_orders = ?, updated_at = ? WHERE id = ?`)
+          .bind(j.days_since_last, j.anchor_order_id, j.trigger_model, j.eligible_on, j.window_closes_on, j.anniversary_date,
+            j.elapsed_due_date, j.last_paid_date, j.last_amount_cents, j.seasons_bought, j.paid_orders, ts, cur.id));
       }
-    } else if (cur.state === 'SUPPRESSED' && !cur.sent_at && !PERMANENT.has(cur.suppress_reason) && j.state === 'ELIGIBLE') {
-      stmts.push(db.prepare(`UPDATE reorder_opportunities SET state = 'ELIGIBLE', suppress_reason = NULL, updated_at = ? WHERE id = ?`)
-        .bind(ts, cur.id));
+    } else if (!cur.sent_at && j.state === 'ELIGIBLE' && (cur.state === 'EXPIRED' ||
+               (cur.state === 'SUPPRESSED' && !PERMANENT.has(cur.suppress_reason)))) {
+      /* Askable again: a suppression that cleared, or an old-timing EXPIRED row that was never asked
+         (owner change 9: eligibility is no longer a window). */
+      stmts.push(db.prepare(`UPDATE reorder_opportunities SET state = 'ELIGIBLE', suppress_reason = NULL, trigger_model = ?,
+                               eligible_on = ?, window_closes_on = ?, updated_at = ? WHERE id = ?`)
+        .bind(j.trigger_model, j.eligible_on, j.window_closes_on, ts, cur.id));
     }
   }
   if (stmts.length) await db.batch(stmts);
@@ -513,7 +711,7 @@ export async function attribute(db, today) {
 export async function measurement(db, season) {
   const { results = [] } = await db.prepare(
     `SELECT r.id, r.state, r.evidence, r.trigger_model, r.suppress_reason, r.blocker, r.created_at AS eligible_at,
-            r.approved_at, r.sent_at, f.occurred_at AS follow_up_at, r.response, r.response_at,
+            r.approved_at, r.sent_at, f.occurred_at AS follow_up_at, m.occurred_at AS reminder_at, r.response, r.response_at,
             r.converted_order_id, r.converted_at, r.converted_package, r.converted_revenue_cents,
             o.order_status AS converted_status,
             (SELECT MAX(rr.route_date) FROM route_stops s JOIN routes rr ON rr.id = s.route_id
@@ -524,6 +722,7 @@ export async function measurement(db, season) {
                  AND COALESCE(e.charge_kind, 'CHARGED') != 'COMPLIMENTARY') AS paid_cents
        FROM reorder_opportunities r
        LEFT JOIN communication_events f ON f.idempotency_key = 'repeat:' || r.id || ':follow-up'
+       LEFT JOIN communication_events m ON m.idempotency_key = 'repeat:' || r.id || ':reminder'
        LEFT JOIN orders o ON o.id = r.converted_order_id
       WHERE r.season = ? AND r.data_mode = 'PRODUCTION'
       ORDER BY r.created_at, r.id`).bind(season).all();
@@ -534,7 +733,8 @@ export async function measurement(db, season) {
       id: r.id, state: r.state, evidence: r.evidence, trigger_model: r.trigger_model,
       on_hold: r.blocker === HOLD, suppress_reason: r.suppress_reason,
       eligible_at: r.eligible_at, approved_at: r.approved_at, sent_at: r.sent_at, follow_up_at: r.follow_up_at,
-      messages_sent: (r.sent_at ? 1 : 0) + (r.follow_up_at ? 1 : 0),
+      reminder_at: r.reminder_at,
+      messages_sent: (r.sent_at ? 1 : 0) + (r.follow_up_at ? 1 : 0) + (r.reminder_at ? 1 : 0),
       replied: !!(r.response && r.response !== 'NO_REPLY'), response: r.response, response_at: r.response_at,
       ordered: !!r.converted_order_id, converted_order_id: r.converted_order_id, ordered_at: r.converted_at,
       delivered: !!r.converted_order_id && (r.converted_status === 'COMPLETED' || !!deliveredOn), delivered_on: deliveredOn,
@@ -551,7 +751,7 @@ export function funnelOf(rows) {
   const revenue = rows.reduce((a, r) => a + r.reorder_revenue_cents, 0);
   return {
     eligible: rows.length, approved: n((r) => !!r.approved_at), sent: n((r) => !!r.sent_at),
-    followed_up: n((r) => !!r.follow_up_at), replied: n((r) => r.replied), ordered: n((r) => r.ordered),
+    followed_up: n((r) => !!r.follow_up_at), reminded: n((r) => !!r.reminder_at), replied: n((r) => r.replied), ordered: n((r) => r.ordered),
     delivered: n((r) => r.delivered), paid: n((r) => r.paid), skipped: n((r) => r.state === 'SKIPPED'),
     on_hold: n((r) => r.on_hold && LIVE.has(r.state)), suppressed: n((r) => r.state === 'SUPPRESSED'),
     expired: n((r) => r.state === 'EXPIRED'),
@@ -564,7 +764,7 @@ export async function metrics(db, season) {
   const f = funnelOf(rows);
   const sent = f.sent, reorders = f.ordered, revenue = f.reorder_revenue_cents;
   return {
-    season, opportunities: f.eligible, messages_sent: sent, follow_ups_sent: f.followed_up, replies: f.replied,
+    season, opportunities: f.eligible, messages_sent: sent, follow_ups_sent: f.followed_up, reminders_sent: f.reminded, replies: f.replied,
     reorders, reorder_revenue_cents: revenue, reorder_revenue_display: dollarStringFromCents(revenue),
     conversion_rate: sent ? Math.round((reorders / sent) * 1000) / 10 : null,
     revenue_per_outreach_display: sent ? dollarStringFromCents(Math.round(revenue / sent)) : null,

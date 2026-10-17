@@ -72,7 +72,7 @@ export const onRequestPost = handler(async (context) => {
   const q = await messageQueue(coalescingDb(db), actor, {
     reorders: (today) => reorderView(coalescingDb(db), actor, today, { withMetrics: false })
   });
-  const it = q.items.find((i) => i.key === key);
+  const it = q.items.find((i) => i.key === key) || (q.reorders_rest || []).find((i) => i.key === key);
   if (!it) return badRequest('That message is no longer owed. Somebody may already have sent or skipped it.', { gone: true });
   if (!it.draft_version) return badRequest('There are no words to edit yet: ' + (it.why_due || 'nothing is drafted'));
   const ids = { key, type: it.type, orderId: it.order_id, routeStopId: it.route_stop_id, reorderId: it.reorder_id };

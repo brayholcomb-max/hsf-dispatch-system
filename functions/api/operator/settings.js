@@ -12,6 +12,7 @@ import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, audit } from '../../_lib/db.mjs';
 import { PAY_START_BASES } from '../../_lib/shift-evidence.mjs';
+import { validBatchSize } from '../../_lib/repeat-revenue.mjs';
 
 const DEFAULTS = {
   communications: {
@@ -42,6 +43,12 @@ const DEFAULTS = {
      first barn tap of the day) or ROUTE_DEPARTURE (the truck leaving) is only an override he may still set. */
   pay: {
     start_basis: null
+  },
+  /* REORDER TEXTS A DAY (owner change 9, 2026-10-16). Customer messages shows Lyle this many reorder
+     texts as today's batch (every one already marked sent today counts against it); the rest wait
+     behind SHOW THE REST. A whole number from 1 to 200. Nothing is ever sent by HSF. */
+  reorder: {
+    daily_batch: 25
   }
 };
 
@@ -111,6 +118,10 @@ export const onRequestPost = handler(async (context) => {
       if (!Number.isFinite(n) || n < NUMERIC[k][0] || n > NUMERIC[k][1]) {
         return badRequest(k + ' must be between ' + NUMERIC[k][0] + ' and ' + NUMERIC[k][1]);
       }
+      merged[k] = n;
+    } else if (k === 'daily_batch') {
+      const n = validBatchSize(v);
+      if (n === null) return badRequest('daily_batch must be a whole number from 1 to 200');
       merged[k] = n;
     } else if (k === 'start_basis') {
       if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }

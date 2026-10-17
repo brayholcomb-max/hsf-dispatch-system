@@ -2742,6 +2742,7 @@
         msgqGroupHtml('Due today', by('TODAY'), 'TODAY') +
         (up.length ? '<section class="card msgq-group" data-bucket="UPCOMING"><details class="det"><summary>Upcoming · ' + up.length +
           '</summary>' + up.map(msgqRowHtml).join('') + '</details></section>' : '') +
+        msgqBatchHtml(d, filter) +
         '<section class="card msgq-history">' +
           (awaiting.length ? '<details class="det"><summary>Sent, what did they say? · ' + awaiting.length + '</summary>' +
             followUpAwaitingBlock(d) + '</details>' : '') +
@@ -2758,6 +2759,15 @@
         '</section>';
       var hd = el('msgqHistory');
       if (hd) hd.addEventListener('toggle', function () { if (hd.open) loadMessageHistory(); });
+      /* The rest of the reorder texts are drawn only when asked for (there can be hundreds). */
+      var rd = el('msgqRest');
+      if (rd) rd.addEventListener('toggle', function () {
+        var body = el('msgqRestBody');
+        if (rd.open && body && !body.getAttribute('data-filled')) {
+          body.innerHTML = (d.reorders_rest || []).map(msgqRowHtml).join('');
+          body.setAttribute('data-filled', '1');
+        }
+      });
       watchMsgqTexts();
       /* LAND WHERE THE TAP WAS ABOUT: the reorder rows for the reorder reminder; otherwise put the
          scroll back where it was, so working down the list never jumps to the top. */
@@ -2770,6 +2780,38 @@
       }
     }).catch(function (err) {
       if (el('msgqList')) el('msgqList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
+    });
+  }
+  /* TODAY'S REORDER BATCH (owner change 9). The owner's daily number, how many went today, and the
+     rest of the reorder texts behind SHOW THE REST, in the server's priority order. */
+  function msgqBatchHtml(d, filter) {
+    var b = d.reorder_batch, rest = d.reorders_rest || [];
+    if (!b) return '';
+    var inBatch = (d.items || []).filter(function (i) { return i.reorder_id; }).length;
+    if (!inBatch && !rest.length && filter !== 'REORDER' && !b.sent_today) return '';
+    return '<section class="card" id="msgqBatchCard">' +
+      '<p class="sub" id="msgqBatch" data-size="' + esc(b.size) + '" data-sent="' + esc(b.sent_today) + '">Reorder texts: ' +
+        esc(b.size) + ' a day. ' + esc(b.sent_today) + ' sent today' +
+        (b.open ? ', ' + esc(Math.min(b.open, inBatch)) + ' in today\u2019s batch above.' : '. Today\u2019s batch is done.') +
+        ' <button type="button" class="btn btn--quiet btn--sm" data-act="msgq-batch-size">CHANGE</button></p>' +
+      (rest.length ? '<details class="det" id="msgqRest"><summary>SHOW THE REST \u00b7 ' + rest.length + ' more reorder text' +
+        (rest.length === 1 ? '' : 's') + '</summary><div id="msgqRestBody"></div></details>' : '') +
+    '</section>';
+  }
+  function openReorderBatchSheet() {
+    var b = (state.msgq && state.msgq.reorder_batch) || {};
+    openSheet({
+      title: 'Reorder texts a day',
+      subtitle: 'How many reorder texts to show as today\u2019s batch. Texts already sent today count. The rest wait behind SHOW THE REST. HSF sends nothing.',
+      okLabel: 'SAVE',
+      focus: '#rr_batch',
+      body: fieldHtml('rr_batch', 'Texts a day (1 to 200)', b.size || 25, { type: 'number', inputmode: 'numeric' }),
+      onSave: function () {
+        var n = Number(val('rr_batch'));
+        if (!(n >= 1 && n <= 200 && Math.floor(n) === n)) return Promise.reject(new Error('A whole number from 1 to 200.'));
+        return api('/operator/settings', { method: 'POST', body: { key: 'reorder', value: { daily_batch: n } } })
+          .then(function () { toast(n + ' reorder texts a day'); return loadMessages(); });
+      }
     });
   }
   function loadMessageHistory() {
@@ -2808,7 +2850,8 @@
   }
   window.addEventListener('resize', function () { if (document.querySelector('.msgq-text')) fitMsgqTexts(); });
   function msgqItem(key) {
-    return ((state.msgq && state.msgq.items) || []).filter(function (i) { return i.key === key; })[0] || null;
+    var q = state.msgq || {};
+    return (q.items || []).concat(q.reorders_rest || []).filter(function (i) { return i.key === key; })[0] || null;
   }
   function msgqTextOf(it) {
     var box = el('msgqText_' + it.key);
@@ -2836,7 +2879,8 @@
       ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
           body_text: text, confirm_sent: true, channel: 'SMS' } })
       : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
-          action: it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT', text: text } }); });
+          action: it.reorder_touch === 'REMINDER' ? 'REMINDER_SENT' : (it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT'),
+          text: text } }); });
     return call.then(function (r) {
       toast(r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent');
       return loadMessages();
@@ -2853,6 +2897,7 @@
     var key = t.getAttribute('data-key');
     var it = msgqItem(key);
     if (act === 'msgq-all') { openMessages(''); return true; }
+    if (act === 'msgq-batch-size') { openReorderBatchSheet(); return true; }
     if (!it) { if (act.indexOf('msgq-') === 0) { toast('That message is no longer on the list'); loadMessages(); return true; } return false; }
     if (act === 'msgq-expand') {
       var row = t.closest('.msgq-row');
@@ -9362,7 +9407,7 @@
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
-    'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1,
+    'msgq-expand': 1, 'msgq-copy': 1, 'msgq-all': 1, 'msgq-day': 1, 'msgq-batch-size': 1,
     /* day-after-1: opening the texting sheet, the skip box, VIEW ALL, or the sheet itself only looks; the actions that
        record something (I SENT IT, SNOOZE, the issue, the review answers, SKIP IT) keep the double-tap guard. */
     'da-text': 1, 'da-skip': 1, 'da-skip-back': 1, 'da-viewall': 1, 'dayafter-open': 1,

@@ -254,6 +254,8 @@ try {
 
   /* the follow-up: asked 11 days ago, no reply, no order */
   sql(`UPDATE reorder_opportunities SET sent_at = ${lit(shift(today, -11) + 'T16:00:00.000Z')} WHERE id = ${lit(PAST[0].rr)}`);
+  /* OWNER CHANGE 9: nobody gets two texts in one day, so the ask's own record moves back with it. */
+  sql(`UPDATE communication_events SET occurred_at = ${lit(shift(today, -11) + 'T16:00:00.000Z')} WHERE idempotency_key = ${lit('repeat:' + PAST[0].rr)}`);
   await openTab('today'); await wait(800);
   await js(`(function(){ location.hash = ''; location.hash = 'reorders'; return 1; })()`);
   const fu = `document.querySelector('#msgqList [data-msgq="REORDER_FOLLOW_UP:${PAST[0].rr}"]')`;
