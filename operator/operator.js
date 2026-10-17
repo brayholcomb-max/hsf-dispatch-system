@@ -2596,7 +2596,8 @@
   }
   /* "DAY BEFORE" -> "Day before": the kind of message, said quietly. */
   function msgqKindWords(it) {
-    var w = String(MSGQ_TYPE[it.type] || it.type || '').toLowerCase();
+    /* The server can name a kind more exactly than the type (a reorder's third text is 'REORDER REMINDER'). */
+    var w = String(it.type_label || MSGQ_TYPE[it.type] || it.type || '').toLowerCase();
     return w.charAt(0).toUpperCase() + w.slice(1);
   }
   /* A test and styling hook, never shown: only these known words can reach the attribute. */
