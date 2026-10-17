@@ -36,6 +36,7 @@ import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
 import { itemsSummary } from '../../_lib/order-items.mjs';
 import { NO_PAYMENT_DUE, WORK_MAKE_GOOD } from '../../_lib/payment-obligation.mjs';
+import { mentionedOrderIds, splitPartner, isZeroTrip } from '../../_lib/split-trips.mjs';
 
 function money(cents) {
   if (cents === null || cents === undefined) return null;
@@ -47,6 +48,39 @@ function clock(min) {
   if (min === null || min === undefined || !Number.isFinite(Number(min))) return null;
   const m = Math.round(Number(min)), h = Math.floor(m / 60) % 24;
   return ((h % 12) || 12) + ':' + String(m % 60).padStart(2, '0') + ' ' + (h >= 12 ? 'PM' : 'AM');
+}
+
+/* THE BARN TIME AS APPROVED (daily-plan-1, owner 2026-10-17). routes.planned_schedule_json is frozen once at
+   approval from the plan's `starts_at_barn` ("6:45 AM") and never rewritten by a live projection, so the paper says
+   the time the day was sent with. Anything that is not a clock is no barn time, never a guess. */
+function barnAtOf(plannedScheduleJson) {
+  let p = null;
+  try { p = plannedScheduleJson ? JSON.parse(plannedScheduleJson) : null; } catch { p = null; }
+  const t = p && p.starts_at_barn ? String(p.starts_at_barn).trim() : '';
+  return /^\d{1,2}:\d{2}\s*(AM|PM)$/i.test(t) ? t : null;
+}
+
+/* WHICH DAYS HAVE A DAILY PLAN (daily-plan-1). For the TODAY and NOW button: per date with an approved production
+   route, how many drivers and stops, and how many stops are still PENDING (today stops being the day to print once
+   nothing is left to deliver). Counts only; no customer detail leaves the server on this path. */
+async function planDays(db, dates) {
+  const out = [];
+  for (const date of dates) {
+    const r = await db.prepare(
+      `SELECT COUNT(DISTINCT r.id) AS drivers,
+              COUNT(s.id) AS stops,
+              COALESCE(SUM(CASE WHEN s.status = 'PENDING' THEN 1 ELSE 0 END), 0) AS open_stops
+         FROM routes r
+         LEFT JOIN route_stops s ON s.route_id = r.id AND s.status != 'CANCELED'
+        WHERE r.route_date = ? AND r.status = 'APPROVED'
+          AND r.practice_session_id IS NULL
+          AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION')`
+    ).bind(date).first();
+    if (r && Number(r.drivers) > 0) {
+      out.push({ date, drivers: Number(r.drivers), stops: Number(r.stops || 0), open_stops: Number(r.open_stops || 0) });
+    }
+  }
+  return out;
 }
 
 /* WHAT GOES ON THE TRUCK, IN PIECES A PERSON COUNTS (5.0H.79G). The packet
@@ -65,6 +99,14 @@ export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
   const url = new URL(context.request.url);
+  /* ?summary=1&dates=A,B: which of these days has a daily plan (the TODAY / NOW button). */
+  if (url.searchParams.get('summary') === '1') {
+    const dates = String(url.searchParams.get('dates') || businessToday()).split(',').map((d) => d.trim()).filter(Boolean);
+    if (!dates.length || dates.length > 3 || dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d))) {
+      return badRequest('dates should look like 2026-09-12,2026-09-13');
+    }
+    return ok({ days: await planDays(db, dates) });
+  }
   const date = url.searchParams.get('date') || businessToday();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return badRequest('date should look like 2026-09-12');
 
@@ -73,7 +115,7 @@ export const onRequestGet = handler(async (context) => {
        frozen answer from the moment the route was sent. Reading the driver's
        current truck instead would print whichever truck they have TODAY, and a
        driver with two of them would find the packet naming the wrong one. */
-    `SELECT r.id, r.driver_id, r.version, r.approved_at, r.barn_events_json,
+    `SELECT r.id, r.driver_id, r.version, r.approved_at, r.barn_events_json, r.planned_schedule_json,
             d.display_name AS driver_name, d.phone AS driver_phone,
             COALESCE(r.approved_truck_described_as, t.name) AS truck_name
        FROM routes r
@@ -89,6 +131,8 @@ export const onRequestGet = handler(async (context) => {
 
   const drivers = [];
   let totalStops = 0, totalCents = 0;
+  /* A hand-split order's partner, looked up once per order (split-trips.mjs). */
+  const partnerOf = new Map();
 
   for (const r of routes) {
     const { results: stops = [] } = await db.prepare(
@@ -98,7 +142,8 @@ export const onRequestGet = handler(async (context) => {
               o.customer_name, o.phone, o.address, o.package, o.service,
               o.amount_due_cents, o.time_commitment, o.time_window,
               o.placement_access, o.expected_home, o.notes,
-              o.payment_preference,
+              o.payment_preference, o.id AS order_id,
+              o.amount_override_cents, o.amount_override_reason,
               (SELECT d.display_name FROM drivers d WHERE d.id = o.preferred_driver_id) AS referred_by
          FROM route_stops s
          JOIN orders o ON o.id = s.order_id
@@ -107,6 +152,7 @@ export const onRequestGet = handler(async (context) => {
     ).bind(r.id).all();
 
     const out = [];
+    let driverCents = 0;
     for (const s of stops) {
       let snap = {};
       try { snap = s.operational_snapshot_json ? JSON.parse(s.operational_snapshot_json) : {}; }
@@ -125,19 +171,50 @@ export const onRequestGet = handler(async (context) => {
           cents = priceStop(std, {
             pkg: s.package, service: s.service,
             customPieces: snap.custom_pieces || null,
-            amountOverrideCents: s.amount_due_cents,
+            /* The override a person set wins over the stored amount, as approval reads it: the $0 first
+               truckload of a hand-split order must not be re-priced at the whole order's price. */
+            amountOverrideCents: s.amount_override_cents !== null && s.amount_override_cents !== undefined
+              ? s.amount_override_cents : s.amount_due_cents,
             atDoorDump: false
           }).amount_due_cents;
         } catch { cents = null; }
       }
-      if (cents !== null) totalCents += cents;
+      /* WHICH TRUCKLOAD THIS IS. The planner's own trips say so in the snapshot ("Trip 1 of 2"); a hand-split pair is
+         two orders naming each other, the $0 one first (split-trips.mjs). Nothing is inferred from names. */
+      let trip = (snap.visit && Number(snap.visit.count) > 1 && snap.visit.label) ? String(snap.visit.label) : null;
+      let firstOfPair = false;
+      if (!trip && mentionedOrderIds({ id: s.order_id, amount_override_reason: s.amount_override_reason }).length) {
+        if (!partnerOf.has(s.order_id)) {
+          partnerOf.set(s.order_id, await splitPartner(db, { id: s.order_id,
+            amount_override_cents: s.amount_override_cents, amount_override_reason: s.amount_override_reason }).catch(() => null));
+        }
+        if (partnerOf.get(s.order_id)) {
+          firstOfPair = isZeroTrip(s);
+          trip = firstOfPair ? 'Trip 1 of 2' : 'Trip 2 of 2';
+        }
+      }
+
       /* NO PAYMENT DUE, AS FROZEN (5.0H.79G). The decision the phone reads,
          read from the same snapshot — "$0.00" on paper next to "NO PAYMENT DUE"
-         on the phone is two authorities about money. */
-      const noPay = snap.payment_obligation === NO_PAYMENT_DUE;
+         on the phone is two authorities about money. The $0 first truckload of a
+         hand-split order is paid on the last trip, never here. */
+      const noPay = snap.payment_obligation === NO_PAYMENT_DUE || firstOfPair;
+      /* THE ORDER'S MONEY IS COUNTED ONCE (daily-plan-1). An earlier trip of a split order is frozen at $0 and the
+         paying trip carries the whole amount; a stop that collects nothing adds nothing, whatever its order is worth. */
+      const counted = noPay || cents === null ? 0 : Number(cents);
+      totalCents += counted;
+      driverCents += counted;
 
       out.push({
         stop: s.stop_sequence,
+        /* THE NUMBER ON THE PAPER: 1, 2, 3 in the order he drives it (daily-plan-1). */
+        number: out.length + 1,
+        trip,
+        amount_cents: noPay ? 0 : cents,
+        /* WHAT TO DO ABOUT MONEY AT THIS DOOR, as one phrase. */
+        collect_words: noPay ? 'No payment this trip'
+          : (cents === null ? 'Amount not recorded'
+            : 'Collect ' + money(cents) + (s.payment_preference ? ' (' + String(s.payment_preference) + ')' : '')),
         customer_name: s.customer_name,
         phone: s.phone || null,
         address: s.address || null,
@@ -183,6 +260,10 @@ export const onRequestGet = handler(async (context) => {
       driver_name: r.driver_name,
       driver_phone: r.driver_phone || null,
       truck_name: r.truck_name || null,
+      /* THE BARN TIME AS APPROVED (daily-plan-1). */
+      barn_at: barnAtOf(r.planned_schedule_json),
+      money_expected: money(driverCents),
+      money_expected_cents: driverCents,
       route_version: r.version,
       approved_at: r.approved_at,
       stops: out,
@@ -209,10 +290,11 @@ export const onRequestGet = handler(async (context) => {
     drivers,
     stops: totalStops,
     money_expected: money(totalCents),
+    money_expected_cents: totalCents,
     /* WHY THERE IS NOTHING TO PRINT, said plainly. "No packet" and "no approved
        route" are the same fact and only one of them is actionable. */
     unavailable: routes.length ? null
       : 'No route has been approved for this day yet, so there is nothing to print. ' +
-        'Approve and send Saturday first.'
+        'Approve and send the day first.'
   });
 });

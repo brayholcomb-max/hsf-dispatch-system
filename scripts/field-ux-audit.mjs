@@ -242,14 +242,14 @@ async function operatorGroup() {
   else { console.log('G-texts        no day-before texts action on TODAY for a far-future day (texts are due the day before)'); await capture('G-today-after-send', 'TODAY once the day is sent'); }
   await chrome.eval(`(function(){var b=document.querySelector('#opSheet [data-sheet-cancel]'); if(b) b.click(); return 1;})()`);
 
-  /* H: Print Saturday. */
+  /* H: the Daily plan (PDF). */
   await chrome.eval(`(function(){ var m=document.getElementById('moreBtn'); if(m) m.click(); return 1; })()`); await wait(1000);
   await capture('H-more-menu', 'Find the fallback');
-  await chrome.eval(`(function(){ var it=[].slice.call(document.querySelectorAll('[data-more], [data-act], .rowlink, button')).find(function(n){ return /Print Saturday/.test(n.textContent||''); }); if(it) it.click(); return !!it; })()`);
+  await chrome.eval(`(function(){ var it=[].slice.call(document.querySelectorAll('[data-more], [data-act], .rowlink, button')).find(function(n){ return /Daily plan \(PDF\)/.test(n.textContent||''); }); if(it) it.click(); return !!it; })()`);
   await wait(1200);
   await chrome.eval(`(function(){ var d=document.getElementById('packetDate'); if(d){ d.value=${JSON.stringify(SENT_DAY)}; } var b=document.querySelector('[data-act="packet-load"]'); if(b) b.click(); return !!b; })()`);
   await wait(2500);
-  await capture('H-print-saturday', 'Print the day');
+  await capture('H-print-saturday', 'The daily plan (PDF)');
 }
 
 /* ---- driver --------------------------------------------------------------- */

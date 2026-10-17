@@ -3546,3 +3546,59 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .sentlog-item { margin-top: 0.5rem; padding-left: 0.625rem; border-left: 0.1875rem solid var(--line); }
 .sentlog-item .sub { margin: 0; }
 .sentlog-body { margin: 0.125rem 0 0; font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* THE DAILY PLAN (PDF) (daily-plan-1, owner 2026-10-17). rem only: a px font size re-breaks large text.
+
+   The button on TODAY and NOW is a bar of its own, not a .card, so it never becomes "the first card" a TODAY reader
+   takes, and its button is not a primary: the day's one primary stays the day's. */
+.dailyplan-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem;
+  margin: 0 0 0.75rem; padding: 0.625rem 0.75rem; background: var(--card); border: 0.0625rem solid var(--line);
+  border-radius: 0.75rem;
+}
+.dailyplan-what { flex: 1 1 10rem; min-width: 0; margin: 0; font-size: 0.9375rem; overflow-wrap: anywhere; }
+.dailyplan-what .sub { display: block; margin: 0; }
+.dailyplan-bar .dailyplan-go { flex: 0 0 auto; margin: 0; border: 0.125rem solid currentColor; }
+.dp-pick { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.5rem; }
+.dp-pick .fld { flex: 1 1 10rem; margin: 0; }
+.dp-pick .btn { margin: 0; }
+.packet-sum { margin: 0 0 0.25rem; font-size: 1rem; }
+.packet-barn { margin: 0 0 0.5rem; font-size: 1rem; overflow-wrap: anywhere; }
+.dp-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; line-height: 1.35; }
+.dp-table th { text-align: left; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.03em;
+  border-bottom: 0.125rem solid currentColor; padding: 0.25rem 0.375rem; white-space: nowrap; overflow-wrap: normal; }
+.dp-table td.dp-arr { white-space: nowrap; }
+.dp-table td { vertical-align: top; padding: 0.375rem; border-bottom: 0.0625rem solid var(--line); overflow-wrap: anywhere; }
+.dp-table .dp-n { font-weight: 800; font-size: 1rem; white-space: nowrap; }
+.dp-line { display: block; }
+.dp-reload td { font-size: 0.875rem; border-bottom: 0.125rem solid currentColor; padding-top: 0.625rem; }
+.dp-total { margin: 0.5rem 0 0; font-size: 1rem; }
+.dp-daytotal { margin-top: 1rem; font-size: 1.0625rem; }
+.packet-stop--done td { opacity: 0.75; }
+
+/* ON A PHONE, ONE BLOCK PER STOP: the same table, with its columns as lines, so 390 wide never scrolls sideways. */
+@media screen and (max-width: 47.99rem) {
+  .dp-table, .dp-table tbody, .dp-table tr, .dp-table td { display: block; width: auto; }
+  .dp-table thead { display: none; }
+  .dp-table tr { padding: 0.5rem 0; border-bottom: 0.0625rem solid var(--line); }
+  .dp-table td { border: 0; padding: 0.0625rem 0; }
+  .dp-table td.dp-n { font-size: 1.0625rem; }
+  .dp-table td[data-l]::before { content: attr(data-l) " "; font-weight: 700; }
+  .dp-table td:empty { display: none; }
+  .dp-reload td { border-bottom: 0; }
+}
+
+/* PRINTED OR SAVED AS A PDF: the plan and nothing else, each driver on his own page, a stop never split. */
+@media print {
+  .no-print, .dailyplan-bar { display: none !important; }
+  .dp-card { border: 0 !important; padding: 0 !important; }
+  .packet, .dp-table { color: #000 !important; background: #fff !important; }
+  .dp-table { font-size: 0.75rem; }
+  .dp-table th, .dp-table td { border-color: #000 !important; padding: 0.25rem 0.3rem; }
+  .dp-table thead { display: table-header-group; }
+  .dp-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .packet-driver { break-inside: auto; page-break-inside: auto; }
+  .packet-driver { break-before: page; page-break-before: always; }
+  .packet-driver:first-of-type { break-before: auto; page-break-before: auto; }
+  .packet-stop--done td { opacity: 1; text-decoration: line-through; }
+}

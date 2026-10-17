@@ -12,7 +12,7 @@
  *      is in words; "THIS day only" is said once.
  *   3  Refresh is a quiet fallback, not a button competing with the plan.
  *   4  Coming back to the app reloads the day by itself, without moving the page.
- *   5  A sent day offers PRINT SATURDAY right there, and the print page has one
+ *   5  A sent day offers DAILY PLAN (PDF) right there, and the print page has one
  *      primary action at a time.
  *
  * Synthetic data only; every name starts "ZZ".
@@ -271,20 +271,18 @@ try {
   }
   await js(`(function(){ document.documentElement.style.fontSize = ''; window.scrollTo(0,0); return 1; })()`);
 
-  console.log('\n== 5: the sent day and Print Saturday ==');
+  console.log('\n== 5: the sent day and its Daily plan (PDF) ==');
   await seedProductionDay(api, { date: SENT_DAY, scenario: 'four', stamp: String(Number(stamp) + 7) });
   const appr = await approveDay((p, o) => api(p, o), SENT_DAY);
   ok('the second day is approved for the rehearsal', appr.ok, appr.status);
   await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(SENT_DAY)};d.dispatchEvent(new Event('change',{bubbles:true}));return 1;})()`);
-  ok('  the sent day offers PRINT SATURDAY', await waitFor(`!!document.querySelector('#wsPlan [data-act="more-open"][data-id="packet"][data-date=${JSON.stringify(SENT_DAY)}]')`, 30000));
+  ok('  the sent day offers DAILY PLAN (PDF)', await waitFor(`!!document.querySelector('#wsPlan [data-act="more-open"][data-id="packet"][data-date=${JSON.stringify(SENT_DAY)}]') && /DAILY PLAN \\(PDF\\)/.test(document.querySelector('#wsPlan [data-act="more-open"][data-id="packet"]').textContent)`, 30000));
   await click('#wsPlan [data-act="more-open"][data-id="packet"]');
-  ok('  which opens the print page for that day', await waitFor(`document.getElementById('packetDate') && document.getElementById('packetDate').value === ${JSON.stringify(SENT_DAY)}`, 10000));
-  const before = await js(`[].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function(b){return b.offsetParent!==null;}).map(function(b){return b.textContent.trim();})`);
-  ok('  one primary before building: BUILD THE PAGE', JSON.stringify(before) === JSON.stringify(['BUILD THE PAGE']), before);
-  await click('[data-act="packet-load"]');
-  ok('  the page builds', await waitFor(`!!document.querySelector('[data-act="packet-print"]')`, 20000));
+  ok('  which opens the plan for that day', await waitFor(`document.getElementById('packetDate') && document.getElementById('packetDate').value === ${JSON.stringify(SENT_DAY)}`, 10000));
+  /* daily-plan-1: it opens already built, one tap; the one primary is SAVE AS PDF / PRINT. */
+  ok('  the page is built without another tap', await waitFor(`!!document.querySelector('[data-act="packet-print"]')`, 20000));
   const after = await js(`[].slice.call(document.querySelectorAll('#main .btn--primary')).filter(function(b){return b.offsetParent!==null;}).map(function(b){return b.textContent.trim();})`);
-  ok('  then one primary: PRINT THIS', JSON.stringify(after) === JSON.stringify(['PRINT THIS']), after);
+  ok('  then one primary: SAVE AS PDF / PRINT', JSON.stringify(after) === JSON.stringify(['SAVE AS PDF / PRINT']), after);
   const foot = await js(`(document.querySelector('.packet-foot')||{}).textContent||''`);
   ok('  the printed time is words, not a machine timestamp', /Printed from HSF [A-Z][a-z]{2}, [A-Z][a-z]{2} \d+/.test(foot) && !/T\d{2}:\d{2}:\d{2}/.test(foot), foot.slice(0, 80));
   await chrome.screenshot('field-ready-5-print-375');
