@@ -198,33 +198,32 @@ await js(`(function(){var pc=document.getElementById('pinCard');
 ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
 
 /* ------------------------------------------------- THE POINT OF THE WHOLE PASS */
-ok('TODAY carries ONE day-after card, not ' + N,
-   await waitFor(`document.querySelectorAll('.exc [data-act="dayafter-open"]').length === 1`, 40000));
+/* followups-card-1 (owner 2026-10-17): ONE card on top, "Yesterday's deliveries: N follow-up texts" with a row each for
+   yesterday's customers and the rest as ONE older line. Still one card, never one per delivery. */
+ok('TODAY carries ONE follow-ups card, not ' + N,
+   await waitFor(`document.querySelectorAll('#fuCard').length === 1 && document.querySelectorAll('.exc [data-act="dayafter-open"]').length === 0`, 40000));
 ok('  and no per-customer follow-up card survives anywhere on it',
    await js(`document.querySelectorAll('[data-act="followup-copy"]').length === 0`));
 {
-  /* TODAY shows the first card and the rest behind "N more things"; show it the way a person would. */
-  await js(`(function(){
-    var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc');
-    if (e && e.classList.contains('today-off')) { var m=document.querySelector('[data-act="today-more"]'); if (m) m.click(); }
-    return 1;})()`);
-  await wait(500);
-  const words = await js(`(function(){ var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc'); return e?e.innerText:''; })()`);
-  ok('  the card states the count', new RegExp('DAY-AFTER TEXTS: ' + TOTAL).test(words), words.slice(0, 300));
-  ok('  and how many are overdue', /\d+ overdue/.test(words), words.slice(0, 300));
-  ok('  and that one of them had a problem HSF fixed', /come first/.test(words), words.slice(0, 300));
+  const words = await js(`(document.getElementById('fuCard')||{}).innerText||''`);
+  ok('  the card counts every one owed', Number(await js(`document.getElementById('fuCard').getAttribute('data-owed')`)) === TOTAL, words.slice(0, 300));
+  ok('  yesterday\'s on top, the backlog as ONE older line', /^Yesterday's deliveries: \d+ follow-up texts?$/i.test(await js(`document.querySelector('#fuCard .fu-title').textContent`)) &&
+     /\d+ older follow-ups?/.test(words), words.slice(0, 300));
+  ok('  and the customer HSF fixed something for is on it, in the older line', !!(await js(`!!document.querySelector('#fuCard .fu-older-rows [data-fu-order="${HURT}"]')`)));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('fq-today-390');
 
 /* ----------------------------------------------------------- one tap, one customer; VIEW ALL, the list */
-await js(`document.querySelector('.exc [data-act="dayafter-open"]').click()`);
+await js(`document.querySelector('#fuCard [data-act="dayafter-open"]').click()`);
 ok('one tap opens the sheet, one customer at a time', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
 await js(`document.querySelector('#daBody [data-act="da-viewall"]').click()`);
 ok('VIEW ALL opens the whole list', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));
 {
   /* This suite's first row: rows from other suites' fixtures may sit above it. */
-  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
+  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.textContent||''):'';})()`);
+  /* release-c-1 (owner 2026-10-16, "a little busy"): why it is due ("HSF had to fix something for them", "Delivered by")
+     moved behind MORE on the row, so it is read from the row's text, not only what is on the screen. */
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
   /* customer-messaging-1 (owner rule 2026-10-06): each follow-up is one compact row and its words sit behind MORE. */

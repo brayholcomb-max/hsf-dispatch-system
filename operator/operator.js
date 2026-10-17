@@ -2852,7 +2852,13 @@
   window.addEventListener('resize', function () { if (document.querySelector('.msgq-text')) fitMsgqTexts(); });
   function msgqItem(key) {
     var q = state.msgq || {};
-    return (q.items || []).concat(q.reorders_rest || []).filter(function (i) { return i.key === key; })[0] || null;
+    /* The follow-up card's rows (followups-card-1) are the same items: on TODAY and NOW they are the fresh ones. */
+    var mine = state.screen === 'messages' ? [] : fuRows();
+    return mine.concat(q.items || [], q.reorders_rest || []).filter(function (i) { return i.key === key; })[0] || null;
+  }
+  /* After a send or a skip: the list the tap came from is asked again (Customer messages, or the follow-up card). */
+  function msgqAfter() {
+    return state.screen === 'messages' ? loadMessages() : fuReload();
   }
   function msgqTextOf(it) {
     var box = el('msgqText_' + it.key);
@@ -2884,8 +2890,8 @@
           text: text } }); });
     return call.then(function (r) {
       toast(r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent');
-      return loadMessages();
-    }).catch(function (e) { toast('Not recorded: ' + e.message); loadMessages(); });
+      return msgqAfter();
+    }).catch(function (e) { toast('Not recorded: ' + e.message); msgqAfter(); });
   }
   function msgqConfirmSent(it, text) {
     openConfirm({
@@ -2899,7 +2905,7 @@
     var it = msgqItem(key);
     if (act === 'msgq-all') { openMessages(''); return true; }
     if (act === 'msgq-batch-size') { openReorderBatchSheet(); return true; }
-    if (!it) { if (act.indexOf('msgq-') === 0) { toast('That message is no longer on the list'); loadMessages(); return true; } return false; }
+    if (!it) { if (act.indexOf('msgq-') === 0) { toast('That message is no longer on the list'); msgqAfter(); return true; } return false; }
     if (act === 'msgq-expand') {
       var row = t.closest('.msgq-row');
       var more = row && row.querySelector('.msgq-more');
@@ -3007,6 +3013,127 @@
   }
 
   /* =========================================================================
+     YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS (followups-card-1, owner 2026-10-17)
+
+     Lyle, Saturday 10/17: "I still do not have a way to know who got orders yesterday so I can send a follow up text to
+     get our five star reviews... I've been asking for this forever." They were owed all along, behind Customer
+     messages and its filters, and TODAY carried one line for Bray only.
+
+     Now the TOP card of TODAY and of NOW, for Lyle and Bray alike: "Yesterday's deliveries: N follow-up texts" (or
+     "Saturday's deliveries" on the Monday after), one row per customer with the driver's first name, the number (tap
+     to copy) and ONE button, TEXT. TEXT is msgq-text, the same path as Customer messages: the two-step Google Voice
+     sheet, then "Did you send it?", and I SENT IT records through the existing endpoint. Nothing else to open.
+     Everything older is ONE line, "N older follow-ups": SEND opens its rows; SKIP ALL OLDER THAN 7 DAYS asks first and
+     records skips through the existing skip (POST /operator/comms { skip, whole }), never a send.
+
+     The card is drawn from /operator/messages?view=followups (_lib/day-after-card.mjs), outside TODAY's capped list,
+     so no cap or "N more things" can reach it. A row leaves when the server says it is done: after every I SENT IT or
+     skip the card is asked again, and the other owner's next look reads the same truth.
+     ========================================================================= */
+  var fuSeq = 0;
+  function paintFollowups(hostId) {
+    state.fuHost = hostId;
+    var seq = ++fuSeq;
+    return api('/operator/messages?view=followups').then(function (d) {
+      if (seq !== fuSeq) return;
+      state.fuCard = d;
+      var host = el(hostId);
+      if (host) host.innerHTML = fuCardHtml(d);
+    }).catch(function () { /* a card that cannot load draws nothing; TODAY and NOW are unaffected */ });
+  }
+  function fuReload() {
+    return state.fuHost && el(state.fuHost) ? paintFollowups(state.fuHost) : Promise.resolve();
+  }
+  function fuRows() {
+    var c = state.fuCard || {};
+    return (c.rows || []).concat((c.older && c.older.rows) || []);
+  }
+  function fuRowHtml(r, older) {
+    var p = r.primary;
+    var name = r.display_name || r.customer_name || 'Customer';
+    var num = phoneWords(r.phone);
+    /* ONE action. TEXT when there are words and a number; otherwise the fix the queue names (add the name or the phone),
+       or, when there is nothing to send here (the driver already texted the review link), the one-at-a-time sheet. */
+    var go = p && p.act === 'msgq-text' && num
+      ? '<button type="button" class="btn btn--primary btn--sm fu-text" data-act="msgq-text" data-key="' + esc(r.key) + '">' + esc(p.label || 'TEXT') + '</button>'
+      : (p && p.act === 'msgq-fix-name'
+        ? '<button type="button" class="btn btn--primary btn--sm" data-act="msgq-fix-name" data-key="' + esc(r.key) + '">' + esc(p.label) + '</button>'
+        : '<button type="button" class="btn btn--primary btn--sm" data-act="dayafter-open" data-id="' + esc(r.order_id) + '">OPEN</button>');
+    return '<div class="fu-row" data-fu-key="' + esc(r.key) + '" data-fu-order="' + esc(r.order_id) + '" data-fu-type="' + esc(r.type) + '">' +
+      '<div class="fu-who"><strong class="fu-name">' + esc(name) + '</strong>' +
+        '<span class="fu-driver">Driver: ' + esc(r.driver_words || 'not recorded') + '</span></div>' +
+      '<div class="fu-meta">' +
+        (num ? '<button type="button" class="linkish msgq-num" data-act="msgq-copynum" data-key="' + esc(r.key) +
+          '" aria-label="Copy the number ' + esc(num) + '">' + esc(num) + '</button>' : '<span class="fu-kind">No number</span>') +
+        '<span class="fu-kind">' + esc(r.step_words || '') + (older && r.day_words ? ' · ' + esc(r.day_words) : '') + '</span>' +
+      '</div>' +
+      '<div class="fu-go">' + go + '</div>' +
+    '</div>';
+  }
+  function fuCardHtml(d) {
+    if (!d || !d.owed) return '';
+    var o = d.older || { count: 0, rows: [], skippable: [] };
+    var open = !!state.fuOlderOpen;
+    return '<section class="card fu-card" id="fuCard" data-owed="' + esc(d.owed) + '">' +
+      '<div class="fu-head"><h2 class="fu-title">' + esc(d.title || '') + '</h2>' +
+        '<button type="button" class="linkish fu-one" data-act="dayafter-open">One at a time</button></div>' +
+      '<p class="sub fu-sub">HSF sends nothing. TEXT, send it from your phone, then tap I SENT IT.</p>' +
+      (d.rows && d.rows.length ? '<div class="fu-rows">' + d.rows.map(function (r) { return fuRowHtml(r, false); }).join('') + '</div>' : '') +
+      (o.count
+        ? '<div class="fu-older">' +
+            '<p class="fu-older-what">' + esc(o.words || (o.count + ' older follow-ups')) + '</p>' +
+            '<div class="rowcard-actions fu-older-act">' +
+              '<button type="button" class="btn btn--sm" data-act="fu-older-send" aria-expanded="' + (open ? 'true' : 'false') + '">' + (open ? 'HIDE' : 'SEND') + '</button>' +
+              ((o.skippable || []).length
+                ? '<button type="button" class="btn btn--quiet btn--sm" data-act="fu-older-skip">SKIP ALL OLDER THAN ' + esc(o.skip_days || 7) + ' DAYS</button>' : '') +
+            '</div>' +
+            '<div class="fu-older-rows"' + (open ? '' : ' hidden') + '>' +
+              o.rows.map(function (r) { return fuRowHtml(r, true); }).join('') + '</div>' +
+          '</div>'
+        : '') +
+    '</section>';
+  }
+  /* Records each skip through the existing endpoint, a few at a time; nothing is sent. */
+  function fuSkipOlder(list) {
+    var reason = 'Older than ' + (((state.fuCard || {}).older || {}).skip_days || 7) + ' days: skipped with SKIP ALL OLDER from the follow-up card';
+    var i = 0, done = 0, failed = 0;
+    function next() {
+      if (i >= list.length) return Promise.resolve();
+      var s = list[i++];
+      return api('/operator/comms', { method: 'POST', body: { order_id: s.order_id, skip: true, whole: true, reason: reason } })
+        .then(function () { done++; }, function () { failed++; }).then(next);
+    }
+    return Promise.all([next(), next(), next()]).then(function () {
+      toast(failed ? 'Skipped ' + done + ', ' + failed + ' not recorded. Try again.' : 'Skipped ' + done + '. Nothing was sent.');
+      return fuReload();
+    });
+  }
+  function fuAction(act, t) {
+    if (act === 'fu-older-send') {
+      state.fuOlderOpen = !state.fuOlderOpen;
+      var box = t.closest('.fu-older');
+      var rows = box && box.querySelector('.fu-older-rows');
+      if (rows) rows.hidden = !state.fuOlderOpen;
+      t.textContent = state.fuOlderOpen ? 'HIDE' : 'SEND';
+      t.setAttribute('aria-expanded', state.fuOlderOpen ? 'true' : 'false');
+      return true;
+    }
+    if (act === 'fu-older-skip') {
+      var o = (state.fuCard && state.fuCard.older) || {};
+      var list = (o.skippable || []).slice();
+      if (!list.length) { toast('Nothing older than ' + (o.skip_days || 7) + ' days to skip'); return true; }
+      openConfirm({
+        title: 'Skip ' + list.length + (list.length === 1 ? ' older follow-up?' : ' older follow-ups?'),
+        body: (list.length === 1 ? 'This one is' : 'These are') + ' from deliveries more than ' + (o.skip_days || 7) +
+          ' days ago. Nothing is sent. Each stays on the record as skipped, with the reason, for Lyle and Bray both.',
+        confirmLabel: list.length === 1 ? 'SKIP IT' : 'SKIP ALL ' + list.length
+      }, function () { return fuSkipOlder(list); });
+      return true;
+    }
+    return false;
+  }
+
+  /* =========================================================================
      NOW — "WHAT'S GOING ON NOW" (ops-lane-1; driver-location-1's WHERE ARE THE TRUCKS as a tab)
 
      Owner, 10/5: "it should be able to be a whole tab in HSF, like 'See what's going on now'."
@@ -3037,13 +3164,15 @@
           '<button type="button" class="dayhead-refresh" data-act="now-refresh">Refresh</button>' +
         '</div>' +
       '</div>' +
+      /* YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS (followups-card-1): the same top card as TODAY. */
+      (drv ? '' : '<div id="nowFollowups"></div>') +
       /* THE DAILY PLAN (PDF) (daily-plan-1): the same button as TODAY, on the screen Lyle watches the day from. */
       (drv ? '' : '<div id="nowDailyPlan"></div>') +
       '<section class="card trk-mapcard" id="nowMapCard" hidden><div class="trk-map" id="nowMap"></div></section>' +
       '<div id="nowList"><section class="card"><p class="empty">Finding the trucks…</p></section></div>' +
       '<p class="sub trk-foot" id="nowFoot" hidden></p>';
     nowMap = null;
-    if (!drv) paintDailyPlan('nowDailyPlan');
+    if (!drv) { paintFollowups('nowFollowups'); paintDailyPlan('nowDailyPlan'); }
     loadNow();
   }
 
@@ -3370,6 +3499,9 @@
     if (rb) rb.classList.toggle('today-off', page === 'lead');
     var wbx = el('waitingBody');
     if (wbx) wbx.classList.toggle('today-off', page === 'lead');
+    /* The follow-up card is the top of the lead page; the "more" page is the rest (followups-card-1). */
+    var fub = el('fuTodayBody');
+    if (fub) fub.classList.toggle('today-off', page === 'more');
     var head = el('todayMoreHead');
     if (head) {
       head.classList.toggle('today-off', page !== 'more');
@@ -3413,6 +3545,8 @@
        * per kind, and only the first card leads — so the day no longer has to be protected from
        * the list, and the few things that genuinely cannot wait go above both. */
       '<div id="todayMoreHead" class="today-more-head"></div>' +
+      /* YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS (followups-card-1, owner 2026-10-17): the top card, outside the list. */
+      '<div id="fuTodayBody"></div>' +
       '<div id="urgentBody"></div>' +
       /* THE DAILY PLAN (PDF) (daily-plan-1, owner 2026-10-17): today's or tomorrow's approved day, one tap away. */
       '<div id="dailyPlanBody"></div>' +
@@ -3439,6 +3573,7 @@
       '</details>';
 
     paintDailyPlan('dailyPlanBody');
+    paintFollowups('fuTodayBody');
     api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : '')).then(function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
       todayLoadedGen = Math.max(todayLoadedGen, gen);
@@ -4034,17 +4169,6 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' +
             esc(String(nx.entity_id || '').split('|')[1] || '') + '">OPEN DRIVERS FOR THAT DAY</button>' +
-        '</div>';
-    } else if (nx.obligation_type === 'CUSTOMER_FOLLOW_UP') {
-      /* DAY-AFTER TEXTS: ONE CARD FOR THE WHOLE CATEGORY (P5A card, reshaped P5B; day-after-1).
-       *
-       * One card, however many deliveries are owed a text, because a list where routine courtesy
-       * outnumbers money, staffing and promises at risk stops being a list of what needs doing. It opens
-       * the day-after sheet: one customer at a time, the check-in then the review request, a customer HSF
-       * has already had to fix first. Bray's card (task-ownership.mjs); Lyle sends from Customer messages. */
-      actions = '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--primary" data-act="dayafter-open">' +
-            'SEND DAY-AFTER TEXTS</button>' +
         '</div>';
     } else if (nx.obligation_type === 'ORDER_CORRECTION_PROPOSED') {
       /* A DRIVER SAW SOMETHING DIFFERENT AT THE DOOR (P2R, 2026-09-21).
@@ -9519,6 +9643,8 @@
     /* day-after-1: opening the texting sheet, the skip box, VIEW ALL, or the sheet itself only looks; the actions that
        record something (I SENT IT, SNOOZE, the issue, the review answers, SKIP IT) keep the double-tap guard. */
     'da-text': 1, 'da-skip': 1, 'da-skip-back': 1, 'da-viewall': 1, 'dayafter-open': 1,
+    /* followups-card-1: SEND opens the older rows; SKIP ALL only asks (its confirm is the guard). */
+    'fu-older-send': 1, 'fu-older-skip': 1,
     /* 5.0H.120.7: opening the waiting box rows, a follow-up, the move-to-a-day sheet or its Google Voice step only looks; the actions that
        record something (I SENT IT, the answers, ANOTHER WAY) keep the double-tap guard. */
     'wait-more': 1, 'wait-filter': 1, 'wait-follow': 1, 'wait-answer': 1, 'wait-copy': 1, 'wait-gv': 1, 'newday-open': 1, 'newday-copy': 1, 'newday-gv': 1 };
@@ -9637,6 +9763,7 @@
 
     /* THE SHARED CUSTOMER-MESSAGE QUEUE (customer-messaging-1). */
     if (act.indexOf('msgq-') === 0 && msgqAction(act, t)) return;
+    if (act.indexOf('fu-') === 0 && fuAction(act, t)) return;
     if ((act.indexOf('wait-') === 0 || act.indexOf('newday-') === 0) && waitAction(act, t)) return;
     if (act === 'more-open' && id === 'messages') { openMessages(''); return; }
 

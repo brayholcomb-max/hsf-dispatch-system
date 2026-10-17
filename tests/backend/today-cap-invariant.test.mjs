@@ -154,7 +154,10 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      cap. It is bounded by six cards in back-office.mjs (the drivers back in the last week), and RESCUE_LIMIT still caps the rescue. */
   ok('  the set stays small enough to mean something', members.length <= 12, members.length);
   ok('  and the twelfth is Lyle’s one cash card, bounded at six', members.includes('CASH_HANDOVER'), members);
-  ok('  and the one that made it eleven is the single day-after line', members.includes('OBLIGATION_CUSTOMER_FOLLOW_UP'), members);
+  /* followups-card-1 (owner 2026-10-17): the day-after line left the list altogether. The follow-up texts are the top card
+     of TODAY and NOW, drawn outside this capped list (RENDERED_ELSEWHERE), so nothing here can cut them; the set is eleven. */
+  ok('  and the day-after line is not a member: it is not in the capped list at all any more',
+     !members.includes('OBLIGATION_CUSTOMER_FOLLOW_UP') && /RENDERED_ELSEWHERE = new Set\(\[[^\]]*'CUSTOMER_FOLLOW_UP'/.test(SRC), members);
   ok('  and every rescue is still bounded by a limit',
      /RESCUE_LIMIT\s*=\s*\d+/.test(SRC) && /\.slice\(0, RESCUE_LIMIT\)/.test(SRC), null);
 }
