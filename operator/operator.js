@@ -2991,11 +2991,64 @@
           '<button type="button" class="dayhead-refresh" data-act="now-refresh">Refresh</button>' +
         '</div>' +
       '</div>' +
+      /* THE DAILY PLAN (PDF) (daily-plan-1): the same button as TODAY, on the screen Lyle watches the day from. */
+      (drv ? '' : '<div id="nowDailyPlan"></div>') +
       '<section class="card trk-mapcard" id="nowMapCard" hidden><div class="trk-map" id="nowMap"></div></section>' +
       '<div id="nowList"><section class="card"><p class="empty">Finding the trucks…</p></section></div>' +
       '<p class="sub trk-foot" id="nowFoot" hidden></p>';
     nowMap = null;
+    if (!drv) paintDailyPlan('nowDailyPlan');
     loadNow();
+  }
+
+  /* THE DAILY PLAN (PDF) BUTTON (daily-plan-1, owner 2026-10-17).
+   *
+   * Lyle, Saturday 7 AM: "I have looked and looked and I am not able to find the daily plan where you can save it as
+   * a PDF." It was a quiet PRINT SATURDAY on a sent day's workspace and an entry under MORE. Now, whenever today or
+   * tomorrow has an APPROVED route, TODAY and NOW carry one button that opens that day's plan, ready to save as a PDF.
+   *
+   * WHICH DAY: today while anything on it is still to deliver, then tomorrow; today again if tomorrow has no plan.
+   * It is drawn here from the approved routes, not from the TODAY cards, so it is never split by owner: Lyle
+   * (OPERATOR) and Bray (BRAY) both see it. Asked at most once a minute; a failed ask draws nothing. */
+  function dailyPlanDates() {
+    var t = HSFBusinessDate.today();
+    return [t, HSFBusinessDate.addDays(t, 1)];
+  }
+  function dailyPlanPick(days, dates) {
+    var of = function (d) { return (days || []).filter(function (x) { return x.date === d; })[0] || null; };
+    var t = of(dates[0]), m = of(dates[1]);
+    if (t && t.open_stops > 0) return { day: t, when: 'Today' };
+    if (m) return { day: m, when: 'Tomorrow' };
+    return t ? { day: t, when: 'Today' } : null;
+  }
+  function dailyPlanCardHtml(pick) {
+    if (!pick) return '';
+    var d = pick.day;
+    var dt = new Date(d.date + 'T12:00:00');
+    var words = isNaN(dt) ? d.date : dt.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    return '<section class="dailyplan-bar" id="dailyPlanCard" data-date="' + esc(d.date) + '">' +
+      '<p class="dailyplan-what"><strong>' + esc(pick.when) + '’s plan</strong> ' +
+        '<span class="sub">' + esc(words) + ' · ' + d.drivers + (d.drivers === 1 ? ' driver' : ' drivers') +
+        ' · ' + d.stops + (d.stops === 1 ? ' stop' : ' stops') + '</span></p>' +
+      '<button type="button" class="btn dailyplan-go" data-act="daily-plan-open" data-date="' + esc(d.date) + '">' +
+        'DAILY PLAN (PDF)</button>' +
+    '</section>';
+  }
+  function paintDailyPlan(hostId) {
+    var dates = dailyPlanDates();
+    var key = dates.join(',');
+    var c = state.dailyPlanDays;
+    var draw = function () {
+      var host = el(hostId);
+      if (!host || !state.dailyPlanDays || state.dailyPlanDays.key !== key) return;
+      host.innerHTML = dailyPlanCardHtml(dailyPlanPick(state.dailyPlanDays.days, dates));
+    };
+    draw();
+    if (c && c.key === key && Date.now() - c.at < 60000) return;
+    api('/operator/fallback-packet?summary=1&dates=' + encodeURIComponent(key)).then(function (r) {
+      state.dailyPlanDays = { key: key, at: Date.now(), days: (r && r.days) || [] };
+      draw();
+    }).catch(function () {});
   }
 
   /* ONE TICKER, NOT A CHAIN OF TIMEOUTS. A chain re-armed by each answer stops for good the first
@@ -3314,6 +3367,8 @@
        * the list, and the few things that genuinely cannot wait go above both. */
       '<div id="todayMoreHead" class="today-more-head"></div>' +
       '<div id="urgentBody"></div>' +
+      /* THE DAILY PLAN (PDF) (daily-plan-1, owner 2026-10-17): today's or tomorrow's approved day, one tap away. */
+      '<div id="dailyPlanBody"></div>' +
       /* THE DAY CARD (OS1-C): the one stage, concern and action for the day that matters now. */
       '<div id="cycleBody"></div>' +
       '<div id="needsBody"><section class="card"><p class="empty">Loading…</p></section></div>' +
@@ -3336,6 +3391,7 @@
         '<div id="activityBody"></div>' +
       '</details>';
 
+    paintDailyPlan('dailyPlanBody');
     api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : '')).then(function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
       todayLoadedGen = Math.max(todayLoadedGen, gen);
@@ -6334,7 +6390,7 @@
         /* THE FALLBACK, WHERE IT IS NEEDED (5.0H.85): the moment the day is sent is
            the moment the paper copy exists. One quiet tap, not a hunt through MORE. */
         '<button type="button" class="btn btn--quiet btn--sm" data-act="more-open" data-id="packet" ' +
-          'data-date="' + esc(m.date) + '">PRINT SATURDAY</button>';
+          'data-date="' + esc(m.date) + '">DAILY PLAN (PDF)</button>';
       return;
     }
 
@@ -10078,21 +10134,22 @@
     if (act === 'packet-load') {
       var pd = (val('packetDate') || '').trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(pd)) { toast('Pick a day first'); return; }
-      var box = el('packetBody');
-      if (box) box.innerHTML = '<p class="sub">Building…</p>';
-      return api('/operator/fallback-packet?date=' + encodeURIComponent(pd))
-        .then(function (r) {
-          var b = el('packetBody'); if (b) b.innerHTML = packetHtml(r);
-          /* ONE PRIMARY AT A TIME: once the page is built, PRINT THIS is the thing to do. */
-          var bb = el('packetBuild');
-          if (bb && b && b.querySelector('[data-act="packet-print"]')) bb.className = 'btn btn--quiet btn--sm';
-        }).catch(function (err) {
-          var b = el('packetBody');
-          if (b) b.innerHTML = '<p class="note-inline">Could not build it: ' +
-            esc(err && err.message ? err.message : 'unknown') + '</p>';
-        });
+      state.packetDate = pd;
+      return loadPacket(pd);
     }
     if (act === 'packet-print') { try { window.print(); } catch (e) {} return; }
+    /* THE DAILY PLAN (PDF) BUTTON on TODAY and NOW (daily-plan-1): one tap opens that day's plan, already built. */
+    if (act === 'daily-plan-open') {
+      var dpd = t.getAttribute('data-date');
+      if (dpd && /^\d{4}-\d{2}-\d{2}$/.test(dpd)) state.packetDate = dpd;
+      state.packetFrom = state.screen === 'now' ? 'now' : 'today';
+      state.screen = 'more:packet'; render(); window.scrollTo(0, 0); return;
+    }
+    if (act === 'packet-back') {
+      var back = state.packetFrom || 'more';
+      state.packetFrom = null;
+      state.screen = back; render(); return;
+    }
     if (act === 'truth-review') { return openMoneyTruthSheet(); }
     if (act === 'go-labor-end') {
       /* From TODAY's RETURN TIME REQUIRED card: MONEY, then Needs attention open on the fresh answer. */
@@ -10449,6 +10506,8 @@
     if (act === 'more-open') {
       var moreDate = t.getAttribute('data-date');
       if (moreDate && /^\d{4}-\d{2}-\d{2}$/.test(moreDate)) state.packetDate = moreDate;
+      /* The daily plan's back button goes where it was opened from (daily-plan-1). */
+      if (id === 'packet') state.packetFrom = /^(today|now|routes)$/.test(state.screen) ? state.screen : 'more';
       /* HISTORICAL_CLOSEOUT_NEEDED names the day and the orders (operator-dead-ends-1): RECORD A MANUAL DAY
          opens on that day, already showing it, with those customers marked. */
       if (id === 'manualday') {
@@ -10781,17 +10840,33 @@
       '<p class="sub">Saving replans the day straight away.</p>' });
   }
 
-  /* THE PACKET, RENDERED FOR A PRINTER AND FOR A PERSON HOLDING IT.
+  /* THE DAILY PLAN, RENDERED FOR A PRINTER, A PDF AND A PERSON HOLDING IT (5.0H.78; daily-plan-1).
    *
    * Everything on this page is a fact somebody has to act on with a pen: an
    * address to drive to, a number to ring, an amount to collect. So nothing is
    * abbreviated, nothing is behind a tap, and nothing is a colour that a black
    * and white printer turns into nothing.
    *
+   * ONE TABLE PER DRIVER (daily-plan-1, owner 2026-10-17): his name, the barn time the day was approved with, then
+   * every stop in order with its number, and what the driver collects. Each driver starts a new page when printed
+   * (operator.css, @media print). On a phone the same table reads as one block per stop.
+   *
    * A STOP ALREADY FINISHED IS STILL PRINTED. Dropping it would leave a person
    * counting customers against the order Sheet and coming up short; it is
    * marked done instead.
    */
+  function loadPacket(pd) {
+    var box = el('packetBody');
+    if (box) box.innerHTML = '<p class="sub">Building…</p>';
+    return api('/operator/fallback-packet?date=' + encodeURIComponent(pd))
+      .then(function (r) {
+        var b = el('packetBody'); if (b) b.innerHTML = packetHtml(r);
+      }).catch(function (err) {
+        var b = el('packetBody');
+        if (b) b.innerHTML = '<p class="note-inline">Could not build it: ' +
+          esc(err && err.message ? err.message : 'unknown') + '</p>';
+      });
+  }
   function packetHtml(p) {
     if (!p) return '';
     if (p.unavailable) {
@@ -10806,79 +10881,89 @@
         ? ' · COUNT' + (e.count_target_pieces ? ' ' + esc(String(e.count_target_pieces)) + ' PIECES' : '')
         : ' · NO COUNT, FILL THE TRUCK';
     };
-    var out = '<div class="packet">' +
-      '<h2 class="packet-title">Saturday ' + esc(p.date) + '</h2>' +
-      '<p class="sub">' + esc(String(p.stops)) +
-        (p.stops === 1 ? ' delivery' : ' deliveries') +
-        (p.money_expected ? ' · ' + esc(p.money_expected) + ' expected' : '') +
+    var dt = new Date(p.date + 'T12:00:00');
+    var dayWords = isNaN(dt) ? p.date
+      : dt.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+    var nDrivers = (p.drivers || []).length;
+    var out =
+      /* THE ONE THING TO DO HERE, at the top where a phone sees it. */
+      '<button type="button" class="btn btn--primary btn--big no-print" data-act="packet-print">SAVE AS PDF / PRINT</button>' +
+      '<div class="packet">' +
+      '<h2 class="packet-title">Daily plan · ' + esc(dayWords) + '</h2>' +
+      '<p class="packet-sum">' + nDrivers + (nDrivers === 1 ? ' driver' : ' drivers') + ' · ' +
+        esc(String(p.stops)) + (p.stops === 1 ? ' delivery' : ' deliveries') +
+        (p.money_expected ? ' · <strong>' + esc(p.money_expected) + ' expected</strong>' : '') +
         '</p>' +
       (p.barn && p.barn.address
         ? '<p class="sub">Barn: ' + esc(p.barn.address) + '</p>' : '');
 
     (p.drivers || []).forEach(function (d) {
-      out += '<div class="packet-driver">' +
+      var stops = d.stops || [];
+      out += '<section class="packet-driver" data-driver="' + esc(d.driver_id || '') + '">' +
         '<h3>' + esc(d.driver_name || 'Driver') +
-          (d.driver_phone ? ' — ' + esc(d.driver_phone) : '') + '</h3>' +
-        '<p class="sub">' + esc(d.truck_name || 'truck not recorded') + ' · ' +
-          esc(String((d.stops || []).length)) +
-          ((d.stops || []).length === 1 ? ' stop' : ' stops') +
-          (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') + '</p>' +
+          (d.driver_phone ? ' · ' + esc(d.driver_phone) : '') + '</h3>' +
+        '<p class="packet-barn"><strong>At the barn: ' + esc(d.barn_at || 'no barn time on the approved plan') + '</strong>' +
+          ' · ' + esc(d.truck_name || 'truck not recorded') + ' · ' +
+          stops.length + (stops.length === 1 ? ' stop' : ' stops') +
+          (d.loads > 1 ? ' · ' + esc(String(d.loads)) + ' loads' : '') +
+          (d.money_expected ? ' · <strong>' + esc(d.money_expected) + ' expected</strong>' : '') + '</p>' +
         (d.loads <= 1 && d.barn_events && d.barn_events.length
-          ? '<p class="packet-reload"><strong>LOAD 1' + countWords(d, 1) + '</strong></p>' : '');
+          ? '<p class="packet-reload"><strong>LOAD 1' + countWords(d, 1) + '</strong></p>' : '') +
+        '<table class="dp-table">' +
+          '<thead><tr><th>#</th><th>Arrive</th><th>Customer</th><th>Address and notes</th><th>Wood</th>' +
+            '<th>Money</th><th>Promised</th></tr></thead><tbody>';
 
       /* THE RELOAD, WHERE IT HAPPENS (5.0H.79G). A two-load day printed as one
          list, so the trip back to the barn was a surprise on paper too. */
       var lastLoad = null;
-      (d.stops || []).forEach(function (st) {
+      stops.forEach(function (st, i) {
         if (d.loads > 1 && st.load && st.load !== lastLoad) {
-          out += '<p class="packet-reload"><strong>' +
+          out += '<tr class="dp-reload"><td colspan="7"><strong>' +
             (lastLoad === null ? 'LOAD ' + esc(String(st.load))
               : 'BACK TO THE BARN. RELOAD. LOAD ' + esc(String(st.load))) + countWords(d, st.load) +
-            '</strong></p>';
+            '</strong></td></tr>';
           lastLoad = st.load;
         }
-        out += '<div class="packet-stop' + (st.already_done ? ' packet-stop--done' : '') + '">' +
-          '<p class="packet-stop-head"><strong>' + esc(String(st.stop)) + '. ' +
-            esc(st.customer_name || 'Customer') + '</strong>' +
-            (st.load ? '  <span class="sub">load ' + esc(String(st.load)) + '</span>' : '') +
-            (st.make_good ? '  <span class="sub">MAKE-GOOD</span>' : '') +
-            (st.referred_by ? '  <span class="ref-sticker">Referred by ' + esc(String(st.referred_by)) + '</span>' : '') +
-            (st.already_done ? '  <span class="sub">ALREADY DELIVERED</span>' : '') +
-          '</p>' +
-          (st.address ? '<p>' + esc(st.address) + '</p>' : '') +
-          (st.phone ? '<p>' + esc(st.phone) + '</p>' : '') +
-          '<p>' + esc(st.wood || '') +
-            (st.collect !== false && st.amount ? '  —  ' + esc(st.amount) : '') +
-            (st.collect !== false && st.pays_by ? ' (' + esc(st.pays_by) + ')' : '') + '</p>' +
+        var notes = [
+          st.access ? '<strong>Access:</strong> ' + esc(st.access) : '',
+          st.expected_home ? 'Expected home: ' + esc(st.expected_home) : '',
+          st.notes ? esc(st.notes) : ''
+        ].filter(Boolean).map(function (x) { return '<span class="dp-line">' + x + '</span>'; }).join('');
+        out += '<tr class="dp-stop' + (st.already_done ? ' packet-stop--done' : '') + '" data-stop="' + (st.number || i + 1) + '">' +
+          '<td class="dp-n" data-l="Stop">' + esc(String(st.number || i + 1)) + '</td>' +
+          '<td class="dp-arr" data-l="Arrive about">' + esc(st.planned_arrival || '') + '</td>' +
+          '<td class="dp-cust"><strong>' + esc(st.customer_name || 'Customer') + '</strong>' +
+            (st.phone ? '<span class="dp-line dp-phone">' + esc(st.phone) + '</span>' : '') +
+            (st.already_done ? '<span class="dp-line">ALREADY DELIVERED</span>' : '') +
+            (st.make_good ? '<span class="dp-line">MAKE-GOOD</span>' : '') +
+            (st.referred_by ? '<span class="dp-line ref-sticker">Referred by ' + esc(String(st.referred_by)) + '</span>' : '') +
+          '</td>' +
+          '<td class="dp-addr">' + (st.address ? '<span class="dp-line">' + esc(st.address) + '</span>' : '') + notes + '</td>' +
+          '<td class="dp-wood">' + esc(st.wood || '') +
+            (st.trip ? '<span class="dp-line"><strong>' + esc(st.trip) + '</strong></span>' : '') +
+            (d.loads > 1 && st.load ? '<span class="dp-line">Load ' + esc(String(st.load)) + '</span>' : '') + '</td>' +
           /* NO PAYMENT DUE, IN WORDS A PERSON AT THE DOOR ACTS ON (5.0H.79G). */
-          (st.collect === false
-            ? '<p><strong>NO PAYMENT DUE.</strong> Do not collect anything.</p>' : '') +
-          (st.promised ? '<p><strong>Promised:</strong> ' + esc(st.promised) + '</p>' : '') +
-          /* MARKED AS A PREDICTION, ALWAYS. On a manual Saturday this is a
-             starting order, not a commitment, and printing it as a time turns
-             every ordinary delay into a broken promise. */
-          (st.planned_arrival
-            ? '<p class="sub">Planned arrival about ' + esc(st.planned_arrival) +
-              ' (an estimate, not a promise).</p>' : '') +
-          (st.access ? '<p><strong>Access:</strong> ' + esc(st.access) + '</p>' : '') +
-          (st.expected_home ? '<p class="sub">Expected home: ' + esc(st.expected_home) + '</p>' : '') +
-          (st.notes ? '<p class="sub">' + esc(st.notes) + '</p>' : '') +
-          /* SOMEWHERE TO WRITE. The whole point of paper. */
-          '<p class="packet-blank">Delivered ______  Collected ______  Notes ______________</p>' +
-        '</div>';
+          '<td class="dp-money">' + (st.collect === false
+            ? '<strong>No payment this trip</strong>'
+            : esc(st.collect_words || (st.amount ? 'Collect ' + st.amount : ''))) + '</td>' +
+          '<td class="dp-prom" data-l="Promised">' + esc(st.promised || '') + '</td>' +
+        '</tr>';
       });
-      out += '</div>';
+      out += '</tbody></table>' +
+        '<p class="dp-total">Money expected, ' + esc(d.driver_name || 'this driver') + ': <strong>' +
+          esc(d.money_expected || '$0.00') + '</strong></p>' +
+      '</section>';
     });
 
     var printedAt = p.generated_at ? new Date(p.generated_at) : null;
     var printedWords = printedAt && !isNaN(printedAt)
       ? printedAt.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       : '';
-    out += '<p class="sub packet-foot">Printed from HSF ' + esc(printedWords) + '. ' +
-      'Anything recorded on paper still has to be entered afterwards — ' +
+    out += '<p class="dp-total dp-daytotal">Money expected, whole day: <strong>' + esc(p.money_expected || '$0.00') + '</strong></p>' +
+      '<p class="sub packet-foot">Printed from HSF ' + esc(printedWords) + '. ' +
+      'Arrival times are estimates, not promises. Anything recorded on paper still has to be entered afterwards: ' +
       'MORE, then RECORD A MANUAL DAY.</p>' +
-    '</div>' +
-    '<button type="button" class="btn btn--primary btn--big" data-act="packet-print">PRINT THIS</button>';
+    '</div>';
     return out;
   }
 
@@ -13198,7 +13283,7 @@
     { id: 'photos',    title: 'Completion photos', hint: 'What drivers recorded' },
     { id: 'problems',  title: 'Problems', hint: 'Anything still open' },
     { id: 'health',    title: 'System health', hint: 'One screen: is anything wrong?' },
-    { id: 'packet',    title: 'Print Saturday', hint: 'The day on paper, for when the app is not there' },
+    { id: 'packet',    title: 'Daily plan (PDF)', hint: 'The approved day on paper: save it as a PDF or print it' },
     { id: 'manualday', title: 'Record a manual day', hint: 'A Saturday HSF did not watch' },
     { id: 'notifs',    title: 'Notifications', hint: 'Buzz this phone when something cannot wait' },
     { id: 'sources',   title: 'Order sources', hint: 'Website and backup form intake' },
@@ -14497,17 +14582,29 @@
      * the day that is happening is the day the drivers were sent.
      */
     if (which === 'packet') {
-      el('main').innerHTML = head +
-        '<section class="card">' +
-          /* 5.0H.85: one line. The page itself shows what is on it. */
-          '<p class="sub">The sent day on paper, for when the app is not there. Print it Friday night.</p>' +
-          '<label class="fld"><span>Which day</span>' +
-            '<input id="packetDate" type="date" value="' +
-              esc(state.packetDate || nextSaturday()) + '"></label>' +
-          '<button type="button" class="btn btn--primary btn--big" id="packetBuild" data-act="packet-load">' +
-            'BUILD THE PAGE</button>' +
-          '<div id="packetBody"></div>' +
-        '</section>';
+      /* THE DAILY PLAN (PDF) (daily-plan-1, owner 2026-10-17): it opens already built for the day it was opened
+         for, with SAVE AS PDF / PRINT as the one thing to do. The day can still be changed. Back goes where it was
+         opened from. Nothing above the plan itself is printed. */
+      var pFrom = state.packetFrom || 'more';
+      var pDay = state.packetDate ||
+        (state.dailyPlanDays && dailyPlanPick(state.dailyPlanDays.days, dailyPlanDates())
+          ? dailyPlanPick(state.dailyPlanDays.days, dailyPlanDates()).day.date : nextSaturday());
+      state.packetDate = pDay;
+      el('main').innerHTML =
+        '<section class="card no-print">' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="packet-back">‹ ' +
+            (pFrom === 'today' ? 'Today' : pFrom === 'now' ? 'Now' : pFrom === 'routes' ? 'Routes' : 'More') + '</button>' +
+          '<h2 style="margin-top:8px">Daily plan (PDF)</h2>' +
+          '<p class="sub">The approved day, one page per driver. Save it as a PDF from the print screen ' +
+            '(on iPhone: Print, then Share, then Save to Files).</p>' +
+          '<div class="dp-pick">' +
+            '<label class="fld"><span>Which day</span>' +
+              '<input id="packetDate" type="date" value="' + esc(pDay) + '"></label>' +
+            '<button type="button" class="btn btn--quiet btn--sm" id="packetBuild" data-act="packet-load">SHOW THIS DAY</button>' +
+          '</div>' +
+        '</section>' +
+        '<section class="card dp-card"><div id="packetBody"><p class="sub">Building…</p></div></section>';
+      loadPacket(pDay);
       return;
     }
 
