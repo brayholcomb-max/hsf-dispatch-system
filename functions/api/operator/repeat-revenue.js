@@ -28,6 +28,7 @@ import {
   derive, rank, draftFor, followUpDraftFor, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
   suggestedPackage, lastPurchaseMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD, FOLLOW_UP_KEY
 } from '../../_lib/repeat-revenue.mjs';
+import { loadTitleBook, titleForPerson } from '../../_lib/title-carryover.mjs';
 
 const todayFor = (context, url) => {
   const asOf = url.searchParams.get('as_of');
@@ -36,7 +37,7 @@ const todayFor = (context, url) => {
 
 /* One opportunity with everything a draft needs. The name: the app's customer record when the
    anchor is a live app order, else the identity the owner confirmed (migration 0083). */
-const ROW_SQL = `SELECT r.*, o.customer_name AS order_name, o.title AS order_title, o.phone AS order_phone,
+const ROW_SQL = `SELECT r.*, o.customer_name AS order_name, o.phone AS order_phone,
        o.archived_at AS order_archived_at, ci.canonical_name, ci.surname AS identity_surname, ci.surname_missing,
        f.occurred_at AS follow_up_at
   FROM reorder_opportunities r
@@ -49,12 +50,21 @@ function shape(r) {
   const fromIdentity = !appName && (r.canonical_name || r.identity_surname || Number(r.surname_missing || 0));
   return { ...r,
     customer_name: appName || r.canonical_name || r.order_name || null,
-    title: appName ? r.order_title : null,
     name_from: appName ? 'APP' : fromIdentity ? 'IDENTITY' : 'ORDER',
     surname_missing: Number(r.surname_missing || 0),
     surname: Number(r.surname_missing || 0) ? null : (r.identity_surname || null),
     phone: r.order_phone || fmtPhone(r.phone_key),
     evidence_kinds: [r.evidence] };
+}
+/* THE CUSTOMER'S LATEST RECORDED TITLE (owner 2026-10-16, title-carryover.mjs): a reorder text greets with the
+   Mr./Ms. recorded for this person (same phone, same first name) on any of their orders or through their
+   confirmed identity, the most recent one, the Operator's latest edit winning. Nothing recorded: no title, and
+   the canonical greeting decides as before. One read of the titles for the whole list. */
+async function withRecordedTitles(db, rows) {
+  if (!rows.length) return rows;
+  const book = await loadTitleBook(db);
+  return rows.map((r) => ({ ...r,
+    title: titleForPerson(book, { phone: r.phone_key, customer_name: r.customer_name }).latest }));
 }
 const fmtPhone = (k) => (k && k.length === 10 ? '(' + k.slice(0, 3) + ') ' + k.slice(3, 6) + '-' + k.slice(6) : k || null);
 
@@ -82,8 +92,8 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   const byPhone = new Map(judged.map((j) => [j.phone_key, j]));
   const { results: raw = [] } = await db.prepare(ROW_SQL +
     ` WHERE r.season = ? AND r.data_mode = 'PRODUCTION' AND r.state IN ('ELIGIBLE','APPROVED','SENT_MANUALLY')`).bind(season).all();
-  const rows = raw.map((r) => {
-    const s = shape(r), j = byPhone.get(r.phone_key);
+  const rows = (await withRecordedTitles(db, raw.map(shape))).map((s) => {
+    const j = byPhone.get(s.phone_key);
     /* Today's judgement carries both kinds of evidence and the anniversary for the words. */
     return j ? { ...s, evidence_kinds: j.evidence_kinds, anniversary_date: s.anniversary_date || j.anniversary_date,
       current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
@@ -173,7 +183,7 @@ export const onRequestPost = handler(async (context) => {
 
   const found = await db.prepare(ROW_SQL + ' WHERE r.id = ?').bind(String(body.id || '')).first();
   if (!found) return notFound('No such reorder opportunity.');
-  const row = shape(found);
+  const [row] = await withRecordedTitles(db, [shape(found)]);
   const unsent = !row.sent_at && (row.state === 'ELIGIBLE' || row.state === 'APPROVED');
 
   /* THE OWNER'S DECISION. Nothing here sends; APPROVE only lets I SENT IT be recorded. */

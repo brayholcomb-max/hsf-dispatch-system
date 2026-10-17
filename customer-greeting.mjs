@@ -6,8 +6,8 @@
    precached files today: customer-messaging-1 changes no Driver file (Driver 4.20.0 / v52).
 
    THE RULE (owner, FINAL 2026-10-12: restores the 2026-10-08 "obvious guesses" and supersedes the 2026-10-09 "never infer").
-     - A RECORDED title (on the order, typed into the name, or carried from a CONFIRMED customer identity, see
-       functions/_lib/title-carryover.mjs) + a usable surname: "Mr. Smith", "Ms. O'Brannigan". The recorded title wins.
+     - A RECORDED title (on the order, typed into the name, or carried from the same customer's earlier orders,
+       see functions/_lib/title-carryover.mjs) + a usable surname: "Mr. Smith", "Ms. O'Brannigan". The recorded title wins.
      - A recorded title with only a first name: "Mr. Dave", "Ms. Nancy" (owner 2026-10-05, 10-06). A title is
        never put before a first name unless somebody recorded it.
      - NO recorded title, a usable surname, and a first name on the curated OBVIOUS_MALE_NAMES / OBVIOUS_FEMALE_NAMES lists:
