@@ -240,6 +240,49 @@ try {
   await chrome.screenshot('release-c-upgrade-photos-390');
   await everyPictureOpens('the upgrade choices');
   eq('  looking at a picture picks nothing', await js(`(HSFApp.stopById(${J(sid)}).change || {}).newPkg || null`), null);
+  console.log('\n== 6. an earlier trip says payment is on the last trip (coordinator walk, 10/17) ==');
+  const agendaWords = async (later) => {
+    await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = ${later ? 'true' : 'false'}; s.flow.step = 'agenda'; s.flow.far = 'agenda';
+      HSFApp.saveShift(); location.hash = '#/stop/' + ${J(sid)}; HSFApp.render(); return 1; })()`);
+    await wait(400);
+    return JSON.parse(await js(`JSON.stringify({ p4: ((document.querySelector('.saypoint[data-key="agenda_payment"]') || {}).innerText || '').replace(/\\s+/g, ' '),
+      imp: !!document.querySelector('.saypoint--important[data-key="agenda_payment"]'), ex: (document.querySelector('.saythis-example .saythis-words') || {}).textContent || '' })`));
+  };
+  const early = await agendaWords(true);
+  ok('on a trip after which another trip follows, point 4 says payment is collected on the last trip, still IMPORTANT',
+    /Did you say payment is collected on the last trip, once everything is stacked and they.re 100% satisfied\?/.test(early.p4) && early.imp && !/you.ll collect payment\?/.test(early.p4), early);
+  ok('  and the example says so too', /we.ll collect payment on the last trip/.test(early.ex) && !/after you.re 100% satisfied, we.ll collect payment\./.test(early.ex), early.ex);
+  const last = await agendaWords(false);
+  ok('the last (paying) trip keeps the ordinary words', /you.ll do the stacking, and once they.re 100% satisfied, you.ll collect payment\?/.test(last.p4) &&
+    /after you.re 100% satisfied, we.ll collect payment\./.test(last.ex), last);
+  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.step = 'count'; HSFApp.saveShift(); return 1; })()`);
+
+  console.log('\n== 7. YOU BRING ticked once counts for Ready for tomorrow ==');
+  const gearOn = () => js(`(function(){ var b = document.querySelectorAll('[data-gear="youbring"] input.gear-cb'); return b.length > 0 && Array.prototype.every.call(b, function (x) { return x.checked; }); })()`);
+  await setToday(EVE);
+  await js(`(function(){ localStorage.removeItem('hsf_driver_gear_v1'); return 1; })()`);
+  await render('#/setup'); await wait(500);
+  const boxes = await js(`document.querySelectorAll('#main [data-gear="youbring"] input.gear-cb').length`);
+  for (let i = 0; i < boxes; i++) { await js(`(function(){ var b = document.querySelectorAll('#main [data-gear="youbring"] input.gear-cb')[${i}]; if (!b.checked) b.click(); return 1; })()`); await wait(250); }
+  ok('the driver ticks the three in setup (' + boxes + ')', boxes === 3 && await gearOn());
+  await render('#/checkapp'); await wait(500);
+  ok('  Ready for tomorrow shows them already ticked, nothing to tick twice', await gearOn());
+  ok('  and does not say "Tick what you bring"', !/Tick what you bring/.test(await mainText()));
+  /* Ticked the evening before with no route on the phone yet (the record says that evening), looked at on the route's morning. */
+  await js(`(function(){ var r = JSON.parse(localStorage.getItem('hsf_driver_gear_v1')); r.on = ${J(EVE)}; r['for'] = ${J(EVE)}; localStorage.setItem('hsf_driver_gear_v1', JSON.stringify(r)); return 1; })()`);
+  await setToday(DAY); await render('#/checkapp'); await wait(500);
+  ok('ticked the night before, they still count on the route\'s morning', await gearOn());
+  await js(`(function(){ var r = JSON.parse(localStorage.getItem('hsf_driver_gear_v1')); r.on = ${J(addDays(DAY, -3))}; r['for'] = ${J(addDays(DAY, -3))}; localStorage.setItem('hsf_driver_gear_v1', JSON.stringify(r)); return 1; })()`);
+  await render('#/checkapp'); await wait(400);
+  ok('  ticks from days earlier do not (every route day is asked fresh)', !(await gearOn()));
+  await js(TICK_GEAR_JS);
+
+  console.log('\n== 8. the day\'s summary never says [LOCATION] ==');
+  await js(`(function(){ var s = HSFApp.getShift(); s.returningTo = ''; HSFApp.saveShift(); return 1; })()`);
+  await render('#/endroute'); await wait(500);
+  const endText = await mainText();
+  ok('with no return place typed, the route-complete message says "Returning to: the barn"', /Returning to: the barn/.test(endText) && !/\[LOCATION\]/.test(endText), endText.slice(0, 600));
+
   await render('#/home'); await wait(400);
   const logo = JSON.parse(await js(ZOOM_AUDIT)).filter((i) => i.logo);
   ok('the app\'s own logo is the one picture that does not open', logo.every((i) => !i.zoomable), logo);

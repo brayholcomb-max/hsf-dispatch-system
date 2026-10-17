@@ -2190,11 +2190,24 @@
     return !!f.checks.agenda && !AGENDA_POINTS.some(function (p) { return ('agenda_' + p.k) in f.checks; });
   }
   function agendaPointOn(f, k) { return agendaPointsLegacy(f) || !!f.checks['agenda_' + k]; }
+  /* A TRIP AFTER WHICH ANOTHER TRIP OF THE ORDER COMES (release-c-1): nothing is collected on it, so point 4 and the
+     example say payment is on the last trip. The last (paying) trip keeps the ordinary words. */
+  var AGENDA_PAY_LATER = 'Did you say payment is collected on the last trip, once everything is stacked and they\u2019re 100% satisfied?';
+  var AGENDA_EXAMPLE_PAY = 'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment.';
+  var AGENDA_EXAMPLE_PAY_LATER = 'I\'ll do the stacking, and we\'ll collect payment on the last trip, once everything is here and you\'re 100% satisfied.';
+  function agendaPointsFor(s) {
+    if (!laterTripFollows(s)) return AGENDA_POINTS;
+    return AGENDA_POINTS.map(function (p) { return p.k === 'payment' ? { k: p.k, q: AGENDA_PAY_LATER, important: true } : p; });
+  }
+  function agendaExampleFor(s) {
+    var ex = SOP.MESSAGES.agendaExample;
+    return laterTripFollows(s) ? ex.replace(AGENDA_EXAMPLE_PAY, AGENDA_EXAMPLE_PAY_LATER) : ex;
+  }
   function agendaPointsHtml(s) {
     var f = s.flow;
     return '<div class="saythis" data-say="agenda">' +
       '<div class="saythis-head">Say something like this to the customer</div>' +
-      '<div class="saythis-points">' + AGENDA_POINTS.map(function (p, i) {
+      '<div class="saythis-points">' + agendaPointsFor(s).map(function (p, i) {
         var on = agendaPointOn(f, p.k);
         return '<button type="button" class="saypoint' + (p.important ? ' saypoint--important' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '" ' +
           'data-act="flow-work-check" data-key="agenda_' + p.k + '" data-id="' + esc(s.id) + '">' +
@@ -2203,7 +2216,7 @@
             (i + 1) + '. ' + esc(p.q) + '</span></button>';
       }).join('') + '</div>' +
       '<div class="saythis-example"><div class="saythis-exlabel">FOR EXAMPLE</div>' +
-        '<p class="saythis-words">\u201c' + esc(SOP.MESSAGES.agendaExample) + '\u201d</p></div>' +
+        '<p class="saythis-words">\u201c' + esc(agendaExampleFor(s)) + '\u201d</p></div>' +
       '<p class="saythis-note">Your own words are fine. Hit all five points.</p>' +
     '</div>';
   }
@@ -2519,7 +2532,10 @@
       Object.keys(out).forEach(function (k) { out[k] = true; });
       return out;
     }
-    var fresh = rec.on === gearToday() || (!!date && rec.for === date);
+    /* Ticked today, ticked for this route day, or ticked the evening before it (release-c-1: a driver who ticked the
+       three in setup is never asked again the same day or on the route's morning). */
+    var eve = (date && HSFBusinessDate.addDays) ? HSFBusinessDate.addDays(date, -1) : '';
+    var fresh = rec.on === gearToday() || (!!date && (rec.for === date || (!!eve && rec.on === eve)));
     if (fresh) Object.keys(out).forEach(function (k) { out[k] = !!rec.items[k]; });
     return out;
   }
@@ -8695,7 +8711,8 @@
       zelle: money(rt.totals.ZELLE),
       reviews: reviewsCount,
       issues: rt.issues.length ? rt.issues.join('; ') : 'NONE',
-      returning: shift.returningTo || settings.loadLocation || '[LOCATION]'
+      /* Nobody said otherwise: the truck goes back to the barn (release-c-1), never a "[LOCATION]" placeholder. */
+      returning: String(shift.returningTo || settings.loadLocation || '').trim() || 'the barn'
     });
   }
 
