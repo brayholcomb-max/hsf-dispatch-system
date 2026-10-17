@@ -184,7 +184,8 @@ if (queueOpen) {
   /* A full gate round leaves other suites' customers in this queue, so this asks whether OUR customer is in it, never how many are. */
   ok('  a customer still owed a check-in is listed, with the finished words behind MORE',
     /ZZLoop C/.test(rows) && await lyle.eval(`!!document.querySelector('[data-followup] .msgq-text')`), rows.slice(0, 300));
-  ok('  a customer already texted whose delivery owes a review request is listed as that', /REVIEW REQUEST/.test(rows), rows.slice(0, 500));
+  /* release-c-1 says the kind quietly ("Review request"), not in capitals. */
+  ok('  a customer already texted whose delivery owes a review request is listed as that', /REVIEW REQUEST/i.test(rows), rows.slice(0, 500));
   ok('  and no status code is shown to a person', !/FOLLOW_UP_[A-Z]|REVIEW_REQUEST_SENT/.test(rows), rows.slice(0, 300));
   await lyle.eval(`(function(){var d=document.querySelectorAll('.msgq-history details'); for (var i=0;i<d.length;i++) d[i].open=true; return 1;})()`);
   ok('  a customer already texted is asked what they said',

@@ -221,7 +221,9 @@ await js(`document.querySelector('#daBody [data-act="da-viewall"]').click()`);
 ok('VIEW ALL opens the whole list', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));
 {
   /* This suite's first row: rows from other suites' fixtures may sit above it. */
-  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.innerText||''):'';})()`);
+  const first = await js(`(function(){var r=(function(){var own=${JSON.stringify(orderIds)};var rs=document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');for(var i=0;i<rs.length;i++){if(own.indexOf(rs[i].getAttribute('data-followup'))!==-1)return rs[i];}return null;})();return r?(r.textContent||''):'';})()`);
+  /* release-c-1 (owner 2026-10-16, "a little busy"): why it is due ("HSF had to fix something for them", "Delivered by")
+     moved behind MORE on the row, so it is read from the row's text, not only what is on the screen. */
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
   /* customer-messaging-1 (owner rule 2026-10-06): each follow-up is one compact row and its words sit behind MORE. */
