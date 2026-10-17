@@ -59,7 +59,9 @@ import { loadInputs } from './day-inputs.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval } from './commitments.mjs';
-import { planningCapacityOf } from './trucks.mjs';
+import { planningCapacityOf, capacityOf } from './trucks.mjs';
+import { packLoads } from './loads.mjs';
+import { piecesFor } from './physical-load.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFromMinutes }
   from './optimizer/adapter.mjs';
 import { businessDate, businessMinutes } from './business-date.mjs';
@@ -127,8 +129,12 @@ export async function rollingRepair(db, env, date, {
     for (const st of a.stops) {
       const w = work.get(st.order_id);
       const state = (w && w.state) || 'FUTURE';
+      /* `sent_je` is the wood this stop was frozen with (route_stops.load_je), so a walk packs the
+         loads from the same numbers the commit banded them with (rolling-reload-time-1). */
       const entry = { order_id: st.order_id, customer_name: st.customer_name, state,
-                      was_sequence: st.stop_sequence, load_index: st.load_index };
+                      was_sequence: st.stop_sequence, load_index: st.load_index,
+                      sent_je: st.junior_equivalent === null || st.junior_equivalent === undefined
+                        ? null : Number(st.junior_equivalent) };
       if (MOVEABLE.has(state)) remaining.push(entry); else fixed.push(entry);
     }
     fixed.sort((x, y) => (x.was_sequence || 0) - (y.was_sequence || 0));
@@ -239,9 +245,17 @@ export async function rollingRepair(db, env, date, {
     const o = orderById.get(id);
     if (!o) continue;
     indexOfOrder.set(id, points.length);
+    /* A HOUSE NOBODY HAS GEOCODED IS AN ADDRESS, NOT (0, 0) (rolling-reload-time-1). The order row's
+       geocode_lat is NULL until somebody geocodes it, and Number(null) is 0, so every ungeocoded stop
+       was sent to the road provider as the same point off the coast of Africa. A coordinate outranks an
+       address in the matrix key, so that one new order with no geocode yet was enough to make the whole
+       matrix fail and the repair fall back to the flat estimate: fifteen minutes to the barn and twelve
+       between every pair of houses, which is what 10/17 showed. */
+    const coord = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
+    const lat = coord(o.geocode_lat), lng = coord(o.geocode_lng);
     points.push({ address: o.address || '',
-      latitude: Number.isFinite(Number(o.geocode_lat)) ? Number(o.geocode_lat) : undefined,
-      longitude: Number.isFinite(Number(o.geocode_lng)) ? Number(o.geocode_lng) : undefined });
+      latitude: lat !== undefined && lng !== undefined ? lat : undefined,
+      longitude: lat !== undefined && lng !== undefined ? lng : undefined });
   }
 
   /* TRAFFIC AT THE HOUR THIS WILL ACTUALLY BE DRIVEN. A midday repair costed
@@ -307,10 +321,92 @@ export async function rollingRepair(db, env, date, {
    * and the screen showed Harlan two identical numbers for two very different
    * afternoons. A cost model that omits the expensive part is not a cost model.
    *
-   * `reloadBefore` is the index in the sequence at which the driver must call
-   * at the barn first. The walk then charges the drive there, the loading, and
-   * the drive out, the same way it charges everything else. */
-  function walk(r, sequence, reloadBefore = null, startAt = null) {
+   * `reloadBefore` was the index in the sequence at which the driver must call
+   * at the barn first, and it was the only barn trip the walk ever knew about.
+   *
+   * EVERY BARN TRIP, NOT ONLY THE NEW ONE (rolling-reload-time-1, production
+   * 10/17, Sunday 10/18). That fix was half of one. The walk still had no idea
+   * that a sent route is LOADS: Warrick's LOAD 1 back at 2:57, LOAD 2 out at 3:36.
+   * It drove straight from the last customer of one load to the first of the
+   * next, twelve nominal minutes, no barn, no loading. And the times the
+   * proposal SENDS (timesFor, below) walked the final order with no reload at
+   * all, not even the one the insertion was costed with. So one new 70-piece
+   * order on an approved day produced a new LOAD 1 at 12:02, the next customer
+   * (a different load, a barn 31 minutes away, 39 minutes of loading) at 12:39,
+   * every gap twelve minutes, and Warrick finishing at 6:31, two minutes EARLIER
+   * than before he was given a whole extra barn trip.
+   *
+   * THE RULE NOW: a walk drives the loads the commit will freeze. The stops whose
+   * wood is not already on the truck are packed by packLoads, the same function
+   * day-commit bands an approved route with, so what is timed here and what the
+   * driver is handed are the same loads; every load after the first is a drive
+   * back to the barn, the loading, a wait for the barn when another truck got
+   * there first (one truck loads at a time, the optimizer's reloadPositions), and
+   * the drive out. The first load is already inside the sent barn departure, and
+   * a heavier first load leaves later by its extra loading, never earlier. */
+  const loadWorkFor = (je) => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * je;
+  /* The load that has left the barn, when one has: its stops (and any earlier load's stops still on
+     the route) are in the truck and need no barn trip wherever they fall in the sequence. */
+  const departedLoad = (r) => (r.inv && !r.inv.at_barn && Number(r.inv.load_index) > 0
+    ? Number(r.inv.load_index) : null);
+  const isAboard = (st, departed) => st.aboard === true ||
+    (!st.inserted && departed !== null && Number(st.load_index) <= departed);
+  const entryJe = (st) => (Number.isFinite(st.sent_je) ? st.sent_je
+    : Number.isFinite(Number(st.je)) && st.je !== null && st.je !== undefined ? Number(st.je)
+      : jeOf(orderById.get(st.order_id)));
+  /* `runs`: each barn load in driving order, `{ first, je }`, where `first` is the index of the stop
+     it begins with. Unknown capacity cannot be packed (packLoads says so and so does approval), so the
+     loads stay as they were sent, and a stop inserted on such a truck rides with the stop before it. */
+  function loadPlan(r, sequence) {
+    const departed = departedLoad(r);
+    const cap = capacityOf(r.truck);
+    const toLoad = [];
+    sequence.forEach((st, i) => { if (!isAboard(st, departed)) toLoad.push({ st, i }); });
+    const band = new Map();
+    if (cap !== null && cap > 0) {
+      const packed = packLoads(toLoad.map(({ st, i }) => ({ id: String(i), je: entryJe(st),
+        pieces: piecesFor(orderById.get(st.order_id) || {}, std) })), cap);
+      for (const { i } of toLoad) band.set(i, packed.bands.get(String(i)) || 1);
+    } else {
+      let prev = null;
+      for (const { st, i } of toLoad) {
+        const b = st.inserted && prev !== null ? prev : (Number(st.load_index) || 1);
+        band.set(i, b); prev = b;
+      }
+    }
+    const runs = [];
+    for (const { st, i } of toLoad) {
+      const last = runs[runs.length - 1];
+      if (last && last.band === band.get(i)) last.je += entryJe(st);
+      else runs.push({ first: i, band: band.get(i), je: entryJe(st) });
+    }
+    return { departed, runs };
+  }
+  /* The first load as it was SENT, which is what the sent barn departure was worked out with. */
+  const sentFirstLoadJe = new Map();
+  const sentFirstJe = (r) => {
+    if (!sentFirstLoadJe.has(r.driver_id)) {
+      const p = loadPlan(r, r.sent_remaining);
+      sentFirstLoadJe.set(r.driver_id, p.runs.length && p.runs[0].first === 0 ? p.runs[0].je : 0);
+    }
+    return sentFirstLoadJe.get(r.driver_id);
+  };
+  /* WAITING FOR THE BARN. One truck loads at a time (assumptions.reloadPositions, the same number the
+     optimizer plans with): a driver who gets back while somebody who got there first is still loading
+     waits for them. `busy` is the other drivers' loading, from their own walks; first come, first
+     loaded, so two drivers never both wait for each other. */
+  const barnStart = (busy, arrive, work) => {
+    const positions = Math.max(1, Number(assumptions.reloadPositions) || 1);
+    const ahead = (busy || []).filter((b) => b.arrive < arrive - 1e-6);
+    let begin = arrive;
+    for (let guard = 0; guard < 64; guard++) {
+      const clash = ahead.filter((b) => b.start < begin + work - 1e-6 && b.end > begin + 1e-6);
+      if (clash.length < positions) break;
+      begin = Math.min(...clash.map((b) => b.end));
+    }
+    return begin;
+  };
+  function walk(r, sequence, busy = null) {
     /* WHERE HE IS, OR THE BARN — AND THOSE ARE NOT THE SAME UNKNOWN
        (5.0H.59, Phase 2).
 
@@ -331,24 +427,42 @@ export async function rollingRepair(db, env, date, {
     let cursor = from;
     /* EACH DRIVER'S OWN START (owner cycle, the rolling repair clock): see startOf below. A driver
        whose start nobody knows is not walked at all, rather than walked from a made-up clock. */
-    let t = startAt === null ? startOf.get(r.driver_id) : startAt;
+    let t = startOf.get(r.driver_id);
     if (t === null || t === undefined || !Number.isFinite(t)) return null;
+    const plan = loadPlan(r, sequence);
+    const tripAt = new Map(plan.runs.map((run) => [run.first, run]));
+    const barnLoads = [];
+    /* Nothing has left yet: the first load is loaded inside the sent barn departure. A heavier first
+       load than the one that departure was worked out for leaves later by the extra loading; a lighter
+       one does not leave before the time the driver was given. */
+    let drive = 0, wait = 0, loading = 0, barnWait = 0, reloads = 0;
+    if (plan.departed === null && plan.runs.length && plan.runs[0].first === 0) {
+      const extra = Math.max(0, loadWorkFor(plan.runs[0].je) - loadWorkFor(sentFirstJe(r)));
+      t += extra; loading += extra;
+      const work = loadWorkFor(plan.runs[0].je);
+      barnLoads.push({ arrive: t - work, start: t - work, end: t });
+      tripAt.delete(0);
+    }
     const arrivals = [];
-    let drive = 0, wait = 0, loading = 0;
     let late = null;
 
     for (let i = 0; i < sequence.length; i++) {
       const st = sequence[i];
 
-      if (reloadBefore !== null && i === reloadBefore) {
+      const run = tripAt.get(i);
+      if (run) {
         const toBarn = legMinutes(cursor, 0);
         if (toBarn === null) return null;
         drive += toBarn; t += toBarn;
         /* The engine's own loading model, so a reload here and a reload in the
-           morning plan cost the same thing. */
-        const je = jeOf(orderById.get(st.order_id));
-        const work = assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * je;
-        loading += work; t += work;
+           morning plan cost the same thing — for the whole load, not one stop of it. */
+        const work = loadWorkFor(run.je);
+        const begin = barnStart(busy, t, work);
+        barnWait += begin - t;
+        barnLoads.push({ arrive: t, start: begin, end: begin + work });
+        t = begin + work;
+        loading += work;
+        reloads += 1;
         cursor = 0;
       }
 
@@ -381,7 +495,7 @@ export async function rollingRepair(db, env, date, {
       }
 
       arrivals.push({ order_id: st.order_id, at: servedAt,
-                      customer_name: st.customer_name });
+                      customer_name: st.customer_name, after_reload: !!run });
       t += serviceOf(orderById.get(st.order_id));
       cursor = to;
     }
@@ -389,7 +503,8 @@ export async function rollingRepair(db, env, date, {
     /* Home at the end. Paid time does not stop when the last customer does. */
     const backLeg = legMinutes(cursor, 0);
     if (backLeg !== null) { drive += backLeg; t += backLeg; }
-    return { arrivals, finish: t, drive, wait, loading, late };
+    return { arrivals, finish: t, drive, wait, loading, barn_wait: barnWait, reloads,
+             barn_loads: barnLoads, late };
   }
 
   /* WHEN EACH DRIVER'S REMAINING DAY STARTS, for every decision walk and for the times the proposal
@@ -410,10 +525,10 @@ export async function rollingRepair(db, env, date, {
   const sentBarnDeparture = (r) => {
     const left = clockToMin(r.leaves_barn);
     if (left !== null) return left;
-    const loadWork = () => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes *
-      r.sent_remaining.reduce((n, st) => n + jeOf(orderById.get(st.order_id)), 0);
+    /* His barn arrival plus the loading of his FIRST load, not of the whole day: a two-load route
+       loads its second load on the reload, and the walk charges it there (rolling-reload-time-1). */
     const arrive = clockToMin(r.starts_at_barn);
-    if (arrive !== null) return arrive + loadWork();
+    if (arrive !== null) return arrive + loadWorkFor(sentFirstJe(r));
     /* The first sent arrival, less the drive out to it: still what the route was sent with. */
     const first = r.sent_remaining[0];
     const firstAt = first ? (r.sent_times.get(first.order_id) || {}).arrive : null;
@@ -510,6 +625,23 @@ export async function rollingRepair(db, env, date, {
   /* A PINNED DELIVERY IS PLACED WHERE ITS PIN SAYS (IN-9), and nothing else is placed in front of
      Lyle's FIRST delivery or between his SEQUENCE deliveries out of order (insertionKeepsPins). */
   const pinnedOrder = (id) => rules.driver.has(String(id)) || rules.first.has(String(id)) || rules.rank.has(String(id));
+  /* A DRIVER'S DAY HAS AN END, and it is a promise to him: his stated hard end, or null. */
+  const hardEndMins = (driverId) => {
+    const av = (inputs.availAll || []).find((x) => x.driver_id === driverId);
+    const endHard = !!(av && (av.end_is_hard === 1 || av.end_is_hard === true));
+    const endMins = av && av.estimated_end ? hhmmToMins(av.estimated_end) : null;
+    return endHard && endMins !== null ? endMins : null;
+  };
+  /* Everybody else's barn loading, from their routes as they stand now (see barnStart). */
+  const barnBusyExcept = (driverId) => {
+    const busy = [];
+    for (const [otherId, other] of routes) {
+      if (otherId === driverId || other.withdrawn) continue;
+      const w = walk(other, working.get(otherId) || []);
+      if (w) busy.push(...w.barn_loads);
+    }
+    return busy;
+  };
   const search = (order, need, keepPins) => {
     let best = null;
     const tried = [];
@@ -525,7 +657,8 @@ export async function rollingRepair(db, env, date, {
           date + ', so HSF cannot time a new customer on his route without guessing.' });
         continue;
       }
-      const base = walk(r, seq);
+      const busy = barnBusyExcept(driverId);
+      const base = walk(r, seq, busy);
       if (!base) { tried.push({ driver: r.driver_name, why: 'No road data for this driver.' }); continue; }
 
       /* CAN HE CARRY IT WITHOUT GOING BACK? This is the question that decides
@@ -584,12 +717,27 @@ export async function rollingRepair(db, env, date, {
       for (let pos = 0; pos <= seq.length; pos++) {
         if (keepPins && !insertionKeepsPins(seq, pos, order.id, driverId, rules)) { blockedByPin = true; continue; }
         const trial = seq.slice();
+        /* Wood he already has needs no barn trip; wood he does not is packed into the loads the
+           walk drives — a load still at the barn if it has room, otherwise a load of its own. */
         trial.splice(pos, 0, { order_id: order.id, customer_name: order.customer_name,
-                               state: 'FUTURE', inserted: true });
-        /* Wood he already has needs no barn trip; wood he does not, does. */
-        const needsReload = !onboard.ok;
-        const w = walk(r, trial, needsReload ? pos : null);
+                               state: 'FUTURE', inserted: true, aboard: onboard.ok, je: need });
+        const w = walk(r, trial, busy);
         if (!w) continue;
+        const needsReload = w.reloads > base.reloads;
+
+        /* A STOP ADDED NEVER MAKES ANYBODY EARLIER (rolling-reload-time-1). Every customer already on
+           his route is reached no sooner, and he finishes no sooner, than without the new one. A walk
+           that says otherwise has left something out — it is how 6:31 came to follow 6:33 — and is
+           not offered as a time anybody could be sent. */
+        const earlier = w.finish < base.finish - 1 ||
+          w.arrivals.some((a, j) => j !== pos && base.arrivals[j < pos ? j : j - 1] &&
+            a.at < base.arrivals[j < pos ? j : j - 1].at - 1);
+        if (earlier) {
+          tried.push({ driver: r.driver_name, position: pos,
+            why: 'HSF could not time ' + (order.customer_name || 'this customer') + ' on ' + r.driver_name +
+              '’s route honestly, so it is not offered there.' });
+          continue;
+        }
 
         const broke = w.late;
         if (broke) {
@@ -600,10 +748,8 @@ export async function rollingRepair(db, env, date, {
         }
 
         /* A DRIVER'S DAY HAS AN END, and it is a promise to him. */
-        const av = (inputs.availAll || []).find((x) => x.driver_id === driverId);
-        const endHard = !!(av && (av.end_is_hard === 1 || av.end_is_hard === true));
-        const endMins = av && av.estimated_end ? hhmmToMins(av.estimated_end) : null;
-        if (endHard && endMins !== null && w.finish > endMins + 1e-6) {
+        const endMins = hardEndMins(driverId);
+        if (endMins !== null && w.finish > endMins + 1e-6) {
           tried.push({ driver: r.driver_name, position: pos,
             why: r.driver_name + ' has to finish by ' + hhmm(endMins) +
                  ' and this would run to about ' + hhmm(w.finish) + '.' });
@@ -622,6 +768,9 @@ export async function rollingRepair(db, env, date, {
           extra_drive_minutes: extraDrive,
           extra_loading_minutes: extraLoading,
           needs_reload: needsReload,
+          /* Barn trips this adds to his day: 0 when it rides on a load already going, or on the truck. */
+          reloads_added: Math.max(0, w.reloads - base.reloads),
+          extra_barn_wait_minutes: Math.round((w.barn_wait || 0) - (base.barn_wait || 0)),
           from_onboard: onboard.ok,
           anchor: r.anchor,
           onboard_why: onboard.why,
@@ -642,10 +791,63 @@ export async function rollingRepair(db, env, date, {
     return { best, tried };
   };
 
-  for (const order of unplaced) {
+  /* ---- A CUSTOMER WHOSE OWN CHANGE NO LONGER FITS WHERE THEY WERE SENT (rolling-reload-time-1) ----
+   *
+   * This engine only ever placed orders that were on NOBODY's route. A customer already on one whose
+   * promise then changed stayed exactly where the day was sent: on 10/17 a new order sent as Warrick's
+   * first stop was given 7:00-8:00 PM, and the repair kept it first and simply waited, so every
+   * customer after it ran 8 to 10 PM and the send check (correctly) refused the day.
+   *
+   * So a route that no longer works as sent (somebody's promise is missed, or the driver runs past his
+   * hard end) gives up ONE customer with a stated promise whose removal makes the rest of it work, and
+   * that customer is placed again by the same search as a new order, from the same honest walk: at the
+   * end of his day as a final extra load when that is where the promise and his hours fit. If nowhere
+   * fits, they go back exactly where they were, so nothing is ever dropped, and the day is no worse than
+   * it was sent. Wood already on the truck, a pinned delivery, and a route nobody can time are left
+   * alone. */
+  const reseated = new Map();          /* order_id -> { from, index, entry } */
+  for (const [driverId, r] of routes) {
+    if (r.withdrawn || !Number.isFinite(startOf.get(driverId)) || (r.anchor && r.anchor.kind === 'UNKNOWN')) continue;
+    const seq = working.get(driverId);
+    const end = hardEndMins(driverId);
+    const broken = (w) => !!w && (!!w.late || (end !== null && w.finish > end + 1e-6));
+    const busy = barnBusyExcept(driverId);
+    if (!broken(walk(r, seq, busy))) continue;
+    const departed = departedLoad(r);
+    for (let i = 0; i < seq.length; i++) {
+      const st = seq[i];
+      if (!orderById.has(st.order_id) || !windowsFor(st.order_id) || pinnedOrder(st.order_id) ||
+          isAboard(st, departed)) continue;
+      const w = walk(r, seq.slice(0, i).concat(seq.slice(i + 1)), busy);
+      if (!w || broken(w)) continue;
+      reseated.set(String(st.order_id), { from: driverId, index: i, entry: st });
+      seq.splice(i, 1);
+      break;
+    }
+  }
+
+  /* What every remaining customer's time is before anything is added, by the same walk, for the
+     check at the end that adding a stop made nobody earlier. */
+  const beforeAdding = new Map();
+  for (const [driverId, r] of routes) {
+    const seq = working.get(driverId).slice();
+    const w = walk(r, seq);
+    beforeAdding.set(driverId, new Map(((w && w.arrivals) || []).map((a, i) => [seq[i], a.at])));
+  }
+
+  const toPlace = [...[...reseated.keys()].map((id) => orderById.get(id)), ...unplaced];
+  for (const order of toPlace) {
     const need = jeOf(order);
     const id = String(order.id);
     let { best, tried } = search(order, need, true);
+    if (!best && reseated.has(id)) {
+      /* Nowhere better: back exactly where it was sent. */
+      const back = reseated.get(id);
+      reseated.delete(id);
+      const list = working.get(back.from);
+      list.splice(Math.min(back.index, list.length), 0, back.entry);
+      continue;
+    }
     if (!best && pulled.has(id)) {
       /* LYLE'S DRIVER CANNOT TAKE IT: it goes back exactly where it was, and he is told why. */
       const back = pulled.get(id);
@@ -668,10 +870,13 @@ export async function rollingRepair(db, env, date, {
     }
 
     if (best) {
+      /* Placed exactly as it was costed: on the truck when its wood is aboard, packed into a barn load
+         when it is not, so the times the proposal sends walk the same loads. */
       working.get(best.driver_id).splice(best.position, 0, {
-        order_id: order.id, customer_name: order.customer_name, state: 'FUTURE', inserted: true });
+        order_id: order.id, customer_name: order.customer_name, state: 'FUTURE', inserted: true,
+        aboard: !!best.from_onboard, je: need });
       placements.push({ ...best, order_id: order.id, customer_name: order.customer_name,
-                        je: need });
+                        je: need, ...(reseated.has(id) ? { reseated: true } : {}) });
     } else {
       /* WHY NOT, IN THE WORDS OF THE THING IT WOULD HAVE COST. */
       const promise = tried.find((t) => /promised/.test(t.why || ''));
@@ -697,7 +902,9 @@ export async function rollingRepair(db, env, date, {
   const timesFor = (r, seq) => {
     const out = new Map();
     if (!seq.length) return out;
-    const w = walk(r, seq);
+    /* The same walk the placement was costed with: every barn trip of the final order, and the barn
+       queue behind the other drivers' final routes. */
+    const w = walk(r, seq, barnBusyExcept(r.driver_id));
     for (const a of (w && w.arrivals) || []) {
       out.set(a.order_id, { arrive: Math.round(a.at),
         depart: Math.round(a.at + serviceOf(orderById.get(a.order_id))) });
@@ -766,8 +973,29 @@ export async function rollingRepair(db, env, date, {
       })
     : [];
 
+  /* ---- ADDING A STOP MADE NOBODY EARLIER, CHECKED ON THE PROPOSAL ITSELF (rolling-reload-time-1) ----
+     The search already refuses any single position that would; this is the same promise judged on the
+     final routes, by the same walk, so a proposal that breaks it says so (`times_honest: false`) and
+     plan.js does not offer it as the answer. */
+  const timesNotHonest = [];
+  for (const [driverId, r] of routes) {
+    const was = beforeAdding.get(driverId);
+    if (!was || !was.size) continue;
+    const seq = working.get(driverId);
+    const w = walk(r, seq);
+    if (!w) continue;
+    seq.forEach((st, i) => {
+      const at = was.get(st);
+      if (at !== undefined && w.arrivals[i] && w.arrivals[i].at < at - 1) {
+        timesNotHonest.push({ driver_id: driverId, order_id: st.order_id, customer_name: st.customer_name,
+          was_minutes: Math.round(at), now_minutes: Math.round(w.arrivals[i].at) });
+      }
+    });
+  }
+
   const totalExtra = placements.reduce((n, p) => n + (p.extra_paid_minutes || 0), 0);
-  const reloadsAdded = placements.filter((p) => p.needs_reload).length;
+  /* Barn trips added, not placements that needed wood: one new load is one reload, however it is counted. */
+  const reloadsAdded = placements.reduce((n, p) => n + (p.reloads_added || 0), 0);
 
   return {
     date,
@@ -795,11 +1023,15 @@ export async function rollingRepair(db, env, date, {
       withdrawn,
       /* Lyle's pins this proposal does not keep, each with the reason (IN-9). Empty when all are kept. */
       pins_not_kept: pinsMissed,
-      sendable: protectedMoved.length === 0 && placements.length > 0,
+      sendable: protectedMoved.length === 0 && placements.length > 0 && timesNotHonest.length === 0,
       /* Times are computed from real anchors and real road data, so they are
          not the estimates the barn-start repair had to label. When the road
          provider was unavailable they are, and this says which. */
-      times_are_estimates: roadBasis === 'ESTIMATED'
+      times_are_estimates: roadBasis === 'ESTIMATED',
+      /* Every barn trip is in the times, and adding a stop made nobody earlier. False means these
+         times cannot be sent; plan.js falls back to the whole-day repair (rolling-reload-time-1). */
+      times_honest: timesNotHonest.length === 0,
+      times_not_honest: timesNotHonest
     },
     committed
   };

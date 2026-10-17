@@ -618,7 +618,14 @@ export const onRequestGet = handler(async (context) => {
        * A day that ROLLING would offer as its own answer while a real signal says otherwise is
        * not what a person should be sent to send. `repairPlan` re-solves the whole future
        * honestly, which is always safe here because nothing has actually started. */
-      if (!repaired || !repaired.assignments.length) {
+      /* TIMES ROLLING COULD NOT STAND BEHIND ARE NOT OFFERED (rolling-reload-time-1). ROLLING says
+         `times_honest: false` when, on its own final routes, adding a stop made somebody earlier: the
+         walk has left a barn trip or a wait out. While no wood has left the barn the whole-day repair
+         times every load from the barn itself, so it answers instead; once wood is aboard it would
+         forget that wood (see below), so ROLLING's answer stands and the flag travels with it. */
+      const untimed = !!(repaired && repaired.summary && repaired.summary.times_honest === false &&
+        !(repaired.inventory || []).some((i) => Number(i.load_index) > 0));
+      if (!repaired || !repaired.assignments.length || untimed) {
         repaired = await repairPlan(db, context.env, date).catch(() => null);
         repairKind = 'BARN_START';
       } else {
