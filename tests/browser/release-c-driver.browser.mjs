@@ -182,7 +182,9 @@ try {
     !!ag && !!ag.flag && /IMPORTANT/.test(ag.flag.text) && ag.flag.size >= 18 && ag.flag.bg === 'rgb(255, 204, 0)' && ag.flag.color === 'rgb(0, 0, 0)' &&
     ag.flag.wide >= 0.95 && ag.impBorder >= 4 && ag.others === 1, ag);
   ok('no sideways scroll on the agenda at 390', !(await hScroll()));
+  await js(`(function(){ var i = document.querySelector('.saypoint--important'); if (i) i.scrollIntoView({ block: 'center' }); return 1; })()`); await wait(200);
   await chrome.screenshot('release-c-agenda-390');
+  await js(`window.scrollTo(0, 0)`);
   for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment']) { await click('[data-key="' + k + '"]'); await wait(300); }
   eq('  four of five ticks: still on the agenda', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'agenda');
   await click('[data-key="agenda_works"]'); await wait(500);
