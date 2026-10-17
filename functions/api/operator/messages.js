@@ -6,6 +6,9 @@
  *   GET ?type=REORDER         only the reorder rows (the evening reminder and TODAY's card land here)
  *   GET ?type=DAY_AFTER       only the day after (check-in, review request, thank-you), one item per delivery,
  *                             for the one-at-a-time sheet (day-after-1)
+ *   GET ?view=followups       the same day-after items as TODAY's and NOW's top card: yesterday's (the newest
+ *                             delivery day's) rows, then one "N older follow-ups" line (_lib/day-after-card.mjs,
+ *                             followups-card-1). The same for Lyle and Bray.
  *   POST { key, action: 'EDIT', text, draft_version }   save the owner's own words for one message
  *   POST { key, action: 'KEEP', draft_version }         keep my edit after the facts changed
  *   POST { key, action: 'REBUILD' }                     drop my edit, use the rebuilt draft
@@ -23,6 +26,7 @@ import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
 import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES } from '../../_lib/message-queue.mjs';
 import { reorderView } from './repeat-revenue.js';
 import { withoutEmDash } from '../../_lib/customer-name.mjs';
+import { followUpsCard } from '../../_lib/day-after-card.mjs';
 
 const asOfFor = (context, url) => {
   const a = url.searchParams.get('as_of');
@@ -42,6 +46,10 @@ export const onRequestGet = handler(async (context) => {
   if (url.searchParams.get('view') === 'history') {
     const h = await messageHistory(db, { today: asOf });
     return ok({ ...h, perf: perf() });
+  }
+  if (url.searchParams.get('view') === 'followups') {
+    const card = await followUpsCard(db, actor, { today: asOf });
+    return ok({ ...card, perf: perf() });
   }
   const type = String(url.searchParams.get('type') || '').toUpperCase();
   const dayAfterOnly = type === 'DAY_AFTER';

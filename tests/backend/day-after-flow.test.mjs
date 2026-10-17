@@ -317,11 +317,16 @@ console.log('\n== 18-20. CUSTOMER HAS AN ISSUE: one case, ranked first; it pause
   const bray = await todayOf('BRAY'), lyle = await todayOf('OPERATOR');
   const idx = (t, f) => (t.needs_you || []).findIndex(f);
   const iIssue = idx(bray, (n) => n.type === 'SERVICE_RECOVERY_DUE'), iDay = idx(bray, (n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
-  ok('18. on Bray\'s TODAY the issue card exists, says so, and ranks ABOVE the routine day-after texts', iIssue >= 0 && iDay >= 0 && iIssue < iDay &&
+  /* followups-card-1: the routine day-after texts are no longer a card in this list; they are the separate top card,
+     and a customer with an open issue is not on it (the issue card is the one thing to do about them). */
+  ok('18. on Bray\'s TODAY the issue card exists and says so; the day-after texts are not a list card any more', iIssue >= 0 && iDay === -1 &&
     /CUSTOMER HAS AN ISSUE/i.test(bray.needs_you[iIssue].title), [iIssue, iDay, bray.needs_you.map((n) => n.title)]);
+  const fuCard = (await call(messagesApi, 'Get', db, { path: '/messages', who: 'BRAY', qs: '?view=followups' })).data;
+  const fuIds = (fuCard.rows || []).concat((fuCard.older || {}).rows || []).map((r) => r.order_id);
+  ok('    and the follow-ups card leaves Harriet out while her issue is open, and carries the others', !fuIds.includes(hurt) && fuIds.includes(calm) && fuIds.includes(y1), fuIds);
   ok('    and names who, and what to do', /Harriet/.test(bray.needs_you[iIssue].detail) && /Call them/.test(bray.needs_you[iIssue].recommended_action), bray.needs_you[iIssue]);
   const jIssue = idx(lyle, (n) => n.type === 'SERVICE_RECOVERY_DUE'), jDay = idx(lyle, (n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
-  ok('    Lyle sees the issue too (he plans the make-good) but not the day-after card', jIssue >= 0 && jDay === -1, [jIssue, jDay]);
+  ok('    Lyle sees the issue too (he plans the make-good), and no day-after list card either', jIssue >= 0 && jDay === -1, [jIssue, jDay]);
 
   const q = await queue(db, 'BRAY', todayDate());
   eq('19. while it is open nobody is asked about a review: the delivery has NO item', itemOf(q, hurt).length, 0);
@@ -473,9 +478,9 @@ console.log('\n== states: SKIPPED, SNOOZED (until tomorrow), NOT NOW, and the wi
 }
 
 /* =================================================================== the owner and the ranking */
-console.log('\n== the owner: Bray\'s card, Lyle can still send; the line always surfaces ==');
+console.log('\n== the owner: one follow-ups card for Bray AND Lyle, on top, never cut (followups-card-1) ==');
 {
-  eq('the day-after card is in Bray\'s area', ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner, OWNERS.BRAY);
+  eq('the day-after obligation (the morning push) stays in Bray\'s area', ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner, OWNERS.BRAY);
   eq('   and so are the review and thank-you kinds', ['OBLIGATION_THANK_REVIEWER', 'OBLIGATION_MATCH_REVIEWER', 'OBLIGATION_REVIEW_SERVICE_FOLLOW_UP']
     .map((t) => ownerOf({ type: t }).owner), [OWNERS.BRAY, OWNERS.BRAY, OWNERS.BRAY]);
   const T = businessToday(), Y = addDays(T, -1);
@@ -484,21 +489,22 @@ console.log('\n== the owner: Bray\'s card, Lyle can still send; the line always 
   delivery(raw, { name: 'Oscar Older', day: addDays(T, -3), completeAt: addDays(T, -3) + 'T18:00:00.000Z' });
   const bray = (await call(todayApi, 'Get', db, { path: '/today', who: 'BRAY' })).data;
   const lyle = (await call(todayApi, 'Get', db, { path: '/today', who: 'OPERATOR' })).data;
-  const card = (bray.needs_you || []).find((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP');
-  ok('Bray\'s TODAY has ONE card: DAY-AFTER TEXTS: 2', !!card && card.title === 'DAY-AFTER TEXTS: 2', card && card.title);
-  ok('   saying how many are overdue', /1 overdue/.test(card.detail), card.detail);
-  ok('Lyle\'s TODAY does not carry it', !(lyle.needs_you || []).some((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP'));
-  ok('   but he can read and send the same queue', (await queue(db, 'OPERATOR', T)).items.length === 2);
+  ok('neither TODAY carries the old DAY-AFTER TEXTS line (it was Bray\'s only)', ![bray, lyle].some((t) => (t.needs_you || []).some((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP')));
+  const cardOf = async (who) => (await call(messagesApi, 'Get', db, { path: '/messages', who, qs: '?view=followups' })).data;
+  const cb = await cardOf('BRAY'), cj = await cardOf('OPERATOR');
+  eq('Bray\'s card: yesterday\'s one text, and one older line', [cb.title, cb.older.words], ['Yesterday\'s deliveries: 1 follow-up text', '1 older follow-up']);
+  eq('   Lyle\'s card is the same rows', cj.rows.concat(cj.older.rows).map((r) => r.key), cb.rows.concat(cb.older.rows).map((r) => r.key));
+  ok('   signed by whoever is looking', /this is Lyle/.test(cj.rows[0].draft) && /this is Bray/.test(cb.rows[0].draft), [cj.rows[0].draft, cb.rows[0].draft]);
 
-  /* a busy TODAY: more than the forty-card cap of routine WARN cards must not push the line off */
+  /* a busy TODAY: more than the forty-card cap of routine WARN cards; the card is not in that list, so nothing can cut it */
   for (let i = 0; i < 48; i++) {
     ins(raw, 'operator_obligations', { id: 'obl_busy_' + i, type: 'GET_TRUCK_INFO', entity_type: 'truck', entity_id: 'trk_busy_' + i,
       urgency: 'NORMAL', summary: 'Measure truck ' + i, detail: 'x', created_at: NOW, data_mode: 'PRODUCTION' });
   }
   const busy = (await call(todayApi, 'Get', db, { path: '/today', who: 'BRAY' })).data;
   const busyTrucks = (busy.needs_you || []).filter((n) => n.obligation_type === 'GET_TRUCK_INFO').length;
-  ok('on a busy TODAY (' + busyTrucks + ' other cards) the day-after line still appears', (busy.needs_you || []).some((n) => n.obligation_type === 'CUSTOMER_FOLLOW_UP'),
-    { total: (busy.needs_you || []).length, trucks: busyTrucks });
+  const busyCard = await cardOf('BRAY');
+  ok('on a busy TODAY (' + busyTrucks + ' other cards) the follow-ups card still lists both', busyCard.owed === 2 && busyCard.rows.length === 1, busyCard.title);
   ok('   (and the cap really was in play)', busyTrucks >= 40 || (busy.needs_more || busy.more || 0) > 0 || (busy.needs_you || []).length >= 40, (busy.needs_you || []).length);
 }
 

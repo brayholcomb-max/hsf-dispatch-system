@@ -5,6 +5,7 @@
                                       REVIEW_REQUEST_SENT, THANK_YOU_SENT; each once per delivery)
      POST { order_id, outcome }     → record what the customer said back; PROBLEM opens a case
      POST { order_id, skip, reason }→ pass over a check-in, with a reason
+                                      (+ whole: true → the whole delivery's day-after, followups-card-1)
      POST { order_id, snooze }      → hold the check-in until tomorrow
      POST { order_id, review: 'ALREADY_REVIEWED' | 'NOT_NOW' } → the review request's two non-sends
 
@@ -212,12 +213,15 @@ export const onRequestPost = handler(async (context) => {
   if (body.skip) {
     const reason = String(body.reason || '').trim();
     if (!reason) return badRequest('reason is required to skip a follow-up — a skip with no reason is indistinguishable from a bug');
+    /* `whole` (followups-card-1, SKIP ALL OLDER THAN 7 DAYS): the whole delivery's day-after is passed over, so the
+       review request does not come back in the check-in's place. Status SKIPPED_ALL; the same type, so history and
+       every reader of FOLLOW_UP_SKIPPED see it. */
     const rec = await recordCommunication(db, {
       orderId: body.order_id, type: FOLLOW_UP_SKIPPED, channel: 'NONE',
-      bodyText: reason, status: 'SKIPPED',
+      bodyText: reason, status: body.whole ? 'SKIPPED_ALL' : 'SKIPPED',
       actorId: (actor && actor.identity) || 'operator'
     });
-    return ok({ recorded: rec, skipped: true });
+    return ok({ recorded: rec, skipped: true, whole: !!body.whole });
   }
 
   if (!body.confirm_sent) return badRequest('confirm_sent is required — only record a message that actually went out');

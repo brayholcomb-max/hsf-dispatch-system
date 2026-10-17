@@ -286,6 +286,10 @@ function stateFor(order, f, { today, actor }) {
   const snooze = lastOf(FOLLOW_UP_SNOOZED);
   const snoozed = !!snooze && deferredUntil(snooze.body_text, today);
   const checkInDone = !!(sent || skipped || outcomeRow);
+  /* PASSED OVER, THE WHOLE DELIVERY (followups-card-1): SKIP ALL OLDER THAN 7 DAYS records the skip with status
+     SKIPPED_ALL. The check-in and the review request are both done with for that delivery; a thank-you for a review
+     that arrives later is still owed (it is checked first, below). */
+  const skippedAll = comms.some((c) => c.type === FOLLOW_UP_SKIPPED && String(c.status || '').toUpperCase() === 'SKIPPED_ALL');
 
   /* ---- the review request and the thank-you ---- */
   const review = reviewStageFor({
@@ -310,6 +314,7 @@ function stateFor(order, f, { today, actor }) {
   else if (thank.state === 'DUE') pending = STEPS.THANK_YOU;
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
   else if (review.reviewed_by) hold = 'ALREADY_REVIEWED';
+  else if (skippedAll) hold = 'SKIPPED';
   else if (!checkInDone) pending = STEPS.FOLLOW_UP;
   else if (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.LINK_ALREADY_SENT) pending = STEPS.REVIEW_REQUEST;
   else hold = review.stage;                                          // sent, declined, not now
@@ -541,13 +546,6 @@ export function queueDetail(q) {
   if (s.THANK_YOU) bits.push(s.THANK_YOU + (s.THANK_YOU === 1 ? ' thank-you' : ' thank-yous'));
   if (q.overdue_count) bits.push(q.overdue_count + ' overdue');
   return bits.join(' · ') + '. HSF does not send these, you do.';
-}
-
-/* HOW MANY OF THE CARD'S DELIVERIES ARE OVERDUE, read back from the card's own detail line, so TODAY can rank
-   it (an overdue one rises a little) without a second read of the queue. Zero when the line says nothing. */
-export function dayAfterOverdueOf(detail) {
-  const m = /(\d+) overdue/.exec(String(detail || ''));
-  return m ? Number(m[1]) : 0;
 }
 
 /* FOLLOW-UPS THAT NO LONGER NEED DOING (P1). The exact complement of the due list matters: an

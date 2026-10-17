@@ -122,29 +122,25 @@ ok('the Operator app opens (as Bray, who owns the day-after texts)', await waitF
  *
  * ONE card for the whole category: twelve of them on a real morning took TODAY from about 31 items
  * to 43. The check-in itself did not change: it moved behind one door. */
-ok('a day-after card is waiting on TODAY',
-   await waitFor(`document.querySelector('.exc [data-act="dayafter-open"]')`, 40000));
-/* TODAY shows the first card and the rest behind "N more things"; show it the way a person would. */
-await js(`(function(){
-  var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc');
-  if (e && e.classList.contains('today-off')) { var m=document.querySelector('[data-act="today-more"]'); if (m) m.click(); }
-  return 1;})()`);
-await wait(600);
-ok('  and a person can actually see it, not just the DOM', await js(`(function(){
-  var b=document.querySelector('.exc [data-act="dayafter-open"]');
-  if(!b) return false;
+/* followups-card-1 (owner 2026-10-17): the top card, "Yesterday's deliveries: N follow-up texts" (or the older line),
+   with One at a time for this sheet. It replaced the one-line DAY-AFTER TEXTS: N card. */
+ok('a follow-ups card is waiting on TODAY',
+   await waitFor(`document.querySelector('#fuCard [data-act="dayafter-open"]')`, 40000));
+ok('  and a person can actually see it, not just the DOM, without opening anything', await js(`(function(){
+  var b=document.querySelector('#fuCard [data-act="dayafter-open"]');
+  if(!b || b.closest('.today-off')) return false;
   var r=b.getBoundingClientRect();
   return r.width > 0 && r.height > 0;})()`));
 {
-  const words = await js(`(function(){ var b=document.querySelector('.exc [data-act="dayafter-open"]'); var e=b&&b.closest('.exc'); return e?e.innerText:''; })()`);
-  ok('  counting who is waiting rather than listing them', /DAY-AFTER TEXTS: \d+/.test(words), words.slice(0, 300));
-  ok('  and saying HSF does not send them', /does not send|you do/i.test(words), words.slice(0, 300));
+  const words = await js(`(document.getElementById('fuCard')||{}).innerText||''`);
+  ok('  saying how many are owed', /deliveries: \d+ follow-up texts?|\d+ older follow-ups?/i.test(words), words.slice(0, 300));
+  ok('  and that HSF does not send them', /sends nothing/i.test(words), words.slice(0, 300));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('follow-up-today-390');
 
 /* ONE TAP TO THE ONE-AT-A-TIME SHEET; VIEW ALL IS THE LIST, and this customer is in it by name. */
-await js(`document.querySelector('.exc [data-act="dayafter-open"]').click()`);
+await js(`document.querySelector('#fuCard [data-act="dayafter-open"]').click()`);
 ok('one tap opens the day-after sheet', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
 await js(`(function(){var v=document.querySelector('#daBody [data-act="da-viewall"]'); if (v) v.click(); return 1;})()`);
 ok('VIEW ALL opens the list of every day-after text', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));

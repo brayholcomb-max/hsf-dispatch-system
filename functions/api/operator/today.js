@@ -26,7 +26,6 @@ import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { unfinishedStops, saysAbout, needsAPerson } from '../../_lib/unfinished-stops.mjs';
 import { convergeCompletedDeliveries, findContradictions, historicalQuestions } from '../../_lib/reconcile.mjs';
 import { phonesNotReady, phoneReadinessForDay, currentDriverGeneration } from '../../_lib/phone-readiness.mjs';
-import { dayAfterOverdueOf } from '../../_lib/customer-follow-up.mjs';
 import { raiseDistanceObligations } from './distance.js';
 import { describeException } from '../../_lib/exception-cards.mjs';
 import { businessToday, businessDate, businessClock } from '../../_lib/business-date.mjs';
@@ -286,7 +285,11 @@ export const onRequestGet = handler(async (context) => {
 
   /* Anything the obligation engine knows about that the sections below do not
      already render — route approvals, stalled intake, unpaid follow-ups. */
-  const RENDERED_ELSEWHERE = new Set(['ACKNOWLEDGE', 'DAY_BEFORE']);
+  /* THE DAY-AFTER TEXTS ARE THE TOP CARD NOW (followups-card-1, owner 2026-10-17): "Yesterday's deliveries: N follow-up
+     texts", one row per customer, drawn above everything on TODAY and NOW for Lyle and Bray alike from
+     /api/operator/messages?view=followups. The old one-line card (Bray's only, DAY-AFTER TEXTS: N) is not drawn as well;
+     the obligation itself is still derived (obligations.mjs) for the feed and the morning push. */
+  const RENDERED_ELSEWHERE = new Set(['ACKNOWLEDGE', 'DAY_BEFORE', 'CUSTOMER_FOLLOW_UP']);
   const URGENCY_TO_SEVERITY = { CRITICAL: 'CRITICAL', HIGH: 'HARD', NORMAL: 'WARN', LOW: 'INFO' };
   /* ONE QUEUE, NOT ONE CARD PER REVIEW (OCP1). Production carried 168 "match this reviewer"
      obligations — every one a real record, and together a routine backlog that filled the
@@ -1223,13 +1226,10 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
-  /* WITHIN A SEVERITY, THE CUSTOMER WHO HAS AN ISSUE COMES FIRST AND THE ROUTINE DAY-AFTER TEXTS COME LAST
-     (day-after-1). An open customer issue (a service-recovery case) outranks the other cards of its severity;
-     the day-after texts rank below operating blockers but are never cut (NEVER_CUT), and a card with deliveries
-     already overdue rises a little, to the top of its routine group. Array.sort is stable, so everything else
-     keeps the order it was built in. */
-  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1
-    : (n.obligation_type === 'CUSTOMER_FOLLOW_UP' ? (dayAfterOverdueOf(n.detail) > 0 ? 1 : 2) : 0));
+  /* WITHIN A SEVERITY, THE CUSTOMER WHO HAS AN ISSUE COMES FIRST (day-after-1). An open customer issue (a
+     service-recovery case) outranks the other cards of its severity. (The day-after texts are no longer a card here:
+     followups-card-1.) Array.sort is stable, so everything else keeps the order it was built in. */
+  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1 : 0);
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) || tiebreak(a) - tiebreak(b));
 
   /* ---- whose job is this? (5.0H.72) ----------------------------------------
@@ -1434,12 +1434,9 @@ export const onRequestGet = handler(async (context) => {
     /* A CARD A NOTIFICATION OPENS MUST BE ON THE SCREEN IT OPENS (notify-lyle-1). A driver who has
        not left, or whose truck blocks his route: bounded by the drivers on the day, and each one is
        something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
-       so it sorts to the top and is never the card the cap reaches; the set is ten here and eleven with the day-after line below.) */
-    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
-    /* THE DAY-AFTER LINE ALWAYS APPEARS (day-after-1). One card for the whole category, however many
-       deliveries are owed a text, so it is bounded; routine and last in its severity, it was exactly the kind of
-       card a busy day's forty-card cap cut off. */
-    'OBLIGATION_CUSTOMER_FOLLOW_UP'
+       so it sorts to the top and is never the card the cap reaches; the set is ten.) The day-after line that made it
+       eleven is gone from this list (followups-card-1): the follow-up texts are the top card, outside the capped list. */
+    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);

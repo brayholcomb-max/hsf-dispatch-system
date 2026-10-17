@@ -1,0 +1,213 @@
+/* YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS, ON TOP OF TODAY (followups-card-1, owner 2026-10-17).
+ *
+ * Lyle, Saturday 10/17: "I still do not have a way to know who got orders yesterday so I can send a follow up text to
+ * get our five star reviews." Production had 30 day-after texts owed back to 9/19, every one behind Customer messages.
+ *
+ * The card's data, from the one day-after queue (customer-follow-up.mjs followUpQueue through message-queue.mjs):
+ *   - the NEWEST delivery day with a text owed (1 to 6 days ago) is the card: "Yesterday's deliveries: N follow-up
+ *     texts" when that day was yesterday, "Saturday's deliveries: ..." on the Monday after;
+ *   - each row: the customer, the driver's first name, the number, and the existing single next step (TEXT);
+ *   - everything else owed is "N older follow-ups"; the ones from deliveries MORE than 7 days ago can be skipped at
+ *     once (FOLLOW_UP_SKIPPED, status SKIPPED_ALL: the whole delivery's day-after is passed over, the review request
+ *     does not come back in its place);
+ *   - the same rows for Lyle (OPERATOR) and Bray (BRAY): only the sender's name in the words differs.
+ *
+ *   node tests/backend/followups-card.test.mjs
+ */
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { freshDb, ins } from './_memory-db.mjs';
+import { followUpsCard, dayAfterCard, SKIP_OLDER_THAN_DAYS } from '../../functions/_lib/day-after-card.mjs';
+import { addDays } from '../../functions/_lib/business-date.mjs';
+const messagesApi = await import('../../functions/api/operator/messages.js');
+const commsApi = await import('../../functions/api/operator/comms.js');
+const TOKENS = { OPERATOR: 'hsfo_test_fcjohn', BRAY: 'hsfo_test_fcbray' };
+const sha = (x) => createHash('sha256').update(x).digest('hex');
+async function call(mod, method, db, { path = '/', who = 'BRAY', body, qs = '' } = {}) {
+  const res = await mod['onRequest' + method]({
+    request: new Request('https://x/api/operator' + path + qs, { method: method.toUpperCase(),
+      headers: { Authorization: 'Bearer ' + TOKENS[who], 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }),
+    env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 'test-admin-secret', HSF_TEST_CONTROLS: '1' }, params: {}, waitUntil: () => {}
+  });
+  const j = await res.json();
+  return { status: res.status, data: j.data || j };
+}
+
+let failures = 0, passes = 0;
+const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 500) : '')); } else { passes++; console.log('PASS ' + l); } };
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+
+const ts = '2026-09-01T12:00:00.000Z';
+const SAT = '2026-10-17';                  // a Saturday delivery day
+let seq = 0;
+
+function world() {
+  const { raw, db } = freshDb();
+  ins(raw, 'standards_revisions', { id: 'std_fc', rev: 1, active: 1, created_at: ts, created_by: 't', note: 'f',
+    packages_json: JSON.stringify({ JUNIOR: { count: 210, price: 295 } }), dump_discount_bp: 250, driver_hourly_cents: 1600 });
+  return { raw, db };
+}
+const driver = (raw, name) => {
+  const id = 'drv_fc' + (++seq);
+  ins(raw, 'drivers', { id, display_name: name, active: 1, training_status: 'READY', driver_tier: 1,
+    role: 'DRIVER', created_at: ts, updated_at: ts });
+  return id;
+};
+const order = (raw, { name, date }) => {
+  const id = 'ord_fc' + (++seq);
+  ins(raw, 'orders', { id, canonical_key: 'fck' + seq, customer_name: name,
+    phone: '(555) 017-' + String(1000 + seq), address: (10 + seq) + ' Cardtest Rd, Cumming, GA',
+    package: 'JUNIOR', service: 'STACKED', order_status: 'COMPLETED', requested_date: date, planned_date: date,
+    amount_due_cents: 29500, created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
+  return id;
+};
+const delivered = (raw, orderId, driverId, date) => {
+  const existing = raw.prepare('SELECT id FROM routes WHERE route_date = ? AND driver_id = ?').get(date, driverId);
+  let rid = existing && existing.id;
+  if (!rid) { rid = 'rte_fc' + (++seq);
+    ins(raw, 'routes', { id: rid, route_date: date, driver_id: driverId, status: 'APPROVED', version: 1, created_at: ts, updated_at: ts }); }
+  const sid = 'stp_fc' + (++seq);
+  ins(raw, 'route_stops', { id: sid, route_id: rid, order_id: orderId, stop_sequence: seq, status: 'COMPLETE', created_at: ts, updated_at: ts });
+  ins(raw, 'completion_events', { event_id: 'ev_fc' + (++seq), route_stop_id: sid, event_type: 'COMPLETE', event_payload_json: '{}',
+    client_created_at: date + 'T17:30:00.000Z', server_received_at: date + 'T17:30:00.000Z' });
+};
+const comm = (raw, orderId, type, status, body = null) =>
+  ins(raw, 'communication_events', { id: 'ce_fc' + (++seq), order_id: orderId, type, channel: 'NONE', status,
+    actor_type: 'OPERATOR', actor_id: 'OPERATOR', body_text: body,
+    occurred_at: '2026-10-18T13:00:00.000Z', created_at: '2026-10-18T13:00:00.000Z' });
+
+/* Saturday 10/17: three deliveries (Silas twice, Conrad once). Wednesday 10/14: one. Saturday 10/3: two (15 days back on
+   Sunday). Saturday 9/26: one (22 days back). */
+function saturdayWorld() {
+  const w = world();
+  const silas = driver(w.raw, 'Silas Cardtest'), conrad = driver(w.raw, 'Conrad Cardtest');
+  const mk = (name, date, drv) => { const o = order(w.raw, { name, date }); delivered(w.raw, o, drv, date); return o; };
+  w.ids = {
+    alice: mk('Alice Ashby', SAT, silas), bob: mk('Bob Barnes', SAT, silas), cara: mk('Cara Cole', SAT, conrad),
+    dan: mk('Dan Dorsey', addDays(SAT, -3), conrad),
+    erin: mk('Erin Ellis', addDays(SAT, -14), silas), fred: mk('Fred Frost', addDays(SAT, -14), conrad),
+    gina: mk('Gina Gray', addDays(SAT, -21), silas)
+  };
+  return w;
+}
+
+console.log('\n== Sunday after a Saturday: "Yesterday\'s deliveries", one row per customer ==');
+{
+  const { db, ids } = saturdayWorld();
+  const SUN = addDays(SAT, 1);
+  const c = await followUpsCard(db, { identity: 'OPERATOR' }, { today: SUN });
+  eq('the title counts yesterday\'s texts', c.title, 'Yesterday\'s deliveries: 3 follow-up texts');
+  eq('  the day it is about', [c.latest_date, c.latest_words], [SAT, 'Yesterday\'s']);
+  eq('  one row each for Alice, Bob and Cara', c.rows.map((r) => r.order_id).sort(), [ids.alice, ids.bob, ids.cara].sort());
+  const alice = c.rows.find((r) => r.order_id === ids.alice);
+  eq('  a row names the customer and the driver\'s first name', [alice.display_name, alice.driver_first_name], ['Alice Ashby', 'Silas']);
+  eq('  Cara\'s driver is Conrad', c.rows.find((r) => r.order_id === ids.cara).driver_first_name, 'Conrad');
+  ok('  and carries the number', /555/.test(String(alice.phone || '')), alice.phone);
+  eq('  the step is the existing next one, the check-in, with ONE action: TEXT', [alice.type, alice.key, alice.primary && alice.primary.act, alice.primary && alice.primary.label],
+    ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-text', 'TEXT']);
+  ok('  its words are the check-in\'s own, signed by Lyle, with no em dash',
+    /^Hi Ms\. Ashby, this is Lyle with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(alice.draft || '') &&
+    !/—/.test(alice.draft || ''), alice.draft);
+  ok('  no row carries the heavy source object', c.rows.every((r) => r.source === undefined));
+
+  eq('everything else owed is ONE older line', [c.older.count, c.older.words], [4, '4 older follow-ups']);
+  eq('  newest first: Dan (Wednesday), then Erin/Fred, then Gina', c.older.rows.map((r) => r.order_id)[0], ids.dan);
+  eq('  SKIP ALL OLDER THAN 7 DAYS covers the three from more than 7 days ago, never Dan (4 days)',
+    c.older.skippable.map((s) => s.order_id).sort(), [ids.erin, ids.fred, ids.gina].sort());
+  eq('  and the rule is 7 days', [SKIP_OLDER_THAN_DAYS, c.older.skip_days], [7, 7]);
+  eq('  the total owed is all of them', c.owed, 7);
+}
+
+console.log('\n== Monday after a Saturday: "Saturday\'s deliveries" ==');
+{
+  const { db } = saturdayWorld();
+  const MON = addDays(SAT, 2);
+  const c = await followUpsCard(db, { identity: 'BRAY' }, { today: MON });
+  eq('the title names the day, not "yesterday"', c.title, 'Saturday\'s deliveries: 3 follow-up texts');
+  ok('  and Bray signs his own words', c.rows.every((r) => /this is Bray with High School Firewood/.test(r.draft || '')), c.rows.map((r) => r.draft));
+}
+
+console.log('\n== Lyle and Bray see the same rows; only the signature differs ==');
+{
+  const { db } = saturdayWorld();
+  const SUN = addDays(SAT, 1);
+  const lyle = await followUpsCard(db, { identity: 'OPERATOR' }, { today: SUN });
+  const bray = await followUpsCard(db, { identity: 'BRAY' }, { today: SUN });
+  eq('same keys on the card', lyle.rows.map((r) => r.key), bray.rows.map((r) => r.key));
+  eq('  and in the older line', lyle.older.rows.map((r) => r.key), bray.older.rows.map((r) => r.key));
+  ok('  Lyle\'s words say Lyle, Bray\'s say Bray', /this is Lyle/.test(lyle.rows[0].draft) && /this is Bray/.test(bray.rows[0].draft));
+}
+
+console.log('\n== a sent check-in leaves the card for both; a skip of an old delivery clears it for good ==');
+{
+  const { raw, db, ids } = saturdayWorld();
+  const SUN = addDays(SAT, 1);
+  comm(raw, ids.alice, 'FOLLOW_UP_SENT', 'SENT', 'Hi Ms. Ashby ...');
+  comm(raw, ids.erin, 'FOLLOW_UP_SKIPPED', 'SKIPPED_ALL', 'Older than 7 days');
+  comm(raw, ids.fred, 'FOLLOW_UP_SKIPPED', 'SKIPPED', 'one skipped by hand');
+  for (const who of ['OPERATOR', 'BRAY']) {
+    const c = await followUpsCard(db, { identity: who }, { today: SUN });
+    const keys = c.rows.concat(c.older.rows).map((r) => r.key);
+    ok(who + ': Alice\'s check-in is gone', !keys.includes('FOLLOW_UP:' + ids.alice), keys);
+    ok(who + ':   and her next step, the review request, takes its place (the existing order of steps)', keys.includes('REVIEW_REQUEST:' + ids.alice), keys);
+    ok(who + ': Erin (skipped with the rest of the older ones) is gone entirely, no review request in its place',
+      !keys.some((k) => k.endsWith(':' + ids.erin)), keys);
+    ok(who + ': a hand skip of the check-in still leads to the review request (unchanged)', keys.includes('REVIEW_REQUEST:' + ids.fred), keys);
+  }
+}
+
+console.log('\n== through the endpoints, as Lyle and as Bray: GET ?view=followups, and SKIP ALL\'s skip (POST /comms { skip, whole }) ==');
+{
+  const w = saturdayWorld();
+  for (const [identity, token] of Object.entries(TOKENS)) {
+    ins(w.raw, 'operator_devices', { id: 'dev_fc_' + identity, identity, device_token_hash: sha(token), active: 1, created_at: ts });
+  }
+  const SUN = addDays(SAT, 1);
+  const get = async (who) => (await call(messagesApi, 'Get', w.db, { path: '/messages', who, qs: '?view=followups&as_of=' + SUN })).data;
+  const j0 = await get('OPERATOR'), b0 = await get('BRAY');
+  eq('Lyle (OPERATOR) gets the card', [j0.title, j0.older.count], ['Yesterday\'s deliveries: 3 follow-up texts', 4]);
+  eq('   and Bray gets the same rows', b0.rows.concat(b0.older.rows).map((r) => r.key), j0.rows.concat(j0.older.rows).map((r) => r.key));
+  for (const sk of j0.older.skippable) {
+    const r = await call(commsApi, 'Post', w.db, { path: '/comms', who: 'OPERATOR', body: { order_id: sk.order_id, skip: true, whole: true, reason: 'Older than 7 days' } });
+    ok('   skip of ' + sk.order_id + ' recorded, whole delivery', r.status === 200 && r.data.whole === true, r);
+  }
+  const b1 = await get('BRAY');
+  eq('after Lyle\'s SKIP ALL, Bray\'s card has only Dan in the older line, with nothing left to skip', [b1.older.rows.map((r) => r.order_id), b1.older.skippable.length], [[w.ids.dan], 0]);
+  const rows = w.raw.prepare(`SELECT type, status, body_text, actor_id FROM communication_events WHERE order_id IN (?, ?, ?)`).all(w.ids.erin, w.ids.fred, w.ids.gina);
+  ok('   each is a FOLLOW_UP_SKIPPED with its reason, by Lyle; nothing is a send', rows.length === 3 && rows.every((r) => r.type === 'FOLLOW_UP_SKIPPED' && r.status === 'SKIPPED_ALL' && r.body_text && r.actor_id === 'OPERATOR'), rows);
+  const plain = await call(commsApi, 'Post', w.db, { path: '/comms', who: 'BRAY', body: { order_id: w.ids.dan, skip: true, reason: 'by hand' } });
+  ok('   a skip without `whole` is the old one (status SKIPPED)', plain.status === 200 && plain.data.whole === false &&
+    w.raw.prepare(`SELECT status FROM communication_events WHERE order_id = ?`).get(w.ids.dan).status === 'SKIPPED');
+}
+
+console.log('\n== a quiet week: nothing owed, no card ==');
+{
+  const { db } = world();
+  const c = await followUpsCard(db, { identity: 'OPERATOR' }, { today: '2026-10-18' });
+  eq('nothing owed means nothing to draw', [c.owed, c.rows.length, c.older.count, c.title], [0, 0, 0, null]);
+}
+
+console.log('\n== only older ones owed: the card is the older line alone ==');
+{
+  const items = [
+    { key: 'FOLLOW_UP:o1', type: 'FOLLOW_UP', order_id: 'o1', delivery_date: '2026-10-03', display_name: 'A B', phone: '5550170001' },
+    { key: 'FOLLOW_UP:o2', type: 'FOLLOW_UP', order_id: 'o2', delivery_date: '2026-10-10', display_name: 'C D', phone: '5550170002' }
+  ];
+  const c = dayAfterCard(items, { today: '2026-10-18' });
+  eq('no newest-day rows (8 and 15 days back)', c.rows.length, 0);
+  eq('  the title is the older count', c.title, '2 older follow-ups');
+  eq('  both can be skipped', c.older.skippable.length, 2);
+  const one = dayAfterCard([items[1], { ...items[0], key: 'THANK_YOU:o3', type: 'THANK_YOU', order_id: 'o3' }], { today: '2026-10-18' });
+  ok('  a thank-you is never skipped in bulk: a review just arrived for it', one.older.skippable.every((s) => s.order_id !== 'o3'), one.older.skippable);
+}
+
+console.log('\n== TODAY no longer carries the old day-after line (delete-first) ==');
+{
+  const src = readFileSync(new URL('../../functions/api/operator/today.js', import.meta.url), 'utf8');
+  ok('the CUSTOMER_FOLLOW_UP obligation is rendered elsewhere (the card), not as a TODAY need',
+    /RENDERED_ELSEWHERE = new Set\(\[[^\]]*'CUSTOMER_FOLLOW_UP'/.test(src));
+  ok('  and it is no longer in NEVER_CUT', !/'OBLIGATION_CUSTOMER_FOLLOW_UP'/.test(src));
+}
+
+console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+process.exit(failures ? 1 : 0);
