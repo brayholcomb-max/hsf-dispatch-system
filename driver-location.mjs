@@ -30,6 +30,9 @@
 
 const QUEUE_KEY = 'hsfLocationQueue_v1';
 const STATE_KEY = 'hsfLocationState_v1';
+/* The route the driver himself turned sharing off for (release-c location), so Settings can offer to turn
+   it back on after the app restarts. */
+const TURNED_OFF_KEY = 'hsfLocationTurnedOff_v1';
 /* A day of driving at the moving cadence is roughly 700 samples. A queue longer
    than this is a phone that has been offline for a very long time, and the
    oldest fixes are the least useful. */
@@ -155,6 +158,45 @@ export function locationSituation({
         detail: 'While this app is open.', action: null, tone: 'ok' };
 }
 
+/* WHAT THIS PHONE IS ALLOWED TO DO WITH LOCATION, AS IT CAN KNOW IT (release-c location).
+ *
+ * Never asks for anything: reading a permission must not pop a prompt at the driver.
+ *
+ *   iPhone app   window.HSFLocationNative.status() (shipped in build 4) gives iOS's own answer:
+ *                ALWAYS, WHEN_IN_USE, DENIED, RESTRICTED, NOT_DETERMINED. Fields a later build may add
+ *                (precise, servicesEnabled, lowPower) are read when present and never guessed.
+ *   web          navigator.permissions 'geolocation': GRANTED, PROMPT or DENIED. A watchPosition
+ *                PERMISSION_DENIED is the same fact, and wins over a permissions API that disagrees.
+ *
+ * Precision, Location Services and Low Power are UNKNOWN here unless the phone actually says; the server
+ * reads precision from the accuracy of the fixes it already receives. */
+const ERROR_WORDS = { 1: 'PERMISSION_DENIED', 2: 'POSITION_UNAVAILABLE', 3: 'TIMEOUT' };
+const onOff = (v) => (v === true ? 'ON' : (v === false ? 'OFF' : 'UNKNOWN'));
+export async function readPermission({ win, provider, errorCode = null } = {}) {
+  const out = { provider: provider || null, permission: 'UNKNOWN', precision: 'UNKNOWN',
+    services: 'UNKNOWN', low_power: 'UNKNOWN', error: ERROR_WORDS[errorCode] || null };
+  try {
+    if (provider === PROVIDERS.NATIVE && win && win.HSFLocationNative &&
+        typeof win.HSFLocationNative.status === 'function') {
+      const st = await win.HSFLocationNative.status();
+      const p = String((st && st.permission) || '').toUpperCase();
+      if (['ALWAYS', 'WHEN_IN_USE', 'DENIED', 'RESTRICTED', 'NOT_DETERMINED'].indexOf(p) !== -1) out.permission = p;
+      if (st && typeof st.precise === 'boolean') out.precision = st.precise ? 'PRECISE' : 'APPROXIMATE';
+      if (st && typeof st.servicesEnabled === 'boolean') out.services = onOff(st.servicesEnabled);
+      if (st && typeof st.lowPower === 'boolean') out.low_power = onOff(st.lowPower);
+    } else if (win && win.navigator && win.navigator.permissions &&
+               typeof win.navigator.permissions.query === 'function') {
+      const st = await win.navigator.permissions.query({ name: 'geolocation' });
+      const s = String((st && st.state) || '').toUpperCase();
+      if (s === 'GRANTED' || s === 'PROMPT' || s === 'DENIED') out.permission = s;
+    }
+  } catch { /* UNKNOWN is the honest answer */ }
+  if (out.error === 'PERMISSION_DENIED' && out.permission !== 'ALWAYS' && out.permission !== 'WHEN_IN_USE') {
+    out.permission = 'DENIED';
+  }
+  return out;
+}
+
 /**
  * The controller.
  *
@@ -165,7 +207,9 @@ export function locationSituation({
 export function createLocationSharing({
   post, storage = (typeof localStorage === 'undefined' ? null : localStorage),
   win = (typeof window === 'undefined' ? null : window),
-  now = () => Date.now(), onChange = () => {}
+  now = () => Date.now(), onChange = () => {},
+  /* Called with readPermission()'s answer whenever it differs from the last one handed over. */
+  onPermissionReport = null
 } = {}) {
   let provider = detectProvider(win);
   let watchId = null;
@@ -179,6 +223,9 @@ export function createLocationSharing({
   let cadence = { mode: 'MOVING', every_seconds: 45, or_metres: 250 };
   let lastError = null;
   let permission = 'UNKNOWN';
+  let errorCode = null;
+  let lastReportKey = null;
+  let watchingPermission = false;
 
   const store = {
     read(key, fallback) {
@@ -228,11 +275,40 @@ export function createLocationSharing({
       error: lastError,
       /* A web build must never be described as background tracking, and the
          Operator is told the same thing by the server. */
-      background_capable: provider === PROVIDERS.NATIVE
+      background_capable: provider === PROVIDERS.NATIVE,
+      /* The route he turned sharing off for himself, until it starts again or the day ends. */
+      turned_off: running ? null : turnedOff()
     };
   }
 
   function changed() { try { onChange(state()); } catch { /* never break the app */ } }
+
+  /* Read what the phone is allowed to do, and hand it over only when it changed (release-c location). */
+  async function checkPermission({ force = false, send = true } = {}) {
+    const report = await readPermission({ win, provider: detectProvider(win), errorCode });
+    const key = JSON.stringify(report);
+    /* send:false is the readiness check, which carries the answer in its own request. */
+    if (!send) { lastReportKey = key; watchWebPermission(); return report; }
+    if ((force || key !== lastReportKey) && typeof onPermissionReport === 'function') {
+      /* Remembered as told only once HSF has it: no signal now means it is sent on the next look. */
+      try { const res = await onPermissionReport(report); if (res && res.ok) lastReportKey = key; }
+      catch { /* the route goes on */ }
+    }
+    watchWebPermission();
+    return report;
+  }
+  /* A browser that announces a change in its location permission is listened to, once. */
+  function watchWebPermission() {
+    if (watchingPermission || !win || !win.navigator || !win.navigator.permissions ||
+        typeof win.navigator.permissions.query !== 'function' || detectProvider(win) !== PROVIDERS.WEB) return;
+    watchingPermission = true;
+    try {
+      win.navigator.permissions.query({ name: 'geolocation' }).then((st) => {
+        if (st && 'onchange' in st) st.onchange = () => { checkPermission(); };
+      }, () => {});
+    } catch { /* not every browser can */ }
+  }
+  function turnedOff() { return store.read(TURNED_OFF_KEY, null); }
 
   function metresBetween(a, b) {
     if (!a || !b) return Infinity;
@@ -333,18 +409,25 @@ export function createLocationSharing({
         cadence,
         onPosition: (position) => { const f = fixFrom(position); if (f) accept(f); },
         onError: (err) => { lastError = String((err && err.message) || err); changed(); },
-        onPermission: (p) => { permission = String(p || 'UNKNOWN'); changed(); }
+        /* The bridge only says GRANTED or DENIED here; the full iOS answer is read from status(). */
+        onPermission: (p) => { permission = String(p || 'UNKNOWN'); changed(); checkPermission(); }
       });
       return;
     }
     if (!win || !win.navigator || !win.navigator.geolocation) return;
     watchId = win.navigator.geolocation.watchPosition(
       (position) => {
+        const was = errorCode;
         permission = 'GRANTED';
+        errorCode = null;
+        if (was) checkPermission();
         const f = fixFrom(position);
         if (f) accept(f);
       },
       (err) => {
+        const was = errorCode;
+        errorCode = err && err.code ? err.code : null;
+        if (errorCode !== was) checkPermission();
         permission = err && err.code === 1 ? 'DENIED' : permission;
         lastError = err && err.code === 1
           ? 'Location permission is off for this phone. Turn it on so the ' +
@@ -373,6 +456,7 @@ export function createLocationSharing({
 
   return {
     state,
+    checkPermission,
     provider: () => provider,
     setTarget(t) {
       target = t && Number.isFinite(Number(t.lat))
@@ -399,9 +483,11 @@ export function createLocationSharing({
                   started_at: new Date(now()).toISOString() };
       if (res.cadence && res.cadence.MOVING) cadence = res.cadence.MOVING;
       running = true;
+      store.write(TURNED_OFF_KEY, null);
       persist();
       beginWatching();
       changed();
+      checkPermission();
       return { ok: true, session_id: res.session_id, provider };
     },
 
@@ -451,6 +537,10 @@ export function createLocationSharing({
       try { await post('/api/driver/location', { action: 'STOP', reason }); }
       catch { /* the server's own timeout closes it if this never arrives */ }
     }
+    /* SHARING TURNED OFF BY THE DRIVER, remembered for this route so he can turn it back on; any other end
+       of sharing (the day closed, the server closed it) forgets it. */
+    store.write(TURNED_OFF_KEY, had && reason === 'DRIVER_STOPPED'
+      ? { route_id: had.route_id, date: had.date, at: new Date(now()).toISOString() } : null);
     session = null;
     persist();
     changed();

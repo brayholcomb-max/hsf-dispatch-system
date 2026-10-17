@@ -21,7 +21,8 @@
  *          queue_probe, queue_corrupt, identity_ok,
  *          route_id, route_version, local_route_id, local_route_version,
  *          stop_count_server, stop_count_local, truck_matches,
- *          unsent_events, dead_events }
+ *          unsent_events, dead_events,
+ *          location: { provider, permission, precision, services, low_power, error } }
  *   GET  → this phone's most recent receipt
  */
 
@@ -30,6 +31,8 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb }
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { recordLocationPermission } from '../../_lib/location-permission.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const VERDICTS = new Set(['READY', 'NOT_READY', 'UNKNOWN']);
 
@@ -110,7 +113,17 @@ export const onRequestPost = handler(async (context) => {
       ? null : String(body.route_on_server).toUpperCase()
   ).run();
 
-  return ok({ recorded: true, readiness_id: id, checked_at: ts, verdict, reason_codes: reasons });
+  /* WHAT THE PHONE IS ALLOWED TO DO WITH LOCATION (release-c location). Sent with the check, stored on its
+     own (location-permission.mjs) and only when it changed. Never part of the verdict. */
+  let location = null;
+  if (body.location && typeof body.location === 'object') {
+    const res = await recordLocationPermission(db, { driverId: who.driverId, deviceId: who.deviceId || null,
+      report: body.location }).catch(() => null);
+    location = res ? res.state : null;
+    if (res && res.changed) eventsInBackground(context, db);
+  }
+
+  return ok({ recorded: true, readiness_id: id, checked_at: ts, verdict, reason_codes: reasons, location });
 });
 
 export const onRequestGet = handler(async (context) => {

@@ -42,6 +42,7 @@ import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_l
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
+import { locationProblems } from '../../_lib/location-permission.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -181,6 +182,9 @@ export const onRequestGet = handler(async (context) => {
   /* A DRIVER WHO HAS NOT LEFT BY THE PLANNED TIME (notify-lyle-1), only on the business today:
      on any other day there is no clock to be late against. Started with the other reads. */
   const notStartedP = quiet(date === bizToday ? routesNotStarted(db, { date }) : Promise.resolve([]));
+  /* release-c location: a driver on this day's or the next day's route whose phone is not sharing location
+     properly. Started with the other early reads. */
+  const locationP = quiet(locationProblems(db, { days: [date, tomorrow] }));
   /* WHAT EACH DRIVER IS DOING, read once and reused — and the moment the last
      delivery was recorded, for the ones whose closeout is still open. */
   const workP = quiet(routesP.then(async ({ results: rs = [] }) => {
@@ -637,6 +641,17 @@ export const onRequestGet = handler(async (context) => {
       { route_id: ns.route_id, driver_id: ns.driver_id, route_date: ns.route_date, minutes_late: ns.minutes_late,
         late_level: ns.level, open_stops: ns.open_stops,
         recommended_action: 'Call ' + first + '. If they cannot go, open the day and move the deliveries.' });
+  }
+
+  /* NOT ON ALWAYS, LOCATION OFF, NOT PRECISE, OR SHARING TURNED OFF (release-c location, owner 2026-10-16).
+     Only what a phone actually reported (location-permission.mjs): a phone that never said, or said it does
+     not know, raises nothing here. The route in progress is HARD; tomorrow's is a warning the night before,
+     while there is time to fix it. One action: call him. The words to tell him are on the card. */
+  for (const p of (await locationP.catch(() => [])) || []) {
+    add(p.is_today ? 'HARD' : 'WARN', 'DRIVER_LOCATION_NOT_ALWAYS', p.headline, p.detail,
+      { driver_id: p.driver_id, route_id: p.route_id, route_date: p.route_date, for_date: p.route_date,
+        driver_phone: p.driver_phone, location_problem: p.problem, location_problems: p.problems,
+        location_phone: p.phone, recommended_action: p.tell });
   }
 
   /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY

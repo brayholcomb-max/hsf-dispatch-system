@@ -3115,6 +3115,7 @@
         : '<button type="button" class="trk-open" data-act="now-driver" data-id="' + esc(d.driver_id) + '">' +
             '<strong class="trk-name">' + esc(d.driver_name) + '</strong><span class="trk-go" aria-hidden="true">›</span></button>') +
       nowSeenHtml(d.seen) +
+      nowLocationCheckHtml(d.location_check, d, detail) +
       (act.says ? '<p class="trk-act"><strong>' + esc(act.says) + '</strong>' +
         (since ? ' <span class="sub">since ' + esc(since) + '</span>' : '') + '</p>' : '') +
       (d.motion && d.motion.says ? '<p class="trk-motion">' + esc(d.motion.says) + '</p>' : '') +
@@ -3708,6 +3709,48 @@
       '" data-act="' + act + '"' + a + '>' + label + '</button>';
   }
   function deadRow(btnHtml) { return btnHtml ? '<div class="rowcard-actions">' + btnHtml + '</div>' : ''; }
+
+  /* WHAT HIS PHONE SAID ABOUT LOCATION (release-c location), behind one tap: the facts under the card, in
+     the phone's own terms. "Not reported" is said as such; nothing here is a guess. */
+  var LOC_PERMISSION_WORDS = { ALWAYS: 'Always', WHEN_IN_USE: 'While Using the App', DENIED: 'Off (Never)',
+    RESTRICTED: 'Blocked by a restriction', NOT_DETERMINED: 'Not answered yet',
+    GRANTED: 'Allowed, only while HSF is open', PROMPT: 'Ask (not answered yet)', UNKNOWN: 'Not reported' };
+  var LOC_ONOFF_WORDS = { ON: 'On', OFF: 'Off', UNKNOWN: 'Not reported by this app version' };
+  function locFirstUpper(title) { return String(title || 'him').split(/[\s\u2019']/)[0].toUpperCase(); }
+  function locWhen(iso) {
+    var t = Date.parse(iso || '');
+    if (!isFinite(t)) return '';
+    var day = HSFBusinessDate.today(t);
+    return nowClock(iso) + (day === HSFBusinessDate.today() ? '' : ', ' + satDateWords(day));
+  }
+  function locPhoneDetailsHtml(ph) {
+    if (!ph) return '';
+    var prec = ph.precision === 'PRECISE' ? 'Precise' : (ph.precision === 'APPROXIMATE' ? 'Approximate' : 'Not known yet');
+    if (ph.precision_basis === 'FIXES') {
+      prec += ph.accuracy_m ? ' (his positions are about ' + Math.round(ph.accuracy_m) + ' m wide)' : ' (from his positions)';
+    }
+    var row = function (k, v) { return '<li><span class="sub">' + k + ':</span> ' + esc(v) + '</li>'; };
+    return '<details class="loc-more" data-loc-details><summary>What his phone said</summary><ul class="loc-facts">' +
+      row('App', ph.provider === 'NATIVE_BACKGROUND' ? 'HSF Driver iPhone app'
+        : (ph.provider === 'WEB_FOREGROUND' ? 'HSF in Safari or on the Home Screen (shares only while open)' : 'Not reported')) +
+      row('Location permission', LOC_PERMISSION_WORDS[ph.permission] || 'Not reported') +
+      row('Precise Location', prec) +
+      row('Location Services', LOC_ONOFF_WORDS[ph.services] || LOC_ONOFF_WORDS.UNKNOWN) +
+      row('Low Power Mode', LOC_ONOFF_WORDS[ph.low_power] || LOC_ONOFF_WORDS.UNKNOWN) +
+      (ph.sharing_off_at ? row('Sharing turned off', locWhen(ph.sharing_off_at)) : '') +
+      row('Last reported', ph.reported_at ? locWhen(ph.reported_at) : 'Never') +
+    '</ul></details>';
+  }
+  /* The same card on NOW, inside his truck card. */
+  function nowLocationCheckHtml(lc, d, detail) {
+    if (!lc) return '';
+    return '<div class="exc trk-loccheck" data-loc-problem="' + esc(lc.problem) + '">' +
+      '<p class="exc-who">' + esc(lc.headline) + '</p>' +
+      '<p class="exc-what">' + esc(lc.detail || '') + '</p>' +
+      '<p class="exc-why">' + esc(lc.tell || '') + '</p>' +
+      (detail ? locPhoneDetailsHtml(lc.phone) : '') +
+    '</div>';
+  }
   function deadEndActions(nx) {
     var t = String(nx.type || ''), ot = String(nx.obligation_type || '');
     if (t === 'STOP_LEFT_UNFINISHED') {
@@ -3728,6 +3771,14 @@
       return (nx.driver_phone
         ? '<p class="sub exc-phone">Their number: <strong>' + esc(nx.driver_phone) + '</strong></p>' : '') +
         deadRow(d1 ? deadBtn('OPEN THE DAY', 'go-routes', { date: d1 }) : '');
+    }
+    if (t === 'DRIVER_LOCATION_NOT_ALWAYS') {
+      /* release-c location: ONE action, a call to him; the words to tell him are the card's last line, and
+         what his phone actually reported is one tap further. No phone on file: his card on NOW. */
+      return deadRow(nx.driver_phone
+          ? deadBtn('CALL ' + esc(locFirstUpper(nx.title)), 'call-driver', { phone: nx.driver_phone })
+          : deadBtn('SEE HIS LOCATION', 'now-open', { date: isoOf(nx.route_date), driver: nx.driver_id })) +
+        locPhoneDetailsHtml(nx.location_phone);
     }
     if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') {
       var d2 = isoOf(nx.for_date) || cardDayOf(nx, 'for_date');
@@ -9682,6 +9733,17 @@
       state.nowDriver = null; state.screen = 'now'; render(); window.scrollTo(0, 0); return;
     }
     if (act === 'now-driver') { state.nowDriver = id; render(); window.scrollTo(0, 0); return; }
+    /* release-c location: a driver's card on NOW for a given day, and a call to a driver from a card. */
+    if (act === 'now-open') {
+      var nod = t.getAttribute('data-date');
+      state.nowDate = nod && nod !== HSFBusinessDate.today() ? nod : null;
+      state.nowDriver = t.getAttribute('data-driver') || null; state.screen = 'now'; render(); window.scrollTo(0, 0); return;
+    }
+    if (act === 'call-driver') {
+      var cdn = String(t.getAttribute('data-phone') || '').replace(/[^0-9+]/g, '');
+      if (cdn) window.location.href = 'tel:' + cdn;
+      return;
+    }
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
     /* REORDER TEXTS DUE: TODAY's card opens the reorder rows of the shared customer-message queue
