@@ -7,12 +7,10 @@
  * those texts silently went out of date the moment the day changed.
  *
  * WHAT IT IS. Two drafts, built from the truth HSF already keeps, never sent by HSF:
- *   DRIVER_GROUP   one text for the drivers' group chat: the date, each driver's barn arrival,
- *                  planned departure and place in the loading order; one truck in the barn at a time;
- *                  help load, count and strap; bring your own wheelbarrow and strap (unless a
- *                  date-specific exception is recorded for that driver); app ready and phone charged;
- *                  GO only when actually leaving; reload times; expected returns; FINISH DAY; "if a
- *                  price in the app looks wrong, text Bray".
+ *   DRIVER_GROUP   one text for the drivers' group chat, the schedule and nothing else (crew-text-1,
+ *                  owner 10/17): per driver the barn time, the stops in order, a reload, done about;
+ *                  "not needed this time, thanks!" for everyone who said yes and got no route; one
+ *                  closing line. After it is sent, a change offers only what changed.
  *   LYLE           short: when Lyle must be at the barn, the first driver and the later arrivals, the
  *                  loading order, what drivers handle themselves, when he is out of the barn, the
  *                  reloads and the piles to stage before then, expected returns, and only the true
@@ -37,13 +35,14 @@
  * text stays as the record of what was sent; HSF never sends the new one and never pretends the old
  * one is current. See day-packet-store.mjs for the lifecycle.
  *
- * Pure builders: no write, no send. No customer detail in any text except a referral line (a stop's customer is
- * named when a driver referred them, owner 10/8). */
+ * Pure builders: no write, no send. The crew text names a stop as first name, last initial and town (owner 10/17);
+ * Lyle's text names a customer only on a referral line (owner 10/8). */
 import { committedPlan, repairSignals } from './committed-plan.mjs';
 import { phoneReadinessForDay, currentDriverGeneration } from './phone-readiness.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 import { businessToday } from './business-date.mjs';
 import { isStaleToday } from './readiness.mjs';
+import { isCanDrive } from './availability-state.mjs';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -238,46 +237,145 @@ function referralWords(lines) {
     (l.with_referrer ? '' : ', delivered by ' + l.driver + ' this time')).join('; ');
 }
 
-/* ------------------------------------------------------------------ THE DRIVER GROUP TEXT */
+/* ------------------------------------------------------------------ THE DRIVER GROUP TEXT (crew-text-1)
+   OWNER 2026-10-17: "a lot of these guys get constant confirmation ... don't add another feature just to add a
+   feature." The group text was a page of rules every driver already knows (one truck in the barn, tap GO, tap
+   FINISH DAY, a price looks wrong) and still left out the one thing Bray typed by hand every night: who each
+   driver goes to, in order. It is now the schedule and nothing else, in short lines, one block per driver:
+
+     Sunday Oct 18 schedule
+
+     Silas: at the barn 7:00 AM, loads first.
+     1. Mike D. (Cumming) around 8:10
+     Reload at the barn around 10:40
+     2. Ann S. (Canton) around 11:20
+     Done about 1:20 PM.
+
+     Tobin: not needed this time, thanks!
+
+     Everything's in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.
+
+   The barn line keeps its exact shape ("Silas: at the barn 7:00 AM"): pay starts at the barn time the sent text
+   told him (told-barn-time.mjs reads that line). "loads first" only when more than one truck loads; a reload
+   only where the plan has one. A customer is first name and last initial, with the town when the address
+   carries one: enough for a driver to recognise the stop, nothing a stranger reading the chat could use.
+   Every driver who said YES for the day and got no route gets one line (owner 10/17: nobody who offered
+   time goes unanswered). */
+export const CREW_CLOSING = 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.';
+const CREW_UNIT = /^([^:\n]+): (at the barn|not needed)/;
+export const notNeededLine = (name) => firstName(name) + ': not needed this time, thanks!';
+
+/* 527 -> "8:47": a stop time is an estimate inside a morning or an afternoon the driver already knows. */
+function clockShort(min) {
+  const m = Math.round(Number(min)), h = Math.floor(m / 60) % 24;
+  return ((h % 12) || 12) + ':' + String(m % 60).padStart(2, '0');
+}
+const clockShortOf = (t) => { const m = clockMin(t); return m === null ? null : clockShort(m); };
+
+/* "ZZ Silas McFarrow" -> "Silas M."; a single word stays as it is; nothing -> "Customer". */
+export function customerShort(name) {
+  const parts = String(name || '').replace(/^zz\s+/i, '').replace(/\b(mr|mrs|ms|dr)\.?\s+/ig, '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'Customer';
+  if (parts.length === 1) return parts[0];
+  const last = parts[parts.length - 1].replace(/[^A-Za-z]/g, '');
+  return parts[0] + (last ? ' ' + last[0].toUpperCase() + '.' : '');
+}
+
+/* The town from an address written "street, town, GA 30040". No comma, no town: the stop is said without one
+   rather than with a guess (canonical.mjs addressNeedsTown is the same caution at intake). */
+export function townOf(address) {
+  const parts = String(address || '').split(',').map((x) => x.trim()).filter(Boolean);
+  for (const part of parts.slice(1)) {
+    const t = part.replace(/\b\d{5}(?:-\d{4})?\b/g, '').replace(/\b(GA|Georgia|USA|US|United States)\b\.?/gi, '').replace(/\s+/g, ' ').trim();
+    if (/[A-Za-z]{2,}/.test(t) && !/^(apt|unit|ste|suite|lot|bldg)\b/i.test(t)) return t;
+  }
+  return null;
+}
+
 export function driverGroupText(f, drivers, { weather = null } = {}) {
-  const dw = dayWords(f.date);
-  const lines = ['Drivers, ' + dw + '.'];
   const { known, unknown } = loadingOrder(drivers);
-  const place = new Map();
-  [...known, ...unknown].forEach((d, i) => place.set(d.driver_id, i));
-  const about = f.plan.plan_kind === 'ROUTE' ? '' : 'about ';
-  for (const d of drivers) {
+  const byId = new Map(drivers.map((d) => [d.driver_id, d]));
+  const places = f.stopPlaces || {};
+  const refs = new Map(referralLines(f).map((r) => [String(r.order_id), r]));
+  const blocks = [dayWords(f.date) + ' schedule'];
+  for (const d of [...known, ...unknown]) {
+    const a = f.plan.assignments.find((x) => x.driver_id === d.driver_id) || {};
     const barn = clockMin(d.barn_at) !== null ? d.barn_at : GAP;
-    const out = clockMin(d.out_at) !== null ? about + d.out_at : GAP;
-    const pos = unknown.includes(d) || drivers.length < 2 ? '' : ' Loads ' + (ORDINAL[place.get(d.driver_id)] || (place.get(d.driver_id) + 1) + 'th') + '.';
-    lines.push(d.first_name + ': at the barn ' + barn + ', out ' + out + '.' + pos);
-  }
-  const reloadLines = [];
-  for (const d of drivers) for (const r of d.reloads) {
-    if (r.at_home_base) {
-      reloadLines.push(d.first_name + ' back at the barn ' + (r.back_at ? about + r.back_at : GAP) + ', out again ' + (r.leaves_barn ? about + r.leaves_barn : GAP));
-    } else {
-      reloadLines.push(d.first_name + ' reloads at ' + (r.load_point_name || 'the reload point') + ' ' + (r.loading_starts ? about + r.loading_starts : GAP));
+    const lines = [d.first_name + ': at the barn ' + barn + (drivers.length > 1 && known[0] === d ? ', loads first' : '') + '.'];
+    if (d.equipment) lines.push('Using ' + equipmentWords(d.equipment) + ' today.');
+    const reloadAt = new Map(d.reloads.map((r) => [Number(r.segment), r]));
+    let n = 0, seg = null;
+    for (const s of (a.stops || [])) {
+      const li = Number(s.load_index) || 1;
+      if (seg !== null && li !== seg && reloadAt.has(li)) {
+        const r = reloadAt.get(li);
+        const when = clockShortOf(r.at_home_base ? (r.back_at || r.loading_starts) : r.loading_starts);
+        lines.push('Reload at ' + (r.at_home_base ? 'the barn' : (r.load_point_name || 'the reload point')) + (when ? ' around ' + when : ''));
+      }
+      seg = li;
+      const pl = places[String(s.order_id)] || {};
+      const town = townOf(pl.address);
+      const ref = refs.get(String(s.order_id));
+      n += 1;
+      lines.push(n + '. ' + customerShort(s.customer_name || pl.customer_name || (ref && ref.customer)) + (town ? ' (' + town + ')' : '') +
+        (Number.isFinite(s.planned_arrival_min) ? ' around ' + clockShort(s.planned_arrival_min) : '') +
+        (ref ? ', ' + ref.referrer + '’s referral' : ''));
     }
+    const done = clockMin(d.back_at) !== null ? d.back_at : d.last_delivery_at;
+    if (done) lines.push('Done about ' + done + '.');
+    blocks.push(lines.join('\n'));
   }
-  if (reloadLines.length) lines.push('Reloads: ' + reloadLines.join('; ') + '.');
-  const backs = drivers.filter((d) => clockMin(d.back_at) !== null).slice().sort((x, y) => clockMin(x.back_at) - clockMin(y.back_at));
-  const noBack = drivers.filter((d) => clockMin(d.back_at) === null);
-  lines.push('Back at the barn: ' + [...backs.map((d) => d.first_name + ' ' + about + d.back_at), ...noBack.map((d) => d.first_name + ' ' + GAP)].join(', ') + '.');
-  const refs = referralLines(f);
-  if (refs.length) lines.push('Referrals go to the driver who referred them. ' + referralWords(refs) + '.');
-  lines.push('One truck in the barn at a time. Park clear until it is yours.');
-  lines.push('Help each other load, count and strap.');
-  const ex = drivers.filter((d) => d.equipment);
-  lines.push('Bring your own wheelbarrow and strap.' + (ex.length
-    ? ' Exception today: ' + ex.map((d) => d.first_name + ' has ' + equipmentWords(d.equipment) + (d.equipment.note ? ' (' + d.equipment.note + ')' : '')).join('; ') + '.' : ''));
-  lines.push('Before you leave home: the HSF app open with your name picked and the route downloaded, saved so it works with no signal, and your phone charged.');
-  lines.push('Tap GO only when you are actually leaving the barn.');
-  lines.push('Tap FINISH DAY when you are back.');
-  lines.push('If a price in the app looks wrong, text Bray.');
-  const body = plainText(lines.join('\n'));
+  const notNeeded = (f.notNeeded || []).filter((x) => !byId.has(x.driver_id)).map((x) => notNeededLine(x.driver_name))
+    .sort((x, y) => x.localeCompare(y));
+  if (notNeeded.length) blocks.push(notNeeded.join('\n'));
+  blocks.push(CREW_CLOSING);
+  const body = plainText(blocks.join('\n\n'));
   const w = weather ? plainText(String(weather).trim()) : '';
-  return { body, text: w ? body + '\n' + w : body };
+  return { body, text: w ? body + '\n' + w : body, material: crewMaterial(body) };
+}
+
+/* ------------------------------------------------------------------ WHAT COUNTS AS A CHANGE (crew-text-1)
+   One unit per driver, keyed by first name: his block, or his "not needed" line. A unit's MATERIAL is its words
+   without the estimates (stop "around" times, "Done about"): the barn time, the stops and their order, a reload,
+   HSF gear, a referral, or being not needed. The group text's fingerprint is the material, so a stop estimate
+   that drifts ten minutes never re-asks Bray to text anybody (owner 10/17: changes only when something actually
+   changes); a new barn time or a stop added, moved or dropped does. Read from the words themselves, so the text
+   that was sent (day_packets.text) and the draft are compared the same way. */
+export function isCrewText(text) { return String(text || '').includes(CREW_CLOSING); }
+export function crewUnits(text) {
+  const units = new Map();
+  for (const block of String(text || '').split(/\n\s*\n/)) {
+    const lines = block.split('\n').filter((l) => l.trim());
+    if (!lines.length || !CREW_UNIT.test(lines[0])) continue;
+    if (/: not needed/.test(lines[0])) {
+      for (const l of lines) { const m = CREW_UNIT.exec(l); if (m) units.set(m[1], l); }
+    } else units.set(CREW_UNIT.exec(lines[0])[1], lines.join('\n'));
+  }
+  return units;
+}
+const unitMaterial = (u) => u.split('\n').filter((l) => !/^Done about /.test(l))
+  .map((l) => l.replace(/ around \d{1,2}:\d{2}(?: [AP]M)?/g, '')).join('\n');
+export function crewMaterial(text) {
+  return [...crewUnits(text).entries()].sort((x, y) => x[0].localeCompare(y[0])).map(([, u]) => unitMaterial(u)).join('\n\n');
+}
+
+/* THE RE-OFFER SAYS ONLY WHAT CHANGED. `sentText` is the full text that was sent; `nowText` is today's draft.
+   A driver whose unit changed (or who is new) gets his whole block again, so his one message is complete; a
+   driver who was on the text and is not any more is told he is not needed. Unchanged drivers hear nothing.
+   A sent text that is not in this shape (an older format) gets the whole current text instead. */
+export function crewUpdateText(date, sentText, nowText) {
+  if (!isCrewText(sentText)) return nowText;
+  const before = crewUnits(sentText), now = crewUnits(nowText);
+  const out = [];
+  let routed = false;
+  for (const [name, u] of now) {
+    if (before.has(name) && unitMaterial(before.get(name)) === unitMaterial(u)) continue;
+    out.push(u);
+    if (!/: not needed/.test(u)) routed = true;
+  }
+  for (const name of before.keys()) if (!now.has(name)) out.push(name + ': not needed this time, thanks!');
+  if (!out.length) return nowText;
+  return plainText(['Update for ' + dayWords(date) + ', only what changed', ...out, ...(routed ? [CREW_CLOSING] : [])].join('\n\n'));
 }
 
 /* ------------------------------------------------------------------ LYLE'S TEXT */
@@ -381,7 +479,8 @@ export function buildDayPacket(f) {
   const lyle = lyleText(f, drivers, timeline, { weather });
   const changed = !!(f.repair && f.repair.needed);
   const texts = {
-    DRIVER_GROUP: { kind: 'DRIVER_GROUP', words: KIND_WORDS.DRIVER_GROUP, text: group.text, fingerprint: fingerprintOf(group.body),
+    /* The crew text's fingerprint is its MATERIAL (crewMaterial): estimates drifting never make it stale. */
+    DRIVER_GROUP: { kind: 'DRIVER_GROUP', words: KIND_WORDS.DRIVER_GROUP, text: group.text, fingerprint: fingerprintOf(group.material),
       gaps: (group.body.match(/\(not in the plan yet\)/g) || []).length },
     LYLE: { kind: 'LYLE', words: KIND_WORDS.LYLE, text: lyle.text, fingerprint: fingerprintOf(lyle.body),
       gaps: (lyle.body.match(/\(not in the plan yet\)/g) || []).length, owner_out: lyle.owner_out, staged: lyle.staged }
@@ -441,9 +540,22 @@ export async function dayPacketFacts(db, date, { env = null, requestUrl = null, 
        FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
       WHERE o.id IN (${refMarks}) AND o.preferred_driver_id IS NOT NULL`
   ).bind(...stopIds).all().catch(() => ({ results: [] }))).results || []) : [];
+  /* The crew text names each stop by the customer's first name, last initial and town (crew-text-1). */
+  const placeRows = stopIds.length ? ((await db.prepare(
+    `SELECT id AS order_id, customer_name, address FROM orders WHERE id IN (${refMarks})`
+  ).bind(...stopIds).all().catch(() => ({ results: [] }))).results || []) : [];
+  const stopPlaces = Object.fromEntries(placeRows.map((r) => [String(r.order_id), { customer_name: r.customer_name || null, address: r.address || null }]));
+  /* Everyone who said YES for the day and has no route on it is answered in the same text (owner 10/17). YES is
+     availability-state's CAN_DRIVE (isCanDrive), never a string read here; an inactive driver is not on the crew. */
+  const yesRows = plan ? ((await db.prepare(
+    `SELECT a.driver_id, a.response, d.display_name AS driver_name FROM driver_availability a JOIN drivers d ON d.id = a.driver_id
+      WHERE a.delivery_date = ? AND COALESCE(d.active, 1) = 1`
+  ).bind(date).all().catch(() => ({ results: [] }))).results || []) : [];
+  const notNeeded = yesRows.filter((r) => isCanDrive(r) && !driverIds.includes(r.driver_id))
+    .map((r) => ({ driver_id: r.driver_id, driver_name: r.driver_name }));
   const weatherRow = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`).bind(WEATHER_KEY(date)).first().catch(() => null);
   let weather = null;
   try { const v = weatherRow ? JSON.parse(weatherRow.value_json) : null; weather = v && typeof v.line === 'string' && v.line.trim() ? v.line.trim() : null; } catch { weather = null; }
-  return { date, plan, repair, phones, availability, gear, departed, trucks, equipment, referrals, weather,
+  return { date, plan, repair, phones, availability, gear, departed, trucks, equipment, referrals, weather, stopPlaces, notNeeded,
     isToday: date === businessToday(now) };
 }

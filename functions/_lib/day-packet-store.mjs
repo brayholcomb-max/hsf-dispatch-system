@@ -13,6 +13,8 @@
  *   4. The plan changes in a way that changes the draft's words (a time, the order, a reload, a driver,
  *      an equipment exception). The stored SENT row is NOT rewritten: it is the record of what was
  *      sent. packetStates() reports STALE_NEW_PLAN beside it with the regenerated draft, NOT SENT.
+ *      For the crew text "changes the words" means its material (a barn time, a stop, a reload, gear, not
+ *      needed), never a drifting estimate, and the draft offered is only what changed (crew-text-1).
  *      Nothing is ever sent for the person, and the old text is never called current.
  *   5. While the day has changed since it was sent and the updated routes are not sent yet
  *      (repairSignals), the state is PLAN_CHANGING: no draft is offered, because it would describe
@@ -21,7 +23,7 @@
  * packetStates() is pure over (built packet, stored rows). The writers are small and each refuses
  * what it cannot stand behind. */
 import { newId, nowIso, audit } from './db.mjs';
-import { GAP, KINDS, KIND_WORDS, WEATHER_KEY, dayPacketFacts, buildDayPacket } from './day-packet.mjs';
+import { GAP, KINDS, KIND_WORDS, WEATHER_KEY, dayPacketFacts, buildDayPacket, crewUpdateText, isCrewText } from './day-packet.mjs';
 
 export const STATES = Object.freeze({
   NO_ROUTES: 'NO_ROUTES',
@@ -76,9 +78,16 @@ export function packetStates(built, rows) {
     } else if (sentRows.some((r) => r.fingerprint === t.fingerprint)) {
       /* Words that were sent and are the day's words again (a change undone) are still true. */
       state = STATES.SENT; sent = sentView(sentRows.filter((r) => r.fingerprint === t.fingerprint).pop());
+    } else if (kind === 'DRIVER_GROUP' && latestSent && !isCrewText(latestSent.text) && latestSent.plan_version === built.plan_version) {
+      /* A crew text sent in the older format (before crew-text-1) has a fingerprint over different words. For the
+         same plan version it is still what the drivers were told; re-asking for it would be one more needless text. */
+      state = STATES.SENT; sent = sentView(latestSent);
     } else if (latestSent) {
       state = STATES.STALE_NEW_PLAN; previous = sentView(latestSent);
-      draft = { text: t.text, fingerprint: t.fingerprint, plan_version: built.plan_version, generated_at: persistedDraft ? persistedDraft.generated_at : null,
+      /* The crew hears only what changed (crew-text-1): the drivers whose barn time or stops moved, and anyone
+         who is not needed any more. `text` on the row is the full draft that was sent, whatever was edited. */
+      const words = kind === 'DRIVER_GROUP' ? crewUpdateText(built.date, latestSent.text, t.text) : t.text;
+      draft = { text: words, fingerprint: t.fingerprint, changes_only: words !== t.text, plan_version: built.plan_version, generated_at: persistedDraft ? persistedDraft.generated_at : null,
         persisted: !!persistedDraft, gaps: t.gaps };
     } else {
       state = STATES.NOT_SENT;
@@ -142,7 +151,9 @@ export async function markSent(db, date, { kind, fingerprint, text = null, actor
   if (String(fingerprint || '') !== t.fingerprint) {
     return { ok: false, code: 'STALE_DRAFT', says: 'The plan changed since you opened this. Here is the new draft; nothing was recorded.', states: packetStates(built, rows) };
   }
-  const words = String(text === null || text === undefined || text === '' ? t.text : text).trim();
+  /* No words from the screen: what was offered (for a stale crew text, only what changed). */
+  const offered = (packetStates(built, rows).kinds[kind] || {}).draft;
+  const words = String(text === null || text === undefined || text === '' ? (offered ? offered.text : t.text) : text).trim();
   if (!words) return { ok: false, code: 'EMPTY', says: 'There is no text to record.' };
   if (words.includes(GAP)) {
     return { ok: false, code: 'GAPS_REMAIN', says: 'The text still says ' + GAP + '. Fix the plan, or take that part out of the text, then tell HSF you sent it.' };

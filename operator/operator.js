@@ -17473,8 +17473,12 @@
       } else {
         var gaps = (dpTextFor(dp, k).split(DP_GAP).length - 1);
         body = (p.state === 'STALE_NEW_PLAN'
-            ? '<p class="dp-stale" data-dp-stale><strong>STALE, NEW PLAN.</strong> ' + (p.previous_sent
-                ? 'The text sent ' + dpWhoWhen(p.previous_sent) + ' is for an older plan. Do not rely on it. This is the new draft, and it is NOT SENT.' : '') + '</p>' +
+            ? (p.draft.changes_only
+              /* crew-text-1: the crew hears only what changed, not the whole schedule again. */
+              ? '<p class="dp-stale" data-dp-stale data-dp-changes-only><strong>SOMETHING CHANGED.</strong> This says only what changed since the text sent ' +
+                  dpWhoWhen(p.previous_sent) + '. It is NOT SENT.</p>'
+              : '<p class="dp-stale" data-dp-stale><strong>STALE, NEW PLAN.</strong> ' + (p.previous_sent
+                ? 'The text sent ' + dpWhoWhen(p.previous_sent) + ' is for an older plan. Do not rely on it. This is the new draft, and it is NOT SENT.' : '') + '</p>') +
               (p.previous_sent ? '<details class="dp-old"><summary>What was sent</summary><pre class="dp-text dp-text--old">' + esc(p.previous_sent.text) + '</pre></details>' : '')
             : '<p class="sub" data-dp-meta>' + (p.draft.generated_at ? 'Drafted ' + esc(dpClock(p.draft.generated_at)) + ' from plan ' : 'Drafted now from plan ') +
               esc(String(p.draft.plan_version == null ? '?' : p.draft.plan_version)) + '. Not sent.</p>') +

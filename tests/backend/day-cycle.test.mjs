@@ -15,6 +15,7 @@
 import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, nextDeliveryDay, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
 import { readFileSync } from 'node:fs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
+import { weekday } from '../../functions/_lib/day-packet.mjs';
 
 let passes = 0, failures = 0;
 const ok = (what, cond, got) => {
@@ -380,7 +381,7 @@ async function partC() {
     jc = cardOf(await today(LYLE_T));
     /* THE DRIVER GROUP TEXT AND LYLE'S TEXT are the stage after the customer texts (owner-review-train-3). */
     eq('customer texts sent: the driver and Lyle texts are the stage, with one button',
-      [jc.stage, jc.concern.head, jc.action && jc.action.act, jc.stage_words], ['DRIVER_LYLE_PACKET', 'DRIVER & LYLE TEXTS READY', 'day-packet', 'DRIVER & LYLE TEXTS']);
+      [jc.stage, jc.concern.head, jc.action && jc.action.act, jc.stage_words], ['DRIVER_LYLE_PACKET', 'TEXT THE CREW FOR ' + weekday(jc.date).toUpperCase(), 'day-packet', 'DRIVER & LYLE TEXTS']);
     {
       const { loadDayPacket, markSent } = await import('../../functions/_lib/day-packet-store.mjs');
       const pk = await loadDayPacket(db, D);

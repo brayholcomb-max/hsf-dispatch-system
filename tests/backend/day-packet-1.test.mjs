@@ -21,7 +21,7 @@
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
-import { buildDayPacket, fingerprintOf, firstName, plainText, clockMin, GAP } from '../../functions/_lib/day-packet.mjs';
+import { buildDayPacket, fingerprintOf, firstName, plainText, clockMin, GAP, CREW_CLOSING } from '../../functions/_lib/day-packet.mjs';
 import { packetStates } from '../../functions/_lib/day-packet-store.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck, approveDay } from './_approve-helper.mjs';
@@ -65,19 +65,16 @@ const facts = (over = {}) => ({
   const g = p.texts.DRIVER_GROUP.text, j = p.texts.LYLE.text;
   eq('two drafts, one for the drivers\' group and one for Lyle', Object.keys(p.texts).sort(), ['DRIVER_GROUP', 'LYLE']);
   eq('the plan version it was drafted from', p.plan_version, 3);
-  ok('GROUP: opens with the date', /^Drivers, Saturday May 17\./.test(g), g);
-  ok('GROUP: each driver\'s barn arrival, planned departure and place in the loading order, exact',
-    /Lowell: at the barn 7:30 AM, out 7:50 AM\. Loads 1st\./.test(g) && /Wren: at the barn 8:15 AM, out 8:35 AM\. Loads 2nd\./.test(g), g);
-  ok('GROUP: a reload with its exact times', /Reloads: Lowell back at the barn 10:40 AM, out again 11:05 AM\./.test(g), g);
-  ok('GROUP: expected returns, earliest first', /Back at the barn: Wren 12:05 PM, Lowell 1:20 PM\./.test(g), g);
-  ok('GROUP: only one truck in the barn, the others park clear', /One truck in the barn at a time\. Park clear until it is yours\./.test(g), g);
-  ok('GROUP: help load, count and strap', /Help each other load, count and strap\./.test(g), g);
-  ok('GROUP: bring your own wheelbarrow and strap, no exception today', /Bring your own wheelbarrow and strap\.$/m.test(g) && !/Exception today/.test(g), g);
-  ok('GROUP: app ready (paired, saved for no signal) and phone charged', /the HSF app open with your name picked and the route downloaded, saved so it works with no signal, and your phone charged/.test(g), g);
-  ok('GROUP: GO only when actually leaving; FINISH DAY; a wrong price goes to Bray', /Tap GO only when you are actually leaving the barn\./.test(g) &&
-    /Tap FINISH DAY when you are back\./.test(g) && /If a price in the app looks wrong, text Bray\./.test(g), g);
-  ok('GROUP: short (13 lines or fewer) and no customer detail', g.split('\n').length <= 13 && !/o1|o2|o3|o4|o5/.test(g), g.split('\n').length);
-  ok('GROUP: a road-checked plan says times without "about"', !/\babout\b/.test(g), g);
+  /* crew-text-1 (owner 10/17): the crew text is the schedule and nothing else; its own suite is crew-text.test.mjs. */
+  ok('GROUP: opens with the day', /^Saturday May 17 schedule\n\n/.test(g), g);
+  ok('GROUP: each driver\'s barn time (the exact line pay reads), and who loads first',
+    /^Lowell: at the barn 7:30 AM, loads first\.$/m.test(g) && /^Wren: at the barn 8:15 AM\.$/m.test(g), g);
+  ok('GROUP: a reload between the stops, with its time', /^2\. .*\nReload at the barn around 10:40\n3\. /m.test(g), g);
+  ok('GROUP: done about, per driver', /^Done about 1:20 PM\.$/m.test(g) && /^Done about 12:05 PM\.$/m.test(g), g);
+  ok('GROUP: the rules every driver knows are gone; one closing line instead',
+    !/One truck in the barn|Tap GO|FINISH DAY|looks wrong/.test(g) && g.endsWith(CREW_CLOSING), g);
+  ok('GROUP: no order ids', !/o1|o2|o3|o4|o5/.test(g), g);
+  ok('GROUP: "about" only on the done time; the barn time is an instruction', (g.match(/\babout\b/g) || []).length === 2 && !/at the barn about/.test(g), g);
   ok('LYLE: when he must arrive, the first driver, later arrivals', /Be at the barn by 7:30 AM, when Lowell arrives\./.test(j) &&
     /First driver: Lowell 7:30 AM\. Later: Wren 8:15 AM\./.test(j), j);
   ok('LYLE: loading order and one truck in the barn', /Loading order: Lowell, then Wren\. One truck in the barn at a time; the others park clear\./.test(j), j);
@@ -91,8 +88,8 @@ const facts = (over = {}) => ({
   ok('nothing is missing, so no marker anywhere', !g.includes(GAP) && !j.includes(GAP) && p.texts.DRIVER_GROUP.gaps === 0 && p.texts.LYLE.gaps === 0);
   ok('drafts only', /^NOTHING/.test(p.sends));
   const est = buildDayPacket(facts({ plan: { ...facts().plan, plan_kind: 'CAPACITY_DRAFT' } }));
-  ok('an estimated plan says "about" for departures, reloads and returns but never for a barn arrival',
-    /at the barn 7:30 AM, out about 7:50 AM/.test(est.texts.DRIVER_GROUP.text) && /back at the barn about 10:40 AM/.test(est.texts.DRIVER_GROUP.text) && /Wren about 12:05 PM/.test(est.texts.DRIVER_GROUP.text));
+  ok('an estimated plan never says "about" for a barn arrival (it is an instruction)',
+    /^Lowell: at the barn 7:30 AM, loads first\.$/m.test(est.texts.DRIVER_GROUP.text), est.texts.DRIVER_GROUP.text);
 }
 
 console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and marked ==');
@@ -103,13 +100,13 @@ console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and m
   ex.plan.assignments[1].finishes = null;
   const p = buildDayPacket(ex);
   const g = p.texts.DRIVER_GROUP.text, j = p.texts.LYLE.text, wren = p.drivers[1];
-  ok('GROUP: a missing barn arrival and departure carry the visible marker, not a guess', new RegExp('Wren: at the barn ' + GAP.replace(/[()]/g, '\\$&') + ', out ' + GAP.replace(/[()]/g, '\\$&') + '\\.').test(g), g);
-  ok('GROUP: a missing return carries the marker', g.includes('Wren ' + GAP) && /Back at the barn: Lowell 1:20 PM, Wren/.test(g), g);
-  ok('GROUP: a driver with no loading time is not given a place in the loading order', !/Wren:.*Loads (1st|2nd)/.test(g), g);
+  ok('GROUP: a missing barn arrival carries the visible marker, not a guess', g.includes('Wren: at the barn ' + GAP + '.'), g);
+  ok('GROUP: a missing return is left out, not guessed (an estimate is not an instruction)', !/Wren[^\n]*\n(?:[^\n]+\n)*Done about/.test(g.split('\n\n').find((b) => b.startsWith('Wren')) + '\n'), g);
+  ok('GROUP: a driver with no loading time does not load first', !/Wren:.*loads first/.test(g), g);
   ok('LYLE: Wren\'s arrival and return carry the marker, and Lyle is not told Wren arrives at a guessed time', j.includes('Wren ' + GAP) && !/Wren 8:15/.test(j), j);
   ok('the owner is told which facts are missing, in words', wren.missing.some((m) => /Barn arrival time for Wren/.test(m)) &&
     wren.missing.some((m) => /Departure time for Wren/.test(m)) && wren.missing.some((m) => /Return time for Wren/.test(m)), wren.missing);
-  ok('the gap count is on each draft', p.texts.DRIVER_GROUP.gaps >= 3 && p.texts.LYLE.gaps >= 2, [p.texts.DRIVER_GROUP.gaps, p.texts.LYLE.gaps]);
+  ok('the gap count is on each draft', p.texts.DRIVER_GROUP.gaps >= 1 && p.texts.LYLE.gaps >= 2, [p.texts.DRIVER_GROUP.gaps, p.texts.LYLE.gaps]);
   ok('no time is made up: every clock in a text is a clock in the plan', (() => {
     const clocks = (g + '\n' + j).match(/\d{1,2}:\d{2} [AP]M/g) || [];
     const plan = JSON.stringify(ex.plan.assignments);
@@ -119,19 +116,19 @@ console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and m
   lastOnly.plan.assignments[0].stops[2].planned_departure_min = 12 * 60 + 30;
   const lo = buildDayPacket(lastOnly);
   ok('a repaired day (no barn return) names the return as missing, with the last delivery from the plan, and adds no drive home',
-    lo.drivers[0].missing.some((m) => /Return time for Lowell: not in the sent plan; the last delivery should be done about 12:30 PM\./.test(m)) && lo.texts.DRIVER_GROUP.text.includes('Lowell ' + GAP), lo.drivers[0].missing);
+    lo.drivers[0].missing.some((m) => /Return time for Lowell: not in the sent plan; the last delivery should be done about 12:30 PM\./.test(m)) && /^Done about 12:30 PM\.$/m.test(lo.texts.DRIVER_GROUP.text), lo.drivers[0].missing);
 }
 
 console.log('\n== THE EQUIPMENT EXCEPTION ==');
 {
   const e = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_b', hsf_wheelbarrow: 1, hsf_strap: 0, note: 'his own is broken' }] }));
   const g = e.texts.DRIVER_GROUP.text, j = e.texts.LYLE.text;
-  ok('GROUP: bring your own, except the driver with a recorded exception', /Bring your own wheelbarrow and strap\. Exception today: Wren has HSF's wheelbarrow \(his own is broken\)\./.test(g), g);
+  ok('GROUP: the driver with a recorded exception is told in his own block', /^Wren: at the barn 8:15 AM\.\nUsing HSF's wheelbarrow today\.$/m.test(g) && !/^Lowell:[^\n]*\nUsing/m.test(g), g);
   ok('LYLE: told which driver has HSF gear', /\(Wren has HSF's wheelbarrow today\)/.test(j), j);
   ok('the driver\'s row carries the exception for the Operator\'s toggle', e.drivers[1].equipment.hsf_wheelbarrow === true && e.drivers[1].equipment.hsf_strap === false && e.drivers[0].equipment === null, e.drivers.map((d) => d.equipment));
   const both = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 1, hsf_strap: 1, note: null }, { driver_id: 'drv_b', hsf_wheelbarrow: 0, hsf_strap: 1, note: null }] }));
-  ok('wheelbarrow and strap, per driver', /Lowell has HSF's wheelbarrow and strap; Wren has HSF's strap\./.test(both.texts.DRIVER_GROUP.text), both.texts.DRIVER_GROUP.text);
-  ok('an exception row with both off is no exception', !/Exception today/.test(buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 0, hsf_strap: 0, note: 'x' }] })).texts.DRIVER_GROUP.text));
+  ok('wheelbarrow and strap, per driver', /Using HSF's wheelbarrow and strap today\./.test(both.texts.DRIVER_GROUP.text) && /Using HSF's strap today\./.test(both.texts.DRIVER_GROUP.text), both.texts.DRIVER_GROUP.text);
+  ok('an exception row with both off is no exception', !/Using HSF/.test(buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 0, hsf_strap: 0, note: 'x' }] })).texts.DRIVER_GROUP.text));
   ok('the exception changes the fingerprint of both texts (the draft\'s words changed)',
     e.texts.DRIVER_GROUP.fingerprint !== buildDayPacket(facts()).texts.DRIVER_GROUP.fingerprint && e.texts.LYLE.fingerprint !== buildDayPacket(facts()).texts.LYLE.fingerprint);
 }
@@ -141,9 +138,9 @@ console.log('\n== REFERRALS: said in both texts, where the stop is listed (ops-r
   const refs = [{ order_id: 'o4', customer_name: 'ZZ Pat Smith', driver_id: 'drv_b', driver_name: 'Wren Hale' }];
   const r = buildDayPacket(facts({ referrals: refs }));
   const g = r.texts.DRIVER_GROUP.text, j = r.texts.LYLE.text;
-  ok('GROUP: Referred by Wren, and "<Customer> is <Driver>\'s referral"', /Referred by Wren: Pat Smith is Wren\u2019s referral\./.test(g), g);
+  ok('GROUP: the referral is said on its stop', /^1\. Pat S\.[^\n]*, Wren\u2019s referral$/m.test(g), g);
   ok('LYLE: the same line where the day is listed', /Referrals: Referred by Wren: Pat Smith is Wren\u2019s referral\./.test(j), j);
-  ok('  the referrer drives it, so nothing is said about anyone else', !/delivered by/.test(g + j), g);
+  ok('  the referrer drives it, so nothing is said about anyone else', !/delivered by/.test(g + j), j);
   const other = buildDayPacket(facts({ referrals: [{ order_id: 'o4', customer_name: 'Pat Smith', driver_id: 'drv_a', driver_name: 'ZZ Lowell Ashby' }] }));
   ok('  an override (somebody else drives it) says who: "delivered by Wren this time"', /Pat Smith is Lowell\u2019s referral, delivered by Wren this time/.test(other.texts.LYLE.text), other.texts.LYLE.text);
   ok('  no referral, no line', !/Referred by/i.test(buildDayPacket(facts()).texts.DRIVER_GROUP.text + buildDayPacket(facts()).texts.LYLE.text));
@@ -169,7 +166,7 @@ console.log('\n== LYLE: reload piles away from the barn, and only the true excep
   off.plan.assignments[0].load_segments[1].load_point_name = 'Veterans Park';
   const p = buildDayPacket(off);
   ok('an off-barn reload: the wood Lyle brings there, with the pile size and the time', /Wood you bring to a reload point: Lowell 10:40 AM: 210 pieces to Veterans Park\./.test(p.texts.LYLE.text) && !/Reloads before you are out/.test(p.texts.LYLE.text), p.texts.LYLE.text);
-  ok('and the drivers are told where he reloads', /Lowell reloads at Veterans Park 10:40 AM/.test(p.texts.DRIVER_GROUP.text), p.texts.DRIVER_GROUP.text);
+  ok('and the drivers are told where he reloads', /^Reload at Veterans Park around 10:40$/m.test(p.texts.DRIVER_GROUP.text), p.texts.DRIVER_GROUP.text);
   const exc = buildDayPacket(facts({ phones: [{ driver_id: 'drv_a', state: 'ROUTE_STALE', ready: false, why: 'ROUTE', action: 'Ask Lowell to open HSF on Wi-Fi.' }, READY('drv_b')],
     availability: [{ driver_id: 'drv_a', response: 'YES' }, { driver_id: 'drv_b', response: 'YES', alt_status: 'PROPOSED' }],
     trucks: { drv_a: { id: 't_a', capacity: null }, drv_b: { id: 't_b', capacity: 4 } } }));
@@ -181,7 +178,7 @@ console.log('\n== LYLE: reload piles away from the barn, and only the true excep
   const today = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }] }));
   ok('on the day, unconfirmed gear is a Lyle exception; confirmed gear is silent', /To watch: Wren: required gear unconfirmed\./.test(today.texts.LYLE.text), today.texts.LYLE.text);
   const one = buildDayPacket(facts({ plan: { ...facts().plan, assignments: [A()] } }));
-  ok('one driver: no loading order line is invented', !/Loads 1st/.test(one.texts.DRIVER_GROUP.text) && /^One truck in the barn at a time\.$/m.test(one.texts.LYLE.text), one.texts.LYLE.text);
+  ok('one driver: no loading order is invented', !/loads first/.test(one.texts.DRIVER_GROUP.text) && /^One truck in the barn at a time\.$/m.test(one.texts.LYLE.text), one.texts.LYLE.text);
 }
 
 console.log('\n== FINGERPRINT: the plan\'s words, nothing else ==');
@@ -309,10 +306,11 @@ eq('both are NOT SENT', [G0.state, J0.state, p0.all_sent], ['NOT_SENT', 'NOT_SEN
 for (const a of planned) {
   const first = String((p0.drivers.find((d) => d.driver_id === (a.driver_id || a.driverId)) || {}).first_name);
   const segs = a.load_segments || [];
-  ok('exact times: ' + first + '\'s barn arrival and departure are the sent plan\'s own',
-    G0.draft.text.includes(first + ': at the barn ' + a.starts_at_barn + ', out ') && (!segs[0] || !segs[0].leaves_barn || G0.draft.text.includes(segs[0].leaves_barn)), G0.draft.text);
+  /* crew-text-1: the crew text carries the barn time and the stops; the departure is the app's, not the chat's. */
+  ok('exact times: ' + first + '\'s barn arrival is the sent plan\'s own',
+    new RegExp('^' + first + ': at the barn ' + a.starts_at_barn + '(, loads first)?\\.$', 'm').test(G0.draft.text), G0.draft.text);
   const lastBack = segs.length ? segs[segs.length - 1].back_at_barn : null;
-  if (lastBack) ok('exact times: ' + first + '\'s expected return is the sent plan\'s last back-at-barn', G0.draft.text.includes(first + ' ') && G0.draft.text.includes(lastBack), [first, lastBack]);
+  if (lastBack) ok('exact times: ' + first + '\'s expected return is the sent plan\'s last back-at-barn', G0.draft.text.split('\n\n').some((b) => b.startsWith(first + ': at the barn') && b.includes('\nDone about ' + lastBack + '.')), [first, lastBack]);
 }
 ok('Lyle\'s text names the first arrival from the plan', J0.draft.text.includes('Be at the barn by ' + [...planned].map((a) => a.starts_at_barn).sort((x, y) => clockMin(x) - clockMin(y))[0]), J0.draft.text);
 ok('no marker on a normally sent day, and no em dash', !G0.draft.text.includes(GAP) && !J0.draft.text.includes(GAP) && !DASH.test(G0.draft.text + J0.draft.text) && G0.gaps === 0);
@@ -353,7 +351,8 @@ const alphaD = p1.drivers[0];
 const eqr = await post({ action: 'EQUIPMENT', date: D, driver_id: alphaD.driver_id, hsf_wheelbarrow: true, hsf_strap: false, note: 'his own is in the shop' });
 ok('recorded: this driver has HSF\'s wheelbarrow on this date', eqr.status === 200 && eqr.data.equipment.hsf_wheelbarrow === true, eqr.data);
 const pe = await pk();
-ok('the group draft says it for him, Lyle\'s too', pe.packets.DRIVER_GROUP.draft && new RegExp('Exception today: ' + alphaD.first_name + ' has HSF\'s wheelbarrow \\(his own is in the shop\\)').test(pe.packets.DRIVER_GROUP.draft.text) &&
+ok('the group draft says it for him (in his own block, as only what changed), Lyle\'s too', pe.packets.DRIVER_GROUP.draft && pe.packets.DRIVER_GROUP.draft.changes_only === true &&
+  new RegExp('^' + alphaD.first_name + ': at the barn [^\\n]*\\nUsing HSF\'s wheelbarrow today\\.$', 'm').test(pe.packets.DRIVER_GROUP.draft.text) &&
   pe.packets.LYLE.draft.text.includes(alphaD.first_name + ' has HSF\'s wheelbarrow today'), pe.packets.DRIVER_GROUP.draft);
 eq('the sent text, which did not have the exception, is STALE, NEW PLAN: the old record is kept, the new draft is NOT SENT', [pe.packets.DRIVER_GROUP.state, pe.packets.DRIVER_GROUP.previous_sent !== null, pe.packets.DRIVER_GROUP.sent, pe.all_sent], ['STALE_NEW_PLAN', true, null, false]);
 ok('the exception is stored for that date and driver only', sql(`SELECT hsf_wheelbarrow || hsf_strap || '|' || note FROM day_packet_equipment WHERE delivery_date = ${lit(D)} AND driver_id = ${lit(alphaD.driver_id)}`) === '10|his own is in the shop' &&
