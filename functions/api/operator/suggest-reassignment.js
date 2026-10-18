@@ -37,6 +37,7 @@ import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
   from '../../_lib/optimizer/adapter.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
 import { checkCommitments } from '../../_lib/commitments.mjs';
+import { draftRouteRow } from '../../_lib/route-row.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -367,12 +368,11 @@ export const onRequestPost = handler(async (context) => {
     if (route) {
       routeId = route.id;
     } else {
-      routeId = newId('rte');
+      /* A route canceled by an approval that emptied it is this driver's row back (route-row.mjs). */
+      const row = await draftRouteRow(db, { date, driverId: m.to_driver_id, ts });
+      routeId = row.routeId;
       routeByDriver.set(m.to_driver_id, { id: routeId, driver_id: m.to_driver_id, status: 'DRAFT' });
-      statements.push(db.prepare(
-        `INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
-         VALUES (?, ?, ?, 'DRAFT', 0, ?, ?)`
-      ).bind(routeId, date, m.to_driver_id, ts, ts));
+      statements.push(row.statement);
     }
 
     if (!seqByDriver.has(routeId)) {

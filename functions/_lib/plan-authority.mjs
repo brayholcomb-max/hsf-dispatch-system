@@ -105,6 +105,8 @@ export async function issuePlanArtifact(db, {
     finishes: a.finishes || null,
     paid_minutes: num(a.paid_minutes),
     load_segments: Array.isArray(a.load_segments) ? a.load_segments : null,
+    /* Where the times came from, when that is not the planner's own plan (replan-after-drop-1). */
+    ...(a.times_basis ? { times_basis: String(a.times_basis) } : {}),
     stops: (a.stops || []).map((s) => ({
       order_id: String(s.order_id),
       planned_arrival_min: num(s.planned_arrival_min),

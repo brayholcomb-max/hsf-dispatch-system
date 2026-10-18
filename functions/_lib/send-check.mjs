@@ -315,7 +315,10 @@ export async function sendCheck(db, {
   /* ---- 5. TIMES ALREADY PASSED (S6) ---- */
   let past = [];
   const today = businessDate(nowMs);
-  if (source !== 'REPAIR' && date === today && list.length) {
+  /* A hand-arranged day's times are HSF's estimate for an order a person chose (replan-after-drop-1);
+     they were NULL before, so this check never judged them, and it still does not: re-arranging a
+     day under way must not be refused for an estimate the Operator never asked for. */
+  if (source !== 'REPAIR' && source !== 'MANUAL' && date === today && list.length) {
     const { results: stopRows = [] } = await db.prepare(
       `SELECT s.order_id, s.status, ${workEventCountSql('s')} AS events
          FROM route_stops s JOIN routes r ON r.id = s.route_id

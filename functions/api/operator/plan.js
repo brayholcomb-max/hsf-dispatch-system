@@ -43,6 +43,7 @@ import { sendCheck, sendCheckSummary, testNowMs, PAST_TIMES_REFUSAL } from '../.
 import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_lib/send-outcome.mjs';
 import { crewReport } from '../../_lib/crew-intent.mjs';
 import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
+import { timeHandArrangement, HAND_ORDER_BASIS } from '../../_lib/manual-times.mjs';
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -409,15 +410,12 @@ export const onRequestGet = handler(async (context) => {
           route_id: row.route_id, stops: []
         });
       }
-      /* NO PLANNED TIMES, DELIBERATELY (5.0H.44). A manually arranged day was
-         not scheduled by anything — the Operator chose the order by hand and
-         nobody computed when a truck reaches anyone. So the baseline is NULL,
-         which every reader treats as "no baseline", and the live view reports
-         progress without claiming the day is ahead or behind.
-
-         The alternative — carrying over times from the plan this arrangement
-         REPLACED — would be worse: it would measure a hand-built day against a
-         schedule for a different day and call the difference lateness. */
+      /* NO TIMES BORROWED FROM ANOTHER PLAN (5.0H.44). Carrying over times from
+         the plan this arrangement REPLACED would measure a hand-built day
+         against a schedule for a different day and call the difference
+         lateness. The stops start untimed here; the times are computed for THIS
+         order just below (replan-after-drop-1), and a route that cannot be
+         timed stays NULL, which every reader treats as "no baseline". */
       /* A trip of a split order keeps its portion when the day is re-arranged by hand
          (order-split-trips-1), so approval can tell the trips apart. */
       let visit = null;
@@ -438,6 +436,27 @@ export const onRequestGet = handler(async (context) => {
       });
     }
     const manualAssignments = [...byDriver.values()];
+    /* THE HAND ORDER, TIMED (replan-after-drop-1, production 10/17). Every route used to be frozen with
+       NULL times, so a driver dropping out of Sunday could not be repaired ("nothing sent says when he
+       leaves the barn") and the barn time, the PDF and the day-before windows had nothing to read. The
+       optimizer's own timing model is run on exactly this order (see manual-times.mjs); a route it
+       cannot time keeps NULL, alone. The times are estimates and say so; the order is still the
+       Operator's, and the fingerprint (driver + ordered orders) is unchanged by them. */
+    const handTimes = manualAssignments.length
+      ? await timeHandArrangement(db, context.env, date, manualAssignments).catch(() => ({ timed: new Map(), untimed: [] }))
+      : { timed: new Map(), untimed: [] };
+    for (const a of manualAssignments) {
+      const t = handTimes.timed.get(String(a.driver_id));
+      if (!t) continue;
+      const at = new Map(t.stops.map((st) => [st.order_id, st]));
+      for (const st of a.stops) {
+        const x = at.get(String(st.order_id)) || {};
+        st.planned_arrival_min = x.planned_arrival_min ?? null;
+        st.planned_departure_min = x.planned_departure_min ?? null;
+      }
+      Object.assign(a, { starts_at_barn: t.starts_at_barn, finishes: t.finishes, paid_minutes: t.paid_minutes,
+        load_segments: t.load_segments, times_basis: t.times_basis });
+    }
     const manualHash = await computeInputHash(db, date);
     const manualPlan = manualAssignments.length ? {
       engine: 'MANUAL — arranged by the Operator',
@@ -468,7 +487,15 @@ export const onRequestGet = handler(async (context) => {
       notes: ['You arranged these stops yourself. HSF has not checked the order ' +
               'against a map, and is not pretending to.',
               'Nothing here says this day fits. Approving it is what checks ' +
-              'capacity, loads and promised times.']
+              'capacity, loads and promised times.',
+              handTimes.timed.size
+                ? 'The times are HSF\u2019s estimate for your order (loading, barn trips and driving included).'
+                : 'HSF could not estimate times for this order, so none are sent.',
+              ...handTimes.untimed.map((u) => 'No times for ' +
+                ((manualAssignments.find((a) => a.driver_id === u.driver_id) || {}).driver_name || 'one driver') +
+                '\u2019s route: HSF could not time it in this order.')],
+      times_basis: handTimes.timed.size ? HAND_ORDER_BASIS : null,
+      untimed_routes: handTimes.untimed
     } : null;
 
     const manualPlanId = 'manual_' + date + '_' + manualHash.slice(0, 16);
@@ -477,13 +504,20 @@ export const onRequestGet = handler(async (context) => {
       driver_id: a.driver_id, stops: a.stops.map((st) => ({ order_id: st.order_id,
         ...(st.visit ? { visit: st.visit } : {}) }))
     }));
+    /* What approval freezes: the same decision, with the estimated times beside it. */
+    const manualTimed = manualAssignments.map((a) => ({
+      driver_id: a.driver_id, starts_at_barn: a.starts_at_barn || null, finishes: a.finishes || null,
+      paid_minutes: a.paid_minutes ?? null, load_segments: a.load_segments || null, times_basis: a.times_basis || null,
+      stops: a.stops.map((st) => ({ order_id: st.order_id, planned_arrival_min: st.planned_arrival_min,
+        planned_departure_min: st.planned_departure_min, ...(st.visit ? { visit: st.visit } : {}) }))
+    }));
 
     /* The server keeps this arrangement. Approval is checked against THIS row,
        not against anything the client sends back. */
     const manualArtifact = manualPlan ? await issuePlanArtifact(db, {
       planId: manualPlanId, date, source: 'MANUAL', dataMode: 'PRODUCTION',
       operatorId: (actor && actor.identity) || null,
-      assignments: manualCanonical, eligibleOrderIds: manualEligible,
+      assignments: manualTimed, eligibleOrderIds: manualEligible,
       inputHash: manualHash, travelBasis: 'ESTIMATED'
     }) : null;
 
@@ -618,7 +652,14 @@ export const onRequestGet = handler(async (context) => {
        * A day that ROLLING would offer as its own answer while a real signal says otherwise is
        * not what a person should be sent to send. `repairPlan` re-solves the whole future
        * honestly, which is always safe here because nothing has actually started. */
-      if (!repaired || !repaired.assignments.length) {
+      /* TIMES ROLLING COULD NOT STAND BEHIND ARE NOT OFFERED (rolling-reload-time-1). ROLLING says
+         `times_honest: false` when, on its own final routes, adding a stop made somebody earlier: the
+         walk has left a barn trip or a wait out. While no wood has left the barn the whole-day repair
+         times every load from the barn itself, so it answers instead; once wood is aboard it would
+         forget that wood (see below), so ROLLING's answer stands and the flag travels with it. */
+      const untimed = !!(repaired && repaired.summary && repaired.summary.times_honest === false &&
+        !(repaired.inventory || []).some((i) => Number(i.load_index) > 0));
+      if (!repaired || !repaired.assignments.length || untimed) {
         repaired = await repairPlan(db, context.env, date).catch(() => null);
         repairKind = 'BARN_START';
       } else {
@@ -632,9 +673,21 @@ export const onRequestGet = handler(async (context) => {
              (a truck switch with the wood TRANSFERRED is exactly that day), so only the S12 hard
              end still re-solves then; the other driver-side reasons keep ROLLING's answer. */
           const woodAboard = (repaired.inventory || []).some((i) => Number(i.load_index) > 0);
+          /* A DRIVER WHO DROPPED OUT IS A DRIVER-SIDE CHANGE TOO (replan-after-drop-1, production 10/17).
+             ROLLING moves his customers onto routes that are already sent and never adds the driver who
+             just said yes; on a hand-arranged day it could not even time them ("Nothing sent says when
+             Bowman Jolliffe leaves the barn"), so both of Alton's customers were refused while Milo, free
+             from 3 PM, was never asked. Before any wood has left the barn the whole-day repair re-plans
+             the crew that is actually coming, which is what a dropped driver needs. */
           const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
             : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
-               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
+               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY', 'DRIVER_WITHDREW'];
+          const s = repaired.summary || {};
+          const droppedWork = (s.withdrawn || []).some((x) => (x.released || []).length);
+          /* ROLLING REFUSING FOR WANT OF A SENT TIME IS NOT AN ANSWER (replan-after-drop-1). A route sent
+             with no planned times cannot have anybody timed onto it; the whole-day repair times every
+             load from the barn itself, so it answers instead of a refusal. */
+          const blind = (s.untimed_drivers || []).length > 0 && (s.refused || []).length > 0;
           /* SAT-CREW: ROLLING inserts orders; it never adds a driver. When the owner selected a driver the
              sent routes leave home, or left out one who still has work, only the whole-day repair can
              answer — and it plans the owner's crew (loadInputs applies it). */
@@ -651,9 +704,15 @@ export const onRequestGet = handler(async (context) => {
               (ci.excluded || []).some((id) => onRoutes.has(String(id))) ||
               (ci.intent.owner_out_by && ci.updated_at && ci.updated_at > sentAt)));
           }
-          if (crewWants || (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind)))) {
-            repaired = await repairPlan(db, context.env, date).catch(() => null) || repaired;
-            repairKind = repaired ? 'BARN_START' : repairKind;
+          if (crewWants || (!woodAboard && (droppedWork || blind)) ||
+              (signals.needed && signals.reasons.some((r) => DRIVER_SIDE.includes(r.kind)))) {
+            /* Labelled by what answered: a whole-day repair that failed leaves ROLLING's answer, and it
+               is still called ROLLING (it used to be relabelled BARN_START whatever came back). */
+            const whole = await repairPlan(db, context.env, date).catch(() => null);
+            if (whole && whole.assignments && whole.assignments.length) {
+              repaired = whole;
+              repairKind = 'BARN_START';
+            }
           }
         }
       }
@@ -1282,6 +1341,29 @@ export const onRequestPost = handler(async (context) => {
       ORDER BY created_at`
   ).bind(idempotencyKey, idempotencyKey, idempotencyKey).all().catch(() => ({ results: [] }));
   const priorCommitted = priorRows.find((r) => r.status === 'COMMITTED') || null;
+  /* A KEY IS ONE REQUEST, NOT ONE DAY (replan-after-drop-1, production 10/17). A script built its key
+     from the plan fingerprint's first 24 characters, which are the first driver's id and part of his
+     first order id, so a second, different hand arrangement of Sunday carried the first one's key and
+     was answered "already approved" — the new order never reached anybody, and nothing said so. A
+     replay is only the answer to the SAME decision: who carries whom, in what order, as committed. A
+     retry after a lost response re-reads the plan (new plan id, new input hash, the commit changed
+     the routes) and still sends that decision, so it is still replayed; a different arrangement
+     under a used key is refused loudly, and nothing is changed. */
+  const decisionPrint = (list) => (list || []).filter((a) => (a.stops || []).length)
+    .map((a) => String(a.driver_id) + ':' + a.stops.map((st) => String(st.order_id)).join(','))
+    .sort().join('|');
+  let committedDecision = null;
+  try {
+    const st = priorCommitted && JSON.parse(priorCommitted.committed_state_json || 'null');
+    if (st && Array.isArray(st.routes)) committedDecision = decisionPrint(st.routes);
+  } catch { committedDecision = null; }
+  if (priorCommitted && committedDecision !== null && committedDecision !== decisionPrint(assignments)) {
+    return fail(409, 'IDEMPOTENCY_KEY_REUSED',
+      'That approval key was already used to send a different plan for ' + date + '. Nothing was changed. ' +
+      'Send this plan again with a new key.',
+      { routes_changed: 0, refusal: 'IDEMPOTENCY_KEY_REUSED', replayed: false,
+        used_by_plan_id: priorCommitted.plan_id || null });
+  }
   if (priorCommitted) {
     let result = null;
     try { result = priorCommitted.result_json ? JSON.parse(priorCommitted.result_json) : null; } catch { result = null; }
@@ -1464,6 +1546,8 @@ export const onRequestPost = handler(async (context) => {
       stops: r.stops.length, ok: true
     })),
     removed_stops: committedState.removed_stops.length,
+    /* Routes this plan emptied, now canceled (replan-after-drop-1): the driver has nothing on his phone. */
+    canceled_routes: committedState.canceled_routes || [],
     warnings: pre.warnings,
     /* ONE PERSISTENT SEND OUTCOME (Q3 S1): when, and to whom, kept in the commit row itself so a
        reload reads the same SENT the tap produced. */
