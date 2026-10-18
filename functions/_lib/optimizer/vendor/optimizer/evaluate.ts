@@ -107,7 +107,14 @@ export function ownerOut(schedules: DriverSchedule[], deadline: number | null | 
   return { last, late };
 }
 
+/* HOW MANY DAYS THE PLANNER HAS SCORED, EVER, IN THIS ISOLATE (planner-speed-2). A counter, not a
+   clock: the search budget in solve.ts and scripts/planner-scale-bench.mjs read differences of it,
+   so the work a plan may do is a property of the day, never of how busy the machine was. */
+let evaluations = 0;
+export function evaluationCount(): number { return evaluations; }
+
 export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluation {
+  evaluations++;
   const a = input.assumptions;
   const w = input.weights;
 
