@@ -35,6 +35,7 @@
  *                         computed first, so APPROVE never waits on a calculation.
  */
 import { committedPlan } from './committed-plan.mjs';
+import { sha256Hex } from './auth.mjs';
 import { newId, nowIso } from './db.mjs';
 import { requireDb } from './http.mjs';
 import { businessDate, businessMinutes } from './business-date.mjs';
@@ -292,7 +293,7 @@ export async function considerRepair(db, env, date, { trigger, ref = null, now =
       date, action: 'APPROVE_ALL', plan_id: envelope.plan_id,
       server_plan_token: envelope.server_plan_token, input_hash: envelope.input_hash,
       plan_fingerprint: envelope.plan_fingerprint, source: 'REPAIR',
-      idempotency_key: 'auto_repair_' + date + '_' + String(envelope.plan_fingerprint || envelope.input_hash || id).slice(0, 24),
+      idempotency_key: await autoRepairKey(date, envelope, id),
       assignments: after
     });
     if (post.status !== 200) {
@@ -507,4 +508,16 @@ export async function barnWoodConstraints(db, date) {
   const parse = (v) => { try { const x = JSON.parse(v || '[]'); return Array.isArray(x) ? x : []; } catch { return []; } };
   return results.map((r) => ({ loaded: parse(r.loaded_order_ids_json), left_behind: parse(r.left_behind_order_ids_json) }))
     .filter((c) => c.left_behind.length);
+}
+
+/* ONE KEY PER PLAN, NOT PER FIRST DRIVER (replan-after-drop-1, production 10/17). The key was the plan
+   fingerprint's first 24 characters, and a fingerprint begins `<driver id>:<first order id>,...`, so two
+   different repairs whose first driver and first order matched carried the same key and the second was
+   answered as the first. The whole fingerprint and the inputs it was planned against are hashed instead,
+   so a different plan always has a different key and a retry of the same plan keeps its own. */
+export async function autoRepairKey(date, envelope, fallback = '') {
+  const env = envelope || {};
+  const basis = String(env.plan_fingerprint || '') + '|' + String(env.input_hash || '') + '|' +
+    String(env.plan_id || fallback || '');
+  return 'auto_repair_' + date + '_' + (await sha256Hex(basis)).slice(0, 32);
 }

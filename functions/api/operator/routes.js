@@ -32,6 +32,13 @@ export const onRequestPost = handler(async (context) => {
   const existing = await db.prepare(
     `SELECT * FROM routes WHERE route_date = ? AND driver_id = ?`
   ).bind(routeDate, driverId).first();
+  /* A route an approval canceled because it emptied it (replan-after-drop-1) is this driver's row
+     for the day; asking for a route again makes it a DRAFT, or the stops endpoint would refuse it. */
+  if (existing && existing.status === 'CANCELED') {
+    await db.prepare(`UPDATE routes SET status = 'DRAFT', updated_at = ? WHERE id = ? AND status = 'CANCELED'`)
+      .bind(nowIso(), existing.id).run();
+    return ok({ route: await db.prepare(`SELECT * FROM routes WHERE id = ?`).bind(existing.id).first(), created: false });
+  }
   if (existing) return ok({ route: existing, created: false });
 
   const id = newId('rte');

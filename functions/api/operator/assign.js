@@ -26,6 +26,7 @@
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
+import { draftRouteRow } from '../../_lib/route-row.mjs';
 
 export const onRequestPost = handler(async (context) => {
   const { denied, actor } = await requireOperator(context);
@@ -133,11 +134,10 @@ export const onRequestPost = handler(async (context) => {
     }
 
     if (!route) {
-      targetRouteId = newId('rte');
-      statements.push(db.prepare(
-        `INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
-         VALUES (?, ?, ?, 'DRAFT', 0, ?, ?)`
-      ).bind(targetRouteId, date, driverId, ts, ts));
+      /* A route canceled by an approval that emptied it is this driver's row back (route-row.mjs). */
+      const row = await draftRouteRow(db, { date, driverId, ts });
+      targetRouteId = row.routeId;
+      statements.push(row.statement);
       sequence = 1;
     } else {
       targetRouteId = route.id;

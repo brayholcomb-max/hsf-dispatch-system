@@ -1021,6 +1021,12 @@ export async function rollingRepair(db, env, date, {
       extra_paid_minutes: totalExtra,
       reloads_added: reloadsAdded,
       withdrawn,
+      /* Drivers still driving whose sent route says nothing about when they leave the barn (a day
+         approved as arranged by hand before replan-after-drop-1 froze no times). Nothing can be timed
+         onto their routes; plan.js answers with the whole-day repair while the day has not started. */
+      untimed_drivers: [...routes.entries()]
+        .filter(([driverId, r]) => !r.withdrawn && !Number.isFinite(startOf.get(driverId)))
+        .map(([driver_id, r]) => ({ driver_id, driver_name: r.driver_name })),
       /* Lyle's pins this proposal does not keep, each with the reason (IN-9). Empty when all are kept. */
       pins_not_kept: pinsMissed,
       sendable: protectedMoved.length === 0 && placements.length > 0 && timesNotHonest.length === 0,

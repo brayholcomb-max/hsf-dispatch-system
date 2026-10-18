@@ -42,6 +42,7 @@ import { loadInputs } from '../../_lib/day-inputs.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
 import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
+import { draftRouteRow } from '../../_lib/route-row.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LABOR_RATE_CENTS_PER_HOUR = 1600;
@@ -384,11 +385,10 @@ export const onRequestPost = handler(async (context) => {
     if (route) {
       routeId = route.id;
     } else {
-      routeId = newId('rte');
-      statements.push(db.prepare(
-        `INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
-         VALUES (?, ?, ?, 'DRAFT', 0, ?, ?)`
-      ).bind(routeId, date, f.driver_id, ts, ts));
+      /* A route canceled by an approval that emptied it is this driver's row back (route-row.mjs). */
+      const row = await draftRouteRow(db, { date, driverId: f.driver_id, ts });
+      routeId = row.routeId;
+      statements.push(row.statement);
     }
 
     let seq = 0;

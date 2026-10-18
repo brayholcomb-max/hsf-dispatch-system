@@ -931,6 +931,26 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       WHERE r.route_date = ? AND r.status != 'CANCELED'`
   ).bind(date).all();
 
+  /* A DRIVER WHO COMES BACK GETS HIS ROUTE BACK (replan-after-drop-1). A route this commit empties is
+     canceled (below), and a date has one route per driver (UNIQUE route_date, driver_id), so a driver
+     who drops out and is then put back on the day must reuse that row rather than insert a second one.
+     Anything still on it is treated like any other stop on the day: kept if the plan keeps it,
+     otherwise remembered and removed. */
+  {
+    const wanted = new Set(assignments.filter((a) => (a.stops || []).some((x) => String(x.order_id || '').trim()))
+      .map((a) => String(a.driver_id).trim()));
+    const { results: canceled = [] } = await db.prepare(
+      `SELECT * FROM routes WHERE route_date = ? AND status = 'CANCELED'`).bind(date).all().catch(() => ({ results: [] }));
+    for (const r of canceled) {
+      if (!wanted.has(String(r.driver_id)) || routeByDriver.has(r.driver_id)) continue;
+      routeByDriver.set(r.driver_id, r);
+      const { results: left = [] } = await db.prepare(
+        `SELECT s.*, r.driver_id FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.route_id = ?`
+      ).bind(r.id).all().catch(() => ({ results: [] }));
+      existingStops.push(...left);
+    }
+  }
+
   const keptStopIds = new Set();
   /* Stops deleted because their order moved to another driver, so a split order's trips are
      deleted once each. */
@@ -1341,6 +1361,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       starts_at_barn: a.starts_at_barn || null,
       finishes: a.finishes || null,
       paid_minutes: a.paid_minutes === undefined ? null : a.paid_minutes,
+      /* ESTIMATED_FOR_HAND_ORDER when the Operator arranged the order and HSF only timed it
+         (replan-after-drop-1); absent for the planner's own plans. */
+      ...(a.times_basis ? { times_basis: a.times_basis } : {}),
       load_segments: Array.isArray(a.load_segments)
         ? a.load_segments.map((seg) => ({
             segment: seg.segment, label: seg.label, is_reload: !!seg.is_reload,
@@ -1389,6 +1412,36 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     }
   }
   committedState.removed_stops = removed;
+
+  /* A ROUTE THIS PLAN EMPTIED IS CANCELED, NOT LEFT APPROVED (replan-after-drop-1, production 10/17).
+     Alton dropped out of Sunday; once his customers were moved to other drivers his route had no stops
+     and was still APPROVED version 3, so his phone kept a sent day with nobody on it and every screen
+     counted him as driving. A route that had stops before this commit and has none in it is canceled in
+     the same batch, its version moved on so a phone holding the old one learns it is stale. The SQL
+     re-checks emptiness after the deletes above, so a stop the plan kept can never be stranded on a
+     canceled route; preflight has already refused any plan that would remove worked stops. */
+  const plannedStops = new Map();
+  for (const a of assignments) {
+    const id = String(a.driver_id).trim();
+    plannedStops.set(id, (plannedStops.get(id) || 0) + (a.stops || []).filter((x) => String(x.order_id || '').trim()).length);
+  }
+  const canceledRoutes = [];
+  for (const r of existingRoutes) {
+    if (plannedStops.get(String(r.driver_id)) > 0) continue;
+    const had = existingStops.filter((x) => x.route_id === r.id);
+    if (!had.length || had.some((x) => String(x.status).toUpperCase() === 'COMPLETE')) continue;
+    statements.push(db.prepare(
+      `UPDATE routes SET status = 'CANCELED', version = version + 1, updated_at = ?
+        WHERE id = ? AND status != 'CANCELED'
+          AND NOT EXISTS (SELECT 1 FROM route_stops WHERE route_id = ?)`
+    ).bind(ts, r.id, r.id));
+    canceledRoutes.push({ route_id: r.id, driver_id: r.driver_id });
+  }
+  if (canceledRoutes.length) {
+    const gone = new Set(canceledRoutes.map((c) => c.route_id));
+    committedState.routes = committedState.routes.filter((r) => !gone.has(r.route_id));
+  }
+  committedState.canceled_routes = canceledRoutes;
 
   return { statements, committedState, ts, standardsRev: std.rev };
 }
