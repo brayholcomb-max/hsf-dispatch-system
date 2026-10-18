@@ -895,7 +895,7 @@ export function keepVisitsTogether(solution, input, opts = {}) {
   }
   if (pins.length) {
     curInput = { ...input, driverPins: [...(input.driverPins || []), ...pins] };
-    const again = solve(curInput, {
+    const again = solveOnce(curInput, {
       seed: opts.seed !== undefined ? opts.seed : curInput.assumptions.optimizerSeed,
       restarts: opts.restarts, maxPasses: opts.maxPasses });
     curSol = again.solution;
@@ -915,11 +915,73 @@ export function keepVisitsTogether(solution, input, opts = {}) {
   return { changed: true, solution: curSol, input: curInput };
 }
 
+/* ONE DAY IS SOLVED ONCE PER REQUEST (planner-speed-2, 2026-10-17).
+ *
+ * A plan request asks the solver the same question more than once: the referral pass plans the day
+ * with no pins, and planWithPins then plans that identical day again; the crew comparison and the
+ * send check do the same. Each repeat cost a full solve (about 2.5 s on a 60-delivery day), for an
+ * answer that cannot differ, because solve() is a pure function of its input — no clock, no random
+ * number it does not seed itself.
+ *
+ * So the answer is remembered against EVERYTHING the solver reads: the whole OptInput as JSON, the
+ * travel matrix itself (it is an object with methods, so it is held by identity and fingerprinted
+ * by every minute and mile it answers at each of its traffic buckets — a matrix whose numbers
+ * changed is a different day), and the seed, restarts and passes. Anything else that carries a
+ * function is not remembered at all. A hit hands back a copy and re-scores it, so no caller can
+ * reach into another caller's plan. Held per matrix object, so it lives as long as the day's inputs
+ * do and no longer. */
+const SOLVE_MEMO_PER_MATRIX = 8;
+const solveMemo = new WeakMap();
+
+function matrixFingerprint(matrix, size) {
+  const times = Array.isArray(matrix.buckets) && matrix.buckets.length ? matrix.buckets : [8 * 60];
+  const parts = [String(matrix.providerName), String(matrix.basis), String(matrix.trafficAware), size];
+  for (const t of times) {
+    for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) parts.push(matrix.minutes(i, j, t));
+  }
+  for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) parts.push(matrix.miles(i, j));
+  return parts.join(',');
+}
+
+export function solveOnce(input, solveOpts) {
+  const matrix = input && input.matrix;
+  if (!matrix || typeof matrix !== 'object' || typeof matrix.minutes !== 'function') return solve(input, solveOpts);
+  let key;
+  try {
+    const size = Math.max(Number(matrix.size) || 0,
+      1 + (input.stops || []).reduce((m, s) => Math.max(m, Number(s.pointIndex) || 0), 0),
+      1 + (input.loadPoints || []).reduce((m, p) => Math.max(m, Number(p.pointIndex) || 0), 0));
+    key = JSON.stringify([solveOpts.seed, solveOpts.restarts, solveOpts.maxPasses, solveOpts.budget]) + '|' +
+      JSON.stringify(input, (k, v) => {
+        if (k === 'matrix') return undefined;
+        if (typeof v === 'function') throw new Error('unkeyable');
+        /* JSON would write Infinity and NaN as null and a Map or Set as {}: two different days. */
+        if (typeof v === 'number' && !Number.isFinite(v)) return 'n:' + String(v);
+        if (v instanceof Map) return { m: [...v.entries()] };
+        if (v instanceof Set) return { s: [...v.values()] };
+        return v;
+      }) + '|' + matrixFingerprint(matrix, size);
+  } catch {
+    return solve(input, solveOpts);
+  }
+  let byKey = solveMemo.get(matrix);
+  if (!byKey) { byKey = new Map(); solveMemo.set(matrix, byKey); }
+  const hit = byKey.get(key);
+  if (hit) {
+    const solution = cloneSolution(hit.solution);
+    return { solution, evaluation: evaluate(solution, input, true), fromRestart: hit.fromRestart };
+  }
+  const result = solve(input, solveOpts);
+  byKey.set(key, { solution: cloneSolution(result.solution), fromRestart: result.fromRestart });
+  if (byKey.size > SOLVE_MEMO_PER_MATRIX) byKey.delete(byKey.keys().next().value);
+  return result;
+}
+
 /* ---------------------------------------------------------------------------
    Run the engine and translate the solution back into HSF terms.
    --------------------------------------------------------------------------- */
 export function recommendPlan(input, opts = {}) {
-  const result = solve(input, {
+  const result = solveOnce(input, {
     seed: opts.seed !== undefined ? opts.seed : input.assumptions.optimizerSeed,
     /* Left undefined on purpose: solve() sizes the restart budget to the day,
        treating assumptions.optimizerRestarts as the floor. Pinning it here

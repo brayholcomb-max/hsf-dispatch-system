@@ -145,10 +145,17 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
     };
   }
 
+  /* ONE DAY IS RUN ONCE PER SET OF ARRIVALS (planner-speed-2). runDay is a pure function of the
+     arrival times when the barn uses its heuristic order, and the two policies below asked it the
+     same question several times: both start from the same earliest arrivals, an iteration that
+     converges is re-run as `final` with the arrivals it just ran, and an infeasible first pass is
+     run again the same way. Measured on a 40-delivery day that was about four runs in ten. Keyed
+     on the exact numbers, so a hit returns precisely what the repeat would have computed. */
+  const runs: RunMemo = [];
   // --- everyone arrives together -----------------------------------------
-  const common = solveArrivals(active, input, "common");
+  const common = solveArrivals(active, input, "common", undefined, runs);
   // --- everyone arrives when their own truck is ready ----------------------
-  const staggered = solveArrivals(active, input, "staggered");
+  const staggered = solveArrivals(active, input, "staggered", undefined, runs);
 
   const commonPaid = totalPaid(common.drivers);
   const staggeredPaid = totalPaid(staggered.drivers);
@@ -363,13 +370,29 @@ interface ArrivalSolution {
  * means fewer hands on the earlier trucks, which pushes departures back, which
  * changes how late anyone can afford to be.
  */
+type RunMemo = Array<{ arrivals: number[]; out: ArrivalSolution }>;
+
 function solveArrivals(
   active: ActiveDriver[],
   input: OptInput,
   policy: "common" | "staggered",
   barnPlan?: { order: number[]; strategy: LoadingStrategy },
+  memo?: RunMemo,
 ): ArrivalSolution {
   const a = input.assumptions;
+  /* Only the heuristic barn order is memoised: an explicit order is a different day. */
+  const run = (arr: Map<number, number>): ArrivalSolution => {
+    if (!memo || barnPlan) return runDay(active, input, arr, barnPlan);
+    const key = active.map((d) => arr.get(d.driverIndex) as number);
+    for (const m of memo) {
+      let same = true;
+      for (let i = 0; i < key.length; i++) if (m.arrivals[i] !== key[i]) { same = false; break; }
+      if (same) return m.out;
+    }
+    const out = runDay(active, input, arr, barnPlan);
+    memo.push({ arrivals: key, out });
+    return out;
+  };
 
   const arrivals = new Map<number, number>();
   for (const d of active) {
@@ -382,7 +405,7 @@ function solveArrivals(
   let best: ArrivalSolution | null = null;
 
   for (let iteration = 0; iteration < MAX_ARRIVAL_ITERATIONS; iteration++) {
-    const result = runDay(active, input, arrivals, barnPlan);
+    const result = run(arrivals);
     if (!best || (result.feasible && totalPaid(result.drivers) < totalPaid(best.drivers))) {
       best = result;
     }
@@ -423,7 +446,7 @@ function solveArrivals(
     if (!changed) break;
   }
 
-  const final = runDay(active, input, arrivals, barnPlan);
+  const final = run(arrivals);
   if (best && best.feasible && !final.feasible) return best;
   if (best && best.feasible && totalPaid(best.drivers) < totalPaid(final.drivers)) return best;
   return final;

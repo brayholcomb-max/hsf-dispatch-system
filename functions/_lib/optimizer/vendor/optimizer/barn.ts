@@ -119,7 +119,6 @@ export function simulateBarnWith(
   }
   const order = explicitOrder;
   const byDriver = new Map(requests.map((r) => [r.driverIndex, r]));
-  const position = new Map(order.map((d, i) => [d, i]));
 
   const loadStart = new Map<number, number>();
   const depart = new Map<number, number>();
@@ -128,21 +127,21 @@ export function simulateBarnWith(
 
   let previousEnd = -Infinity;
 
+  /* Ready times by queue position, read once (planner-speed-2: this loop runs about ten times for
+     every day the search scores, and the two map reads per pair were a sixth of the planner). */
+  const ready: number[] = order.map((d) =>
+    (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + a.barnStartupMinutes);
   for (let k = 0; k < order.length; k++) {
     const d = order[k];
     const request = byDriver.get(d)!;
-    const readyAt = (arrivals.get(d) ?? request.earliestArrival) + a.barnStartupMinutes;
+    const readyAt = ready[k];
 
     const start = Math.max(previousEnd, readyAt);
 
     // Everyone who is here and has not left yet is on this truck.
     let hands = a.loadingBaseHelpers;
-    for (const other of order) {
-      const pos = position.get(other)!;
-      if (pos < k) continue; // already gone
-      const otherReady = (arrivals.get(other) ?? byDriver.get(other)!.earliestArrival) +
-        a.barnStartupMinutes;
-      if (otherReady <= start + 1e-9) hands += 1;
+    for (let j = k; j < order.length; j++) {   // trucks before k are already gone
+      if (ready[j] <= start + 1e-9) hands += 1;
     }
     hands = Math.max(1, hands);
 
@@ -314,8 +313,11 @@ export class ReloadYard {
       if (start < bestStart - 1e-9) { bestStart = start; bestLane = i; }
     }
     const lane = this.lanes[bestLane];
-    lane.push({ start: bestStart, end: bestStart + duration });
-    lane.sort((x, y) => x.start - y.start);
+    /* Inserted in place, after any booking that starts at the same minute — exactly where the
+       stable sort this replaced put it, without sorting the lane on every reload. */
+    let at = lane.length;
+    while (at > 0 && lane[at - 1].start > bestStart) at--;
+    lane.splice(at, 0, { start: bestStart, end: bestStart + duration });
     return {
       start: bestStart,
       wait: Math.max(0, bestStart - arrival),

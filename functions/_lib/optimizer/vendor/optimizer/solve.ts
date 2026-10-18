@@ -37,13 +37,15 @@ import {
   type SolLoad,
   type Solution,
 } from "./model.ts";
-import { evaluate, INFEASIBLE_SCORE, scoreSolution, type Evaluation } from "./evaluate.ts";
+import { evaluate, evaluationCount, INFEASIBLE_SCORE, scoreSolution, type Evaluation } from "./evaluate.ts";
 import { repairFinalLoad, countTargetPieces, type BandItem } from "./count.ts";
 
 export interface SolveOptions {
   restarts?: number;
   maxPasses?: number;
   seed?: number;
+  /** Days the whole solve may score (see searchBudget). Infinity turns the budget off. */
+  budget?: number;
 }
 
 export interface SolveResult {
@@ -77,6 +79,62 @@ export function restartBudget(input: OptInput): number {
   const floor = input.assumptions.optimizerRestarts ?? 6;
   const work = Math.max(1, input.stops.length) * Math.max(1, input.drivers.length);
   return Math.max(floor, Math.min(RESTART_CEILING, Math.round(RESTART_WORK_BUDGET / work)));
+}
+
+/* HOW MUCH SEARCHING ONE DAY MAY DO, COUNTED IN DAYS SCORED (planner-speed-2, 2026-10-17).
+ *
+ * Nothing bounded the search. Every pass scored the whole neighbourhood — about N squared
+ * candidates — before taking one step, a day needs about N steps, and each score walks every stop:
+ * N to the fourth. Measured on one laptop core: 20 deliveries 3.9 s, 30 took 9 s, 40 took 44 s, 60
+ * took 209 s. A Pages Function is killed at 30 s of CPU, and a plan request solves the day two to
+ * four times, so HSF at three times today's volume would get no plan at all.
+ *
+ * So the search is given a budget, and it is a COUNT, never a clock. A clock would make the plan
+ * depend on how busy the machine was, and the release gate needs the same day to give the same plan
+ * every time it runs. evaluate() counts every day it scores; the budget is how many it may score in
+ * one solve, scaled so the CPU it buys is about constant: a score costs about one unit per stop and
+ * driver plus a fixed twenty (measured 0.3-0.4 us a unit from 10 to 60 deliveries), so the budget is
+ * SEARCH_WORK_BUDGET of those units — about 2.5 s on the laptop the audit used.
+ *
+ * Sized so it does not bind on the days HSF has today. Up to about 28 deliveries on 8 drivers the
+ * unbudgeted search fits inside it (20 deliveries x 6 drivers scored 179k days against a budget of
+ * 435k), so those plans are the plans they always were — tests/backend/route-optimality,
+ * oversubscription and the rest still see the search they were written against. Past that the
+ * search runs budgeted (see `budgeted` in solve()): quality degrades — fewer restarts, a shorter
+ * walk — instead of the request dying. Measured on the synthetic days in
+ * scripts/planner-scale-bench.mjs: 60 deliveries x 10 drivers went from 205 s to about 3 s and served
+ * 45 customers against 46. */
+const SEARCH_WORK_BUDGET = 20_000_000;
+/* A score's fixed cost (the morning barn, two arrival policies) is worth about twenty stops. */
+const SCORE_FIXED_UNITS = 20;
+const UNBUDGETED_SCORES_PER_N3 = 2.5;
+
+export function searchBudget(input: OptInput): number {
+  return Math.round(SEARCH_WORK_BUDGET /
+    (SCORE_FIXED_UNITS + input.stops.length + input.drivers.length));
+}
+
+/* A restart is only worth starting if it can search for a few times what building it cost; on a
+   day the budget cannot cover, fewer restarts each get a real walk instead of every restart getting
+   a construction and nothing else. */
+const RESTART_COST_MULTIPLE = 4;
+/* One restart may spend up to twice its even share, so a restart that converges early hands its
+   unspent share on; the whole solve still stops at the budget. */
+const RESTART_SHARE_CAP = 2;
+
+/* ON A DAY THE BUDGET BINDS, A STEP DOES NOT WAIT FOR THE WHOLE NEIGHBOURHOOD. Best-improvement
+   scores every candidate (thousands, on a 60-delivery day) to take one step; with a budget that buys
+   a handful of steps. Once the day is too big for every restart (the signal that the budget binds),
+   a pass takes the best improvement among the first BUDGET_SCAN_WINDOW candidates that contain one,
+   starting each pass at the next driver so the walk does not keep re-reading driver 0's stops. A day
+   that keeps every restart searches exactly as before. */
+const BUDGET_SCAN_WINDOW = 400;
+
+export interface SearchLimit {
+  /** evaluationCount() at which the search must stop. */
+  until: number;
+  /** Candidates a pass reads before taking the best improvement it has (Infinity: all of them). */
+  window: number;
 }
 
 /* EVERY DRIVER'S FINAL LOAD CAN HOLD ITS COUNT TARGET (5.0H.81E).
@@ -176,6 +234,11 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
   const restarts = opts.restarts ?? restartBudget(input);
   const maxPasses = opts.maxPasses ?? 40;
   const seed = opts.seed ?? input.assumptions.optimizerSeed;
+  const budget = opts.budget ?? searchBudget(input);
+  const began = evaluationCount();
+  /* How many restarts the budget can carry; decided once restart 0 has shown what building a day
+     costs. Until then, all of them. */
+  let planned = restarts;
 
   let best: Solution | null = null;
   let bestScore = INFEASIBLE_SCORE;
@@ -190,19 +253,38 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     (input.sequencePins && input.sequencePins.length));
   let arranged: Solution | null = null;
 
+  /* A day the budget cannot cover at the old pace is searched the budgeted way from the start:
+     construction opens the crew first and reuses its insertion costs, and a pass takes the best of a
+     window instead of the whole neighbourhood. The estimate is the measured shape of the unbudgeted
+     search (about 2.5 N cubed scores a restart; 20 deliveries 18k, 30 63k, 40 254k), so a day that
+     fits keeps exactly the search it always had. */
+  const budgeted = Number.isFinite(budget) &&
+    restarts * UNBUDGETED_SCORES_PER_N3 * Math.pow(Math.max(1, input.stops.length), 3) > budget;
+
   for (let r = 0; r < restarts; r++) {
+    /* Restart 0 always runs: a day must have a plan. Later ones only while the budget lasts. */
+    if (r > 0 && (r >= planned || evaluationCount() - began >= budget)) break;
+    const restartBegan = evaluationCount();
     const rng = mulberry32(seed + r * 7919);
     // First restart is greedy and deterministic; later ones add noise so the
     // search escapes the greedy basin.
     const noise = r === 0 ? 0 : 0.25 + 0.75 * rng();
 
-    let sol = construct(input, rng, noise);
+    let sol = construct(input, rng, noise, budgeted ? seedDriverCount(input) : 0, budgeted);
+    if (r === 0 && budgeted) {
+      const built = Math.max(1, evaluationCount() - restartBegan);
+      planned = Math.max(1, Math.min(restarts, Math.floor(budget / (built * RESTART_COST_MULTIPLE))));
+    }
     applyDriverPins(sol, input);
     applySequencePins(sol, input);
     repairFinalLoads(sol, input);
     applyReloadPins(sol, input);
     applyFirstPins(sol, input);
-    sol = localSearch(sol, input, maxPasses);
+    const limit: SearchLimit | undefined = Number.isFinite(budget) ? {
+      until: Math.min(began + budget, restartBegan + Math.ceil(RESTART_SHARE_CAP * budget / planned)),
+      window: budgeted ? BUDGET_SCAN_WINDOW : Infinity,
+    } : undefined;
+    sol = localSearch(sol, input, maxPasses, true, limit);
     /* The search cannot MOVE a pinned load (the neighbourhood skips it), but it
        can create, merge or reorder loads around one — so the pin is reasserted
        against the final structure and the candidate is scored as it will
@@ -561,18 +643,70 @@ export function seedSolution(input: OptInput): { solution: Solution; placed: Set
   return { solution: sol, placed };
 }
 
-function construct(input: OptInput, rng: () => number, noise: number): Solution {
+/* HOW MANY DRIVERS A BIG DAY OPENS BEFORE THE GREEDY BEGINS (planner-speed-2).
+ *
+ * Cheapest insertion never opens a driver while an existing one can take the stop: a new shift
+ * costs its barn time, its drive out and the short-shift penalty. On a 60-delivery day that packed
+ * three drivers until their reloads queued past their customers' windows, after which no stop fit
+ * anywhere — 41 customers unassigned before the search began, and the unbudgeted search spent 200 s
+ * of CPU walking out of it. So when the budget binds, construction first gives each of the drivers
+ * the wood needs (total junior-equivalents over two loads a truck, the ordinary Saturday) one
+ * delivery: the most urgent promise first, then the farthest out. The search can still send any of
+ * them home. Days that keep every restart never come here. */
+function seedDriverCount(input: OptInput): number {
+  let je = 0;
+  for (const st of input.stops) je += st.juniorEquivalent;
+  let cap = 0;
+  for (const d of input.drivers) cap += d.capacityJuniors;
+  const avg = input.drivers.length ? cap / input.drivers.length : 0;
+  if (!(avg > 0)) return 0;
+  return Math.min(input.drivers.length, Math.ceil(je / (avg * 2)));
+}
+
+function construct(input: OptInput, rng: () => number, noise: number, seedDrivers = 0, reuse = false): Solution {
   const { solution, placed } = seedSolution(input);
   const pending = new Set<number>();
   for (let i = 0; i < input.stops.length; i++) if (!placed.has(i)) pending.add(i);
+
+  if (seedDrivers > 0) {
+    const home = input.loadPoints.find((p) => p.isHomeBase) || input.loadPoints[0];
+    const homeIndex = home ? home.pointIndex : 0;
+    const due = (i: number) => {
+      const e = input.stops[i].hardEnd;
+      return e === null || e === undefined ? Infinity : e;
+    };
+    const out = (i: number) => input.matrix.minutes(homeIndex, input.stops[i].pointIndex, 8 * 60);
+    const order = [...pending].sort((x, y) => (due(x) - due(y)) || (out(y) - out(x)) || (x - y));
+    let opened = 0;
+    for (let d = 0; d < input.drivers.length && opened < seedDrivers; d++) {
+      if (solution.driverLoads[d].length > 0) { opened++; continue; }
+      if (!home || !loadPointAllowsDriver(home, input.drivers[d].driverId)) continue;
+      for (const stopIndex of order) {
+        if (!pending.has(stopIndex)) continue;
+        if (input.stops[stopIndex].juniorEquivalent > input.drivers[d].capacityJuniors + 1e-9) continue;
+        solution.driverLoads[d].push({ ...newLoad(home.id), stops: [stopIndex] });
+        if (Number.isFinite(scoreWithRepair(solution, input, 0))) {
+          pending.delete(stopIndex);
+          opened++;
+          break;
+        }
+        solution.driverLoads[d].pop();
+      }
+    }
+  }
+
+  if (reuse) return constructReusing(input, rng, noise, solution, pending);
 
   while (pending.size > 0) {
     let chosen = -1;
     let chosenPlacement: Placement | null = null;
     let chosenRegret = -Infinity;
 
+    /* The day being inserted into is the same for every pending stop this round, so its score is
+       taken once rather than once per stop (planner-speed-2; identical result). */
+    const base = softScore(solution, input, 0).score;
     for (const stopIndex of pending) {
-      const options = rankInsertions(solution, input, stopIndex, 3, 0);
+      const options = rankInsertions(solution, input, stopIndex, 3, 0, base);
       if (options.length === 0) continue;
 
       const best = options[0];
@@ -607,6 +741,96 @@ function construct(input: OptInput, rng: () => number, noise: number): Solution 
 }
 
 const LARGE_REGRET = 1e6;
+
+/* REGRET INSERTION THAT REMEMBERS WHAT IT ALREADY PRICED (planner-speed-2; budgeted days only).
+ *
+ * The plain loop re-prices every waiting stop on every driver after each placement: N rounds of N
+ * stops of every slot on the day, which on a 60-delivery day was most of the budget before the
+ * search began. A placement changes one driver's day, so here each stop keeps its best slots per
+ * driver and only the drivers whose loads changed are priced again. The day is not perfectly
+ * separable — the barn and the reload yard are shared — so a remembered price can be stale; the
+ * placement chosen is therefore scored on the real day before it is kept, and a stale one is
+ * re-priced in full rather than trusted. */
+function constructReusing(
+  input: OptInput,
+  rng: () => number,
+  noise: number,
+  solution: Solution,
+  pending: Set<number>,
+): Solution {
+  const D = input.drivers.length;
+  const cache = new Map<number, Placement[][]>();
+  /* Stops priced in full on the day as it stands; trusted without the check, as the plain loop is. */
+  const exact = new Set<number>();
+  const signature = (d: number) => solution.driverLoads[d]
+    .map((l) => l.loadPointId + ":" + l.stops.join(".")).join("|");
+  let sigs = Array.from({ length: D }, (_, d) => signature(d));
+  let dirty: number[] = [];
+  while (pending.size > 0) {
+    const base = softScore(solution, input, 0).score;
+    let chosen = -1;
+    let chosenPlacement: Placement | null = null;
+    let chosenRegret = -Infinity;
+    let chosenFresh = true;
+
+    for (const stopIndex of pending) {
+      let per = cache.get(stopIndex);
+      if (!per) {
+        per = [];
+        for (let d = 0; d < D; d++) per[d] = rankInsertions(solution, input, stopIndex, 3, 0, base, d);
+        cache.set(stopIndex, per);
+        exact.add(stopIndex);
+      } else {
+        for (const d of dirty) per[d] = rankInsertions(solution, input, stopIndex, 3, 0, base, d);
+      }
+      const fresh = exact.has(stopIndex);
+      const options: Placement[] = [];
+      for (const list of per) for (const o of list) options.push(o);
+      if (options.length === 0) continue;
+      options.sort((a, b) => a.delta - b.delta);
+      if (options.length > 3) options.length = 3;
+
+      const best = options[0];
+      const second = options[1];
+      const regret = second ? second.delta - best.delta : LARGE_REGRET;
+      const jittered = regret * (1 + noise * (rng() - 0.5));
+
+      if (jittered > chosenRegret) {
+        chosenRegret = jittered;
+        chosen = stopIndex;
+        chosenFresh = fresh;
+        chosenPlacement = best;
+        if (noise > 0 && options.length > 1 && rng() < 0.35 * noise) {
+          chosenPlacement = options[1 + Math.floor(rng() * (options.length - 1))];
+        }
+      }
+    }
+
+    if (chosen < 0 || !chosenPlacement) break; // nothing else can be placed
+    const before = chosenFresh ? null : cloneSolution(solution);
+    applyPlacement(solution, chosenPlacement, chosen, input);
+    if (before && !Number.isFinite(softScore(solution, input, 0).score)) {
+      /* A stale price: undo, and price this stop on today's day before it is chosen again. */
+      solution.driverLoads = before.driverLoads;
+      solution.unassigned = before.unassigned;
+      const per = cache.get(chosen)!;
+      for (let d = 0; d < D; d++) per[d] = rankInsertions(solution, input, chosen, 3, 0, base, d);
+      exact.add(chosen);
+      dirty = [];
+      continue;
+    }
+    pending.delete(chosen);
+    cache.delete(chosen);
+    exact.clear();
+    const now = Array.from({ length: D }, (_, d) => signature(d));
+    dirty = [];
+    for (let d = 0; d < D; d++) if (now[d] !== sigs[d]) dirty.push(d);
+    sigs = now;
+  }
+
+  solution.unassigned = [...pending];
+  return solution;
+}
 
 interface Placement {
   driver: number;
@@ -697,12 +921,18 @@ function rankInsertions(
      with a smaller delivery counted after (route-optimality seed 1). Local
      search then enforces the count with rising weight. */
   countWeight = 1,
+  /* softScore(sol, input, countWeight).score when the caller already has it. */
+  knownBase?: number,
+  /* Price the slots on this one driver only (constructReusing). */
+  onlyDriver?: number,
 ): Placement[] {
-  const base = softScore(sol, input, countWeight).score;
+  const base = knownBase !== undefined ? knownBase : softScore(sol, input, countWeight).score;
   const baseline = Number.isFinite(base) ? base : 0;
   const found: Placement[] = [];
 
-  for (let d = 0; d < input.drivers.length; d++) {
+  const dFrom = onlyDriver !== undefined ? onlyDriver : 0;
+  const dTo = onlyDriver !== undefined ? onlyDriver + 1 : input.drivers.length;
+  for (let d = dFrom; d < dTo; d++) {
     const driver = input.drivers[d];
     const loads = sol.driverLoads[d];
 
@@ -782,8 +1012,12 @@ export function localSearch(
   input: OptInput,
   maxPasses: number,
   allowSetChanges = true,
+  limit?: SearchLimit,
 ): Solution {
   let current = start;
+  /* Set when the budget ran out mid-walk: the step in hand is taken and the walk ends there. */
+  let exhausted = false;
+  let rotation = 0;
   const graded = !!((input.driverPins && input.driverPins.length) || (input.sequencePins && input.sequencePins.length));
   const first = softScore(current, input);
   let currentScore = first.score;
@@ -793,12 +1027,16 @@ export function localSearch(
   let bestFeasibleScore = first.feasible ? first.score : INFEASIBLE_SCORE;
 
   for (const weight of COUNT_SEARCH_LEVELS) {
+  if (exhausted) break;
   currentScore = softScore(current, input, weight, graded).score;
   for (let pass = 0; pass < maxPasses; pass++) {
     let bestNeighbour: Solution | null = null;
     let bestScore = currentScore;
+    let scanned = 0;
+    const windowed = !!limit && Number.isFinite(limit.window);
+    const rotate = windowed ? rotation++ % Math.max(1, input.drivers.length) : 0;
 
-    for (const candidate of neighbours(current, input, allowSetChanges)) {
+    for (const candidate of neighbours(current, input, allowSetChanges, rotate)) {
       /* 5.0H.81E: a move that leaves a final load too full to count is not
          thrown away; its loads are repartitioned first (every neighbour is a
          fresh clone), so merges and cross-driver moves stay in the search. */
@@ -813,11 +1051,17 @@ export function localSearch(
         bestScore = s;
         bestNeighbour = candidate;
       }
+      scanned++;
+      if (limit) {
+        if (evaluationCount() >= limit.until) { exhausted = true; break; }
+        if (bestNeighbour && scanned >= limit.window) break;
+      }
     }
 
     if (!bestNeighbour) break;
     current = bestNeighbour;
     currentScore = bestScore;
+    if (exhausted) break;
   }
   /* A finished count ends the walk; an unfinished one continues, dearer. */
   if (softScore(current, input).feasible) break;
@@ -881,11 +1125,14 @@ function* neighbours(
   sol: Solution,
   input: OptInput,
   allowSetChanges = true,
+  /* Which driver the per-driver sections start from. 0 is the order the search always used. */
+  rotate = 0,
 ): Generator<Solution> {
   const D = input.drivers.length;
 
   // --- stop-level ---------------------------------------------------------
-  for (let d = 0; d < D; d++) {
+  for (let k = 0; k < D; k++) {
+    const d = (k + rotate) % D;
     const loads = sol.driverLoads[d];
     for (let li = 0; li < loads.length; li++) {
       const load = loads[li];
@@ -999,7 +1246,8 @@ function* neighbours(
   }
 
   // --- load-level: the moves that delete a barn trip ----------------------
-  for (let d = 0; d < D; d++) {
+  for (let k = 0; k < D; k++) {
+    const d = (k + rotate) % D;
     const loads = sol.driverLoads[d];
 
     // Merge one load into another for the same driver.
@@ -1171,9 +1419,11 @@ function* neighbours(
       while (placed) {
         placed = false;
         let bestStop = -1, bestPlacement: Placement | null = null;
+        /* Scored once per refill round, not once per waiting customer (planner-speed-2). */
+        const refillBase = softScore(next, input, 1).score;
         for (const candidate of next.unassigned) {
           if (candidate === ref.stopIndex) continue;   // not straight back in
-          const options = rankInsertions(next, input, candidate, 1);
+          const options = rankInsertions(next, input, candidate, 1, 1, refillBase);
           if (!options.length) continue;
           if (options[0].delta >= 0) continue;         // not worth adding
           if (!bestPlacement || options[0].delta < bestPlacement.delta) {
