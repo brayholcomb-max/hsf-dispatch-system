@@ -68,8 +68,20 @@ export function noPackageSummary(order) {
 }
 
 /* Why it matters and what to do, in the card's detail line. */
+/* WHAT THEY WROTE IN THE PACKAGE BOX, when it named no package (intake-hardening-1: "Two juniors please" is kept in
+   the notes as 'Package as written: "..."' instead of being stored as the package). Null otherwise. */
+export function packageAsWritten(order) {
+  const m = /Package as written: "([^"]*)"/.exec(String((order && order.notes) || ''));
+  return m && m[1].trim() ? m[1].trim() : null;
+}
+
 export function noPackageDetail(order) {
   const hint = fillHint(order);
+  const wrote = packageAsWritten(order);
+  if (wrote) {
+    return 'They wrote "' + wrote + '" where the package goes, which is not a package name, so nothing was priced. ' +
+      'If that is clear, open the order and add those lines; if not, ask. This card clears itself.';
+  }
   return (hint
     ? 'Their note mentions filling a space, so Fill My Space may be what they want. Ask first: nothing has been set. '
     : 'It came through with no package, so it has no price and cannot be planned. ') +

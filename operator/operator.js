@@ -1451,7 +1451,8 @@
     CUSTOMER_UPDATE_SENT: 'Customer update',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
     WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
-    WAIT_NUDGE_ADDRESS_SENT: 'Follow-up (address)', WAIT_NUDGE_PACKAGE_SENT: 'Follow-up (package)'
+    WAIT_NUDGE_ADDRESS_SENT: 'Follow-up (address)', WAIT_NUDGE_PACKAGE_SENT: 'Follow-up (package)',
+    WAIT_NUDGE_DAY_SENT: 'Follow-up (which day)'
   };
   function sentHistoryHtml(texts) {
     texts = texts || [];
@@ -14251,7 +14252,7 @@
    * what's the earliest and latest time that works for you?"), the two-step Google Voice sheet opens, I SENT IT records it and the order
    * goes in the box as "waiting on a new day". The answer (YES / another day / NO) is recorded from the row. */
   var waitBox = null, waitLoadedAt = 0, ndSheet = null;
-  var WAIT_ANSWER_LABEL = { PACKAGE: 'ADD THE PACKAGE', FEE: 'THEY ANSWERED', NEW_DAY: 'THEY ANSWERED', TIME_WINDOW: 'ENTER THEIR WINDOW', ADDRESS: 'CHECK THE ADDRESS' };
+  var WAIT_ANSWER_LABEL = { PACKAGE: 'ADD THE PACKAGE', FEE: 'THEY ANSWERED', NEW_DAY: 'THEY ANSWERED', DAY: 'SET THEIR DAY', TIME_WINDOW: 'ENTER THEIR WINDOW', ADDRESS: 'CHECK THE ADDRESS' };
   function waitRow(orderId) {
     return ((waitBox && waitBox.rows) || []).filter(function (r) { return r.order_id === orderId; })[0] || null;
   }
@@ -14469,7 +14470,7 @@
       if (wr.kind === 'FEE') openFeeTextSheet(id);
       else if (wr.kind === 'NEW_DAY') openNewDayAnswerSheet(id);
       else if (wr.kind === 'TIME_WINDOW') openWindowSheet(id);
-      else openOrderSheet(id);   /* PACKAGE and ADDRESS are fixed on the order itself */
+      else openOrderSheet(id);   /* PACKAGE, DAY and ADDRESS are fixed on the order itself */
       return true;
     }
     if (act === 'wait-resolve') { waitResolve(id, t.getAttribute('data-kind'), 'Answered another way (phone or in person)'); return true; }
@@ -16980,7 +16981,9 @@
         : '') +
       (isAck && row.ack_fee && row.ack_fee.kind === 'ADDRESS'
         ? '<div class="note-inline note-inline--warn" data-ack-fee="ADDRESS"><strong>THIS TEXT ASKS THEM TO CONFIRM THEIR ADDRESS</strong><br>' +
-            'HSF could not measure the drive to it, so the fee cannot be worked out yet. It follows once the address is confirmed and measured.</div>'
+            (row.ack_fee.state === 'INCOMPLETE'
+              ? 'The address has no town or ZIP, so the drive may have been measured to the wrong street. Fix the address when they answer; any fee follows from it.'
+              : 'HSF could not measure the drive to it, so the fee cannot be worked out yet. It follows once the address is confirmed and measured.') + '</div>'
         : '') +
       (isAck
         ? '<div class="note-inline"><strong>SUGGESTED DRAFT</strong><br>' +

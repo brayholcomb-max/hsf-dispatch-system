@@ -55,18 +55,29 @@ export function ackDayWords(date) {
   return WEEKDAYS[d.getUTCDay()] + ', ' + MONTHS[d.getUTCMonth()] + ' ' + Number(m[3]);
 }
 export const hasTimePromised = (o) => !!(String((o && o.time_commitment) || '').trim() || String((o && o.time_window) || '').trim());
+/* No day anywhere on the order: the customer did not pick one and nobody has set one (intake-hardening-1). */
+/* Only a row that was asked for its dates can say it has none (the same guard as no-package.mjs hasNoPackage): a
+   partial SELECT must never put "what day works" into a confirmation for an order that has a day. */
+export const hasNoDay = (o) => !!o && Object.prototype.hasOwnProperty.call(o, 'requested_date') &&
+  !String(o.planned_date || '').trim() && !String(o.requested_date || '').trim();
 
 /* THE SENTENCES, each exported once so the Waiting box, the checker and the tests read the same words. */
 export const ACK_THANKS_END = 'Thanks again for choosing High School Firewood!';
 export const ACK_PROMISE = 'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of.';
 export const ACK_ASK_TIME = 'What\'s the earliest and latest time that works for you?';
 export const ACK_ASK_ADDRESS = 'Can you confirm the full delivery address, including the city?';
+/* AN ORDER WITH NO DAY (intake-hardening-1, 2026-10-17). It sat in the plan screen's "No date yet" list and the
+   confirmation never asked, so the customer waited to be told a day nobody was going to pick. The confirmation now
+   asks, before the time question, and the waiting box keeps the order (DAY) until a day is on it. It names no
+   weekday and promises none: the answer is a day the customer offers, which Lyle sets on the order. */
+export const ACK_ASK_DAY = 'What day works best for your delivery?';
 export const ACK_THANKS_START = (ctx) => 'Thank you so much for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '!';
 
 /* "Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior! <middle> <ask> Thanks again...".
    `middle` is the promise (plain), the fee sentence (a far order) or the address question (cannot be measured). */
 function confirmation(o, actor, ctx, middle) {
   const parts = [hi(o) + senderPhrase(actor), ACK_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null }), middle];
+  if (hasNoDay(o)) parts.push(ACK_ASK_DAY);
   if (!hasTimePromised(o)) parts.push(ACK_ASK_TIME);
   parts.push(ACK_THANKS_END);
   return withoutEmDash(parts.filter(Boolean).join(' '));
@@ -117,10 +128,12 @@ export const FORBIDDEN_ACK_PATTERNS = [
 ];
 
 const SANCTIONED_QUESTION = /what[\u2019']s the earliest and latest time that works for you\?/i;
+const SANCTIONED_DAY_QUESTION = /what day works best for your delivery\?/i;
 const SANCTIONED_PROMISE = new RegExp(ACK_PROMISE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "[\u2019']"), 'i');
 export function acknowledgmentCopyProblems(text) {
   /* The fee sentence is the owner's own fee text, word for word (it says "work for you" and "the schedule" on purpose). */
-  const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').replace(SANCTIONED_PROMISE, ' ').toLowerCase();
+  const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').replace(SANCTIONED_DAY_QUESTION, ' ')
+    .replace(SANCTIONED_PROMISE, ' ').toLowerCase();
   return FORBIDDEN_ACK_PATTERNS.filter((re) => re.test(t)).map((re) => re.source);
 }
 

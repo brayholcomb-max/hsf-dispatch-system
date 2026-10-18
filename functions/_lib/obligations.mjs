@@ -49,7 +49,12 @@ export const TYPES = [
   'REFERRER_NOT_DRIVING',
   /* intake-no-package-1 - an order came through with no package. Lyle asks the customer what they want;
      the card clears when the order has a package or a custom line. See _lib/no-package.mjs. */
-  'NO_PACKAGE'
+  'NO_PACKAGE',
+  /* intake-hardening-1 - something about an arriving order a person has to look at: a later order folded into
+     an open one with a different date, quantity or note; add-on packages the old form asks for in words; a
+     package nobody could read. Raised once, at intake, in the import's own batch (intakeCheckStatements);
+     closed by RESOLVE on the card, or by the order closing. */
+  'ORDER_INTAKE_CHECK'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -102,7 +107,9 @@ const GRACE_HOURS = {
   TRUCK_CAPACITY_CONCERN: 0,
   REFERRER_NOT_DRIVING: 0,
   /* Present at once (after the settle minutes in no-package.mjs): the customer is waiting to be asked. */
-  NO_PACKAGE: 0
+  NO_PACKAGE: 0,
+  /* The customer said something HSF did not act on by itself; Lyle reads it the same day. */
+  ORDER_INTAKE_CHECK: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -240,6 +247,31 @@ function raiseStatement(db, spec) {
         AND NOT EXISTS (SELECT 1 FROM operator_settings WHERE key = ?)`
   ).bind(newId('obl'), type, entityType, entityId, urgency, summary || null, detail || null,
     nowIso(), dueAt, type, entityType, entityId, suppressKey(type, entityType, entityId));
+}
+
+/* ONE CARD PER ORDER FOR WHAT INTAKE COULD NOT SETTLE (intake-hardening-1, 2026-10-17).
+
+   Several rows can land on one order (a twin, then the customer coming back two days later), and each may add a
+   thing for Lyle to check. A second card per row would be noise, and raiseStatement alone would keep only the
+   first row's words. So: append this row's words to the open card if there is one, and open one if there is
+   not. Two statements for the caller's batch, in that order, so the append never touches a card this same
+   batch just opened. DON'T ASK AGAIN on the card is honoured by raiseStatement. */
+export const INTAKE_CHECK = 'ORDER_INTAKE_CHECK';
+export function intakeCheckStatements(db, { orderId, customerName = null, lines = [] }) {
+  const words = (lines || []).map((l) => String(l || '').trim()).filter(Boolean);
+  if (!orderId || !words.length) return [];
+  const detail = words.join(' \u00b7 ');
+  return [
+    db.prepare(
+      `UPDATE operator_obligations SET detail = CASE WHEN TRIM(COALESCE(detail, '')) = '' THEN ? ELSE detail || ' \u00b7 ' || ? END
+        WHERE type = ? AND entity_type = 'order' AND entity_id = ? AND completed_at IS NULL`
+    ).bind(detail, detail, INTAKE_CHECK, orderId),
+    raiseStatement(db, {
+      type: INTAKE_CHECK, entityType: 'order', entityId: orderId, urgency: 'HIGH',
+      summary: 'Check ' + (customerName ? customerName + '\u2019s' : 'this') + ' order: the customer asked for something HSF did not add',
+      detail
+    })
+  ];
 }
 
 export { raise, raiseMany, raiseStatement, discharge, dischargeMany };
@@ -971,6 +1003,15 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
       for (const r of openNp) {
         if (!want.has(r.entity_id)) closing.push({ type: 'NO_PACKAGE', entityType: 'order', entityId: r.entity_id });
       }
+    }
+    /* AN INTAKE CHECK ON AN ORDER THAT IS OVER (intake-hardening-1). Raised only at intake; it closes itself
+       when the order is canceled, completed, voided or archived, because there is nothing left to check. */
+    {
+      const { results: overChecks = [] } = await db.prepare(
+        `SELECT b.entity_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
+          WHERE b.type = 'ORDER_INTAKE_CHECK' AND b.entity_type = 'order' AND b.completed_at IS NULL
+            AND (o.archived_at IS NOT NULL OR UPPER(COALESCE(o.order_status, '')) IN ('COMPLETED', 'CANCELED', 'CANCELLED', 'VOID'))`).all();
+      for (const r of overChecks) closing.push({ type: 'ORDER_INTAKE_CHECK', entityType: 'order', entityId: r.entity_id });
     }
   } catch { /* Same rule as everything above: this must never take TODAY down. */ }
 

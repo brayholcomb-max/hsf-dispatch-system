@@ -25,6 +25,7 @@ import { readPolicy } from './delivery-fee-policy.mjs';
 import { orderPriceKnown } from './long-distance.mjs';
 import { readItems } from './order-items.mjs';
 import { customerSalutation } from './customer-name.mjs';
+import { addressNeedsTown } from './canonical.mjs';
 
 /* The package names a customer reads, singular and plural. Exported once so the day-before text (day-before.mjs)
    names a package exactly as the confirmation does. */
@@ -77,7 +78,23 @@ export async function packageWordsFor(db, order, itemsByOrder = null) {
   } catch { return null; }
 }
 
-export async function ackContext(db, order, { livePolicy = null, itemsByOrder = null } = {}) {
+/* AN ADDRESS WITH NO TOWN OR ZIP ASKS FIRST (intake-hardening-1, 2026-10-17).
+
+   The map may well have measured "412 Oak Hill Rd" (to some Oak Hill Rd), so the drive looks LOCAL, or looks far,
+   and the confirmation would say nothing or quote a fee from a guess. The owner's order of things for an address
+   HSF is not sure of: "confirm the address first and then get to the fee". So a plain confirmation, or one that
+   would carry a fee, becomes the address question (state INCOMPLETE). A HOLD stays a HOLD: the fee flow, or a hand
+   quote, already owns that order. */
+export async function ackContext(db, order, opts = {}) {
+  const base = await ackContextFromDrive(db, order, opts);
+  if (order && addressNeedsTown(order.address) && (!base || base.kind === 'FEE')) {
+    return { kind: 'ADDRESS', state: 'INCOMPLETE', package_words: base && base.package_words !== undefined
+      ? base.package_words : await packageWordsFor(db, order, opts.itemsByOrder || null) };
+  }
+  return base;
+}
+
+async function ackContextFromDrive(db, order, { livePolicy = null, itemsByOrder = null } = {}) {
   if (!order) return null;
   const st = String(order.distance_state || '').toUpperCase();
   if (st === 'NEEDS_REVIEW' || st === 'UNCHECKED') {
@@ -142,7 +159,9 @@ export async function foldedFeeOrders(db, orderIds) {
       if (String(o.phone || '').replace(/\D/g, '').length < 10) continue;
       if (!customerSalutation(o.customer_name, { title: o.title }).ok) continue;
       const ctx = await ackContext(db, o);
-      if (ctx && ctx.kind === 'FEE') out.add(id);
+      /* An address with no town waits for the confirmation's address question before any fee text goes out
+         (intake-hardening-1): the fee may be measured to the wrong street. */
+      if (ctx && (ctx.kind === 'FEE' || (ctx.kind === 'ADDRESS' && ctx.state === 'INCOMPLETE'))) out.add(id);
     } catch { /* an order that cannot be read is not folded: its fee text stays on offer */ }
   }
   return out;

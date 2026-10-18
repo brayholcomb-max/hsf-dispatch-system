@@ -22,7 +22,7 @@
    'MIXED') under the sync flag the 0018 guard trigger checks, and audits. A
    direct UPDATE of orders.package is refused by the database. */
 
-import { newId, nowIso, auditStatement } from './db.mjs';
+import { newId, nowIso, auditStatement, dollarStringFromCents } from './db.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { priceStop } from './standards.mjs';
 
@@ -211,6 +211,10 @@ export async function canonicalPricing(db, order, std) {
     });
     return {
       ...priced,
+      /* The single-package price view carries this; a lined order's view does too, so a caller reading the old
+         shape gets the same field whichever path priced the order (intake-hardening-1). */
+      amount_due_display: priced.amount_due_cents === null || priced.amount_due_cents === undefined
+        ? '' : dollarStringFromCents(priced.amount_due_cents),
       items,
       items_summary: itemsSummary(items, { fillMySpace: isFillMySpace(order, items) }),
       junior_equivalent: Math.round(itemsJuniorEquivalents(std, items) * 1000) / 1000,

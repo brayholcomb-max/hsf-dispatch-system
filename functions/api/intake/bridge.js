@@ -192,9 +192,10 @@ export function centsFrom(raw) {
    customer's words, and its notes stay exactly its Order Notes. */
 const NO_ANSWER = ['no', 'na', 'n/a', 'none', 'nope', 'no thanks', 'no thank you', 'nobody', 'no one', 'not applicable',
   'nothing', 'n.a.', '-', '\u2014', '(none)', '(n/a)', '(not provided)'];
+const ADD_ON_LABEL = 'Add-on packages (not priced)';
 const FORM_LABELS = [
   [['referred'], 'Referred by'],
-  [['additional', 'add any'], 'Add-on packages (not priced)'],
+  [['additional', 'add any'], ADD_ON_LABEL],
   [['questions or concerns'], 'Customer asked'],
   [['didn\u2019t place', "didn't place", 'did not place'], 'Why not ordering'],
   [['second preference', '2nd choice', 'second choice'], 'Second choice'],
@@ -249,6 +250,9 @@ function formAnswers(out, values, lower, used) {
     if (used.has(key)) continue;
     const v = String(value === null || value === undefined ? '' : value).trim();
     if (!v || NO_ANSWER.includes(v.toLowerCase().replace(/[.!]+$/, ''))) continue;
+    /* The add-on request is also handed to the import as a check for Lyle (intake-hardening-1): in the notes alone
+       it was read only if somebody opened the order, and the wood was never added. */
+    if (formLabel(key) === ADD_ON_LABEL) out.addon_request = v;
     lines.push(formLabel(key) + ': ' + v);
   }
   if (lines.length) out.notes = [out.notes, ...lines].filter(Boolean).join(' \u00b7 ');
@@ -349,6 +353,16 @@ export function mapRow(values, { form = false } = {}) {
       if (parsed.length > 1 || parsed[0].quantity > 1) {
         out.line_items_summary = parsed.map((i) => i.quantity + 'x ' + i.package).join(', ');
       }
+    } else {
+      /* WORDS THAT NAME NO PACKAGE ARE NOT THE PACKAGE (intake-hardening-1, 2026-10-17).
+         "Two juniors please" in the package column was stored as the package itself: no price, no lines, no
+         NO PACKAGE CHOSEN card (the column was not blank), and the planner sized it as half a Junior. The
+         customer's words go to the notes exactly as typed, and the package stays blank, so the order arrives
+         with the NO PACKAGE card and Lyle asks (or adds what they wrote). Nothing is guessed from the words. */
+      const said = String(out.package).trim();
+      delete out.package;
+      const carried = 'Package as written: "' + said + '" (not a package name, so nothing was priced).';
+      out.notes = out.notes ? out.notes + ' \u00b7 ' + carried : carried;
     }
   }
 
@@ -548,6 +562,15 @@ export const onRequestPost = handler(async (context) => {
     delete payload.source_total_cents;
     delete payload.line_items_summary;
     delete payload.fill_mode;
+    delete payload.addon_request;
+
+    /* WHAT LYLE IS TOLD ABOUT THIS ROW (intake-hardening-1). The old form's add-on question is a customer asking for
+       more wood in a sentence; it is never priced, so it is a card until somebody adds the lines. */
+    const checks = [];
+    if (mapped.addon_request) {
+      checks.push('They asked to add more packages: "' + mapped.addon_request + '". Nothing was priced or added: ' +
+        'add the package lines on the order if that is what they want.');
+    }
 
     let verdict;
     try {
@@ -587,7 +610,7 @@ export const onRequestPost = handler(async (context) => {
             standardsRev: itemPricing.standards_rev
           });
           return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
-        });
+        }, { items: normalizedItems, checks });
     } catch (e) {
       /* Store the row even when canonicalization fails, so nothing is lost and
          a human can see exactly what arrived. */

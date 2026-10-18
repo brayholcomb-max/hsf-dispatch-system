@@ -11,6 +11,7 @@ import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowle
 import { ackContext, ackFeeSummary, prefetchItems, packageWordsOf } from './ack-context.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
 import { hasNoPackage } from './no-package.mjs';
+import { addressNeedsTown } from './canonical.mjs';
 import { businessToday, tomorrowOf, businessDayRange, businessHHMM } from './business-date.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { promiseWindow, dayBeforeRouteText, dayBeforeUpdateText, whenWords,
@@ -200,7 +201,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     if (hasNoPackage(o0)) continue;
     /* WHAT THIS ORDER'S CONFIRMATION SAYS ABOUT THE DRIVE (ack-context.mjs): null = the plain one. */
     let ackCtx = null;
-    if (o0.distance_state && o0.distance_state !== 'LOCAL') {
+    /* An address with no town or ZIP is asked about even when the map called it LOCAL (intake-hardening-1). */
+    if ((o0.distance_state && o0.distance_state !== 'LOCAL') || addressNeedsTown(o0.address)) {
       if (String(o0.distance_state).toUpperCase() === 'AWAITING_DISTANCE_FEE_APPROVAL' && !ackPolicy) {
         ackPolicy = await readPolicy(db).catch(() => null);
       }
@@ -229,6 +231,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
          It is deliberately not in the message: an acknowledgment confirms
          receipt and schedules nothing. */
       delivery_date: o.planned_date || o.requested_date || null,
+      /* No day on the order (intake-hardening-1): this confirmation asks which day works, and the order then waits in the
+         waiting box (DAY) until a day is set. */
+      no_day: !(o.planned_date || o.requested_date),
       window: windowPhrase(o) || null,
       /* DUE NOW from the moment it lands. The old rule hid this for eighteen
          hours, which meant an order that arrived at breakfast was invisible

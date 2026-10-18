@@ -98,6 +98,35 @@ export function normalizeAddress(raw) {
   return parts.join(' ').trim();
 }
 
+/* AN ADDRESS WITH NO TOWN AND NO ZIP (intake-hardening-1, 2026-10-17).
+
+   "412 Oak Hill Rd" is a real street in more than one Georgia town. The map finds one of them, the drive is
+   measured to it, and the fee (or no fee) follows from a guess. The website does not insist on a town, so the
+   confirmation asks instead (acknowledgment.mjs ACK_ASK_ADDRESS) and the waiting box keeps the order until the
+   address is fixed (customer-waits.mjs). Nothing here changes the address.
+
+   Complete means a 5-digit ZIP, or words after the street: a comma-separated part after the first ("..., Cumming"),
+   or name words after the street suffix ("123 Main St Cumming"). Unit words ("Apt 4"), a state and "USA" are not a
+   town. A blank address is a different problem (no address at all) and answers false here. */
+const UNIT_OR_REGION = new Set(['apt', 'unit', 'ste', 'bldg', 'lot', 'usa', 'us', 'united', 'states',
+  'n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+export function addressNeedsTown(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return false;
+  if (/\b\d{5}(?:-\d{4})?\b/.test(text)) return false;
+  const meaningful = (part) => normalizeAddress(part).split(' ').filter(Boolean)
+    .filter((w) => !UNIT_OR_REGION.has(w) && !STATE_TOKENS.has(w) && !/^\d+[a-z]?$/.test(w) && /[a-z]/.test(w));
+  const parts = text.split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length > 1 && parts.slice(1).some((p) => meaningful(p).length)) return false;
+  const words = normalizeAddress(parts[0] || text).split(' ').filter(Boolean);
+  const SUFFIX_WORDS = new Set([...SUFFIXES.values()].filter((v) => !['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw',
+    'apt', 'unit', 'ste', 'bldg'].includes(v)));
+  let last = -1;
+  words.forEach((w, i) => { if (SUFFIX_WORDS.has(w)) last = i; });
+  if (last === -1) return true;
+  return !meaningful(words.slice(last + 1).join(' ')).length;
+}
+
 export function normalizeName(raw) {
   return String(raw || '')
     .toLowerCase()
@@ -192,6 +221,21 @@ export function daysBetween(aIso, bIso) {
 export const MERGE_WINDOW_DAYS = 3;      // resubmissions land within a few days
 export const AMBIGUOUS_WINDOW_DAYS = 1;  // same customer, different order, same day
 
+/* ONE SUBMISSION'S ROWS LAND MINUTES APART; A SECOND ORDER DOES NOT (intake-hardening-1, 2026-10-17).
+   The website's complete and sparse rows, and a backup-form twin, arrive in the same bridge pass or the next one.
+   Anything later that still merges (inside MERGE_WINDOW_DAYS) is the customer coming back, and what it adds is
+   said to a person instead of folded in quietly. See orders.mjs mergeNews. */
+export const SAME_SUBMISSION_MINUTES = 30;
+
+/* AN ORDER THAT IS OVER CANNOT ABSORB A NEW ONE (intake-hardening-1, 2026-10-17).
+   A merge attaches the incoming row to an order and keeps that order's date, lines and notes. Attached to a
+   delivery that already happened, or one the customer called off, the new order simply does not exist: no stop,
+   no card, and the new date and quantity gone. A closed order is never a merge candidate, so the row becomes its
+   own order. The import's candidate query already excludes these; this is the same rule for any caller that
+   hands classifyIncoming a list of its own. A row that does not say its status is treated as open, as before. */
+export const CLOSED_ORDER_STATUSES = ['COMPLETED', 'CANCELED', 'CANCELLED', 'VOID'];
+export const isClosedOrder = (o) => !!o && CLOSED_ORDER_STATUSES.includes(String(o.order_status || '').toUpperCase().trim());
+
 /* Decide what an incoming row is, given the existing canonical orders.
    `existing` is an array of stored order rows (raw DB shape is fine).
 
@@ -206,6 +250,7 @@ export function classifyIncoming(incomingRow, existing = []) {
   /* Newest candidates first: a resubmission almost always relates to the most
      recent order for that customer. */
   const candidates = existing
+    .filter((o) => !isClosedOrder(o))
     .map((o) => ({ row: o, norm: normalizeRow(o) }))
     .filter((c) => sameCustomer(inc, c.norm))
     .sort((a, b) => String(b.norm.timestamp || '').localeCompare(String(a.norm.timestamp || '')));
