@@ -26,6 +26,7 @@ import { normalizeItems, priceItems, writeItemStatements, amountStatement, readI
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { syncOrderSyncHealth } from '../../_lib/obligations.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
@@ -424,7 +425,32 @@ export const onRequestGet = handler(async (context) => {
   });
 });
 
+/* A BATCH THAT FAILS PART-WAY IS RECORDED AS AN ERROR ON ITS SOURCE (order-sync-30min, 2026-10-17).
+
+   The heartbeat below is written before any row is touched, so a batch that throws every minute kept the
+   source looking alive: polled a minute ago, and not one order coming across. Now the failure is written to
+   order_sources.last_error (plain words, no customer), the next good poll clears it, and a source that keeps
+   failing for a few minutes counts as ORDER SYNC IS OFF (order-sync-health.mjs). The bridge still gets its
+   500 and keeps its place in the sheet, so the rows are retried, as before. */
 export const onRequestPost = handler(async (context) => {
+  const heard = { sourceId: null };
+  try {
+    return await importBatch(context, heard);
+  } catch (e) {
+    if (heard.sourceId) {
+      const db = requireDb(context.env);
+      const ts = nowIso();
+      await db.prepare(
+        `UPDATE order_sources SET last_error = ?, last_error_at = ?, updated_at = ? WHERE id = ?`
+      ).bind('Orders from this sheet failed to save: ' + String((e && e.message) || e).slice(0, 200),
+        ts, ts, heard.sourceId).run().catch(() => {});
+      eventsInBackground(context, db, { after: syncOrderSyncHealth(db) });
+    }
+    throw e;
+  }
+});
+
+async function importBatch(context, heard) {
   const db = requireDb(context.env);
 
   const auth = await bridgeAuthorized(context);
@@ -451,6 +477,7 @@ export const onRequestPost = handler(async (context) => {
   await db.prepare(
     `UPDATE order_sources SET last_poll_at = ?, updated_at = ? WHERE id = ?`
   ).bind(ts, ts, sourceId).run();
+  heard.sourceId = sourceId;
 
   let imported = 0, duplicates = 0, ambiguous = 0, unparseable = 0, highestRow = 0;
   const results = [];
@@ -683,6 +710,7 @@ export const onRequestPost = handler(async (context) => {
             rows_imported = rows_imported + ?, last_error = NULL, updated_at = ?
       WHERE id = ?`
   ).bind(ts, highestRow, imported, ts, sourceId).run();
+  heard.sourceId = null;     // saved: anything that fails after this is not an intake failure
 
   await audit(db, {
     actorType: 'SYSTEM', actorId: 'intake-bridge', action: 'INTAKE_BRIDGE_POST',
@@ -691,8 +719,10 @@ export const onRequestPost = handler(async (context) => {
   });
 
   /* The bridge polls on its own clock, every day of the week: the one heartbeat HSF has when
-     nobody is driving. New orders and a stalled sync are noticed here (OCP1), after the response. */
-  eventsInBackground(context, db);
+     nobody is driving. New orders and a stalled sync are noticed here (OCP1), after the response.
+     The order-sync check runs first, so a good poll closes ORDER SYNC IS OFF straight away, and a poll from
+     one feed still raises it when the other has gone quiet (order-sync-30min). */
+  eventsInBackground(context, db, { after: syncOrderSyncHealth(db) });
   /* OS1: a new order for a day that was already sent gets its repair worked out now (never
      applied by itself). After the response, one run per date. */
   await repairForNewOrders(context, newOrderIds);
@@ -703,4 +733,4 @@ export const onRequestPost = handler(async (context) => {
     results,
     note: 'Nothing was written back to the sheet. Every row received is stored, whatever the outcome.'
   });
-});
+}

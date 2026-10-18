@@ -10,6 +10,13 @@
  * This cron is the heartbeat that notices a staffing shortage or a stalled order sync
  * on a day nobody opens the app.
  *
+ * THE ORDER-SYNC CHECK RUNS HERE FIRST (order-sync-30min, 2026-10-17). The comment above was not true: the alert
+ * feed is built from the open obligations, and the ORDER SYNC IS OFF obligation was only ever raised by a TODAY
+ * load. A bridge that died on a day nobody opened the app raised nothing, so nothing buzzed. Each run now asks
+ * whether intake is working (obligations.mjs syncOrderSyncHealth: half an hour of silence while HSF is open,
+ * three hours at night) before the feed is brought up to date, so a dead bridge reaches Bray within about
+ * forty-five minutes in the day whether or not anybody is looking.
+ *
  * IT USED TO PUSH THE 24-HOUR CHECK-IN TOO. That was switched off by the owner in 2026-09-22 ("important and
  * never urgent: it waits in TODAY's one follow-up queue"), and in day-after-1 the system it read
  * (follow-up.mjs, COMPLETE plus 24 hours) was deleted, so the per-follow-up push loop, its notification_sends
@@ -25,6 +32,7 @@
  */
 
 import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
+import { syncOrderSyncHealth } from '../../functions/_lib/obligations.mjs';
 import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
 import { runLocationRetention } from '../../functions/_lib/location-retention.mjs';
 import { driverAlertsTick } from '../../functions/_lib/driver-notify.mjs';
@@ -70,6 +78,8 @@ export async function run(env, { now = Date.now() } = {}) {
   const db = env.DB;
   if (!db) return { ok: false, reason: 'NO_DATABASE' };
   /* Never allowed to throw out of a scheduled handler. */
+  const orderSync = await syncOrderSyncHealth(db, { now })
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
   const alerts = await syncOperatorEvents(db, env, { now: new Date(now).toISOString(), throttle: false })
     .then((r) => ({ activated: r.activated.length, pushed: r.pushed.length,
                     delivered: r.pushed.reduce((n, p) => n + (p.delivered || 0), 0) }))
@@ -94,6 +104,6 @@ export async function run(env, { now = Date.now() } = {}) {
      by quiet hours, or raised where no signing key was bound). Each to that driver only (driver-notify.mjs). */
   const drivers = await driverAlertsTick(db, env, { now })
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
-  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, day_after: dayAfter,
+  return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, order_sync: orderSync, alerts, day_after: dayAfter,
            location_retention: locationRetention, drivers, sent: 0 };
 }

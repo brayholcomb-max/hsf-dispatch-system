@@ -126,6 +126,10 @@ console.log('\n== 3. it lives in the notifier Worker’s existing scheduled pass
   const { raw, db } = world();
   await writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
   NAMES.slice(0, 4).forEach((n) => delivered(raw, n));
+  /* The order bridge is working in this world. A fresh database has never been polled, and the notifier now
+     checks intake on every pass (order-sync-30min), so without this Bray's ORDER SYNC IS OFF alert would be on
+     the wire next to the one push this block counts. */
+  raw.prepare(`UPDATE order_sources SET last_poll_at = ?, last_success_at = ?`).run(iso(MORNING - 60000), iso(MORNING - 60000));
   const realFetch = globalThis.fetch, wire = [];
   globalThis.fetch = async (url) => { wire.push(String(url)); return { status: 201 }; };
   const r1 = await notifierRun({ DB: db, ...ENV }, { now: MORNING });

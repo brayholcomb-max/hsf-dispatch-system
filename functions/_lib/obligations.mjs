@@ -23,6 +23,7 @@ import { businessToday, businessDayRange, businessStamp } from './business-date.
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
 import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
+import { orderSourceHealth, reviewSourceQuiet } from './order-sync-health.mjs';
 import { hasNoPackage, noPackageSummary, noPackageDetail, NO_PACKAGE_SETTLE_MINUTES, NO_PACKAGE_OPEN_STATUSES } from './no-package.mjs';
 
 export const TYPES = [
@@ -383,7 +384,8 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
            LEFT JOIN orders o ON o.id = m.order_id`
       ).all()),
     sources: quiet(db.prepare(
-        `SELECT id, label, last_poll_at FROM order_sources WHERE active = 1`
+        `SELECT id, label, last_poll_at, last_success_at, last_error, last_error_at
+           FROM order_sources WHERE active = 1`
       ).all()),
     props: quiet(db.prepare(
           `SELECT p.id, p.order_id, p.from_summary, p.to_summary, p.from_amount_cents,
@@ -639,91 +641,13 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
 
   /* ---- ORDER SYNC: one exception for the whole of intake ----
    *
-   * This raised one obligation PER SOURCE, each with its own paragraph, so a
-   * genuine outage filled the Operator's morning with two nearly identical
-   * essays about a Google bridge:
-   *
-   *     CURRENT WEBSITE orders are NOT reaching this app
-   *     The automatic bridge has never run, so nothing customers submit …
-   *     BACKUP FORM orders are NOT reaching this app
-   *     The automatic bridge has never run, so nothing customers submit …
-   *
-   * Harlan needs three things and no more: what is wrong, whether the orders are
-   * safe, and what to do. So order intake now raises ONE item however many
-   * feeds are affected, and names the feeds inside it.
-   *
-   * The review sheet stays separate and stays quiet — no delivery depends on
-   * it, and it must never sit on top of a Saturday morning. */
-  const { results: sources = [] } = await pre.sources;
-
-  const orderSources = sources.filter((s) => s.id !== 'REVIEW_SOURCE');
-  const neverRan = orderSources.filter((s) => !s.last_poll_at);
-  const wentQuiet = orderSources.filter((s) => s.last_poll_at && hoursSince(s.last_poll_at) >= 6);
-  const healthy = orderSources.filter((s) => s.last_poll_at && hoursSince(s.last_poll_at) < 6);
-  const broken = neverRan.concat(wentQuiet);
-
-  /* A HEALTHY FEED CLOSES THE EXCEPTION. Intake recovering on its own must not
-     leave a task behind for somebody to dismiss by hand. */
-  if (!broken.length) {
-    closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC' });
-    for (const s of orderSources) {
-      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
-    }
-  } else {
-    for (const s of healthy) {
-      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
-    }
-    const names = broken.map((s) => s.label).join(' and ');
-    const everRan = wentQuiet.length && !neverRan.length;
-    pending.push({
-      type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC',
-      urgency: 'CRITICAL',
-      /* WHAT IS WRONG — in four words, naming the feeds rather than repeating
-         itself once per feed. */
-      summary: broken.length === orderSources.length
-        ? 'ORDER SYNC IS OFF'
-        : 'ORDER SYNC IS OFF — ' + names,
-      /* ARE THE ORDERS SAFE, and WHAT DO I DO. Nothing else. The history of how
-         the bridge came to be off belongs in diagnostics, not here. */
-      /* THE DISTINCTION THAT CHANGES THE FIX, in one clause rather than a
-         paragraph: a feed that has never run needs switching on once, and a
-         feed that has stopped needs a retry. Both need the same reassurance
-         first — the orders are not lost. */
-      /* WHAT IS WRONG, ARE THE ORDERS SAFE, WHAT DO I DO. Three sentences,
-         because that is the whole of what a person needs at seven on a
-         Saturday. The one variable clause is the one that changes the fix: a
-         bridge that has never been switched on needs switching on, and a bridge
-         that stopped needs a retry. Everything else about how it came to be off
-         is diagnostics and lives on the sources screen. */
-      detail: 'New orders are not arriving on their own. They are safe in ' +
-        'Google Sheets. ' +
-        (neverRan.length
-          ? 'The bridge has never been switched on — use SYNC SOURCES NOW meanwhile.'
-          : 'Use SYNC SOURCES NOW to bring them across.' +
-            (everRan ? ' Last arrived ' +
-              businessStamp(wentQuiet.map((s) => s.last_poll_at).sort().pop()) + '.'
-             : ''))
-    });
-  }
-
-  /* The review sheet, on its own terms and at its own volume. */
-  for (const s of sources.filter((x) => x.id === 'REVIEW_SOURCE')) {
-    if (!s.last_poll_at) {
-      pending.push({
-        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
-        summary: s.label + ' has never synced',
-        detail: 'The review sheet has never been connected. Nothing about ' +
-          'deliveries depends on it.'
-      });
-    } else if (hoursSince(s.last_poll_at) >= 6) {
-      pending.push({
-        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
-        summary: s.label + ' has gone quiet',
-        detail: 'Last heard from ' + businessStamp(s.last_poll_at) + '.'
-      });
-    } else {
-      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
-    }
+   * The rule lives in orderSyncObligations() below, so the notifier's fifteen-minute heartbeat and the bridge
+   * itself can run exactly this check without a whole TODAY pass (order-sync-30min). */
+  {
+    const { results: sources = [] } = await pre.sources;
+    const sync = orderSyncObligations(sources);
+    pending.push(...sync.pending);
+    closing.push(...sync.closing);
   }
 
   /* ---- DAY_REVIEW: a delivery day finished and nobody has settled it (P1, 2026-09-20) ----
@@ -1021,6 +945,141 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
     created: raised.filter((r) => r.created).length,
     considered: pending.length
   };
+}
+
+/* ---- ORDER SYNC: one exception for the whole of intake ----
+ *
+ * This raised one obligation PER SOURCE, each with its own paragraph, so a
+ * genuine outage filled the Operator's morning with two nearly identical
+ * essays about a Google bridge:
+ *
+ *     CURRENT WEBSITE orders are NOT reaching this app
+ *     The automatic bridge has never run, so nothing customers submit …
+ *     BACKUP FORM orders are NOT reaching this app
+ *     The automatic bridge has never run, so nothing customers submit …
+ *
+ * Harlan needs three things and no more: what is wrong, whether the orders are
+ * safe, and what to do. So order intake raises ONE item however many feeds are
+ * affected, and names the feeds inside it.
+ *
+ * WHEN A FEED IS OFF is order-sync-health.mjs, and nowhere else (order-sync-30min, 2026-10-17). It used to be
+ * six hours of silence, written out here and again on the sources screen. The bridge reports in every minute, so
+ * six hours was a morning of orders on a busy Saturday before anybody knew. It is now half an hour while HSF is
+ * open (7 AM to 10 PM, Georgia time), three hours at night, and a few minutes for a bridge that is reaching HSF
+ * but whose orders are failing to save.
+ *
+ * The review sheet stays separate and stays quiet — no delivery depends on
+ * it, and it must never sit on top of a Saturday morning.
+ *
+ * Pure: the sources in, what to raise and what to close out. deriveObligations (every TODAY load) and
+ * syncOrderSyncHealth (the notifier's heartbeat, and every bridge poll) both use it, so they cannot disagree. */
+export function orderSyncObligations(sources = [], { now = Date.now() } = {}) {
+  const pending = [];
+  const closing = [];
+  const orderSources = sources.filter((s) => s.id !== 'REVIEW_SOURCE');
+  const health = new Map(orderSources.map((s) => [s.id, orderSourceHealth(s, now)]));
+  const stateOf = (s) => health.get(s.id).state;
+  const neverRan = orderSources.filter((s) => stateOf(s) === 'NEVER_RAN');
+  const wentQuiet = orderSources.filter((s) => stateOf(s) === 'QUIET');
+  const failing = orderSources.filter((s) => stateOf(s) === 'ERRORING');
+  const healthy = orderSources.filter((s) => stateOf(s) === 'HEALTHY');
+  const broken = neverRan.concat(wentQuiet, failing);
+
+  /* A HEALTHY FEED CLOSES THE EXCEPTION. Intake recovering on its own must not
+     leave a task behind for somebody to dismiss by hand. */
+  if (!broken.length) {
+    closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC' });
+    for (const s of orderSources) {
+      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
+    }
+  } else {
+    for (const s of healthy) {
+      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
+    }
+    const names = broken.map((s) => s.label).join(' and ');
+    /* When orders last came across, from whichever broken feed was working most recently. */
+    const lastArrived = broken.map((s) => health.get(s.id).last).filter(Boolean).sort().pop() || null;
+    pending.push({
+      type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC',
+      urgency: 'CRITICAL',
+      /* WHAT IS WRONG — in four words, naming the feeds rather than repeating
+         itself once per feed. */
+      summary: broken.length === orderSources.length
+        ? 'ORDER SYNC IS OFF'
+        : 'ORDER SYNC IS OFF — ' + names,
+      /* WHAT IS WRONG, ARE THE ORDERS SAFE, WHAT DO I DO. Three sentences,
+         because that is the whole of what a person needs at seven on a
+         Saturday. The one variable clause is the one that changes the fix: a
+         bridge that has never been switched on needs switching on, and a bridge
+         that stopped needs a retry. A bridge that is running but failing gets
+         one plain clause saying so, never the error text itself (that is on
+         the sources screen). Everything else about how it came to be off is
+         diagnostics and lives on the sources screen. */
+      detail: 'New orders are not arriving on their own. They are safe in ' +
+        'Google Sheets. ' +
+        (neverRan.length
+          ? 'The bridge has never been switched on — use SYNC SOURCES NOW meanwhile.'
+          : (failing.length ? 'The bridge is running, but the orders it sends are failing to save. ' : '') +
+            'Use SYNC SOURCES NOW to bring them across.' +
+            (lastArrived ? ' Last arrived ' + businessStamp(lastArrived) + '.' : ''))
+    });
+  }
+
+  /* The review sheet, on its own terms and at its own volume. */
+  for (const s of sources.filter((x) => x.id === 'REVIEW_SOURCE')) {
+    if (!s.last_poll_at) {
+      pending.push({
+        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
+        summary: s.label + ' has never synced',
+        detail: 'The review sheet has never been connected. Nothing about ' +
+          'deliveries depends on it.'
+      });
+    } else if (reviewSourceQuiet(s, now)) {
+      pending.push({
+        type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id, urgency: 'LOW',
+        summary: s.label + ' has gone quiet',
+        detail: 'Last heard from ' + businessStamp(s.last_poll_at) + '.'
+      });
+    } else {
+      closing.push({ type: 'SOURCE_STALLED', entityType: 'source', entityId: s.id });
+    }
+  }
+  return { pending, closing };
+}
+
+/* THE ORDER-SYNC CHECK ON ITS OWN, FOR THE HEARTBEAT (order-sync-30min, 2026-10-17).
+ *
+ * The ORDER SYNC IS OFF card used to be raised only by deriveObligations, which only runs when somebody opens
+ * TODAY. The notifier pushes from the open obligations, so on a day nobody opened the app a dead bridge raised
+ * nothing and Bray was never told — the exact day the alert exists for. This runs the same rule from the
+ * notifier's fifteen-minute cron (workers/notifier) and after every bridge poll, before the alert feed is
+ * brought up to date.
+ *
+ * It writes only when something changed: the bridge calls it once a minute, and an unchanged open card must
+ * not be rewritten every minute. Never throws. */
+export async function syncOrderSyncHealth(db, { now = Date.now() } = {}) {
+  try {
+    const { results: sources = [] } = await db.prepare(
+      `SELECT id, label, last_poll_at, last_success_at, last_error, last_error_at
+         FROM order_sources WHERE active = 1`).all();
+    const { pending, closing } = orderSyncObligations(sources, { now });
+    const { results: open = [] } = await db.prepare(
+      `SELECT entity_id, urgency, summary, detail FROM operator_obligations
+        WHERE type = 'SOURCE_STALLED' AND entity_type = 'source' AND completed_at IS NULL`).all();
+    const openBy = new Map(open.map((o) => [o.entity_id, o]));
+    const toClose = closing.filter((c) => openBy.has(c.entityId));
+    const toRaise = pending.filter((p) => {
+      const o = openBy.get(p.entityId);
+      return !o || o.urgency !== p.urgency || (o.summary || null) !== (p.summary || null) ||
+        (o.detail || null) !== (p.detail || null);
+    });
+    const closed = await dischargeMany(db, toClose);
+    const raised = toRaise.length ? await raiseMany(db, toRaise) : [];
+    return { off: pending.some((p) => p.entityId === 'ORDER_SYNC'), closed,
+             created: raised.filter((r) => r.created).length };
+  } catch (e) {
+    return { error: String((e && e.message) || e).slice(0, 200) };
+  }
 }
 
 /* Everything still owed, worst first.

@@ -14,8 +14,12 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, newId, audit } from '../../_lib/db.mjs';
 import { importRawOrder } from '../../_lib/orders.mjs';
 import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
+import { orderSourceHealth, reviewSourceQuiet } from '../../_lib/order-sync-health.mjs';
 
 const minutesSince = (iso) => iso ? Math.round((Date.now() - new Date(iso).getTime()) / 60000) : null;
+
+/* "for 40 minutes" / "for 3 hour(s)": an outage is now raised at half an hour, so hours alone would read "0". */
+const howLong = (mins) => mins < 90 ? mins + ' minutes' : Math.round(mins / 60) + ' hour(s)';
 
 function health(source) {
   /* The review sheet is customer-relationship infrastructure. Its stalling is a
@@ -33,15 +37,29 @@ function health(source) {
     };
   }
   const mins = minutesSince(source.last_poll_at);
-  if (mins <= 10) return { state: 'HEALTHY', blocking: false, message: 'Last heard from ' + mins + ' min ago.' };
-  if (mins <= 360) return { state: 'SLOW', blocking: false, message: 'Last heard from ' + mins + ' min ago.' };
+  /* WHEN AN ORDER FEED IS STALLED is order-sync-health.mjs, the same rule TODAY's ORDER SYNC IS OFF card and
+     Bray's alert use (half an hour while HSF is open, three hours at night, a few minutes of failing to save).
+     This screen used to say STALLED only after six hours, its own copy of the old card threshold. */
+  const verdict = isReviews ? null : orderSourceHealth(source);
+  const stalled = isReviews ? reviewSourceQuiet(source) : verdict.state === 'QUIET' || verdict.state === 'ERRORING';
+  if (!stalled) {
+    return { state: mins <= 10 ? 'HEALTHY' : 'SLOW', blocking: false, message: 'Last heard from ' + mins + ' min ago.' };
+  }
+  if (!isReviews && verdict.state === 'ERRORING') {
+    return {
+      state: 'STALLED',
+      blocking: true,
+      message: 'The bridge is running, but the orders it sends are failing to save. The orders are not lost — ' +
+        'they are still in the sheet. Use SYNC SOURCES NOW to bring them across.'
+    };
+  }
   return {
     state: 'STALLED',
     blocking: !isReviews,
     message: isReviews
-      ? 'Nothing for ' + Math.round(mins / 60) + ' hour(s). Reviews and thank-yous are behind; ' +
+      ? 'Nothing for ' + howLong(mins) + '. Reviews and thank-yous are behind; ' +
         'deliveries are unaffected.'
-      : 'Nothing for ' + Math.round(mins / 60) + ' hour(s). The orders are not lost — ' +
+      : 'Nothing for ' + howLong(mins) + '. The orders are not lost — ' +
         'they are still in the sheet. Use SYNC SOURCES NOW once the bridge is working.'
   };
 }

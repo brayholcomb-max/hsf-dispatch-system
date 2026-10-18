@@ -27,9 +27,16 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { mapsMode } from '../../_lib/geo-adapter.mjs';
 import { trialStatus, MAINTENANCE } from '../../_lib/maintenance.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { orderSourceHealth } from '../../_lib/order-sync-health.mjs';
 
-/* How stale an intake poll has to be before it is worth saying so. The bridge
-   runs on a schedule; a gap of most of a day means it has stopped. */
+/* How stale the REVIEW sheet's poll has to be before it is worth saying so. The
+   bridge runs on a schedule; a gap of most of a day means it has stopped.
+
+   An ORDER feed is no longer judged by this (order-sync-30min, 2026-10-17): it is
+   STALE exactly when TODAY's ORDER SYNC IS OFF card and Bray's alert say intake
+   has stopped — half an hour of silence while HSF is open, three hours at night
+   (order-sync-health.mjs). A diagnostics page that said HEALTHY for a day after
+   the alert had gone out would be the confusion this endpoint exists to end. */
 const INTAKE_STALE_HOURS = 26;
 
 export const onRequestGet = handler(async (context) => {
@@ -39,7 +46,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- intake ---------------------------------------------------------- */
   const { results: sources = [] } = await db.prepare(
-    `SELECT id, label, active, last_success_at, last_error, last_error_at,
+    `SELECT id, label, active, last_poll_at, last_success_at, last_error, last_error_at,
             rows_imported, last_row_seen
        FROM order_sources ORDER BY id`
   ).all();
@@ -62,7 +69,8 @@ export const onRequestGet = handler(async (context) => {
          stale against. */
       health: !s.active ? 'INACTIVE'
         : at === null ? 'NEVER_RUN'
-        : hours > INTAKE_STALE_HOURS ? 'STALE'
+        : (s.id === 'REVIEW_SOURCE' ? hours > INTAKE_STALE_HOURS
+                                    : orderSourceHealth(s, now).state === 'QUIET') ? 'STALE'
         : s.last_error ? 'ERRORING'
         : 'HEALTHY'
     };
