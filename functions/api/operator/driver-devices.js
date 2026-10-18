@@ -31,7 +31,15 @@ export const onRequestGet = handler(async (context) => {
        FROM driver_devices v JOIN drivers d ON d.id = v.driver_id
       ORDER BY v.created_at DESC`
   ).all();
-  return ok({ devices: results });
+  /* HAS THIS PHONE TURNED ALERTS ON (driver-push-1)? A yes/no per phone, so Lyle can see who will be buzzed about his
+     route and who still needs to tap TURN ON ALERTS. Never the endpoint or keys. Its own read, so a database without
+     0105 still lists the phones. */
+  const { results: on = [] } = await db.prepare(
+    `SELECT DISTINCT driver_device_id AS id FROM driver_push_subscriptions WHERE active = 1 AND driver_device_id IS NOT NULL`
+  ).all().catch(() => ({ results: null }));
+  const alertsKnown = Array.isArray(on);
+  const onSet = new Set((on || []).map((r) => r.id));
+  return ok({ devices: results.map((v) => ({ ...v, alerts_on: alertsKnown ? onSet.has(v.id) : null })) });
 });
 
 export const onRequestDelete = handler(async (context) => {

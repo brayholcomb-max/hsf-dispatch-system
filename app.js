@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.21.0';
+  var APP_BUILD = 'Driver build 4.22.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2440,6 +2440,88 @@
     };
   };
 
+  /* ALERTS ON THIS PHONE (driver-push-1, owner 2026-10-17: "make sure the app can send notifications to the
+     drivers. Make it easy for them."). The state is one answer from driver-shared.mjs (alertsState); these two
+     draw it. HOME SHOWS SOMETHING ONLY WHEN ALERTS ARE NOT ON AND HE CAN DO SOMETHING ABOUT IT (the owner's rule:
+     status only when wrong), and never during a route he has started: a card about alerts must not sit between a
+     driver and his next stop. */
+  function alertsNow() {
+    try { return window.HSF && HSF.shared && HSF.shared.alertsState ? HSF.shared.alertsState() : null; }
+    catch (e) { return null; }
+  }
+  /* The three steps an iPhone needs before it can get any web alert at all: Apple delivers them only to an app on
+     the Home Screen. Plain words, one action each. */
+  function alertsHomeScreenSteps() {
+    return '<ol class="help-body" style="padding-left:22px;margin:6px 0 0">' +
+      '<li>Tap <strong>Share</strong> (the square with the arrow, at the bottom of Safari).</li>' +
+      '<li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>' +
+      '<li>Open <strong>HSF</strong> from your Home Screen. The <strong>TURN ON ALERTS</strong> button is there.</li>' +
+    '</ol>';
+  }
+  function alertsBlockedSteps() {
+    return '<p class="small mb0">' + (/iPhone|iPad|iPod/.test(String(navigator.userAgent || ''))
+      ? 'Open the iPhone <strong>Settings</strong> app, tap <strong>Notifications</strong>, tap <strong>HSF</strong>, ' +
+        'turn on <strong>Allow Notifications</strong>.'
+      : 'Tap the lock or the three dots by the address, then <strong>Notifications</strong>, then <strong>Allow</strong>.') +
+      '</p>';
+  }
+  function alertsCardHtml() {
+    if (practiceState.active || previewMode() || shift.startedAt) return '';
+    var a = alertsNow();
+    if (!a) return '';
+    if (a.state === 'OFF') {
+      return '<section class="card card--brand" data-alerts="off">' +
+        '<p class="mb0"><strong>Get a buzz when your route is ready</strong> and the day before you drive.</p>' +
+        /* Big, but not red: Home has ONE primary action and it is the day's next step (owner UX rule). */
+        btn(a.busy ? 'TURNING ON…' : 'TURN ON ALERTS', 'alerts-on', 'btn--dark btn--big', null, a.busy) +
+        (a.message ? '<p class="small mb0">' + esc(a.message) + '</p>' : '') +
+      '</section>';
+    }
+    if (a.state === 'NEEDS_HOME_SCREEN') {
+      return '<section class="card" data-alerts="home-screen">' +
+        '<p class="mb0"><strong>Get HSF alerts on this iPhone</strong></p>' +
+        alertsHomeScreenSteps() +
+      '</section>';
+    }
+    if (a.state === 'BLOCKED') {
+      return '<section class="card" data-alerts="blocked">' +
+        '<p class="mb0"><strong>HSF alerts are blocked on this phone</strong></p>' +
+        alertsBlockedSteps() +
+      '</section>';
+    }
+    return '';
+  }
+  /* Settings: the same answer, always shown, with the test. */
+  function alertsSettingsHtml() {
+    var a = alertsNow();
+    if (!a || a.state === 'NOT_PAIRED' || a.state === 'UNKNOWN') return '';
+    var body;
+    switch (a.state) {
+      case 'ON':
+        body = '<p class="small mb0"><strong>Alerts are on for this phone.</strong> HSF tells you when your route is ' +
+            'ready or changes, the morning before you drive, and at 7 PM the night before if you have not got ready.</p>' +
+          btn('Send me a test alert', 'alerts-test', 'btn--ghost btn--sm');
+        break;
+      case 'OFF':
+        body = '<p class="small mb0">Alerts are off. HSF can tell you when your route is ready and the day before you drive.</p>' +
+          btn(a.busy ? 'TURNING ON…' : 'TURN ON ALERTS', 'alerts-on', 'btn--dark', null, a.busy) +
+          (a.message ? '<p class="small mb0">' + esc(a.message) + '</p>' : '');
+        break;
+      case 'NEEDS_HOME_SCREEN':
+        body = '<p class="small mb0">An iPhone gets HSF alerts only from the Home Screen app.</p>' + alertsHomeScreenSteps();
+        break;
+      case 'BLOCKED':
+        body = '<p class="small mb0"><strong>Alerts are blocked on this phone.</strong></p>' + alertsBlockedSteps();
+        break;
+      case 'NATIVE':
+        body = '<p class="small mb0">Alerts are not in the HSF iPhone app yet. They come in a later update of the app.</p>';
+        break;
+      default:
+        body = '<p class="small mb0">This phone cannot get HSF alerts. An iPhone needs iOS 16.4 or newer.</p>';
+    }
+    return '<div class="card" data-alerts-settings="' + esc(a.state) + '"><h3 class="h3">Alerts</h3>' + body + '</div>';
+  }
+
   /* The one place a driver can turn sharing off by hand, and the plain
      statement of what is collected and when. */
   function locationSettingsHtml() {
@@ -2676,6 +2758,9 @@
          * It is not hidden and it is never blocked. A person can always stop
          * being located. */
         locationSettingsHtml() +
+
+        /* driver-push-1: alerts, and the test. Unnumbered so the numbered cards above and below keep their numbers. */
+        alertsSettingsHtml() +
 
         '<div class="card">' +
           '<h3 class="h3">' + cardNo(6) + '. Current truck</h3>' +
@@ -3703,6 +3788,9 @@
         shiftCard +
         (shift.startedAt ? '' : statusLineHtml()) +
         primary +
+        /* driver-push-1: only while alerts are off and he can turn them on (alertsCardHtml). Below the one next
+           action, never above it. */
+        alertsCardHtml() +
         '<h2 class="h" style="margin-top:22px">Everything else</h2>' +
         '<div class="hubgrid">' +
           /* THE NIGHT-BEFORE SCREEN IS A FIRST-CLASS DESTINATION (5.0H.81).
@@ -9754,6 +9842,23 @@
       endLocationSharing('DRIVER_STOPPED');
       toast('Location sharing off');
     },
+    /* TURN ON ALERTS (driver-push-1). One tap: the phone's own Allow prompt, then HSF has this phone. The request
+       is made inside this tap, because iOS shows its prompt only for one. */
+    'alerts-on': function () {
+      if (!(window.HSF && HSF.shared && HSF.shared.alertsTurnOn)) return;
+      var p = HSF.shared.alertsTurnOn();
+      render();
+      Promise.resolve(p).then(function (r) {
+        if (r && r.ok) toast('Alerts are on');
+        render();
+      }, function () { render(); });
+    },
+    'alerts-test': function () {
+      if (!(window.HSF && HSF.shared && HSF.shared.alertsTest)) return;
+      toast('Sending a test alert…');
+      HSF.shared.alertsTest().then(function (r) { toast(r && r.says ? r.says : 'Sent.'); });
+    },
+
     'loc-restart': function () {
       var st = null;
       try { st = HSF.shared.locationState(); } catch (e) { st = null; }
@@ -11891,6 +11996,21 @@
   });
 
   window.addEventListener('hashchange', render);
+
+  /* A TAPPED ALERT WHOSE WINDOW COULD NOT BE MOVED (driver-push-1): the service worker asks the app to open the
+     screen itself. An alert arriving while the app is open is a nudge to re-read the route now. */
+  try {
+    if (navigator.serviceWorker && navigator.serviceWorker.addEventListener) {
+      navigator.serviceWorker.addEventListener('message', function (ev) {
+        var d = ev && ev.data;
+        if (!d) return;
+        if (d.type === 'hsf-open' && typeof d.hash === 'string' && d.hash.indexOf('#/') === 0) location.hash = d.hash;
+        if (d.type === 'hsf-driver-alert' && window.HSF && HSF.shared && HSF.shared.sync) {
+          try { HSF.shared.sync(); } catch (e) { /* the regular sync runs anyway */ }
+        }
+      });
+    }
+  } catch (e) { /* no service worker: no alerts either */ }
 
   /* =============================================================
      Service worker

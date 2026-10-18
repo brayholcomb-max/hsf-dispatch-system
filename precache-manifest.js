@@ -68,8 +68,12 @@
    the same driver. Each trip is its own stop ("Trip 1 of 2"), an earlier trip has no payment step and
    says payment is on the last trip, and route sync keys a stop by order AND trip so two trips of one
    order no longer overwrite each other.
+   v82: 4.22.0 - driver-push-1 (on release-c-1): alerts on the driver's own phone. Home has one TURN ON ALERTS
+   button while they are off (on an iPhone in Safari, the three Add to Home Screen steps instead); Settings has
+   Send me a test alert; the service worker shows a driver alert (bodiless push, words from
+   /api/driver/push-latest) and a tap opens his Home, Stops or Ready for tomorrow. Migration 0105.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v81';
+self.HSF_CACHE = 'hsf-driver-v82';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

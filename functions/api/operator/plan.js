@@ -9,6 +9,7 @@
    see docs/LOGISTICS_INTEGRATION_V1.md) — no second optimizer was written. */
 
 import { capacityOf, evidenceOf, trucksByDriver, readiness, planningCapacityOf } from '../../_lib/trucks.mjs';
+import { noteRouteApprovals, deliverDriverAlerts } from '../../_lib/driver-notify.mjs';
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
@@ -1642,6 +1643,14 @@ export const onRequestPost = handler(async (context) => {
      fail or slow the approval: the Operator builds the same drafts on demand if this does not land. */
   const draftPackets = ensureDayPackets(db, date, { actor, opts: { env: context.env, requestUrl: context.request.url } }).catch(() => null);
   if (typeof context.waitUntil === 'function') context.waitUntil(draftPackets); else await draftPackets;
+  /* TELL EACH DRIVER WHOSE ROUTE IS NEW OR CHANGED (driver-push-1). Only that driver, only when what his phone shows
+     (his stops, their order, his barn time) differs from what he was last told; quiet hours hold it until 7 AM.
+     Every approval source passes here (APPROVE & SEND, MANUAL, the automatic REPAIR). After the response, and never
+     allowed to fail or slow the approval: a notice this cannot send now waits in driver_notifications for the
+     notifier's next pass. */
+  const driverAlerts = noteRouteApprovals(db, date, { now: Date.now() })
+    .then(() => deliverDriverAlerts(db, context.env, { now: Date.now() })).catch(() => null);
+  if (typeof context.waitUntil === 'function') context.waitUntil(driverAlerts); else await driverAlerts;
   return ok(result);
 });
 

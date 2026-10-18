@@ -13,8 +13,9 @@
  *                                  ends, if the card is still open
  *   WHERE A TAP GOES               one target per alert (notify-target.mjs)
  *
- * WHAT IT NEVER DOES. It never notifies a customer or a driver: the only recipients that exist
- * are the two Operator identities, OPERATOR (Lyle) and BRAY. It never closes or hides a card:
+ * WHAT IT NEVER DOES. It never notifies a customer, and it never sends a driver an Operator alert: the only
+ * recipients of a NOTIFY_KINDS alert are the two Operator identities, OPERATOR (Lyle) and BRAY. (A driver hears
+ * only about his own route, from the separate DRIVER_NOTIFY_KINDS below, sent by driver-notify.mjs.) It never closes or hides a card:
  * push is a tap on the shoulder and the work stays on TODAY whatever happens to the buzz. It never
  * puts an address or an amount in a notification. A first name (the driver's, or the customer's by
  * the canonical salutation) is in the title (notify-target.mjs); the push itself carries no payload,
@@ -105,12 +106,43 @@ export const NOTIFY_KINDS = [
 const KIND = new Map(NOTIFY_KINDS.map((k) => [k.category, k]));
 export const isKnownKind = (c) => KIND.has(String(c || ''));
 
+/* THE DRIVER ALERTS (driver-push-1, owner 2026-10-17: "make sure the app can send notifications to the drivers.
+ * Make it easy for them."). A SEPARATE CATALOGUE, not more rows in NOTIFY_KINDS, because the rule above is that a
+ * kind in NOTIFY_KINDS can only ever reach Lyle or Bray, and every reader of it (recipientsFor, decide, the TODAY
+ * push loop, the rules test) depends on that. A driver kind has exactly one possible recipient: THE DRIVER WHOSE
+ * ROUTE IT IS. There is no "send to" choice for it, and nothing in this file can point one at anybody else; the
+ * sender (driver-notify.mjs) reads the driver from the route row it is about.
+ *
+ * The owner's say is the same as for his own alerts: a switch per kind, and whether it may buzz in quiet hours (the
+ * ONE quiet window below; default no for all four). Owner, 2026-10-17 ~9 PM: "the driver alert should just be the
+ * morning of the day before so they're ready, and then another one the night before too" — so there is no
+ * morning-of alert; the two scheduled ones are the morning of the day before and 7 PM the night before. */
+export const DRIVER_NOTIFY_KINDS = [
+  { category: 'DRIVER_ROUTE_READY', audience: 'DRIVER', urgent: false,
+    label: 'Driver: his route for a day is ready (the moment it is approved)' },
+  { category: 'DRIVER_ROUTE_CHANGED', audience: 'DRIVER', urgent: false,
+    label: 'Driver: his route changed (stops, their order, or his barn time) after he was told' },
+  { category: 'DRIVER_DAY_BEFORE', audience: 'DRIVER', urgent: false,
+    label: 'Driver: the morning before his route day (9 AM), "Tomorrow you\u2019re driving" with his barn time' },
+  { category: 'DRIVER_NIGHT_BEFORE', audience: 'DRIVER', urgent: false,
+    label: 'Driver: 7 PM the night before, if he has not done Prepare for tomorrow (wheelbarrow, strap, barn time)' }
+];
+const DRIVER_KIND = new Map(DRIVER_NOTIFY_KINDS.map((k) => [k.category, k]));
+export const isDriverKind = (c) => DRIVER_KIND.has(String(c || ''));
+/* Is this driver kind switched on, and may it buzz right now? The quiet window is the owner's one window. */
+export function driverKindRule(rules, category) {
+  const k = rules && rules.kinds && rules.kinds[category];
+  return k ? { on: !!k.on, through_quiet: !!k.through_quiet } : { on: false, through_quiet: false };
+}
+
 /* Ten at night to seven in the morning, Eastern — the business clock, not the phone's. */
 export const DEFAULT_QUIET = { on: true, start: '21:00', end: '07:00' };
 
 export function defaultRules() {
   const kinds = {};
   for (const k of NOTIFY_KINDS) kinds[k.category] = { on: true, to: k.default_to || 'OWNER', through_quiet: !!k.urgent };
+  /* `to` is stated for the screen only: a driver kind goes to the driver whose route it is, and nothing reads it. */
+  for (const k of DRIVER_NOTIFY_KINDS) kinds[k.category] = { on: true, to: 'DRIVER', through_quiet: !!k.urgent };
   return { version: 1, kinds, quiet: { ...DEFAULT_QUIET }, updated_at: null, updated_by: null };
 }
 
@@ -127,6 +159,12 @@ export function normalizeRules(input) {
   const entries = Object.entries(kinds);
   if (kinds.CUSTOMER_COMPLAINT && !kinds.REVIEW_LOW) entries.push(['REVIEW_LOW', kinds.CUSTOMER_COMPLAINT]);
   for (const [cat, v] of entries) {
+    if (DRIVER_KIND.has(cat) && v && typeof v === 'object') {
+      /* No `to` for a driver kind: there is nobody else it could go to. */
+      if (typeof v.on === 'boolean') out.kinds[cat].on = v.on;
+      if (typeof v.through_quiet === 'boolean') out.kinds[cat].through_quiet = v.through_quiet;
+      continue;
+    }
     if (!KIND.has(cat) || !v || typeof v !== 'object') continue;
     const k = out.kinds[cat];
     if (typeof v.on === 'boolean') k.on = v.on;
@@ -196,6 +234,8 @@ export const FRESH_MINUTES = 30;
 
 /* Who a kind goes to, for an event whose card belongs to `owner`. Only ever OPERATOR and/or BRAY. */
 export function recipientsFor(rules, category, owner) {
+  /* A driver kind never reaches Lyle or Bray (and is never sent by the Operator push loop). */
+  if (DRIVER_KIND.has(String(category || ''))) return [];
   const k = rules && rules.kinds && rules.kinds[category];
   if (!k || !k.on) return [];
   const own = owner === IDENTITIES.BRAY ? IDENTITIES.BRAY : IDENTITIES.LYLE;

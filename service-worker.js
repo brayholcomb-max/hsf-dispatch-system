@@ -2,7 +2,7 @@
    Cache-first for everything we ship, so a driver with no signal still gets
    the full app, the package photos and both QR codes.
    Release marker (changes every deploy so the SW bytes change):
-   Driver build 4.21.0 / hsf-driver-v81
+   Driver build 4.22.0 / hsf-driver-v82
 
    5.0C: the Driver cache never touches the shared-data API or the Operator app.
    Both are live-data surfaces where a cached copy is always wrong, so the fetch
@@ -393,6 +393,76 @@ self.addEventListener('fetch', function (event) {
         /* Never let an offline fetch surface as an uncaught error. */
         return new Response('', { status: 504, statusText: 'Offline' });
       });
+    })
+  );
+});
+
+/* ALERTS ON THE DRIVER'S PHONE (driver-push-1, owner 2026-10-17: "make sure the app can send notifications to the
+   drivers. Make it easy for them.").
+
+   HSF SENDS A BODILESS PUSH (functions/_lib/web-push.mjs): there is nothing in it, so nothing about a customer can
+   ever be in it. On receipt this worker asks HSF what the push was, proving which phone it is with its own push
+   endpoint, and is told the words of this driver's own oldest alert it has not shown yet ("Your route for Sunday is
+   ready", "Tomorrow: be at the barn by 6:30 AM"). If the question cannot be answered (no signal, an old server),
+   the plain fallback is shown: `userVisibleOnly` was promised at subscribe time, so every push MUST show
+   something, and iOS stops delivering to a web app that receives pushes and shows nothing.
+
+   NEVER CACHED. /api/ is a live-data path the fetch handler above returns from before any cache work. */
+var ALERT_FALLBACK = { title: 'High School Firewood', body: 'Open HSF to see what changed.',
+  tag: 'hsf-driver-alert', url: '#/home' };
+
+self.addEventListener('push', function (event) {
+  event.waitUntil(
+    self.registration.pushManager.getSubscription().then(function (sub) {
+      if (!sub) return ALERT_FALLBACK;
+      return fetch(new URL('api/driver/push-latest', self.registration.scope).href, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: sub.endpoint }), cache: 'no-store'
+      }).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { return (j && j.title) ? j : ALERT_FALLBACK; });
+    }).catch(function () { return ALERT_FALLBACK; }).then(function (n) {
+      /* An open app re-reads its route on its own; this only nudges it to look now. */
+      var told = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+        list.forEach(function (c) {
+          if (c.url.indexOf('/operator/') === -1 && c.postMessage) {
+            try { c.postMessage({ type: 'hsf-driver-alert', kind: n.kind || null }); } catch (e) { /* nothing */ }
+          }
+        });
+      }).catch(function () { /* nothing */ });
+      return Promise.resolve(told).then(function () {
+        return self.registration.showNotification(n.title || ALERT_FALLBACK.title, {
+          body: n.body || ALERT_FALLBACK.body,
+          tag: n.tag || ALERT_FALLBACK.tag,
+          icon: new URL('assets/icons/icon-192.png', self.registration.scope).href,
+          data: { url: n.url || ALERT_FALLBACK.url }
+        });
+      });
+    })
+  );
+});
+
+/* A TAP OPENS THE DRIVER APP WHERE THE ALERT SAID: Home, Stops, or Ready for tomorrow. An open Driver window is
+   focused and moved there; otherwise the app opens at that screen. Never the Operator app. */
+self.addEventListener('notificationclick', function (event) {
+  event.notification.close();
+  var d = event.notification.data || {};
+  var hash = String(d.url || '#/home');
+  if (hash.charAt(0) !== '#') hash = '#/home';
+  var target = new URL(hash, self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (c.url.indexOf('/operator/') !== -1) continue;
+        var nav;
+        try { nav = c.navigate ? c.navigate(target) : Promise.reject(new Error('no navigate')); } catch (e) { nav = Promise.reject(e); }
+        return Promise.resolve(nav).then(function (w) { var x = w || c; return 'focus' in x ? x.focus() : null; },
+          function () {
+            try { c.postMessage({ type: 'hsf-open', hash: hash }); } catch (e2) { /* nothing */ }
+            return 'focus' in c ? c.focus() : null;
+          });
+      }
+      return self.clients.openWindow ? self.clients.openWindow(target) : null;
     })
   );
 });

@@ -6,7 +6,8 @@
  *
  * So this exists, and it is deliberately tiny. It has one job, one binding, and no routes: every fifteen
  * minutes, bring the Operator event feed up to date and send any fresh alert that is waiting
- * (operator-events.mjs). This cron is the heartbeat that notices a staffing shortage or a stalled order sync
+ * (operator-events.mjs), and raise and send the drivers' own day-before alerts (driver-notify.mjs).
+ * This cron is the heartbeat that notices a staffing shortage or a stalled order sync
  * on a day nobody opens the app.
  *
  * IT USED TO PUSH THE 24-HOUR CHECK-IN TOO. That was switched off by the owner in 2026-09-22 ("important and
@@ -26,6 +27,7 @@
 import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
 import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
 import { runLocationRetention } from '../../functions/_lib/location-retention.mjs';
+import { driverAlertsTick } from '../../functions/_lib/driver-notify.mjs';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -87,6 +89,11 @@ export async function run(env, { now = Date.now() } = {}) {
           days_deleted: r.driver_days_deleted, deleted: r.deleted, more: r.more, errors: r.errors }
       : { ran: false, reason: r.reason }))
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  /* THE DRIVERS' OWN ALERTS (driver-push-1): 9 AM the day before his route day and 7 PM the night before (only if he
+     has not prepared), raised here and nowhere else, and any route notice the approval could not send itself (held
+     by quiet hours, or raised where no signing key was bound). Each to that driver only (driver-notify.mjs). */
+  const drivers = await driverAlertsTick(db, env, { now })
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
   return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, alerts, day_after: dayAfter,
-           location_retention: locationRetention, sent: 0 };
+           location_retention: locationRetention, drivers, sent: 0 };
 }

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.121.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.122.0';
 
   var state = {
     screen: 'today',
@@ -15083,7 +15083,7 @@
         var q = (d.rules && d.rules.quiet) || {};
         box.innerHTML =
           '<p class="sub">Each kind goes to whoever it lands on in TODAY unless you choose otherwise. Only ' +
-            'Lyle and Bray can ever be notified — never a customer or a driver.</p>' +
+            'Lyle and Bray can get these — never a customer or a driver.</p>' +
           '<ul class="list small notif-kinds">' + (d.kinds || []).map(function (k) {
             return '<li class="notif-kind" data-cat="' + esc(k.category) + '">' +
               '<label class="chk"><input type="checkbox" data-nk="on"' + (k.on ? ' checked' : '') + '> ' +
@@ -15098,6 +15098,21 @@
                 '> Even in quiet hours</label>' +
             '</li>';
           }).join('') + '</ul>' +
+          /* THE DRIVERS' OWN ALERTS (driver-push-1). No "send to": each goes to the driver whose route it is. */
+          ((d.driver_kinds || []).length
+            ? '<h3>Driver alerts</h3>' +
+              '<p class="sub">These go to a driver\u2019s own phone, only about his own route, and only once he taps ' +
+                'TURN ON ALERTS in the Driver app. Never a customer, never another driver\u2019s day.</p>' +
+              '<ul class="list small notif-kinds">' + d.driver_kinds.map(function (k) {
+                return '<li class="notif-kind notif-kind--driver" data-cat="' + esc(k.category) + '">' +
+                  '<label class="chk"><input type="checkbox" data-nk="on"' + (k.on ? ' checked' : '') + '> ' +
+                    '<strong>' + esc(k.label) + '</strong></label>' +
+                  '<span class="sub">Goes to the driver whose route it is. Says: \u201c' + esc(k.says || '') + '\u201d</span>' +
+                  '<label class="chk"><input type="checkbox" data-nk="through_quiet"' + (k.through_quiet ? ' checked' : '') +
+                    '> Even in quiet hours</label>' +
+                '</li>';
+              }).join('') + '</ul>'
+            : '') +
           '<h3>Quiet hours</h3>' +
           '<label class="chk"><input type="checkbox" id="nqOn"' + (q.on ? ' checked' : '') + '> Hold ordinary alerts ' +
             'overnight and send them when quiet hours end, if the card is still open</label>' +
@@ -15110,11 +15125,14 @@
         if (save) save.addEventListener('click', function () {
           var kinds = {};
           Array.prototype.forEach.call(document.querySelectorAll('#notifRules .notif-kind'), function (li) {
-            kinds[li.getAttribute('data-cat')] = {
+            /* A driver kind has no "send to" (it goes to the driver whose route it is). */
+            var toSel = li.querySelector('[data-nk="to"]');
+            var rule = {
               on: !!li.querySelector('[data-nk="on"]').checked,
-              to: li.querySelector('[data-nk="to"]').value,
               through_quiet: !!li.querySelector('[data-nk="through_quiet"]').checked
             };
+            if (toSel) rule.to = toSel.value;
+            kinds[li.getAttribute('data-cat')] = rule;
           });
           var body = { kinds: kinds, quiet: { on: !!el('nqOn').checked, start: el('nqStart').value, end: el('nqEnd').value } };
           save.disabled = true;
@@ -16295,6 +16313,8 @@
          pair themselves. */
       mine.map(function (v) {
         return '<div class="sub" style="margin-top:4px">' + esc(v.label || 'phone') +
+          /* driver-push-1: whether this phone will be buzzed about his route. */
+          (v.alerts_on === true ? ' · alerts on' : v.alerts_on === false ? ' · <span data-alerts-off="1">alerts off</span>' : '') +
           ' <button type="button" class="btn btn--quiet btn--sm" data-act="revoke-driver-dev" ' +
           'data-id="' + esc(v.id) + '">Revoke</button></div>';
       }).join('');

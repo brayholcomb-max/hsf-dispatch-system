@@ -26,6 +26,8 @@ const COUNT_ONLY = {
   driver_pair_requests: 'holds pairing nonces',
   operator_pair_requests: 'holds pairing nonces',
   push_subscriptions: 'holds push endpoints and keys — credentials for a phone',
+  /* 0105 (driver-push-1): a driver phone's alert subscription, the same kind of credential. */
+  driver_push_subscriptions: 'holds a driver phone\u2019s push endpoint and keys — credentials for a phone',
   device_access_history: 'device credential history',
   driver_locations: 'raw location trace of a real person',
   driver_tracking_sessions: 'raw location trace of a real person',
@@ -200,6 +202,8 @@ const ENTITIES = {
   driver_working_confirmations:
     'SELECT * FROM driver_working_confirmations ORDER BY confirmed_at DESC',
   notification_sends: 'SELECT * FROM notification_sends ORDER BY created_at DESC',
+  /* 0105: the drivers' own alerts (his day, his barn time; never a customer). claimed_json names subscription ids only. */
+  driver_notifications: 'SELECT * FROM driver_notifications ORDER BY created_at DESC',
   customer_message_snapshots:
     'SELECT * FROM customer_message_snapshots ORDER BY sent_at DESC',
   /* 0089 (customer-messaging-1): the owner's edits to a customer draft, with the draft version

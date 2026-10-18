@@ -585,6 +585,9 @@ function boot() {
      from a flag that had simply never been written. The request is free and
      idempotent, so a paired phone asks each time it starts. */
   if (t) { requestPersistentStorage().catch(() => { /* best effort */ }); }
+  /* Alerts: what this phone can do, and a quiet repair if it already said yes (driver-push-1). After the first
+     paint, so it never slows a cold start at the barn. */
+  if (typeof setTimeout === 'function') setTimeout(() => { alertsRefresh().catch(() => {}); }, t ? 1200 : 0);
   return !!t;
 }
 
@@ -640,6 +643,18 @@ function toast(msg) { const a = app(); if (a && a.toast) a.toast(msg); }
 
 
 function unpair() {
+  /* THIS PHONE'S ALERTS BELONG TO THE DRIVER WHO TURNED THEM ON (driver-push-1). Switching driver tells HSF to stop
+     sending him alerts here (best effort, with his token while it still exists); the next driver who pairs gets them
+     the next time the app checks, without a tap, because the permission and the subscription are the phone's. */
+  try {
+    const oldTok = token(), ep = savedEndpoint();
+    if (oldTok && ep) {
+      timedFetch('/api/driver/push-subscription?endpoint=' + encodeURIComponent(ep),
+        { method: 'DELETE', headers: { Authorization: 'Bearer ' + oldTok } }).catch(() => {});
+    }
+  } catch { /* never block a switch on this */ }
+  saveEndpoint('');
+  alerts.verified = false;
   try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(DRIVER_KEY); } catch {}
   /* THE QUEUE BELONGS TO THE DRIVER WHO MADE IT.
 
@@ -3610,6 +3625,149 @@ function afterRender(routeName) {
 }
 
 /* ---------------------------------------------------------------------------
+   ALERTS ON THIS PHONE (driver-push-1, owner 2026-10-17: "make sure the app can send notifications to the
+   drivers. Make it easy for them.")
+   ---------------------------------------------------------------------------
+
+   ONE ANSWER, computed here and drawn by Home and Settings (app.js alertsCardHtml / alertsSettingsHtml):
+
+     ON                  nothing on Home (status only when wrong); Settings offers Send me a test alert
+     OFF                 one big TURN ON ALERTS button: one tap asks the phone, subscribes, tells HSF
+     NEEDS_HOME_SCREEN   an iPhone in a Safari tab: web push does not exist there (Apple delivers it only to an app
+                         added to the Home Screen, iOS 16.4+), so instead of a button that cannot work, the three
+                         steps: Share, Add to Home Screen, open HSF from the Home Screen. The button is there.
+     BLOCKED             he said no once: the phone will not ask again, so the words say where to turn it on
+     UNSUPPORTED         this browser has no web push at all (an old iPhone, an odd browser): Settings says so
+     NATIVE              inside the HSF Driver iPhone app: WKWebView has no web push; native push is a later
+                         app build (HSF_DRIVER_APP_NATIVE.md, "Push notifications"). Settings says so; Home says
+                         nothing, because there is nothing he can do about it
+     NOT_PAIRED / UNKNOWN  nothing anywhere
+
+   SELF-REPAIRING. On every paired boot, a phone that already has permission makes sure its subscription exists and
+   that HSF has it (a new endpoint after an iOS update, a server row that was retired): no tap, no card. */
+const VAPID_PUBLIC_KEY_B64 =
+  'BKe2kySdYS2JGKnwh0gk6PgzzIqib5NsYgfdOlv7jP6h_Iq5p66CxSzIAFO_N_MaceVQtHFS37GiWrrsw_jmzjU';
+const ALERTS_ENDPOINT_KEY = 'hsf.alerts.endpoint';
+const alerts = { state: 'UNKNOWN', busy: false, message: '', verified: false };
+
+function vapidKeyBytes() {
+  const s = VAPID_PUBLIC_KEY_B64.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(s + '='.repeat((4 - (s.length % 4)) % 4));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function alertsEnv() {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const ua = String(nav.userAgent || '');
+  const isIOS = /iPad|iPhone|iPod/.test(ua) || (nav.platform === 'MacIntel' && Number(nav.maxTouchPoints) > 1);
+  let standalone = false;
+  try { standalone = !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || nav.standalone === true; }
+  catch { standalone = nav.standalone === true; }
+  const native = /\bHSFDriverNative\/\d/.test(ua);
+  const supported = typeof window !== 'undefined' && 'serviceWorker' in nav && 'PushManager' in window && 'Notification' in window;
+  return { isIOS, standalone, native, supported };
+}
+const savedEndpoint = () => { try { return localStorage.getItem(ALERTS_ENDPOINT_KEY) || ''; } catch { return ''; } };
+const saveEndpoint = (e) => { try { if (e) localStorage.setItem(ALERTS_ENDPOINT_KEY, e); else localStorage.removeItem(ALERTS_ENDPOINT_KEY); } catch { /* private mode */ } };
+function setAlerts(state, message) {
+  const changed = alerts.state !== state || (message !== undefined && alerts.message !== message);
+  alerts.state = state;
+  if (message !== undefined) alerts.message = message;
+  const a = app();
+  if (changed && a && a.renderIfIdle) a.renderIfIdle();
+}
+async function swRegistration() {
+  /* The Driver app's own worker (app.js registerSW), never the Operator's /operator/ one. */
+  const reg = await navigator.serviceWorker.getRegistration('./').catch(() => null);
+  if (reg) return reg;
+  return navigator.serviceWorker.register('./service-worker.js', { updateViaCache: 'none' });
+}
+async function tellServer(sub) {
+  const j = sub.toJSON();
+  const res = await timedFetch('/api/driver/push-subscription', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+    body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys })
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error((data && data.error && data.error.message) || 'HSF did not take it');
+  saveEndpoint(j.endpoint);
+}
+/* The state at boot, and after anything changes. Never asks the person anything. */
+export async function alertsRefresh() {
+  if (!token()) { setAlerts('NOT_PAIRED'); return alerts.state; }
+  const env = alertsEnv();
+  if (env.native) { setAlerts('NATIVE'); return alerts.state; }
+  if (env.isIOS && !env.standalone) { setAlerts('NEEDS_HOME_SCREEN'); return alerts.state; }
+  if (!env.supported) { setAlerts('UNSUPPORTED'); return alerts.state; }
+  const perm = Notification.permission;
+  if (perm === 'denied') { setAlerts('BLOCKED'); return alerts.state; }
+  if (perm !== 'granted') { setAlerts('OFF'); return alerts.state; }
+  try {
+    const reg = await swRegistration();
+    let sub = reg ? await reg.pushManager.getSubscription() : null;
+    /* Permission without a subscription: make one now (allowed once permission is granted), so a phone is never
+       "allowed but deaf". */
+    if (!sub && reg) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes() });
+    if (!sub) { setAlerts('OFF'); return alerts.state; }
+    if (savedEndpoint() !== sub.endpoint || !alerts.verified) {
+      /* Once per boot: does HSF still have THIS subscription? If not, give it again. Offline: trust the phone. */
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        let on = savedEndpoint() === sub.endpoint;
+        try {
+          const r = await timedFetch('/api/driver/push-subscription?endpoint=' + encodeURIComponent(sub.endpoint),
+            { headers: { Authorization: 'Bearer ' + token() } });
+          const d = await r.json().catch(() => null);
+          on = !!(r.ok && d && d.this_phone && d.this_phone.on);
+        } catch { /* no answer: keep what the phone knows */ }
+        if (!on) await tellServer(sub);
+        alerts.verified = true;
+      }
+    }
+    setAlerts('ON');
+  } catch {
+    setAlerts('OFF');
+  }
+  return alerts.state;
+}
+/* TURN ON ALERTS. Called straight from the tap: iOS only shows its permission prompt for a request made inside the
+   user's gesture, so the prompt is asked for BEFORE anything else waits. */
+export function alertsTurnOn() {
+  const env = alertsEnv();
+  if (!env.supported || (env.isIOS && !env.standalone) || env.native) return Promise.resolve(alertsRefresh());
+  alerts.busy = true;
+  let asked;
+  try { asked = Notification.requestPermission(); } catch (e) { asked = Promise.reject(e); }
+  return Promise.resolve(asked).then(async (perm) => {
+    if (perm === 'denied') { setAlerts('BLOCKED', ''); return { ok: false, why: 'BLOCKED' }; }
+    if (perm !== 'granted') { setAlerts('OFF', 'Tap Allow when the phone asks.'); return { ok: false, why: 'NOT_ALLOWED' }; }
+    const reg = await swRegistration();
+    await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) ||
+      (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidKeyBytes() }));
+    await tellServer(sub);
+    alerts.verified = true;
+    setAlerts('ON', '');
+    return { ok: true };
+  }).catch((e) => {
+    setAlerts(Notification.permission === 'denied' ? 'BLOCKED' : 'OFF',
+      'Alerts did not turn on' + (e && e.message ? ' (' + e.message + ')' : '') + '. Try again with signal.');
+    return { ok: false, why: 'FAILED' };
+  }).finally(() => { alerts.busy = false; });
+}
+export async function alertsTest() {
+  try {
+    const res = await timedFetch('/api/driver/push-test', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() }, body: '{}' });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, says: (data && data.error && data.error.message) || 'The test did not send.' };
+    return { ok: !!(data && data.accepted), says: (data && data.says) || 'Sent.' };
+  } catch {
+    return { ok: false, says: 'No signal. Try again when you have some.' };
+  }
+}
+
+/* ---------------------------------------------------------------------------
    Wire-up
    --------------------------------------------------------------------------- */
 const api = {
@@ -3624,6 +3782,9 @@ const api = {
   queueAcked: () => (queue ? queue.acked() : []),
   /* 5.0H.62 — can this phone do Saturday, and tell the server so. */
   phoneReadiness, reportReadiness, READY_REASONS,
+  /* driver-push-1: alerts on this phone. */
+  alertsState: () => ({ state: alerts.state, busy: alerts.busy, message: alerts.message }),
+  alertsRefresh, alertsTurnOn, alertsTest,
   /* 5.0H.62 — the driver who did the work closes it out himself. */
   getUnresolved, recordLateCloseout,
   checkAtBoundary, pendingRouteSummary,
