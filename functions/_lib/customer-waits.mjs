@@ -14,6 +14,11 @@
      TIME_WINDOW  a text asked for the earliest and latest time (a confirmation, or a new-day text that was answered YES) and the order
                   still has no window. Entering the window on the order clears it.
 
+     DAY          (intake-hardening-1) the confirmation asked which day works (ACK_ASK_DAY: the order had no day) and the order still
+                  has none. Setting a requested or planned day on the order clears it.
+     ADDRESS also covers an address with no town or ZIP (canonical.mjs addressNeedsTown) whose confirmation asked for it: it stays
+                  until the address on the order says its town, whatever the map made of it.
+
      PACKAGE      an order came through with no package (no-package.mjs) and somebody asked what the customer wants (TEXT / COPY on the NO_PACKAGE
                   card, or "already asked outside the app"): a NO_PACKAGE_ASKED event, and the order still has no package. Adding the package or the
                   custom line clears it, as it clears the card.
@@ -32,15 +37,16 @@
 import { senderPhrase } from './sender-identity.mjs';
 import { customerSalutation, withoutEmDash } from './customer-name.mjs';
 import { feeSaid } from './long-distance.mjs';
-import { ackDayWords, ACK_ASK_TIME, ACK_ASK_ADDRESS } from './acknowledgment.mjs';
+import { ackDayWords, ACK_ASK_TIME, ACK_ASK_ADDRESS, ACK_ASK_DAY } from './acknowledgment.mjs';
+import { addressNeedsTown } from './canonical.mjs';
 import { addDays, daysBetween, businessDate, businessInstant } from './business-date.mjs';
 import { noPackageQuestion, NO_PACKAGE_OPEN_STATUSES } from './no-package.mjs';
 
-export const WAIT_KINDS = ['PACKAGE', 'FEE', 'NEW_DAY', 'ADDRESS', 'TIME_WINDOW'];
-const RANK = { PACKAGE: 0, FEE: 1, NEW_DAY: 2, ADDRESS: 3, TIME_WINDOW: 4 };
+export const WAIT_KINDS = ['PACKAGE', 'FEE', 'NEW_DAY', 'DAY', 'ADDRESS', 'TIME_WINDOW'];
+const RANK = { PACKAGE: 0, FEE: 1, NEW_DAY: 2, DAY: 3, ADDRESS: 4, TIME_WINDOW: 5 };
 export const NO_PACKAGE_ASKED = 'NO_PACKAGE_ASKED';
 export const NUDGE_TYPE = Object.freeze({
-  PACKAGE: 'WAIT_NUDGE_PACKAGE_SENT', FEE: 'WAIT_NUDGE_FEE_SENT', NEW_DAY: 'WAIT_NUDGE_NEW_DAY_SENT',
+  PACKAGE: 'WAIT_NUDGE_PACKAGE_SENT', FEE: 'WAIT_NUDGE_FEE_SENT', NEW_DAY: 'WAIT_NUDGE_NEW_DAY_SENT', DAY: 'WAIT_NUDGE_DAY_SENT',
   ADDRESS: 'WAIT_NUDGE_ADDRESS_SENT', TIME_WINDOW: 'WAIT_NUDGE_TIME_WINDOW_SENT'
 });
 export const NEW_DAY_PROPOSED = 'NEW_DAY_PROPOSED';
@@ -146,6 +152,8 @@ export function nudgeText({ kind, order, actor = null, feeCents = null, proposed
     q = 'would ' + day + ' work for your delivery? ' + NEW_DAY_ASK;
   } else if (kind === 'PACKAGE') {
     q = noPackageQuestion(order).charAt(0).toLowerCase() + noPackageQuestion(order).slice(1);
+  } else if (kind === 'DAY') {
+    q = ACK_ASK_DAY.charAt(0).toLowerCase() + ACK_ASK_DAY.slice(1);
   } else if (kind === 'ADDRESS') {
     q = ACK_ASK_ADDRESS.charAt(0).toLowerCase() + ACK_ASK_ADDRESS.slice(1);
   } else if (kind === 'TIME_WINDOW') {
@@ -163,13 +171,14 @@ export function nudgeText({ kind, order, actor = null, feeCents = null, proposed
 const OPEN = `o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0 AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
   AND o.practice_session_id IS NULL AND UPPER(COALESCE(o.order_status, '')) NOT IN ('COMPLETED', 'CANCELED', 'CANCELLED', 'VOID')`;
 const NO_WINDOW = `TRIM(COALESCE(o.time_window, '')) = '' AND TRIM(COALESCE(o.time_commitment, '')) = ''`;
+const NO_DAY = `TRIM(COALESCE(o.planned_date, '')) = '' AND TRIM(COALESCE(o.requested_date, '')) = ''`;
 const q = (db, sql, ...binds) => db.prepare(sql).bind(...binds).all().then((r) => r.results || [], () => []);
 
 const phoneOk = (p) => String(p || '').replace(/\D/g, '').length >= 10;
 const dayOf = (o) => o.planned_date || o.requested_date || null;
 
 export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
-  const [fee, newDay, ackTime, yesNoWindow, address, nudgeRows, resolvedRows, packageAsked] = await Promise.all([
+  const [fee, newDay, ackTime, yesNoWindow, address, nudgeRows, resolvedRows, packageAsked, ackDay] = await Promise.all([
     q(db, `SELECT o.*, f.id AS w_id, f.quoted_at AS w_at, f.quoted_by AS w_by, f.quoted_fee_cents AS w_fee
              FROM delivery_fee_quotes f JOIN orders o ON o.id = f.order_id
             WHERE f.outcome IS NULL AND o.distance_state IN ('AWAITING_DISTANCE_FEE_APPROVAL', 'MANUAL_QUOTE_REQUIRED') AND ${OPEN}
@@ -190,14 +199,19 @@ export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
     q(db, `SELECT o.*, c.id AS w_id, c.occurred_at AS w_at, c.actor_id AS w_by
              FROM communication_events c JOIN orders o ON o.id = c.order_id
             WHERE c.type = 'ACK_SENT' AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%confirm the full delivery address%'
-              AND o.distance_state IN ('NEEDS_REVIEW', 'UNCHECKED') AND ${OPEN}`),
+              AND ${OPEN}`).then((rows) => rows.filter((o) => ['NEEDS_REVIEW', 'UNCHECKED'].includes(String(o.distance_state || '').toUpperCase()) ||
+                addressNeedsTown(o.address))),
     q(db, `SELECT order_id, type, occurred_at FROM communication_events WHERE type LIKE 'WAIT_NUDGE_%' AND status = 'SENT' ORDER BY occurred_at`),
     q(db, `SELECT order_id, body_text, occurred_at FROM communication_events WHERE type = '${WAIT_RESOLVED}' AND status = 'SENT'`),
     q(db, `SELECT o.*, c.id AS w_id, c.occurred_at AS w_at, c.actor_id AS w_by, c.channel AS w_channel
              FROM communication_events c JOIN orders o ON o.id = c.order_id
             WHERE c.type = '${NO_PACKAGE_ASKED}' AND c.status = 'SENT' AND TRIM(COALESCE(o.package, '')) = ''
               AND UPPER(COALESCE(o.order_status, '')) IN (${NO_PACKAGE_OPEN_STATUSES.map((x) => "'" + x + "'").join(', ')}) AND ${OPEN}
-              AND c.id = (SELECT c2.id FROM communication_events c2 WHERE c2.order_id = o.id AND c2.type = '${NO_PACKAGE_ASKED}' AND c2.status = 'SENT' ORDER BY c2.occurred_at LIMIT 1)`)
+              AND c.id = (SELECT c2.id FROM communication_events c2 WHERE c2.order_id = o.id AND c2.type = '${NO_PACKAGE_ASKED}' AND c2.status = 'SENT' ORDER BY c2.occurred_at LIMIT 1)`),
+    q(db, `SELECT o.*, c.id AS w_id, c.occurred_at AS w_at, c.actor_id AS w_by
+             FROM communication_events c JOIN orders o ON o.id = c.order_id
+            WHERE c.type = 'ACK_SENT' AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%What day works best for your delivery%'
+              AND ${NO_DAY} AND ${OPEN}`)
   ]);
 
   const resolvedAfter = (orderId, kind, at) => resolvedRows.some((r) => r.order_id === orderId &&
@@ -214,6 +228,7 @@ export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
   for (const o of packageAsked) add(o, 'PACKAGE', { channel: o.w_channel });
   for (const o of fee) add(o, 'FEE', { fee_cents: o.w_fee });
   for (const o of newDay) add(o, 'NEW_DAY', { date: o.w_date });
+  for (const o of ackDay) add(o, 'DAY', {});
   for (const o of address) add(o, 'ADDRESS', {});
   for (const o of ackTime) add(o, 'TIME_WINDOW', { source: 'CONFIRMATION' });
   for (const o of yesNoWindow) add(o, 'TIME_WINDOW', { source: 'NEW_DAY_YES' });
@@ -235,6 +250,7 @@ export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
       PACKAGE: 'Package answer',
       FEE: 'Fee answer' + (w.fee_cents !== null && w.fee_cents !== undefined ? ' (' + feeSaid(w.fee_cents) + ')' : ''),
       NEW_DAY: 'New day answer' + (day ? ' (' + day + ')' : ''),
+      DAY: 'Which day',
       ADDRESS: 'Address check',
       TIME_WINDOW: 'Time window'
     };

@@ -6,8 +6,10 @@
    source_type. */
 
 import { newId, nowIso, audit, centsFromDollarString, auditStatement } from './db.mjs';
-import { classifyIncoming, canonicalKeyFor, rawFingerprint } from './canonical.mjs';
-import { itemsSummary, isFillMySpace } from './order-items.mjs';
+import { classifyIncoming, canonicalKeyFor, rawFingerprint, daysBetween, SAME_SUBMISSION_MINUTES, MERGE_WINDOW_DAYS,
+         CLOSED_ORDER_STATUSES } from './canonical.mjs';
+import { itemsSummary, isFillMySpace, readItems, itemsFingerprint } from './order-items.mjs';
+import { intakeCheckStatements } from './obligations.mjs';
 import { getActiveStandards, priceStop } from './standards.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { commitmentInterval } from './commitments.mjs';
@@ -79,6 +81,80 @@ function fieldsFromPayload(p) {
   };
 }
 
+/* The packages an order row may name. MIXED is the projection the item write path stores for several lines. */
+export const KNOWN_PACKAGES = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM', 'MIXED'];
+
+/* "Sat 10/24" for a card. Local so this module does not reach into the message modules. */
+function shortDay(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || ''));
+  if (!m) return String(iso || '');
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12));
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + Number(m[2]) + '/' + Number(m[3]);
+}
+
+/* WHAT A MERGED ROW BRINGS THAT THE ORDER DOES NOT ALREADY SAY (intake-hardening-1, 2026-10-17).
+
+   A merge used to be COALESCE and nothing else: it filled blanks and dropped the rest. Right for the website's
+   twin rows, which say the same thing twice. Wrong for a customer who comes back inside the merge window with a
+   new date, a bigger order or a fill-my-space note: all of it vanished, and nothing on any screen said a second
+   order had arrived (real case 10/17: a re-order's fill-my-space notes were lost).
+
+   Now, for the order the row is attaching to:
+     - THE NOTES are kept: a note the order does not already contain is APPENDED (twin or not), never dropped.
+     - A CONFLICT is said to Lyle every time (a different date, different package lines, a different promised time).
+       Nothing is changed: the order may already be confirmed or on a route, and which one is right is the
+       customer's answer, not intake's guess.
+     - WHAT A LATER ORDER FILLED IN (a date or package lines the order lacked, a new note) is said to Lyle too,
+       unless the row is the same submission (SAME_SUBMISSION_MINUTES of a row already on the order), where filling
+       blanks quietly is exactly the twin behaviour this file has always had.
+   Returns { append, lines, twin } or null. `lines` become the ORDER_INTAKE_CHECK card. */
+async function mergeNews(db, orderId, fields, { items = null, at = null } = {}) {
+  const o = await db.prepare(
+    `SELECT id, notes, requested_date, planned_date, time_commitment, created_at FROM orders WHERE id = ?`
+  ).bind(orderId).first().catch(() => null);
+  if (!o) return null;
+  const { results: raws = [] } = await db.prepare(
+    `SELECT source_timestamp FROM raw_order_sources WHERE canonical_order_id = ?`
+  ).bind(orderId).all().catch(() => ({ results: [] }));
+  const near = (iso) => daysBetween(iso, at) * 1440 <= SAME_SUBMISSION_MINUTES;
+  const twin = near(o.created_at) || raws.some((r) => near(r.source_timestamp));
+
+  const flat = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const said = String(fields.notes || '').trim();
+  const newNote = !!said && !flat(o.notes).includes(flat(said));
+  const append = newNote && flat(o.notes) ? said : null;
+
+  const conflicts = [], filled = [];
+  const dayNow = o.planned_date || o.requested_date || null;
+  if (fields.requested_date && dayNow && fields.requested_date !== dayNow) {
+    conflicts.push('It asks for ' + shortDay(fields.requested_date) + '; the order is set for ' + shortDay(dayNow) +
+      ' (not changed). Ask which day they want.');
+  } else if (fields.requested_date && !dayNow) {
+    filled.push('Its day, ' + shortDay(fields.requested_date) + ', came from this later order.');
+  }
+  if (Array.isArray(items) && items.length) {
+    const onFile = await readItems(db, orderId).catch(() => []);
+    if (onFile.length && itemsFingerprint(onFile) !== itemsFingerprint(items)) {
+      conflicts.push('It asks for ' + itemsSummary(items) + '; the order has ' + itemsSummary(onFile) +
+        ' (not changed). Ask whether this changes the order or is a second delivery.');
+    } else if (!onFile.length) {
+      filled.push('Its packages (' + itemsSummary(items) + ') came from this later order.');
+    }
+  }
+  if (fields.time_commitment && String(o.time_commitment || '').trim() && fields.time_commitment !== o.time_commitment) {
+    conflicts.push('It asks for ' + fields.time_commitment + '; the order says ' + o.time_commitment + ' (not changed).');
+  }
+  if (newNote) filled.push('Its note, added to the order: "' + said + '"');
+
+  const lines = conflicts.concat(twin ? [] : filled);
+  if (lines.length) {
+    lines.unshift(twin
+      ? 'A second row for this same order does not match it.'
+      : 'The same customer ordered again within ' + MERGE_WINDOW_DAYS + ' days, and it was folded into this order.');
+  }
+  return { append, lines, twin };
+}
+
 export function validateOrderPayload(p) {
   if (!p || typeof p !== 'object') return 'Body must be a JSON object';
   if (!String(p.customer_name || '').trim()) return 'customer_name is required';
@@ -137,9 +213,25 @@ function orderInsertStatement(db, id, key, fields, ts) {
    batch. */
 
 /* The one entry point. Returns a decision object describing what happened. */
+/* `opts` (intake-hardening-1):
+     items   the incoming row's normalized package lines, when the caller has them (the bridge does), so a merge
+             can say that a later order asked for different lines
+     checks  sentences the caller wants Lyle to read about this row (the old form's add-on request); they go on
+             the order's ORDER_INTAKE_CHECK card in this import's own batch */
 export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id: null },
-                                     buildExtraStatements = null) {
+                                     buildExtraStatements = null, opts = {}) {
   const fields = fieldsFromPayload(payload);
+
+  /* A PACKAGE NOBODY SELLS IS NOT A PACKAGE (intake-hardening-1, 2026-10-17).
+     "TWO JUNIORS PLEASE" was stored as the package: no price, no NO PACKAGE card (the column was not blank), and
+     the planner sized it as half a Junior. The words go to the notes, where Lyle reads them, and the package is
+     left blank so the order arrives asking (no-package.mjs). The bridge already does this for the sheets
+     (mapRow); this is the same rule for every other door. */
+  if (fields.package && KNOWN_PACKAGES.indexOf(fields.package) === -1) {
+    const carried = 'Package as written: "' + String(payload.package).trim() + '" (not a package name, so nothing was priced).';
+    fields.notes = fields.notes ? fields.notes + ' \u00b7 ' + carried : carried;
+    fields.package = null;
+  }
 
   /* THE WINDOW IS SETTLED BEFORE ANYTHING IS WRITTEN (5.0H.58, Phase 2).
 
@@ -283,12 +375,15 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
 
   /* 2. Compare against recent canonical orders. */
   const cutoff = new Date(Date.now() - CANDIDATE_WINDOW_DAYS * 86400000).toISOString();
+  /* Never a closed order (intake-hardening-1): a delivery that happened, or one the customer called off, is not
+     something a new submission can be folded into. See canonical.mjs CLOSED_ORDER_STATUSES. */
   const { results: candidates = [] } = await db.prepare(
-    `SELECT id, customer_name, phone, address, package,
+    `SELECT id, customer_name, phone, address, package, order_status,
             CASE WHEN ${UNSTATED_SERVICE_SQL} THEN NULL ELSE service END AS service, amount_due_cents, created_at
        FROM orders
-      WHERE order_status != 'CANCELED' AND created_at >= ?`
-  ).bind(cutoff).all();
+      WHERE UPPER(COALESCE(order_status, '')) NOT IN (${CLOSED_ORDER_STATUSES.map(() => '?').join(', ')})
+        AND created_at >= ?`
+  ).bind(...CLOSED_ORDER_STATUSES, cutoff).all();
 
   const incoming = { ...fields, source_timestamp: sourceTimestamp };
 
@@ -394,6 +489,14 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
     }
   }
 
+  /* What a merge brings, and what Lyle is told about this row (intake-hardening-1). Read once, before the batch. */
+  const merge = (verdict.decision !== 'NEW' && orderId)
+    ? await mergeNews(db, orderId, fields, { items: opts.items || null, at: sourceTimestamp }) : null;
+  const checkLines = [
+    ...(merge && verdict.decision === 'DUPLICATE' ? merge.lines : []),
+    ...((opts.checks || []).filter(Boolean))
+  ];
+
   const replayExtras = (extra && verdict.decision !== 'NEW')
     ? await extra({ orderId, decision: verdict.decision })
     : null;
@@ -458,7 +561,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
             requested_date     = COALESCE(requested_date, ?),
             time_window        = COALESCE(time_window, ?),
             time_commitment    = COALESCE(time_commitment, ?),
-            notes              = COALESCE(NULLIF(TRIM(notes), ''), ?),
+            notes              = CASE WHEN ? IS NOT NULL THEN notes || ' \u00b7 ' || ?
+                                      ELSE COALESCE(NULLIF(TRIM(notes), ''), ?) END,
             placement_access   = COALESCE(NULLIF(TRIM(placement_access), ''), ?),
             payment_preference = COALESCE(payment_preference, ?),
             quoted_amount_cents  = COALESCE(quoted_amount_cents, ?),
@@ -479,7 +583,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
             fields.standards_rev,
             fields.phone, fields.email, fields.address,
             fields.requested_date, fields.time_window, fields.time_commitment,
-            fields.notes, fields.placement_access, fields.payment_preference,
+            merge ? merge.append : null, merge ? merge.append : null, fields.notes,
+            fields.placement_access, fields.payment_preference,
             fields.quoted_amount_cents, fields.quoted_amount_source,
             ts, candidateOrderId].map((v) => (v === undefined ? null : v))
       ));
@@ -503,8 +608,14 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       after: { raw_id: rawId, source_type: sourceType, source_key: sourceKey, reason: verdict.reason,
         ...(titleCarry && titleCarry.title ? { title_carried: titleCarry.title, title_from_identity: titleCarry.identity_id,
           title_carry: { why: titleCarry.why, from_orders: titleCarry.from_orders } } : {}),
-        ...(verdict.decision === 'NEW' && serviceDefaulted ? { service_defaulted: 'STACKED' } : {}) }
+        ...(verdict.decision === 'NEW' && serviceDefaulted ? { service_defaulted: 'STACKED' } : {}),
+        ...(merge && (merge.append || merge.lines.length) ? { merge: { twin: merge.twin, note_appended: !!merge.append } } : {}),
+        ...(checkLines.length ? { intake_check: checkLines } : {}) }
     }));
+
+    /* The card, in the same transaction as the order it is about. */
+    statements.push(...intakeCheckStatements(db, {
+      orderId: candidateOrderId, customerName: fields.customer_name, lines: checkLines }));
 
     if (extra) {
       const more = replayExtras !== null
@@ -581,7 +692,7 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
         const key = attempt === 1 ? baseKey
           : (attempt <= 5 ? baseKey + '-' + attempt : null);
         const winner = key ? await db.prepare(
-          `SELECT id, customer_name, phone, address, package,
+          `SELECT id, customer_name, phone, address, package, order_status,
                   CASE WHEN ${UNSTATED_SERVICE_SQL} THEN NULL ELSE service END AS service, amount_due_cents, created_at
              FROM orders WHERE canonical_key = ?`).bind(key).first() : null;
 
@@ -622,7 +733,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
     order_id: orderId,
     raw_id: rawId,
     review_flag: reviewFlag,
-    reason: verdict.reason
+    reason: verdict.reason,
+    ...(checkLines.length ? { intake_check: checkLines } : {})
   };
 }
 

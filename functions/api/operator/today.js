@@ -354,6 +354,11 @@ export const onRequestGet = handler(async (context) => {
     /* A DRIVER'S TRUCK NOTICE (owner-ux-test-1, joining driver-simplify-1 to today-focus-1). The
        entity is the driver ("<driver>") or the driver's day ("<driver>:<date>", see
        _lib/truck-notice.mjs), so the card opens THAT driver's truck, for that day. */
+    /* AN INTAKE CHECK OPENS ITS ORDER (intake-hardening-1): the card names what the customer asked for, and the
+       fix (a date, a package line) is the ordinary order edit. */
+    for (const n of needs) {
+      if (n.obligation_type === 'ORDER_INTAKE_CHECK' && n.entity_type === 'order' && n.entity_id) n.order_id = n.entity_id;
+    }
     for (const n of needs) {
       if (n.obligation_type !== 'DRIVER_TRUCK_CHANGE' && n.obligation_type !== 'DRIVER_NEEDS_TRUCK') continue;
       const [drv, day] = String(n.entity_id || '').split(':');

@@ -224,14 +224,54 @@ export const onRequestPatch = handler(async (context) => {
   }
 
   /* Once an order has item rows, the legacy package field is a projection the
-     database refuses to edit directly (0018 guard). Say so before SQLite does. */
-  if ((body.package !== undefined || body.custom_pieces !== undefined)) {
-    const hasItems = await db.prepare(
-      `SELECT 1 FROM order_items WHERE order_id = ? LIMIT 1`).bind(orderId).first();
-    if (hasItems) {
-      return badRequest('This order uses package LINES. Edit items[] — the single ' +
-        'package field is a read-only projection of them.');
+     database refuses to edit directly (0018 guard). Say so before SQLite does.
+
+     ONE LINE OF ONE IS STILL A SINGLE-PACKAGE ORDER (intake-hardening-1): see the block below. Only an order with
+     several lines, or a quantity above one, is refused, because `package` cannot say which line or how many. */
+  const linesNow = await readItems(db, orderId);
+  const singleLine = linesNow.length === 0 || (linesNow.length === 1 && Number(linesNow[0].quantity) === 1);
+  if ((body.package !== undefined || body.custom_pieces !== undefined) &&
+      (Array.isArray(body.items) ? linesNow.length > 0 : !singleLine)) {
+    return badRequest('This order uses package LINES. Edit items[] — the single ' +
+      'package field is a read-only projection of them.');
+  }
+
+  /* A PACKAGE CHOSEN ON A SINGLE-PACKAGE ORDER IS A ONE-LINE ITEMS EDIT (intake-hardening-1, 2026-10-17).
+
+     `{ package: 'JUNIOR' }` on an order with no lines (a NO PACKAGE CHOSEN order, an old phone order) wrote the
+     package column and stopped. Nothing priced it, so amount_due_cents stayed NULL: the screens showed a derived
+     price, and everything that reads the column (the day's money, the books, the mirror) counted the customer as
+     worth nothing. It is now exactly the edit the order sheet sends: one line, quantity 1, the custom count riding
+     along for CUSTOM, priced and written by the items path below in the same batch. The same holds for an order
+     whose one line is quantity 1 (so `package`, then `custom_pieces`, keep working as the single-package edits they
+     always were), and the projection is written by the items path, never by a direct UPDATE the 0018 guard would
+     refuse. An unknown package is refused with the items path's own sentence instead of being stored. */
+  let legacyAfter = null;
+  if (!pendingItems && singleLine && (body.package !== undefined || body.custom_pieces !== undefined)) {
+    const named = body.package !== undefined && body.package !== null && String(body.package).trim() !== '';
+    const pkg = named ? String(body.package).toUpperCase().trim()
+      : String((linesNow[0] && linesNow[0].package) || before.package || '').toUpperCase().trim();
+    const piecesNow = linesNow[0] && linesNow[0].package === 'CUSTOM' ? linesNow[0].custom_pieces : before.custom_pieces;
+    const piecesIn = body.custom_pieces !== undefined ? body.custom_pieces : piecesNow;
+    const pieces = pkg === 'CUSTOM' && piecesIn !== null && piecesIn !== '' && Number(piecesIn) > 0 ? Math.round(Number(piecesIn)) : null;
+    /* Only a real change: a named package, or a new count on a custom order. A `custom_pieces: null` riding along
+       with some other edit must not turn a legacy order into lines and reprice it at today's standards. */
+    const countChanged = pkg === 'CUSTOM' && body.custom_pieces !== undefined && String(pieces ?? '') !== String(piecesNow ?? '');
+    if (pkg && (named || countChanged)) {
+      /* The same rule as an items edit: a counted custom load on a finished order keeps its count. */
+      const countIsRequired = before.order_status === 'COMPLETED' && Number(before.custom_pieces) > 0;
+      const n = normalizeItems([{ package: pkg, quantity: 1, custom_pieces: pieces }], { unmeasuredCustom: !countIsRequired });
+      if (n.error) return badRequest(n.error, { field: 'package' });
+      pendingItems = n.items;
+      legacyAfter = { package: pkg, custom_pieces: pieces };
     }
+  }
+  /* Anything else naming the legacy fields on an order that HAS a line is refused as before: those columns are the
+     projection, and a direct write would be refused by the database inside the batch. */
+  if (!legacyAfter && !Array.isArray(body.items) && linesNow.length &&
+      (body.package !== undefined || body.custom_pieces !== undefined)) {
+    return badRequest('This order uses package LINES. Edit items[] — the single ' +
+      'package field is a read-only projection of them.');
   }
 
   /* 5.0G — correcting a finished job.
@@ -307,6 +347,8 @@ export const onRequestPatch = handler(async (context) => {
     }
     fields[key] = v;
   }
+  /* A translated single-package edit (above) writes package and custom_pieces through the items path. */
+  if (legacyAfter) { delete fields.package; delete fields.custom_pieces; }
   /* THE DELIVERY WINDOW, CHECKED AGAINST WHAT THE ORDER WILL BE (5.0H.58, Phase 2).
 
      Checked after the field loop so it sees the values this edit is actually
@@ -457,12 +499,19 @@ export const onRequestPatch = handler(async (context) => {
   if (pendingItems && itemsBeforeFingerprint !== itemsFingerprint(pendingItems)) {
     preChanged.push('items');
   }
+  /* The legacy fields a translated edit changed are still recorded under their own names. */
+  if (legacyAfter) {
+    for (const k of ['package', 'custom_pieces']) {
+      if (body[k] !== undefined && String(before[k] ?? '') !== String(legacyAfter[k] ?? '')) preChanged.push(k);
+    }
+  }
   const preAffectsRoute = preChanged.some((k) => LOGISTICS_FIELDS.indexOf(k) !== -1);
   const preNeedsReapproval = !!(stopBefore && stopBefore.status === 'APPROVED' && preAffectsRoute);
 
   for (const k of preChanged) {
     const beforeVal = k === 'items' ? itemsBeforeFingerprint : before[k];
-    const afterVal = k === 'items' ? itemsFingerprint(pendingItems) : fields[k];
+    const afterVal = k === 'items' ? itemsFingerprint(pendingItems)
+      : (legacyAfter && (k === 'package' || k === 'custom_pieces') ? legacyAfter[k] : fields[k]);
     editStatements.push(db.prepare(
       `INSERT INTO order_changes (id, order_id, route_stop_id, field, before_value, after_value,
                                   affects_route, needs_reapproval, actor_type, actor_id, created_at)
