@@ -1436,7 +1436,11 @@ function businessDayOf(ms) {
   try {
     if (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) return HSFBusinessDate.today(ms);
   } catch { /* fall through */ }
-  return new Date(ms).toISOString().slice(0, 10);
+  /* index.html loads business-date-client.js before this module, so this only runs where the helper is
+     missing. The phone's own calendar day (a driver's phone is on Georgia time), never a UTC slice: that
+     reads tomorrow from 8 PM Eastern and would call tonight's wheelbarrow tick stale. */
+  const d = new Date(ms);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 /* A CONFIRMED wheelbarrow or strap said on an earlier day than now (readiness.mjs isStaleToday). */
 function staleToday(i) {

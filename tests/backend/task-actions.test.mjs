@@ -217,8 +217,8 @@ console.log('\n== 6. the endpoint ==');
   eq('a task that is not here is refused, never invented', (await act(db, 'OPERATOR', { task_id: 'obl:obl_nope', action: 'RESOLVE' })).status, 400);
   eq('parseTaskId reads the five kinds of card key', ['obl:a', 'exc:b', 'stop:c', 'drop:d', 'late:e', 'queue:f'].map((k) => !!parseTaskId(k)), [true, true, true, true, true, false]);
   const mig = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('task-actions added no migration: 0095 (availability audit) is still on the line, and the last is 0102 (0100 the new-day proposals, 0101 the delivered-before-answer fee outcome, 0102 the location day facts; 0099 was the day close-out; 0097 referral bonuses, 0098 is the notification-escalation branch)',
-    [mig.some((f) => f.startsWith('0095_availability_audit')), mig[mig.length - 1].slice(0, 4)], [true, '0102']);
+  eq('task-actions added no migration: 0095 (availability audit) is still on the line, and the last is 0104 (release C: 0103 the order visits, one order in several trips by the same driver; 0104 the service_defaulted column, STACKED by default; 0100 the new-day proposals, 0101 the delivered-before-answer fee outcome, 0102 the location day facts; 0099 was the day close-out; 0097 referral bonuses, 0098 is the notification-escalation branch)',
+    [mig.some((f) => f.startsWith('0095_availability_audit')), mig[mig.length - 1].slice(0, 4)], [true, '0104']);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

@@ -197,7 +197,9 @@ try {
   /* ------------------------------------------------------------ (c) START TODAY */
   console.log('\n== (c) START TODAY: a fresh "in my truck right now", not last night’s ticks ==');
   /* Last night: all three YOU BRING boxes ticked for this route day, and the two barn rows tapped too. */
-  const lastNight = new Date(Date.now() - 14 * 3600000).toISOString();
+  /* 7:30 PM EDT / 6:30 PM EST on the PREVIOUS Georgia day. "now - 14 hours" was still today after 2 PM
+     Eastern, so an afternoon or evening run saw last night's ticks as this morning's. */
+  const lastNight = await ev(`new Date(Date.parse(HSFBusinessDate.addDays(HSFBusinessDate.today(), -1) + 'T23:30:00Z')).toISOString()`);
   await ev(`(function(){
     localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(driverId)}, items: { barrow: true, strap: true, blower: true }, on: HSFBusinessDate.today(), 'for': ${J(DAY)}, setup: true }));
     var all = {}; all[${J(DAY)}] = {

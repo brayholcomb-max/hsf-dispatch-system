@@ -23,7 +23,7 @@ import { backOfficeTotals } from '../../functions/_lib/back-office.mjs';
 import { cashNotBanked } from '../../functions/_lib/money-evidence.mjs';
 import { followUpsAwaitingReply, FOLLOW_UP_SENT } from '../../functions/_lib/customer-follow-up.mjs';
 import { deriveObligations } from '../../functions/_lib/obligations.mjs';
-import { judge, daysBetween as rrDaysBetween } from '../../functions/_lib/repeat-revenue.mjs';
+import { judge, orderTouch, daysBetween as rrDaysBetween } from '../../functions/_lib/repeat-revenue.mjs';
 import * as revenueApi from '../../functions/api/operator/revenue.js';
 import * as revenueImportApi from '../../functions/api/operator/revenue-import.js';
 import * as expensesApi from '../../functions/api/operator/expenses.js';
@@ -356,20 +356,26 @@ console.log('\n== customer follow-up: the awaiting-reply window starts at Georgi
 /* ============================================================ 7. reorder due day */
 console.log('\n== repeat revenue: an evening order\'s anniversary is its Georgia day ==');
 {
+  /* judge() reads every past contact as `orders` (reorder-change-9, release C): the old `paid` list and the
+     row's last_ordered_date field are gone. The order's Georgia day is orderTouch().ordered (what judge
+     takes as the last order date), and it surfaces as the anniversary and the anniversary-closest priority. */
+  const orderRow = (orderedAt, delivered) => ({ id: 'ord_rr', phone: '(555) 010-9999', customer_name: 'ZZ Reorder Smith',
+    package: 'JUNIOR', order_status: 'COMPLETED', archived_at: null, ordered_at: orderedAt, created_at: orderedAt,
+    stop_date: delivered, revenue_cents: 29500 });
   const rowsFor = (orderedAt, delivered) => ({
-    paid: [{ id: 'ord_rr', phone: '(555) 010-9999', customer_name: 'ZZ Reorder Smith', package: 'JUNIOR',
-      ordered_at: orderedAt, created_at: orderedAt, stop_date: delivered, revenue_cents: 29500, entry_id: 'rev_rr' }],
-    open: [], recovery: [], owed: [], consent: [], linked: [], seasonRows: [] });
+    orders: [orderRow(orderedAt, delivered)], open: [], recovery: [], owed: [], consent: [], linked: [], seasonRows: [] });
+  /* label, ordered (UTC instant), its Georgia day, delivered, today, anniversary, days from today to it (a UTC slice reads one more) */
   const CASES = [
-    ['EDT 8:01 PM', '2025-10-04T00:01:00.000Z', '2025-10-03', '2025-10-11', '2026-09-25', '2026-10-03'],
-    ['EST 7:01 PM', '2026-01-10T00:01:00.000Z', '2026-01-09', '2026-01-17', '2026-12-30', '2027-01-09'],
-    ['fall-back day 8:01 PM EST', '2025-11-02T01:01:00.000Z', '2025-11-01', '2025-11-08', '2026-10-25', '2026-11-01'],
-    ['spring-forward day 8:01 PM EDT', '2026-03-15T00:01:00.000Z', '2026-03-14', '2026-03-21', '2027-03-05', '2027-03-14']
+    ['EDT 8:01 PM', '2025-10-04T00:01:00.000Z', '2025-10-03', '2025-10-11', '2026-09-25', '2026-10-03', 8],
+    ['EST 7:01 PM', '2026-01-10T00:01:00.000Z', '2026-01-09', '2026-01-17', '2026-12-30', '2027-01-09', 10],
+    ['fall-back day 8:01 PM EST', '2025-11-02T01:01:00.000Z', '2025-11-01', '2025-11-08', '2026-10-25', '2026-11-01', 7],
+    ['spring-forward day 8:01 PM EDT', '2026-03-15T00:01:00.000Z', '2026-03-14', '2026-03-21', '2027-03-05', '2027-03-14', 9]
   ];
-  for (const [label, orderedAt, orderedDay, delivered, today, ann] of CASES) {
+  for (const [label, orderedAt, orderedDay, delivered, today, ann, gap] of CASES) {
+    eq('ordered ' + label + ': ordered on ' + orderedDay, orderTouch(orderRow(orderedAt, delivered)).ordered, orderedDay);
     const [j] = judge(rowsFor(orderedAt, delivered), today);
-    eq('ordered ' + label + ': last ordered ' + orderedDay, j && j.last_ordered_date, orderedDay);
     eq('  anniversary ' + ann, j && j.anniversary_date, ann);
+    eq('  anniversary is ' + gap + ' days from ' + today, j && j.priority && j.priority.anniversary_gap, gap);
   }
   eq('days between an 8:01 PM EDT instant and the next Georgia day is 1', rrDaysBetween('2026-10-04T00:01:00.000Z', '2026-10-04'), 1);
   eq('  and 0 to its own Georgia day', rrDaysBetween('2026-10-04T00:01:00.000Z', '2026-10-03'), 0);
