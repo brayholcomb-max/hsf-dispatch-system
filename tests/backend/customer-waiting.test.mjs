@@ -88,7 +88,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const a = await w.ack(plain, { identity: 'BRAY' });
   eq('a time already promised: exactly the owner’s shape (the owner’s example: Mr. McFarrow)', a.suggested_text,
     'Hi Mr. McFarrow, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' +
-    'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
     'Thanks again for choosing High School Firewood!');
   eq('  ONE draft, no variants to choose between', a.variants.length, 1);
   ok('  its copy check is clean', acknowledgmentCopyProblems(a.suggested_text).length === 0, acknowledgmentCopyProblems(a.suggested_text));
@@ -100,7 +100,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const b = await w.ack(noTime);
   eq('no promised time: it asks the earliest and latest before the final thanks, two packages, a DUMPED order says nothing of dumping', b.suggested_text,
     'Hi Ms. Rimm, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' +
-    'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  clean', acknowledgmentCopyProblems(b.suggested_text).length === 0);
 

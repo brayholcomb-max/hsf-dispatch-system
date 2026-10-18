@@ -182,7 +182,7 @@ let orderA, orderB, orderC;
 {
   const mk = (over) => ({
     source_type: 'WEBSITE', customer_name: 'Fake Comms', phone: '(555) 020-0001',
-    address: uniq('11 Ack Ln'), package: 'SOPHOMORE', service: 'STACKED',
+    address: uniq('11 Ack Ln') + ', Cumming, GA 30040', package: 'SOPHOMORE', service: 'STACKED',
     expected_home: 'YES', review_status: 'ASK', time_window: 'MORNING',
     /* 0018: an order plans on its EFFECTIVE date. These fixtures predate that
        contract and carried no date at all, which used to mean "competes for
@@ -202,7 +202,7 @@ let orderA, orderB, orderC;
   const partial = await req('/api/operator/orders', {
     method: 'POST',
     body: { source_type: 'WEBSITE', source_key: uniq('w1-partial'), customer_name: 'Fake Comms',
-      phone: '(555) 020-0001', address: uniq('11 Ack Ln'), source_timestamp: new Date().toISOString() }
+      phone: '(555) 020-0001', address: uniq('11 Ack Ln') + ', Cumming, GA 30040', source_timestamp: new Date().toISOString() }
   });
   eq('partial second output collapses into the same order', partial.data.decision, 'DUPLICATE');
   eq('and points at the one canonical delivery', partial.data.order_id, orderA);
@@ -228,7 +228,7 @@ let orderA, orderB, orderC;
   ok('it thanks them for the order, at the start and again at the end (owner 2026-10-12)',
     /Thank you so much for your order/.test(draft) && /Thanks again for choosing High School Firewood!$/.test(draft), draft);
   ok('and it names no day and promises only the approved sentences',
-    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of\./.test(draft), draft);
+    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn\./.test(draft), draft);
   /* Owner 2026-10-08 (owner-review-train-3): "ONE version only, no variations". The three wordings are gone; the one
      draft that is offered is RECOMMENDED (acknowledgment.test.mjs holds the same rule). */
   const ackVariants = (preview.data.card && preview.data.card.variants) || [];

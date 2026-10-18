@@ -136,7 +136,7 @@ console.log('\n== the text sheet: ONE draft, the question, Google Voice, room be
   const prev = await api('/api/operator/orders/' + TIMED + '/acknowledge', { body: { preview: true } });
   const card = prev.data && prev.data.card;
   ok('there is exactly one acknowledgment draft, with a time promised: no question', !!card && (card.variants || []).length === 1 &&
-    !/earliest and latest/.test(card.variants[0].text) && /We'll text you the day before to confirm your time window/.test(card.variants[0].text), card && card.variants && card.variants[0].text);
+    !/earliest and latest/.test(card.variants[0].text) && /We'll text you the day before with your driver and arrival window/.test(card.variants[0].text), card && card.variants && card.variants[0].text);
   const noTime = await api('/api/operator/orders/' + ROUTED + '/acknowledge', { body: { preview: true } });
   const t2 = noTime.data && noTime.data.card && noTime.data.card.variants && noTime.data.card.variants[0] && noTime.data.card.variants[0].text;
   ok('  with no time promised the first text asks the earliest and latest before the final thanks (owner 2026-10-12)', /What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t2 || ''), t2);

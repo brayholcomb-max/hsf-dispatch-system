@@ -30,7 +30,7 @@ export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, {
    Lyle sends it. The shape:
 
      Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior!
-     We'll text you the day before to confirm your time window, and your driver will text you an ETA the day of.
+     We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn.
      Thanks again for choosing High School Firewood!
 
    It names the PACKAGE only ("a Junior", "a Junior and a Sophomore"), never how it is loaded: no "stacked", "unstacked" or
@@ -63,7 +63,7 @@ export const hasNoDay = (o) => !!o && Object.prototype.hasOwnProperty.call(o, 'r
 
 /* THE SENTENCES, each exported once so the Waiting box, the checker and the tests read the same words. */
 export const ACK_THANKS_END = 'Thanks again for choosing High School Firewood!';
-export const ACK_PROMISE = 'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of.';
+export const ACK_PROMISE = 'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn.';
 export const ACK_ASK_TIME = 'What\'s the earliest and latest time that works for you?';
 export const ACK_ASK_ADDRESS = 'Can you confirm the full delivery address, including the city?';
 /* AN ORDER WITH NO DAY (intake-hardening-1, 2026-10-17). It sat in the plan screen's "No date yet" list and the

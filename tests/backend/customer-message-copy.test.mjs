@@ -51,7 +51,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   const text = acknowledgmentText({ ...order, ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('Lyle, the one confirmation', text,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
-    'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
     'Thanks again for choosing High School Firewood!');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
   ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
@@ -62,7 +62,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10', ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('no time promised: the confirmation asks for one', noTime,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
-    'We\'ll text you the day before to confirm your time window, and your driver will text you an ETA the day of. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   eq('  the question passes the forbidden-words check (it asks, it promises nothing)', acknowledgmentCopyProblems(noTime).length, 0);
   eq('  and a day named OUTSIDE the approved sentences is still refused', acknowledgmentCopyProblems(noTime + ' See you Saturday.').length > 0, true);
