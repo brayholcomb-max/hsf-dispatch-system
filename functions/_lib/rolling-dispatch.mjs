@@ -59,7 +59,7 @@ import { loadInputs } from './day-inputs.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval } from './commitments.mjs';
-import { planningCapacityOf, capacityOf } from './trucks.mjs';
+import { planningCapacityOf } from './trucks.mjs';
 import { packLoads } from './loads.mjs';
 import { piecesFor } from './physical-load.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFromMinutes }
@@ -356,10 +356,14 @@ export async function rollingRepair(db, env, date, {
       : jeOf(orderById.get(st.order_id)));
   /* `runs`: each barn load in driving order, `{ first, je }`, where `first` is the index of the stop
      it begins with. Unknown capacity cannot be packed (packLoads says so and so does approval), so the
-     loads stay as they were sent, and a stop inserted on such a truck rides with the stop before it. */
+     loads stay as they were sent, and a stop inserted on such a truck rides with the stop before it.
+     "Unknown" is approval's answer (planningCapacityOf, OS1 review S5), not the raw number: an UNKNOWN
+     truck with one recorded load has a capacityOf of that load and still may not be planned, so its
+     loads are never re-packed from it. A truck approval accepted was banded at commit with the same
+     number planningCapacityOf gives now, so a ready truck packs exactly as day-commit packed it. */
   function loadPlan(r, sequence) {
     const departed = departedLoad(r);
-    const cap = capacityOf(r.truck);
+    const cap = planningCapacityOf(r.truck);
     const toLoad = [];
     sequence.forEach((st, i) => { if (!isAboard(st, departed)) toLoad.push({ st, i }); });
     const band = new Map();
