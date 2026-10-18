@@ -193,7 +193,7 @@ console.log('\n== 3. one order in two trucks: one text, both recorded ==');
   const text = card && card.suggested_text;
   eq('the text: what, two trips, the single total paid on the last trip, one window for both loads', text,
     'Hi Mr. Willingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow in two trips, ' +
-    'for a total of $885 paid on the last trip. Tobin will be your driver for both trips, arriving between 7:30 AM and 12:10 PM, ' +
+    'for a total of $885 paid on the last trip. Tobin will be your driver for both trips, arriving between 7:30 AM and 12:35 PM, ' +
     'and he\'ll text you an updated arrival time each time he leaves the barn with your order. ' + LINE + ' Thank you!');
   ok('  never the $0 visit\'s amount', !/\$0\b/.test(text || ''), text);
   eq('  the card knows its other trip', [card && card.trips, card && card.companion_order_id, card && card.companion_route_stop_id], [2, FIRST, 'stp_first']);
@@ -209,7 +209,7 @@ console.log('\n== 3. one order in two trucks: one text, both recorded ==');
   ok('  with the same words', ev.length === 2 && ev[0].body_text === ev[1].body_text, ev);
   const snaps = raw.prepare(`SELECT order_id, range_start_min, range_end_min FROM customer_message_snapshots ORDER BY order_id`).all();
   eq('both trips hold the window in the words', snaps.map((s) => [s.order_id, s.range_start_min, s.range_end_min]),
-    [[FIRST, 450, 730], [PAY, 450, 730]]);
+    [[FIRST, 450, 755], [PAY, 450, 755]]);
   cards = await firsts(db);
   eq('nothing is left to tell this customer', cards.length, 0);
   const upd = (await customerMessagesDue(db, { identity: 'OPERATOR' }, { today: TODAY })).filter((m) => m.kind === 'DAY_BEFORE_UPDATE');

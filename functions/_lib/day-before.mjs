@@ -49,14 +49,19 @@ import { feeSaid } from './long-distance.mjs';
    driver early at an empty house helps nobody. So the range opens a little
    before the plan and closes rather further after it.
 
-   Thirty before and sixty after gives a NINETY-MINUTE window, which is the
-   wide end of the target and the honest one for a plan built the day before. */
+   A TWO-HOUR WINDOW (owner, 2026-10-17: "make the ranges a little bit bigger
+   ... so we have more leeway"). It used to be ninety minutes, thirty before and
+   fifty-five after. Then a driver dropped out the night before, the re-plan
+   moved arrivals outside ninety-minute promises already sent, and those
+   customers had to be texted again.
+   The extra half hour goes on the LATE side, for the same reason the range was
+   asymmetric to begin with: running late is the failure that happens. */
 export const EARLY_MINUTES = 30;
-/* Fifty-five, not sixty, because both ends are rounded OUTWARD to five-minute
-   boundaries and 30 + 60 + rounding produced a ninety-five-minute window — over
-   the range this policy promises to stay inside. 30 + 55 + rounding is at most
-   ninety, always. */
-export const LATE_MINUTES = 55;
+/* Eighty after, not ninety, because both ends are rounded OUTWARD to five-minute
+   boundaries (30 + 60 + rounding once produced a ninety-five-minute window over
+   a ninety-minute promise). 30 + 80 is 110, and rounding outward adds at most
+   five more: the window is 110 or 115 minutes, never more than two hours. */
+export const LATE_MINUTES = 80;
 
 /* Rounded outward to five-minute boundaries, because "between 8:42 and 10:12"
    reads like a machine wrote it and invites precision nobody promised. */
@@ -142,13 +147,14 @@ export function arrivalRange({ plannedArrivalMin, commitmentText = null } = {}) 
 
 /* THE WIDEST HONEST PROMISE (CUSTOMER PROMISE 2, 2026-09-25).
 
-   WHAT CHANGED, AND WHY. `arrivalRange` above gives every customer at most ninety minutes around
+   WHAT CHANGED, AND WHY. `arrivalRange` above gave every customer at most ninety minutes around
    the minute the optimizer froze. Measured on the first real Saturday checked (2026-09-26), every
    customer had given HSF a broad window of their own (8 to 4, 9 to 12, 10 to 1, 8 to 6) and would
    have been texted something like "between 9:45 and 11:10". That is fake precision in the one
    message a customer keeps, and it throws away the slack HSF needs on the day: a stop that takes
    longer, a reload, a truck that holds less, an added order, work moved between drivers. Every
-   one of those becomes a second text when the promise is ninety minutes wide.
+   one of those becomes a second text when the promise is ninety minutes wide. (The canonical range
+   is two hours since 2026-10-17; that is still far narrower than the customer's own window.)
 
    THE OWNER'S POLICY, in priority order:
      1. never promise beyond the customer's real availability;
@@ -369,7 +375,7 @@ export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
                    long-distance fee). Left out when it is unknown, zero (a make-good is never "a total of $0"), or a
                    Fill My Space estimate.
      time          the promise window the app already computes (promiseWindow: the customer's own window up to six
-                   hours, or the 30-before / 55-after range), said as "between X and Y". A RANGE, not "around X": the
+                   hours, or the 30-before / 80-after range), said as "between X and Y". A RANGE, not "around X": the
                    send records the window read from these words (sent-window.mjs), and every later replan is judged
                    against it. An appointment hole keeps its own sentence ("after it" / "before it").
      the barn      the driver texts the precise time himself on the day (the Driver app's ETA text)

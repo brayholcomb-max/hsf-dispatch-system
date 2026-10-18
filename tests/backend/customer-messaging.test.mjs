@@ -304,7 +304,7 @@ console.log('\n== 5. day-before: waiting on an approved plan, then a draft, then
   const rw = q.items.find((i) => i.order_id === w && i.type === 'DAY_BEFORE');
   const rl = q.items.find((i) => i.order_id === later && i.type === 'DAY_BEFORE');
   ok('an approved route: READY with a draft from the approved arrival', ra && ra.status === 'READY' && /Hi Ms\. Approved,/.test(ra.draft) &&
-     /Lowell will be your driver, arriving between 9:30 AM and 10:55 AM/.test(ra.draft) &&
+     /Lowell will be your driver, arriving between 9:30 AM and 11:20 AM/.test(ra.draft) &&
      /your Junior tomorrow, for a total of \$295\./.test(ra.draft), ra && ra.draft);
   eq('  drafted from route version 3', ra.plan_version, 3);
   /* owner 2026-10-06: one TEXT button; the window is recorded by the send sheet that follows it. */
@@ -322,7 +322,7 @@ console.log('\n== 5. day-before: waiting on an approved plan, then a draft, then
   const s = await call(messagesDueApi, 'Post', db, { path: '/messages-due', who: 'OPERATOR',
     body: { order_id: a, type: 'DAY_BEFORE_SENT', route_stop_id: 'stp_a', body_text: ra.draft } });
   eq('Lyle records the day-before send', [s.status, s.data.recorded], [200, true]);
-  eq('  with what they were told, as data', raw.prepare(`SELECT range_start_min || '-' || range_end_min || '|' || driver_first_name AS v FROM customer_message_snapshots WHERE route_stop_id = 'stp_a'`).get().v, '570-655|Lowell');
+  eq('  with what they were told, as data', raw.prepare(`SELECT range_start_min || '-' || range_end_min || '|' || driver_first_name AS v FROM customer_message_snapshots WHERE route_stop_id = 'stp_a'`).get().v, '570-680|Lowell');
   ok('  and it leaves the queue for both', !(await queue(db, 'BRAY')).data.items.some((i) => i.key === 'DAY_BEFORE:stp_a'));
   /* A material change after the customer was told: a different driver. */
   raw.prepare(`UPDATE routes SET driver_id = 'drv_c', version = 4 WHERE id = 'rte_ok'`).run();
