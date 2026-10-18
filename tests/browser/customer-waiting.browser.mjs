@@ -133,7 +133,7 @@ try {
     ok('the far order\'s confirmation: exactly one draft', !!sugg && sugg.variants.length === 1, sugg && sugg.variants);
     const t = sugg && sugg.suggested_text;
     ok('  thanks at the start and the end; the package named (not DUMPED); the fee sentence; the ask for a time',
-      /^Hi Cornelius, this is (Lyle with )?High School Firewood\. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from our barn, delivery to you has a \$20 long-distance delivery fee, so your total would be \$\d+(\.\d\d)?\. Does that work for you\? Just reply YES and we will get you on the schedule\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t || ''), t);
+      /^Hi Cornelius, this is (Lyle with )?High School Firewood\. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$\d+(\.\d\d)?\. Does that work for you\? Just reply YES and we will get you on the schedule\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t || ''), t);
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);

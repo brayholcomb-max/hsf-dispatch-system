@@ -109,7 +109,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const c = await w.ack(far);
   eq('a far order with no promised time: thanks, the fee sentence (with YES), the ask for a time, the final thanks', c.suggested_text,
     'Hi Mr. McFarrow, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' +
-    'Because your address is more than a 45-minute drive from our barn, delivery to you has a $35 long-distance delivery fee, so your total would be $330. ' +
+    'Because your address is more than a 45-minute drive from us, delivery to you has a $35 long-distance delivery fee, so your total would be $330. ' +
     'Does that work for you? Just reply YES and we will get you on the schedule. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  the fee confirmation does NOT also promise the day-before text and ETA (nothing is promised until they say yes)', !/day before|ETA/.test(c.suggested_text));

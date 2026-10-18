@@ -121,7 +121,7 @@ console.log('\n== the text itself ==');
 {
   const t = feeQuoteText({ feeCents: 3000, totalCents: 32500, customerName: 'Colin', actor: 'OPERATOR' });
   eq('first-name greeting, signed by Lyle, the fee and the total', t,
-    'Hi Colin, this is Lyle with High School Firewood. Because your address is more than a 45-minute drive from our barn, delivery to you has a $30 long-distance delivery fee, so your total would be $325. Does that work for you? Just reply YES and we will get you on the schedule.');
+    'Hi Colin, this is Lyle with High School Firewood. Because your address is more than a 45-minute drive from us, delivery to you has a $30 long-distance delivery fee, so your total would be $325. Does that work for you? Just reply YES and we will get you on the schedule.');
   ok('  no em dash', !/—/.test(t));
   ok('  no recorded title, an obvious first name: Mr. + the surname (owner 2026-10-12)', /^Hi Mr\. Fixture, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'colin fixture', actor: 'BRAY' })));
   ok('  no recorded title, an ambiguous first name: the first name, never a guessed Mr./Ms.', /^Hi Casey, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'casey fixture', actor: 'BRAY' })));
