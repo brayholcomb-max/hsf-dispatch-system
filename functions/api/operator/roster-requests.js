@@ -121,7 +121,7 @@ export const onRequestPost = handler(async (context) => {
     statements.push(db.prepare(
       `INSERT INTO drivers (id, display_name, phone, active, training_status, driver_tier,
                             role, created_at, updated_at)
-       VALUES (?, ?, ?, 1, 'NEEDS_TRAINING', 3, 'DRIVER', ?, ?)`
+       VALUES (?, ?, ?, 1, 'READY', 3, 'DRIVER', ?, ?)`   /* READY by default (owner 2026-10-17) */
     ).bind(createdDriverId, name, phone, ts, ts));
   }
 

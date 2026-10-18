@@ -157,12 +157,14 @@ export function rankDrivers(evidence, { planDeltas = null, dayJuniorEquivalents 
     if (!e.device_count) { rank += 30; reasons.push('no registered phone — cannot receive a route'); }
 
     /* Training and history. */
-    /* Training status is the Operator's decision and it is binding here: someone
-       not marked trained is not offered for a solo route at all, rather than
-       merely ranked lower where a busy morning could still surface them. */
-    if (e.training_status === 'READY') { rank -= 20; reasons.push('trained and ready'); }
-    else if (e.training_status === 'IN_TRAINING') { rank += 900; reasons.push('still in training — not for a solo route'); }
-    else { rank += 900; reasons.push('NEEDS TRAINING — not for a solo route'); }
+    /* TRAINING IS A PREFERENCE, NEVER AN EXCLUSION (owner 2026-10-17). This used to add 900 to anybody
+       not marked trained, which took a new driver out of the list on exactly the morning he was the one
+       who said yes. Now the trained driver wins between equals and nothing more; a driver who has never
+       finished a delivery is said first, so Lyle knows to ride along. */
+    if (e.training_status === 'READY') { rank -= 10; reasons.push('trained and ready'); }
+    if (!e.history.completed_stops && !e.history.supervised_training_stops) {
+      reasons.unshift('first routes: ride-along with Lyle');
+    }
 
     if (e.history.confidence === 'LIMITED_HISTORY') {
       reasons.push('LIMITED HISTORY — ' + e.history.completed_stops + ' completed stop(s) on record');

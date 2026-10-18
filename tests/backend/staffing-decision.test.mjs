@@ -83,7 +83,10 @@ let W = null;
   const d = await decideDay(db);
   eq('FIND 1 MORE DRIVER', [d.state, d.required_more, d.words.headline], ['REQUIRED', 1, 'FIND 1 MORE DRIVER']);
   eq('  1 confirmed · 2 required', d.words.detail, '1 confirmed · 2 required.');
-  eq('  the trained person is the one to ask; the untrained one is not', d.ask.map((a) => a.name), ['Cole Two']);
+  /* Owner 2026-10-17: training never filters who can be asked. The preferred, trained driver is asked first;
+     the one not marked trained is still on the list (his first routes are a ride-along with Lyle). */
+  eq('  the preferred trained person is asked first; the untrained one is still askable', d.ask.map((a) => a.name),
+    ['Cole Two', 'Dana Three']);
   eq('  and the ask says so in a word', d.ask[0].says, 'Ask Cole');
   /* S7: what the call is about — Cole's own day, from Cole's best plan. */
   const w0 = d.ask[0].work || {};
@@ -168,9 +171,11 @@ console.log('\n== I/J. the person to ask has no known truck size ==');
 {
   const { raw, db } = world();
   const b = driver(raw, 'Bowman One', { make: 'Toyota', model: 'Tacoma', truckJe: 1.55 }); yes(raw, b);
-  driver(raw, 'Tess Tacoma', { make: 'Toyota', model: 'Tacoma', truckJe: 1.55 }); // fleet evidence for the model
+  const tess = driver(raw, 'Tess Tacoma', { make: 'Toyota', model: 'Tacoma', truckJe: 1.55 }); // fleet evidence for the model
   const u = driver(raw, 'Uri Unknown', { preferred: 1, make: 'Toyota', model: 'Tacoma', truckJe: null, evidence: 'UNKNOWN' });
-  raw.prepare(`UPDATE drivers SET training_status = 'NEEDS_TRAINING' WHERE display_name = 'Tess Tacoma'`).run();
+  /* Tess is fleet evidence only. She is kept off the ask list by saying NO for the day: training no longer
+     keeps anybody off it (owner 2026-10-17). */
+  yes(raw, tess, 'NO');
   order(raw, { window: '10:00am-11:00am', pkg: 'SOPHOMORE' }); order(raw, { window: '10:00am-11:00am', pkg: 'SOPHOMORE' });
   const d = await decideDay(db);
   eq('the unknown-truck driver is still asked about', d.ask.map((a) => a.name), ['Uri Unknown']);

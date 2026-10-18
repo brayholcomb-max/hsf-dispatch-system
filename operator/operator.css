@@ -3624,3 +3624,7 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
   .packet-driver:first-of-type { break-before: auto; page-break-before: auto; }
   .packet-stop--done td { opacity: 1; text-decoration: line-through; }
 }
+
+/* FIRST ROUTES: RIDE-ALONG WITH LYLE (owner 2026-10-17). Information on the plan, never a blocker. */
+.rt-ridealong { margin: .125rem 0 0; font-size: .9375rem; font-weight: 800; color: #92400e; }
+.avl-yes .avl-ride { grid-column: 1 / -1; justify-self: start; margin-top: 0.25rem; white-space: normal; }

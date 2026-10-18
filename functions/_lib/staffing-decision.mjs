@@ -390,12 +390,12 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   };
   const base = solve(confirmedDrivers, yes);
 
-  /* WHO COULD BE ASKED. Active, trained drivers (role DRIVER / BOTH), not already confirmed, and not somebody who
-     has already said NO to this day — asking again is a person's call, not HSF's suggestion. */
+  /* WHO COULD BE ASKED. Active drivers (role DRIVER / BOTH), not already confirmed, and not somebody who
+     has already said NO to this day — asking again is a person's call, not HSF's suggestion. Training is not a
+     filter (owner 2026-10-17): a trained driver is only preferred between equals, below. */
   const confirmedIds = new Set(confirmedDrivers.map((d) => d.id));
   const eligible = drivers.filter((d) => !confirmedIds.has(d.id) &&
     (d.role === null || d.role === undefined || d.role === 'DRIVER' || d.role === 'BOTH') &&
-    String(d.training_status || '').toUpperCase() === 'READY' &&
     answered.get(d.id) !== 'NO' && answered.get(d.id) !== 'YES');
   const readinessOf = async (d) => {
     const routes = await db.prepare(`SELECT COUNT(*) AS n FROM routes WHERE driver_id = ? AND status IN ('APPROVED', 'COMPLETED')`).bind(d.id).first().catch(() => ({ n: 0 }));
@@ -412,7 +412,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   };
   const pre = eligible.slice().sort((a, b) => {
     const k = (d) => [d.preferred_group ? 0 : 1, ANSWER_RANK[rankKey(d.id)] ?? 2,
-      truckFor(d.id).estimated ? 1 : 0, facts.get(d.id).phone ? 0 : 1, -facts.get(d.id).past_routes, Number(d.driver_tier || 9)];
+      truckFor(d.id).estimated ? 1 : 0, facts.get(d.id).phone ? 0 : 1, -facts.get(d.id).past_routes,
+      String(d.training_status || '').toUpperCase() === 'READY' ? 0 : 1, Number(d.driver_tier || 9)];
     const ka = k(a), kb = k(b);
     for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
     return String(a.display_name || '').localeCompare(String(b.display_name || ''));

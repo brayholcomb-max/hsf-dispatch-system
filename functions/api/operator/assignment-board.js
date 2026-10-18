@@ -32,6 +32,7 @@ import { packLoads } from '../../_lib/loads.mjs';
 import { checkCommitments } from '../../_lib/commitments.mjs';
 import { validateDeliveryWindow } from '../../_lib/delivery-window.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
+import { firstRouteDriverIds, isTrained, RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
 import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, juniorEquivalent }
   from '../../_lib/optimizer/adapter.mjs';
 
@@ -264,6 +265,8 @@ export const onRequestGet = handler(async (context) => {
 
   /* One query for the whole roster's readiness, not one per driver. */
   const readinessByDriver = await readinessForDrivers(db, drivers.map((d) => d.id), date);
+  /* Who is on his first routes (owner 2026-10-17): said on his row, never a blocker. */
+  const firstRoutes = await firstRouteDriverIds(db, drivers.map((d) => d.id), date);
 
   const driverRows = [];
   for (const d of drivers) {
@@ -281,10 +284,8 @@ export const onRequestGet = handler(async (context) => {
         what: availability === 'NO' ? 'Said no for this day' : 'Has not answered',
         who: 'The Operator asks; the driver answers', action: 'ASK OR RECORD' });
     }
-    if (d.training_status !== 'READY') {
-      blockers.push({ kind: 'TRAINING', what: 'Not signed off to drive alone',
-        who: 'The Operator decides when they are ready', action: 'REVIEW TRAINING' });
-    }
+    /* TRAINING IS NOT A BLOCKER (owner 2026-10-17: "That clear shouldn't exist"). A driver who has
+       never finished a delivery carries `ride_along` below instead, and can be planned and approved. */
     if (!d.connected_devices) {
       blockers.push({ kind: 'PHONE', what: 'No connected phone',
         who: 'They ask for access; you approve it', action: 'CONNECT PHONE' });
@@ -333,7 +334,10 @@ export const onRequestGet = handler(async (context) => {
       available_from: d.avail_start || null,
       available_until: d.avail_end || null,
       until_is_hard: !!d.avail_end_hard,
-      trained: d.training_status === 'READY',
+      trained: isTrained(d),
+      /* FIRST ROUTES: RIDE-ALONG WITH LYLE. Information for Lyle, never a reason to leave him out. */
+      first_routes: firstRoutes.has(String(d.id)),
+      ride_along: firstRoutes.has(String(d.id)) ? RIDE_ALONG_WORDS : null,
       connected: !!d.connected_devices,
       truck_evidence: r.evidence,
       capacity_juniors: capacity,
@@ -395,7 +399,10 @@ export const onRequestGet = handler(async (context) => {
      blocker visible rather than being a greyed-out row with no explanation. */
   driverRows.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
-    return (b.capacity_remaining || 0) - (a.capacity_remaining || 0);
+    const room = (b.capacity_remaining || 0) - (a.capacity_remaining || 0);
+    if (room) return room;
+    /* Between equals, the driver marked trained first. A preference, never a filter. */
+    return (a.trained === b.trained) ? 0 : (a.trained ? -1 : 1);
   });
 
   const assignable = cards.filter((c) => c.state === 'UNASSIGNED' || c.state === 'DRAFT');
@@ -655,6 +662,11 @@ export const onRequestGet = handler(async (context) => {
       } : null,
       blockers: dayBlockers.length,
       blocker_list: dayBlockers.slice(0, 12),
+      /* WHO LYLE RIDES WITH (owner 2026-10-17): drivers carrying deliveries on this day who have never
+         finished one. Informational, like the wood reminder: it never blocks the approval. */
+      ride_alongs: carrying.filter((d) => d.first_routes).map((d) => ({
+        driver_id: d.driver_id, driver_name: d.driver_name, says: RIDE_ALONG_WORDS,
+        informational: true, blocks_approval: false })),
       time_conflicts: timeConflicts.length,
       /* Part 5: the exact repair, per driver, with the demand and the money. */
       needs_capacity: needsCapacity,

@@ -112,9 +112,9 @@ export async function loadInputs(db, date) {
 
      THE RULE IS: THEY SAID YES, AND THEY DRIVE. Nothing else.
 
-     Not because training and a connected phone do not matter — they matter so
-     much that day-commit refuses to approve a day without them — but because
-     they are BLOCKERS, and this product has one way of handling a blocker: name
+     Not because a connected phone does not matter — it matters so much that
+     the board will not call a day approvable without it — but because it is a
+     BLOCKER, and this product has one way of handling a blocker: name
      it on the board, say who fixes it and what the fix is, and refuse the
      approval until it is done. The assignment board already draws exactly that,
      per driver, in words. Silently dropping somebody out of the plan instead

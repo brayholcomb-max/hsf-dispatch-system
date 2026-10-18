@@ -10,8 +10,9 @@
 
      1. the day summary agrees with the cards underneath it;
      2. SUGGEST fills a DRAFT and approves nothing;
-     3. it never plans onto an unmeasured truck, a driver who said no, an
-        untrained driver, a phone-less driver, or an approved route;
+     3. it never plans onto an unmeasured truck, a driver who said no, a
+        phone-less driver, or an approved route (training is not a reason:
+        owner 2026-10-17);
      4. what it cannot place comes back with the money and the repair;
      5. it is idempotent on a write key;
      6. the driver choice is RANKED — a driver who fits outranks one who would
@@ -209,21 +210,23 @@ let suggestDate = null, suggestDrivers = [];
 /* ==========================================================================
    3 — IT REFUSES TO PLAN ONTO EVIDENCE IT DOES NOT HAVE
    ========================================================================== */
-console.log('\n== an unmeasured truck, a no, and an untrained driver are all skipped ==');
+/* TRAINING IS NO LONGER A SKIP REASON (owner 2026-10-17: "That clear shouldn't exist"). The untrained
+   driver who used to be in this scenario would now, correctly, be given the order; a driver who has not
+   finished a delivery is planned and marked "First routes: ride-along with Lyle" instead
+   (tests/backend/first-routes-ride-along.test.mjs). */
+console.log('\n== an unmeasured truck, a no, and a driver with no phone are all skipped ==');
 {
   const date = dateFor(3);
   const unmeasured = await makeDriver('ZZ Sch NoTruck');
   const saidNo = await makeDriver('ZZ Sch SaidNo');
-  const untrained = await makeDriver('ZZ Sch Untrained', { training: 'TRAINING' });
   const noPhone = await makeDriver('ZZ Sch NoPhone', { device: false });
 
   await call('/api/operator/availability', { body: { date, driver_id: unmeasured.id, response: 'YES' } });
   await call('/api/operator/availability', { body: { date, driver_id: saidNo.id, response: 'NO' } });
-  await call('/api/operator/availability', { body: { date, driver_id: untrained.id, response: 'YES' } });
   await call('/api/operator/availability', { body: { date, driver_id: noPhone.id, response: 'YES' } });
   /* Everyone except the unmeasured driver HAS a measured truck, so the only
      reason each is skipped is the reason under test. */
-  for (const d of [saidNo, untrained, noPhone]) {
+  for (const d of [saidNo, noPhone]) {
     await giveTruck(call, d.id, { capacity_juniors: 6,
       evidence_note: 'Test fixture: six Juniors observed. Not a real measurement.' });
   }

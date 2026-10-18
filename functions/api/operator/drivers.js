@@ -43,7 +43,9 @@ export const onRequestPost = handler(async (context) => {
      VALUES (?, ?, ?, 1, ?, ?, ?, ?)`
   ).bind(
     id, name, body.phone ? String(body.phone).trim() : null,
-    String(body.training_status || 'NEEDS_TRAINING').toUpperCase(),
+    /* READY by default (owner 2026-10-17: "every driver should be marked ready"). Training is information,
+       never a gate; a new driver's first routes are marked for Lyle by experience (first-routes.mjs). */
+    String(body.training_status || 'READY').toUpperCase(),
     Number.isFinite(Number(body.driver_tier)) ? Number(body.driver_tier) : 3,
     ts, ts
   ).run();

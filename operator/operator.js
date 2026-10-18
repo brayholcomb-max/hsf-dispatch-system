@@ -3951,7 +3951,9 @@
          controls, which is where "what happened at this door" is written down. */
       return deadRow(nx.order_id ? deadBtn('RECORD WHAT HAPPENED', 'order-edit', { id: nx.order_id }) : '');
     }
-    if (t === 'DRIVER_NOT_TRAINED') {
+    if (t === 'DRIVER_FIRST_ROUTES') {
+      /* First routes: ride-along with Lyle (owner 2026-10-17). Information, not a gate: his roster row is
+         where his number is, and where Lyle can mark him TRAINED after the ride-along. */
       return deadRow(nx.driver_id ? deadBtn('OPEN THIS DRIVER', 'roster-open', { id: nx.driver_id }) : '');
     }
     if (t === 'DRIVER_NOT_PAIRED') {
@@ -6394,7 +6396,9 @@
       return '<li class="avl-yes"><strong class="avl-name">' + esc(d.driver_name || 'Driver') + '</strong>' +
         '<span class="avl-status ans-label ans-yes">YES</span>' +
         '<span class="avl-until">' + esc(hours) + '</span>' +
-        (d.needs_truck_choice ? '<span class="pill pill--warn avl-truck">pick a truck</span>' : '') + '</li>';
+        (d.needs_truck_choice ? '<span class="pill pill--warn avl-truck">pick a truck</span>' : '') +
+        (d.ride_along ? '<span class="pill pill--warn avl-ride" data-ride-along="' + esc(d.driver_id) + '">' +
+          esc(d.ride_along) + '</span>' : '') + '</li>';
     }).join('');
     /* THE FIRST WAVE, FIRST (5.0H.85). Who Lyle asks first; outreach order, never
        an assignment. Only shown when the roster has one. */
@@ -6792,6 +6796,15 @@
     wireStopDrag(m);
   }
 
+  /* The board says who is on his first routes; the plan's route card and the YES list repeat it. */
+  function rideAlongFor(m, driverId) {
+    var rows = (m && m.boardLoaded && m.board && m.board.drivers) || [];
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i].driver_id) === String(driverId)) return rows[i].ride_along || '';
+    }
+    return '';
+  }
+
   function routeHtml(d, m) {
     var editing = !!state.editRoute && !m.sent;
     /* The send's validator has the last word on a promise (Q3 S4): never "all good" beside a refusal. */
@@ -6802,10 +6815,13 @@
       : (risk
           ? '<p class="rt-promise rt-promise--bad">' + esc(wsN(risk, 'promise', 'promises')) + ' at risk</p>'
           : ((m.blockers || []).length && !m.sent ? '' : '<p class="rt-promise">Customer promises: all good</p>'));
+    /* FIRST ROUTES: RIDE-ALONG WITH LYLE (owner 2026-10-17), from the board's row for him. Never a blocker. */
+    var ride = rideAlongFor(m, d.id);
     var head = '<div class="rt-head">' +
       '<h2 class="rt-name">' + esc(d.name) + '</h2>' +
       '<p class="rt-facts">' + esc(wsN(d.deliveries, 'delivery', 'deliveries')) + ' · ' +
         esc(wsN(d.loads, 'load', 'loads')) + (d.finish ? ' · done about ' + esc(d.finish) : '') + '</p>' +
+      (ride ? '<p class="rt-ridealong" data-ride-along="' + esc(d.id) + '">' + esc(ride) + '</p>' : '') +
       promise + '</div>';
     var body = d.events.map(function (e) {
       if (e.kind === 'LOAD') {
@@ -6869,7 +6885,8 @@
 
   /* THE FEW BUSINESS OVERRIDES A STOP HAS, only when it is tapped. */
   /* Only drivers the planner can give a delivery to: said yes, nothing blocking
-     them (a truck on file with a known size, trained), and a truck chosen.
+     them (a truck on file with a known size), and a truck chosen. Training is
+     never a blocker (owner 2026-10-17).
      Offering anybody else is offering a choice the server will refuse. */
   function plannableOthers(m, fromDriver) {
     return m.yes.filter(function (x) {

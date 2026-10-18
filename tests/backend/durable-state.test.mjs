@@ -147,16 +147,20 @@ eq('MARK NEEDS TRAINING works too', demoted.status, 200);
 ok('and reports which assigned routes now need review',
   Array.isArray(demoted.data.routes_needing_review));
 
-/* Not-trained drivers must not be offered for a solo route. */
+/* TRAINING IS A PREFERENCE, NEVER AN EXCLUSION (owner 2026-10-17: "That clear shouldn't exist"). A driver not
+   marked trained is never called "not for a solo route"; if he has not delivered yet his first routes are said. */
 await req('/api/operator/availability', { body: { confirm_unusual_day: true, /* LC1.1: a fixture Saturday is years out on purpose. */  date: day, ask_all: true, requested_start: '08:00', estimated_end: '15:00' } });
 await req('/api/operator/availability', { body: { date: day, driver_id: traineeId, response: 'YES' } });
 const plan = await req('/api/operator/plan?date=' + day);
 const top = (plan.data.top_drivers || []).find((t) => t.driver_id === traineeId);
 if (top) {
-  ok('an untrained driver is flagged as not for a solo route',
-    /not for a solo route/i.test(top.reason + ' ' + (top.all_reasons || []).join(' ')), top.reason);
+  ok('an untrained driver is offered, never flagged "not for a solo route"',
+    !/solo route/i.test(top.reason + ' ' + (top.all_reasons || []).join(' ')), top.reason);
+  ok('  and his first routes are said: ride-along with Lyle',
+    /first routes: ride-along with Lyle/.test((top.all_reasons || []).join(' ')), top.all_reasons);
 } else {
-  ok('an untrained driver is not among the recommendations', true);
+  ok('an untrained driver is not pushed out by a penalty (others simply rank higher)',
+    !(plan.data.top_drivers || []).some((t) => /solo route/i.test((t.all_reasons || []).join(' '))), plan.data.top_drivers);
 }
 
 /* ===================== CHECKPOINTS ===================== */

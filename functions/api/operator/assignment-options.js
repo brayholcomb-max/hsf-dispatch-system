@@ -29,6 +29,7 @@ import { trucksByDriver, readiness } from '../../_lib/trucks.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { readItems } from '../../_lib/order-items.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
+import { firstRouteDriverIds, isTrained, RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
   from '../../_lib/optimizer/adapter.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
@@ -152,6 +153,8 @@ export const onRequestGet = handler(async (context) => {
     capacity ? Math.max(1, packLoads(lines, capacity).loads) : null;
 
   const options = [];
+  /* First routes (owner 2026-10-17): said on the row, never a blocker. */
+  const firstRoutes = await firstRouteDriverIds(db, drivers.map((d) => d.id), date);
   for (const d of drivers) {
     const truck = trucks.get(d.id) || null;
     const r = readiness(truck);
@@ -186,10 +189,9 @@ export const onRequestGet = handler(async (context) => {
       blockers.push({ kind: 'AVAILABILITY', what: 'Has not answered about this day',
         action: 'ASK OR RECORD' });
     }
-    if (d.training_status !== 'READY') {
-      blockers.push({ kind: 'TRAINING', what: 'Not signed off to drive alone',
-        action: 'REVIEW TRAINING' });
-    }
+    /* TRAINING IS NOT A BLOCKER (owner 2026-10-17). A new driver can be picked; his row says
+       FIRST ROUTES: RIDE-ALONG WITH LYLE so Lyle knows to go with him. */
+    const isFirst = firstRoutes.has(String(d.id));
     if (!d.connected_devices) {
       blockers.push({ kind: 'PHONE', what: 'No connected phone',
         action: 'CONNECT PHONE' });
@@ -263,6 +265,9 @@ export const onRequestGet = handler(async (context) => {
       time_commitments_carried: cur.commitments,
       departure_ready: (rdyByDriver.get(d.id) || {}).ready === true,
       preferred: order.preferred_driver_id === d.id,
+      trained: isTrained(d),
+      first_routes: isFirst,
+      ride_along: isFirst ? RIDE_ALONG_WORDS : null,
       fit: fitLine,
       /* Every detail Harlan might want, none of it in the way. */
       /* True of a driver who can be picked but whose truck is unmeasured. The
@@ -278,7 +283,8 @@ export const onRequestGet = handler(async (context) => {
                 .perLoad.slice(-1)[0] || 0)) * 10) / 10) +
             ' Junior-equivalents left in this load',
         addedMinutes ? 'Adds about ' + addedMinutes + ' minutes of work' : null,
-        addsReload ? 'Needs a second trip to the barn' : null
+        addsReload ? 'Needs a second trip to the barn' : null,
+        isFirst ? RIDE_ALONG_WORDS : null
       ].filter(Boolean),
       blockers
     });
@@ -303,6 +309,8 @@ export const onRequestGet = handler(async (context) => {
     if (a.estimated_minutes_after !== b.estimated_minutes_after) {
       return a.estimated_minutes_after - b.estimated_minutes_after;
     }
+    /* Between equals, the driver marked trained first. A preference, never a filter. */
+    if (a.trained !== b.trained) return a.trained ? -1 : 1;
     return String(a.driver_name).localeCompare(String(b.driver_name));
   };
 

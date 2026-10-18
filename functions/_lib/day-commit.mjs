@@ -34,6 +34,7 @@
    No `fetch()` anywhere in this path. */
 
 import { newId, nowIso, selectIn } from './db.mjs';
+import { firstRouteDriverIds, RIDE_ALONG_WORDS } from './first-routes.mjs';
 import { sha256Hex } from './auth.mjs';
 import { operationalSnapshot } from './orders.mjs';
 import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
@@ -509,6 +510,7 @@ export async function preflight(db, { date, assignments, manual = false }) {
       `SELECT driver_id, response FROM driver_availability WHERE delivery_date = ?`
     ).bind(date).all();
     const answer = new Map(yes.map((a) => [a.driver_id, a.response]));
+    const firstRoutes = await firstRouteDriverIds(db, driverIds, date);
 
     /* Deliberate, attributed overrides — never inferred. */
     const { results: confirmed = [] } = await db.prepare(
@@ -556,9 +558,11 @@ export async function preflight(db, { date, assignments, manual = false }) {
                 : 'Record their answer first.') });
         }
       }
-      if (d.training_status && d.training_status !== 'READY') {
-        warnings.push({ kind: 'DRIVER_NOT_READY', driver_id: id, driver_name: d.display_name,
-          what: d.display_name + ' is marked ' + d.training_status + ', not READY.' });
+      /* TRAINING NEVER BLOCKS A DAY (owner 2026-10-17). A driver on his first routes is said, so Lyle
+         knows to ride along, and the approval goes ahead. training_status is not read here at all. */
+      if (firstRoutes.has(String(id))) {
+        warnings.push({ kind: 'DRIVER_FIRST_ROUTES', driver_id: id, driver_name: d.display_name,
+          what: d.display_name + ' \u2014 ' + RIDE_ALONG_WORDS + '.' });
       }
     }
   }

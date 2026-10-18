@@ -169,7 +169,7 @@ console.log('\n== S6: on the plan\'s own day, past times block; acknowledging is
   ok('a sent-day REPAIR is not judged here (rolling dispatch plans it from the driver\'s own clock)', !rep.blockers.some((b) => b.code === 'PAST_TIMES'), rep.blockers);
 }
 
-console.log('\n== 19: the certification blocker is a stubbed contract on this base ==');
+console.log('\n== 19: certification is a stubbed contract on this base, and it never blocks (owner 2026-10-17) ==');
 {
   const w = world();
   w.driver('drv_21', 'ZZ Ivo Vantrell');
@@ -179,10 +179,13 @@ console.log('\n== 19: the certification blocker is a stubbed contract on this ba
   ok('without the certification integration nothing is blocked by it', base.ok, base.blockers);
   const withCert = await sendCheck(w.db, { date: DAY, assignments: plan, eligible: ['ord_21'], nowMs: Date.parse('2031-05-10T12:00:00Z'),
     certification: async (db, { driverIds }) => driverIds.map((id) => ({ driver_id: id })) });
-  const cb = withCert.blockers.find((b) => b.code === 'DRIVER_NOT_CERTIFIED');
-  ok('the hook\'s answer becomes a named blocker with OPEN TRAINING for that driver', !!cb && cb.fix.act === 'open-training' &&
-     cb.fix.id === 'drv_21' && /ZZ Ivo Vantrell/.test(cb.what), withCert.blockers);
-  eq('  and its refusal stage is CERTIFICATION', withCert.refusal, 'CERTIFICATION');
+  /* TRAINING NEVER BLOCKS APPROVING A ROUTE ("That clear shouldn't exist"): the hook's answer is a named
+     WARNING with OPEN TRAINING for that driver, and the day is still sendable. */
+  const cw = (withCert.warnings || []).find((w) => w.kind === 'DRIVER_NOT_CERTIFIED');
+  ok('the hook\'s answer is a named warning with OPEN TRAINING for that driver', !!cw && cw.fix.act === 'open-training' &&
+     cw.fix.id === 'drv_21' && /ZZ Ivo Vantrell/.test(cw.what), withCert.warnings);
+  ok('  and never a blocker: the day is still sendable, with no refusal',
+     withCert.ok === true && !withCert.blockers.some((b) => b.code === 'DRIVER_NOT_CERTIFIED') && withCert.refusal === null, withCert.blockers);
 }
 
 console.log('\n== S5 and S1 helpers: the ledger and the outcome (in memory) ==');

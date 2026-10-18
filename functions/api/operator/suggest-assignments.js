@@ -166,7 +166,8 @@ export const onRequestPost = handler(async (context) => {
   const fleet = [];
   for (const d of drivers) {
     if (String(d.availability || '').toUpperCase() !== 'YES') continue;
-    if (d.training_status !== 'READY') continue;
+    /* Training is not read here (owner 2026-10-17): a driver who said YES can be planned whether or
+       not he is marked trained. His first routes are said on the board, for Lyle. */
     if (!d.connected_devices) continue;
     /* AN APPROVED ROUTE IS NOT A DRAFT TO ADD TO.
 

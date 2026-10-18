@@ -59,7 +59,8 @@ const PHONE = '(555) 017-' + String(1000 + (Number(stamp) % 8999));
 const T = (type, extra = {}) => ({ severity: 'WARN', type, title: 'ZZDE ' + type, detail: 'Fixture card.', ...extra });
 const CARDS = [
   T('STOP_LEFT_UNFINISHED', { severity: 'HARD', order_id: ORDER, driver_id: DRV, stop_id: 'stp_zz' }),
-  T('DRIVER_NOT_TRAINED', { severity: 'CRITICAL', route_id: 'rte_zz', driver_id: DRV }),
+  /* DRIVER_FIRST_ROUTES replaced DRIVER_NOT_TRAINED (owner 2026-10-17): a WARN, never a gate. */
+  T('DRIVER_FIRST_ROUTES', { severity: 'WARN', route_id: 'rte_zz', driver_id: DRV }),
   T('DRIVER_NOT_PAIRED', { severity: 'HARD', route_id: 'rte_zz', driver_id: DRV }),
   T('DRIVER_CLOSEOUT_OPEN', { driver_id: DRV, driver_name: 'ZZ Deadend', route_id: 'rte_zz', route_date: DAY, driver_phone: PHONE }),
   T('DRIVER_PHONE_NOT_READY', { driver_id: DRV, for_date: DAY2 }),
@@ -78,7 +79,7 @@ const CARDS = [
 /* What each must draw: the action and the data it carries. */
 const EXPECT = {
   STOP_LEFT_UNFINISHED: { act: 'order-edit', d: { id: ORDER } },
-  DRIVER_NOT_TRAINED: { act: 'roster-open', d: { id: DRV } },
+  DRIVER_FIRST_ROUTES: { act: 'roster-open', d: { id: DRV } },
   DRIVER_NOT_PAIRED: { act: 'pair-driver', d: { id: DRV } },
   DRIVER_CLOSEOUT_OPEN: { act: 'go-routes', d: { date: DAY } },
   DRIVER_PHONE_NOT_READY: { act: 'cycle-phones', d: { date: DAY2, driver: DRV } },
@@ -173,9 +174,9 @@ ok('STOP_LEFT_UNFINISHED opens that order’s sheet',
 ok('  and the sheet can record the delivery', await waitFor(`document.querySelector('#opSheet [data-act="past-delivery"]')`, 10000));
 await back();
 
-/* DRIVER_NOT_TRAINED -> his roster row */
-await tap('DRIVER_NOT_TRAINED', 'roster-open');
-ok('DRIVER_NOT_TRAINED opens DRIVERS & TRUCKS', await waitFor(`document.getElementById('rosterBody') && document.querySelector('tr[data-roster-driver]')`, 30000));
+/* DRIVER_FIRST_ROUTES -> his roster row (where Lyle marks him TRAINED after the ride-along) */
+await tap('DRIVER_FIRST_ROUTES', 'roster-open');
+ok('DRIVER_FIRST_ROUTES opens DRIVERS & TRUCKS', await waitFor(`document.getElementById('rosterBody') && document.querySelector('tr[data-roster-driver]')`, 30000));
 ok('  with that driver’s row outlined', await waitFor(`document.querySelector('tr.row--focus[data-roster-driver="${DRV}"]')`, 10000));
 ok('  and MARK TRAINED is on that row', await js(`!!document.querySelector('tr.row--focus [data-act="mark-trained"]')`));
 await chrome.screenshot('operator-dead-ends-roster-390');

@@ -19,7 +19,7 @@
      until the Operator applies it, and applying it writes a DRAFT — never an
      approval, never a message to anybody.
 
-     IT RESPECTS EVERY RULE THE DAY ALREADY HAS. Availability, training, a
+     IT RESPECTS EVERY RULE THE DAY ALREADY HAS. Availability, a
      connected phone, evidenced capacity, barn reloads, promised times. An
      orphan it cannot place honestly comes back unplaced with the money on it,
      rather than being pushed somewhere that does not fit.
@@ -97,15 +97,15 @@ async function buildRepair(db, date) {
   };
 
   /* WHO CANNOT DRIVE THIS DAY ANY MORE. Availability is the common one; a
-     driver whose phone was disconnected or whose training was pulled is the
-     same problem with a different cause, and is treated the same way. */
+     driver whose phone was disconnected is the same problem with a different
+     cause, and is treated the same way. Training status is not one of them
+     (owner 2026-10-17): it never takes a driver's deliveries away. */
   const brokenDrivers = new Map();
   for (const p of placed) {
     if (!p.driver_id || brokenDrivers.has(p.driver_id)) continue;
     const said = String(p.availability || '').toUpperCase();
     let why = null;
     if (said === 'NO') why = 'said no to this Saturday';
-    else if (p.training_status && p.training_status !== 'READY') why = 'is not signed off to drive';
     else if (!p.connected) why = 'has no connected phone';
     if (why) brokenDrivers.set(p.driver_id, { driver_name: p.driver_name, why });
   }
@@ -139,7 +139,6 @@ async function buildRepair(db, date) {
   for (const d of drivers) {
     if (brokenDrivers.has(d.id)) continue;
     if (String(d.availability || '').toUpperCase() !== 'YES') continue;
-    if (d.training_status !== 'READY') continue;
     if (!d.connected) continue;
     const mine = placed.filter((p) => p.driver_id === d.id && !orphanIds.has(p.stop_id));
     /* An approved route is a commitment already sent; it is not a place to put
@@ -149,6 +148,8 @@ async function buildRepair(db, date) {
     const capacity = planningCapacityOf(trucks.get(d.id) || null);
     fleet.push({
       driver_id: d.id, driver_name: d.display_name,
+      /* Between equals the trained driver is chosen first; never a filter. */
+      trained: String(d.training_status || '').toUpperCase() === 'READY',
       capacity, capacity_known: capacity !== null,
       lines: mine.map((p) => ({ id: p.order_id, je: jeOf(p) })),
       stops: mine.map((p) => ({ ...p, je: jeOf(p), minutes: minutesOf(p) })),
@@ -184,7 +185,8 @@ async function buildRepair(db, date) {
     if (fitsNow.length) {
       target = fitsNow.sort((a, b) => {
         if (a.stops.length !== b.stops.length) return a.stops.length - b.stops.length;
-        return a.minutes - b.minutes;
+        if (a.minutes !== b.minutes) return a.minutes - b.minutes;
+        return (a.trained === b.trained) ? 0 : (a.trained ? -1 : 1);
       })[0];
     } else {
       const able = measured.filter((f) => je <= f.capacity + 0.0001);
@@ -192,7 +194,8 @@ async function buildRepair(db, date) {
         target = able.sort((a, b) => {
           const la = loadsOf(a, je), lb = loadsOf(b, je);
           if (la !== lb) return la - lb;
-          return a.minutes - b.minutes;
+          if (a.minutes !== b.minutes) return a.minutes - b.minutes;
+          return (a.trained === b.trained) ? 0 : (a.trained ? -1 : 1);
         })[0];
         causesReload = true;
       } else {

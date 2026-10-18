@@ -3,7 +3,8 @@
    The browser suite (operator-dead-ends.browser.mjs) draws the cards in the server's shapes. This
    proves the server really sends those fields, on a real draft route for a far-future day:
 
-     DRIVER_NOT_PAIRED / DRIVER_NOT_TRAINED  carry the driver
+     DRIVER_NOT_PAIRED / DRIVER_FIRST_ROUTES carry the driver (DRIVER_FIRST_ROUTES replaced
+                                             DRIVER_NOT_TRAINED, owner 2026-10-17: training never blocks)
      AVAILABILITY_GAP                        carries the day (route_date)
      OBLIGATION_APPROVE_ROUTE                carries the day (route_date), read from the obligation's sentence
 
@@ -39,11 +40,13 @@ const today = await req('/api/operator/today?date=' + DAY);
 const cards = (today.data && today.data.needs_you) || [];
 const mine = (t) => cards.filter((n) => n.type === t && (!n.driver_id || n.driver_id === DRV));
 
-console.log('\n== a draft route with an untrained driver, no phone and nobody asked ==');
+console.log('\n== a draft route with a new (NEEDS_TRAINING) driver, no phone and nobody asked ==');
 {
-  const np = mine('DRIVER_NOT_PAIRED')[0], nt = mine('DRIVER_NOT_TRAINED')[0], gap = cards.find((n) => n.type === 'AVAILABILITY_GAP');
+  const np = mine('DRIVER_NOT_PAIRED')[0], nt = mine('DRIVER_FIRST_ROUTES')[0], gap = cards.find((n) => n.type === 'AVAILABILITY_GAP');
   ok('DRIVER_NOT_PAIRED names the driver', !!np && np.driver_id === DRV, np);
-  ok('DRIVER_NOT_TRAINED names the driver', !!nt && nt.driver_id === DRV, nt);
+  ok('DRIVER_FIRST_ROUTES names the driver, as a WARN: "First routes: ride-along with Lyle"',
+    !!nt && nt.driver_id === DRV && nt.severity === 'WARN' && nt.title === 'First routes: ride-along with Lyle', nt);
+  ok('  and nothing says he is not trained', !cards.some((n) => n.type === 'DRIVER_NOT_TRAINED'), cards.map((n) => n.type));
   ok('AVAILABILITY_GAP names the day', !!gap && gap.route_date === DAY, gap);
 }
 console.log('\n== a draft route for today is an approval card with its day on it ==');

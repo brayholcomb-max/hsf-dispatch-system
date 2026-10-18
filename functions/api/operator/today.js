@@ -45,6 +45,7 @@ import { locationProblems } from '../../_lib/location-permission.mjs';
 import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
 import { testNowMs } from '../../_lib/send-check.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
+import { RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -174,7 +175,11 @@ export const onRequestGet = handler(async (context) => {
                FROM route_stops s2 JOIN orders o ON o.id = s2.order_id
               WHERE s2.route_id = r.id AND s2.status != 'COMPLETE') AS open_cents,
             (SELECT COUNT(*) FROM route_stops s3
-              WHERE s3.route_id = r.id AND s3.status != 'COMPLETE') AS open_stops
+              WHERE s3.route_id = r.id AND s3.status != 'COMPLETE') AS open_stops,
+            /* FIRST ROUTES (owner 2026-10-17): deliveries he finished on any EARLIER day. */
+            (SELECT COUNT(*) FROM route_stops s4 JOIN routes r4 ON r4.id = s4.route_id
+              WHERE r4.driver_id = r.driver_id AND s4.status = 'COMPLETE'
+                AND r4.route_date < r.route_date) AS prior_completed
        FROM routes r
        LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status != 'CANCELED'
@@ -565,6 +570,7 @@ export const onRequestGet = handler(async (context) => {
      happened to the first version of the closeout card. */
   const workByRoute = new Map();
 
+  const rideAlongSaid = new Set();
   for (const [ri, r] of routes.entries()) {
     /* A DRIVER WHO HAS NOT CLOSED THE DAY (5.0H.66) — and only once that has
        stopped being normal.
@@ -635,9 +641,15 @@ export const onRequestGet = handler(async (context) => {
       add('HARD', 'DRIVER_NOT_PAIRED', 'Driver has no paired phone',
         (r.driver_name || 'Unassigned') + ' cannot receive this route', { route_id: r.id, driver_id: r.driver_id, route_date: date });
     }
-    if (r.training_status && r.training_status !== 'READY') {
-      add('CRITICAL', 'DRIVER_NOT_TRAINED', 'Assigned driver is not marked trained',
-        (r.driver_name || 'Unassigned') + ' — review this route', { route_id: r.id, driver_id: r.driver_id });
+    /* FIRST ROUTES: RIDE-ALONG WITH LYLE (owner 2026-10-17). Training never blocks a route; a driver
+       who has never finished a delivery before this day is said once, for Lyle (task-ownership:
+       OPERATIONS), so he knows to ride along. It goes away by itself after the driver's first day. */
+    if (r.driver_id && Number(r.prior_completed || 0) === 0 && !rideAlongSaid.has(r.driver_id)) {
+      rideAlongSaid.add(r.driver_id);
+      add('WARN', 'DRIVER_FIRST_ROUTES', RIDE_ALONG_WORDS,
+        (r.driver_name || 'This driver') + ' has not delivered for HSF before this day. Lyle rides along on his first routes.',
+        { route_id: r.id, driver_id: r.driver_id, route_date: date, driver_phone: r.driver_phone || null,
+          recommended_action: 'Ride along with ' + String(r.driver_name || 'him').split(' ')[0] + '.' });
     }
   }
 

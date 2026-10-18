@@ -112,13 +112,14 @@ export const onRequestPost = handler(async (context) => {
       const name = String(d.display_name || '').trim();
       if (!name) continue;
       const status = STATUSES.indexOf(String(d.training_status || '').toUpperCase()) !== -1
-        ? String(d.training_status).toUpperCase() : 'NEEDS_TRAINING';
+        ? String(d.training_status).toUpperCase() : 'READY';   /* new drivers READY by default (owner 2026-10-17) */
       const existing = await db.prepare(`SELECT * FROM drivers WHERE display_name = ?`).bind(name).first();
 
       if (existing) {
-        /* An import NEVER promotes anyone. Only an explicit PASS result moves a
-           driver to READY, so a careless re-import cannot put an untrained
-           driver on a solo route. A demotion in the import is honoured. */
+        /* An import NEVER promotes anyone. Only an explicit PASS result or the
+           roster's MARK TRAINED moves an existing driver to READY. Training is
+           information, never a gate (owner 2026-10-17), so this keeps a record,
+           not a route. A demotion in the import is honoured. */
         const keepStatus = (status === 'READY' && existing.training_status !== 'READY')
           ? existing.training_status
           : status;

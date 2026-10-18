@@ -29,8 +29,9 @@
  * judged here: rolling dispatch already plans them from the driver's own clock (rolling-repair-clock).
  *
  * THE CERTIFICATION CONTRACT (stub). driver-certification-2 is not on this base. When it lands it
- * passes `certification(db, { date, driverIds })` returning DRIVER_NOT_CERTIFIED blockers, and the FIX
- * is OPEN TRAINING. Until then the hook returns nothing and no day is blocked by it.
+ * passes `certification(db, { date, driverIds })` returning DRIVER_NOT_CERTIFIED rows. TRAINING NEVER
+ * BLOCKS A DAY (owner 2026-10-17: "That clear shouldn't exist"), so those rows are WARNINGS beside the
+ * send, said by name with OPEN TRAINING as the fix, and never a blocker or a refusal.
  */
 import { preflight } from './day-commit.mjs';
 import { trucksByDriver, readiness } from './trucks.mjs';
@@ -298,14 +299,16 @@ export async function sendCheck(db, {
       what: p.what || p.kind, why: p.why || null, action: p.action || null });
   }
 
-  /* ---- 4. CERTIFICATION (stub contract, see header) ---- */
+  /* ---- 4. CERTIFICATION (stub contract, see header): a warning, never a blocker ---- */
+  const certWarnings = [];
   if (typeof certification === 'function') {
     let certs = [];
     try { certs = (await certification(db, { date, driverIds: assignedDriverIds })) || []; } catch { certs = []; }
     for (const c of certs) {
       const who = c.driver_name || names.get(String(c.driver_id)) || 'This driver';
-      add({ code: 'DRIVER_NOT_CERTIFIED', stage: 'CERTIFICATION', driver_id: c.driver_id || null,
-        driver_name: who, what: c.what || (who + ' has not finished training.') });
+      certWarnings.push({ kind: 'DRIVER_NOT_CERTIFIED', driver_id: c.driver_id || null, driver_name: who,
+        what: c.what || (who + ' has not finished training.'),
+        fix: fixFor('DRIVER_NOT_CERTIFIED', { driver_id: c.driver_id || null }) });
     }
   }
 
@@ -351,7 +354,7 @@ export async function sendCheck(db, {
   return {
     ok: blockers.length === 0,
     blockers,
-    warnings: pre.warnings || [],
+    warnings: (pre.warnings || []).concat(certWarnings),
     refusal,
     not_ready: notReady,
     omitted,

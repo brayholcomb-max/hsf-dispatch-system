@@ -297,7 +297,8 @@ console.log('\n== 2. each kind of card opens its exact target ==');
     [{ type: 'STOP_LEFT_UNFINISHED', driver_id: D, order_id: O }, 'order-edit', O, null],
     [{ type: 'DRIVER_PHONE_NOT_READY', driver_id: D, for_date: '2031-01-04' }, 'cycle-phones', null, '2031-01-04'],
     /* operator-dead-ends-1 (in this train) opens the driver's own record, outlined, rather than the list. */
-    [{ type: 'DRIVER_NOT_TRAINED', driver_id: D }, 'roster-open', D, null],
+    /* DRIVER_FIRST_ROUTES ("First routes: ride-along with Lyle") replaced DRIVER_NOT_TRAINED, owner 2026-10-17. */
+    [{ type: 'DRIVER_FIRST_ROUTES', driver_id: D }, 'roster-open', D, null],
     [{ type: 'OBLIGATION_GET_TRUCK_INFO', obligation_type: 'GET_TRUCK_INFO', entity_id: D }, 'fix-truck', D, null],
     [{ type: 'OBLIGATION_TRUCK_CAPACITY_CONCERN', obligation_type: 'TRUCK_CAPACITY_CONCERN', entity_id: 'trk_1', truck_driver_id: D }, 'fix-truck', D, null],
     /* owner-ux-test-1: driver-simplify-1's two phone notices open THAT driver's truck sheet. */
