@@ -79,7 +79,9 @@ export async function withToldBarnTimes(db, rows) {
       `SELECT delivery_date, COALESCE(sent_text, text) AS t FROM day_packets
         WHERE kind = 'DRIVER_GROUP' AND status = 'SENT' AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'
           AND delivery_date IN (${q}) ORDER BY sent_at ASC, rowid ASC`, dates);
-    for (const p of found) packets.set(p.delivery_date, p.t);
+    /* Every sent text, newest first: a crew update says only the drivers who changed (crew-text-1), so a driver it
+       does not name was told by the text before it. */
+    for (const p of found) packets.set(p.delivery_date, [p.t, ...(packets.get(p.delivery_date) || [])]);
   } catch { /* no packet table or an unreadable row: no told time from it */ }
   try {
     const found = await selectIn(db, (q) =>
@@ -90,7 +92,7 @@ export async function withToldBarnTimes(db, rows) {
   for (const r of list) {
     let clock = null, source = null;
     if (packets.has(r.route_date)) {
-      clock = toldFromPacketText(packets.get(r.route_date), r.driver_name);
+      for (const t of packets.get(r.route_date)) { clock = toldFromPacketText(t, r.driver_name); if (clock) break; }
       if (clock) source = TOLD_SOURCE.DRIVER_GROUP_TEXT;
     }
     if (!clock && plans.has(r.route_date)) {

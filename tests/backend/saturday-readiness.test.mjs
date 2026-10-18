@@ -169,7 +169,10 @@ console.log('\n==== PART W: five words, in order, quieter as it completes ====')
   eq('the packet stage: one button to the texts, "1 of 2 sent"', [two.concern.head, two.action.act, two.action.date], ['1 OF 2 DRIVER & LYLE TEXTS SENT', 'day-packet', SAT]);
   eq('  it is Bray\'s step and Lyle keeps the button', [two.owner, cyc(ready({ packet: { state: 'NOT_SENT', all_sent: false, kinds: { DRIVER_GROUP: 'NOT_SENT', LYLE: 'NOT_SENT' } } }), LYLE).action.act], [BRAY, 'day-packet']);
   const stale = cyc(ready({ packet: { state: 'STALE_NEW_PLAN', all_sent: false, kinds: { DRIVER_GROUP: 'STALE_NEW_PLAN', LYLE: 'STALE_NEW_PLAN' } } }));
-  eq('stale texts say so', [stale.concern.head, stale.concern.code], ['TEXTS STALE, NEW PLAN', 'PACKET_STALE']);
+  /* crew-text-1: a stale crew text is re-offered as only what changed; Lyle's alone keeps the old words. */
+  eq('a stale crew text says so', [stale.concern.head, stale.concern.code], ['TEXT THE CREW WHAT CHANGED FOR SATURDAY', 'PACKET_STALE']);
+  const lyleStale = cyc(ready({ packet: { state: 'STALE_NEW_PLAN', all_sent: false, kinds: { DRIVER_GROUP: 'SENT', LYLE: 'STALE_NEW_PLAN' } } }));
+  eq('  a stale Lyle text alone says so', [lyleStale.concern.head, lyleStale.concern.code], ['TEXTS STALE, NEW PLAN', 'PACKET_STALE']);
   const changing = cyc(ready({ packet: { state: 'PLAN_CHANGING', all_sent: false, kinds: { DRIVER_GROUP: 'PLAN_CHANGING', LYLE: 'PLAN_CHANGING' } } }));
   const changingBray = cyc(ready({ packet: { state: 'PLAN_CHANGING', all_sent: false, kinds: { DRIVER_GROUP: 'PLAN_CHANGING', LYLE: 'PLAN_CHANGING' } } }), BRAY);
   eq('a changing plan sends Bray to the routes first (Lyle sees it waiting on Bray)', [changingBray.concern.code, changingBray.action.act, changing.waiting_on], ['PACKET_PLAN_CHANGING', 'go-routes', 'BRAY']);

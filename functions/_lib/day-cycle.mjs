@@ -38,6 +38,7 @@ import { dayCloseFacts, dayWords } from './day-money.mjs';
 import { daySettlement } from './day-review.mjs';
 import { addDays } from './business-date.mjs';
 import { committedPlan } from './committed-plan.mjs';
+import { weekday } from './day-packet.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 import { loadDayPacket } from './day-packet-store.mjs';
 import { properFirstName } from './customer-name.mjs';
@@ -414,9 +415,22 @@ function stepPacket(f, rel) {
       says: 'The day changed after the routes were sent. Send the updated routes; new driver and Lyle texts are drafted then.' },
       action: { label: 'REVIEW & SEND', act: 'go-routes', date: f.date } };
   }
+  /* THE CREW TEXT LEADS (crew-text-1, owner 10/17). The one thing on this card a person does tonight is text the
+     crew their schedule; it says so by day. Re-offered only when a barn time or a stop changed, and then the
+     draft is only what changed. Lyle's text rides on the same screen. */
+  const day = weekday(f.date);
+  if (k.DRIVER_GROUP === 'STALE_NEW_PLAN') {
+    return { state: 'NOW', concern: { code: 'PACKET_STALE', count: null, head: 'TEXT THE CREW WHAT CHANGED FOR ' + day.toUpperCase(),
+      says: 'A barn time or a stop changed after you sent the crew text. The new text says only what changed; HSF sends nothing.' }, action };
+  }
   if (stale) {
     return { state: 'NOW', concern: { code: 'PACKET_STALE', count: null, head: 'TEXTS STALE, NEW PLAN',
       says: 'The plan changed after you sent the driver or Lyle text. New drafts are ready; HSF sends nothing.' }, action };
+  }
+  if (k.DRIVER_GROUP !== 'SENT') {
+    return { state: 'NOW', concern: { code: 'PACKET_TO_SEND', count: 2 - sent, head: 'TEXT THE CREW FOR ' + day.toUpperCase(),
+      says: 'One group text from the approved routes: each driver\'s barn time and stops. Copy it, send it, then tap I SENT IT.' +
+        (k.LYLE === 'SENT' ? '' : ' Lyle\'s text is on the same screen.') }, action };
   }
   return { state: 'NOW', concern: { code: 'PACKET_TO_SEND', count: 2 - sent,
     head: sent ? '1 OF 2 DRIVER & LYLE TEXTS SENT' : 'DRIVER & LYLE TEXTS READY',

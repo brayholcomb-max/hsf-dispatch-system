@@ -57,6 +57,7 @@ import { effectiveWindow, ACCEPTED_OFFER_TOLERANCE_MIN } from '../../functions/_
 import { DEPARTURE_ITEMS } from '../../functions/_lib/readiness.mjs';
 import { customerMessagesDue } from '../../functions/_lib/messages.mjs';
 import { addDays } from '../../functions/_lib/business-date.mjs';
+import { CREW_CLOSING } from '../../functions/_lib/day-packet.mjs';
 
 let passes = 0, failures = 0;
 const ok = (what, cond, got) => {
@@ -424,12 +425,17 @@ async function main() {
     const jt = await todayOf(LYLE_T), bt = await todayOf(BRAY_T);
     const j = cardOf(jt), b = cardOf(bt);
     eq('driver & Lyle texts: the card is the Saturday, at DRIVER_LYLE_PACKET, for both', [j.date, j.stage, b.date, b.stage], [D, 'DRIVER_LYLE_PACKET', D, 'DRIVER_LYLE_PACKET']);
-    eq('  the same concern for both', [j.concern.head, b.concern.head], ['DRIVER & LYLE TEXTS READY', 'DRIVER & LYLE TEXTS READY']);
+    /* crew-text-1: the crew text leads the card, by day. */
+    eq('  the same concern for both', [j.concern.head, b.concern.head], ['TEXT THE CREW FOR SATURDAY', 'TEXT THE CREW FOR SATURDAY']);
     eq('  Bray\u2019s step with one button; Lyle sees it waiting on Bray and keeps the button (said, never a lock)',
       [b.owner, b.action && b.action.act, b.waiting_on, j.waiting_on, j.action && j.action.act], [BRAY, 'day-packet', null, 'BRAY', 'day-packet']);
     TABLE.push({ label: 'DRIVER & LYLE TEXTS', stage: j.stage, head: j.concern.head, action: b.action.label, owner: WHO[BRAY] });
     const pk = (await call('/api/operator/day-packet?date=' + D)).data;
     eq('  two drafts from the sent routes, both NOT SENT', [pk.status, pk.packets.DRIVER_GROUP.state, pk.packets.LYLE.state], ['CURRENT', 'NOT_SENT', 'NOT_SENT']);
+    const crewDraft = pk.packets.DRIVER_GROUP.draft.text;
+    ok('  crew-text-1: the crew draft is the schedule: ' + Y.first + '\u2019s barn time, his stops in order, the one closing line',
+      new RegExp('^' + Y.first + ': at the barn \\d{1,2}:\\d{2} [AP]M', 'm').test(crewDraft) && /^1\. .+\n2\. .+\n3\. /m.test(crewDraft) &&
+        crewDraft.endsWith(CREW_CLOSING) && !/[\u2014\u2013]/.test(crewDraft), crewDraft);
     for (const kind of ['DRIVER_GROUP', 'LYLE']) {
       const sent = await call('/api/operator/day-packet', { body: { action: 'SENT', date: D, kind, fingerprint: pk.packets[kind].draft.fingerprint } });
       ok('setup: Bray records that he sent the ' + kind + ' text', sent.status === 200 && sent.data.recorded === true, sent.data);
@@ -484,6 +490,13 @@ async function main() {
   eq('  and the answered repair no longer holds the day', await reviewHeldOpen(db, D), null);
   R = route(); STOPS = stopsOf();
   eq('  the sent route now carries all four deliveries', [R && R.driver_id, STOPS.length], [Y.id, 4]);
+  /* crew-text-1: a stop added after the crew text was sent re-offers it, and the new text is only what changed. */
+  {
+    const g2 = ((await call('/api/operator/day-packet?date=' + D)).data.packets || {}).DRIVER_GROUP || {};
+    eq('the crew text, sent before the late order, is re-offered as only what changed', [g2.state, !!(g2.draft && g2.draft.changes_only)], ['STALE_NEW_PLAN', true]);
+    ok('  it is ' + Y.first + '\u2019s block again, with the late stop on it', !!g2.draft && /^Update for Saturday /.test(g2.draft.text) &&
+      new RegExp('^' + Y.first + ': at the barn ', 'm').test(g2.draft.text) && /Lee A\./.test(g2.draft.text), g2.draft && g2.draft.text);
+  }
 
   /* DEFECT PROBES. The three stops sent on Thursday had an approved arrival; the day-before text,
      its update rule and the hard-end repair signal all read it (route_stops.planned_arrival_min). */

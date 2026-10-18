@@ -55,9 +55,9 @@ const STATES = [
     word: 'READY TO SEND', at: 1, head: 'ROUTES READY TO SEND', button: 'REVIEW & SEND' },
   { name: 'CUSTOMER TEXTS', viewer: 'BRAY', facts: base({ texts: { known: true, owed: 5 } }), word: 'CUSTOMER TEXTS', at: 2, head: 'CUSTOMER TEXTS 5 READY', button: 'REVIEW' },
   { name: 'DRIVER & LYLE TEXTS', facts: base({ packet: { state: 'NOT_SENT', all_sent: false, kinds: { DRIVER_GROUP: 'NOT_SENT', LYLE: 'NOT_SENT' } } }),
-    word: 'DRIVER & LYLE TEXTS', at: 3, head: 'DRIVER & LYLE TEXTS READY', button: 'OPEN THE TEXTS' },
+    word: 'DRIVER & LYLE TEXTS', at: 3, head: 'TEXT THE CREW FOR SATURDAY', button: 'OPEN THE TEXTS' },
   { name: 'DRIVER & LYLE TEXTS, stale', facts: base({ packet: { state: 'STALE_NEW_PLAN', all_sent: false, kinds: { DRIVER_GROUP: 'STALE_NEW_PLAN', LYLE: 'SENT' } } }),
-    word: 'DRIVER & LYLE TEXTS', at: 3, head: 'TEXTS STALE, NEW PLAN', button: 'OPEN THE TEXTS' },
+    word: 'DRIVER & LYLE TEXTS', at: 3, head: 'TEXT THE CREW WHAT CHANGED FOR SATURDAY', button: 'OPEN THE TEXTS' },
   { name: 'SATURDAY READY', facts: base(), word: 'SATURDAY READY', at: 4, head: 'SATURDAY READY', button: null }
 ];
 const CYCLES = STATES.map((s) => ({ ...s, cycle: cyc(s.facts, FRI, s.viewer) }));
