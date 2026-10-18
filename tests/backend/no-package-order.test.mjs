@@ -113,11 +113,16 @@ const a = await post(SPARSE(NAME, 1));
 eq('the bridge takes the row', a.status, 200);
 ok('  and makes ONE new order', a.res.decision === 'NEW' && !!a.id, a.res);
 const A = await getOrder(a.id);
-ok('  with no package, no service, no price (nothing invented)', !A.order.package && !A.order.service &&
-   (A.order.amount_due_cents === null || A.order.amount_due_cents === undefined), { package: A.order.package, service: A.order.service, amt: A.order.amount_due_cents });
+ok('  with no package and no price (nothing invented)', !A.order.package &&
+   (A.order.amount_due_cents === null || A.order.amount_due_cents === undefined), { package: A.order.package, amt: A.order.amount_due_cents });
 ok('  and everything else the row said is kept', A.order.requested_date === DAY && /Zznopkg Hollow/.test(A.order.address || '') &&
    /fireplace storage bins/.test(A.order.placement_access || ''), { d: A.order.requested_date, a: A.order.address, p: A.order.placement_access });
-ok('  the bare "Stacking: no" of a sparse row did not decide a service', !A.order.service, A.order.service);
+/* Owner 2026-10-16 ("Default service STACKED always; driver/Lyle can switch to dumped"), release C 220e1bd0:
+   every new order with no stated service is written STACKED and remembered as a default (0104). The sparse
+   row's bare "Stacking: no" is still not the customer's answer: not DUMPED, only the default. */
+ok('  the bare "Stacking: no" of a sparse row did not decide a service: STACKED by default, remembered as one',
+   A.order.service === 'STACKED' && Number(A.order.service_defaulted) === 1,
+   { service: A.order.service, service_defaulted: A.order.service_defaulted });
 const noKey = await post(SPARSE('Raymond Zznopkgb', 2, {}));
 const missingCol = { ...SPARSE('Pat Zznopkgc', 3) }; delete missingCol['Line Items']; delete missingCol['Subtotal']; delete missingCol['Total'];
 const c = await post(missingCol);
