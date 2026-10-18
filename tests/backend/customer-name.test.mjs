@@ -273,7 +273,7 @@ eq('word for word, with Lowell, tomorrow, 8 to 2, from Bray',
   dayBeforeRouteText({ customerName: 'Mark Webb', customerTitle: 'Mr.', ...route, what: 'Junior', totalCents: 29500 }),
   "Hi Mr. Webb, this is Bray with High School Firewood. We're looking forward to delivering your Junior " +
   "tomorrow, for a total of $295. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he'll " +
-  "text you an updated arrival time when he leaves the barn with your order. This could change, and we'll " +
+  "text you an updated arrival time when he leaves with your order. This could change, and we'll " +
   "let you know if it does. Thank you!");
 
 console.log('\n== 3e. names typed in one case are capitalised in EVERY template (owner 2026-10-08: "Mr. dave", "Hey dave") ==');

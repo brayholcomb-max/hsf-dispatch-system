@@ -163,7 +163,7 @@ console.log('\n== a delivery handed to another driver: one update, aimed at the 
     ok('  it names the driver change', (u[0].changes || []).some((c) => c.what === 'DRIVER_CHANGED'), u[0].changes);
     eq('  same-day wording', u[0].update_kind, 'TIME');
     eq('  aimed at the stop the delivery is on now', u[0].route_stop_id, now.stop.id);
-    ok('  with the text ready', /Quick update on your [\w ]+ tomorrow: \w+ is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves the barn with your order\. Sorry for the change\./.test(u[0].suggested_text), u[0].suggested_text);
+    ok('  with the text ready', /Quick update on your [\w ]+ tomorrow: \w+ is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves with your order\. Sorry for the change\./.test(u[0].suggested_text), u[0].suggested_text);
     ok('  and it can be sent', u[0].action_label === 'I SENT THIS TEXT' && !u[0].needs_review, u[0]);
     const row = await queueRow(A, 'DAY_BEFORE_UPDATE');
     ok('  the message queue holds it with the TEXT THE UPDATE button', row && row.primary && row.primary.act === 'msgq-text' && row.primary.label === 'TEXT THE UPDATE', row);
@@ -239,7 +239,7 @@ console.log('\n== a delivery moved to another day says so ==');
   if (u[0]) {
     eq('  of the day kind', u[0].update_kind, 'DAY');
     ok('  it names the new day', /we need to move your delivery to \w+, \w+ \d+\./.test(u[0].suggested_text) && !/now expected/.test(u[0].suggested_text), u[0].suggested_text);
-    ok('  and gives the window for that day', /is expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM) that day, and he'll text you an updated arrival time when he leaves the barn with your order\./.test(u[0].suggested_text), u[0].suggested_text);
+    ok('  and gives the window for that day', /is expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM) that day, and he'll text you an updated arrival time when he leaves with your order\./.test(u[0].suggested_text), u[0].suggested_text);
     ok('  no em dash', !/[\u2014\u2013]/.test(u[0].suggested_text));
     eq('  recorded', (await send(u[0])).data.recorded, true);
     eq('  and closes', (await updates(A)).length, 0);

@@ -241,7 +241,7 @@ try {
       ok('  gives a clock range', /between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)/.test(sheet.body),
          sheet.body);
       ok('  says the driver texts from the barn, and that it could change, in the owner\'s words',
-         /he'll text you an updated arrival time when he leaves the barn with your order\. This could change, and we'll let you know if it does\. Thank you!$/.test(sheet.body), sheet.body);
+         /he'll text you an updated arrival time when he leaves with your order\. This could change, and we'll let you know if it does\. Thank you!$/.test(sheet.body), sheet.body);
       /* THE WINDOW IN THE WORDS IS SHOWN BACK (FIELD RELIABILITY SPRINT 1), because it is the one
          I SENT IT records. */
       ok('  and the sheet shows the window it will record, read from the words',

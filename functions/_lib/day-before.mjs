@@ -357,12 +357,14 @@ export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
    Lyle's own words for it (his name written as {sender}, because the template never hard-codes one): "hi Mr. Ashcroft
    this is {sender} with High School Firewood very much looking forward to making your delivery tomorrow for three juniors which will be a total of $900. Your driver will be Jed and Jed will text you
    tomorrow with an updated ETA once he leaves the barn with your order... This tells them what they're getting and it
-   tells them again what they owe." Bray: make it sound better, and keep it that way. So, sentence by sentence:
+   tells them again what they owe." Bray: make it sound better, and keep it that way. NEVER "THE BARN" (owner
+   2026-10-18): customers don't know what the barn is, so the text says "when he leaves with your order", not "when he
+   leaves the barn". So, sentence by sentence:
 
      Hi Mr. Willingham, this is {sender} with High School Firewood.
      We're looking forward to delivering your 3 Juniors tomorrow, for a total of $885.
      Tobin will be your driver, arriving between 8:00 AM and 2:00 PM, and he'll text you an updated arrival time when he
-       leaves the barn with your order.
+       leaves with your order.
      This could change, and we'll let you know if it does.
      Thank you!
 
@@ -378,7 +380,8 @@ export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
                    hours, or the 30-before / 80-after range), said as "between X and Y". A RANGE, not "around X": the
                    send records the window read from these words (sent-window.mjs), and every later replan is judged
                    against it. An appointment hole keeps its own sentence ("after it" / "before it").
-     the barn      the driver texts the precise time himself on the day (the Driver app's ETA text)
+     leaves        the driver texts the precise time himself on the day (the Driver app's ETA text); the customer is
+                   never told "the barn" (owner 2026-10-18)
 
    A TWO-TRIP ORDER (`twoTrips`) is one text: what they ordered in full, "in two trips", the single total "paid on the
    last trip", and one window that holds both loads. */
@@ -409,8 +412,8 @@ export function dayBeforeRouteText({
 
   /* The precise time comes from the driver's own phone on the day. Every HSF driver is a guy (owner 10/16), so the
      sentence says "he" even when no first name is on the card (never on an approved route). */
-  const barn = (inTrips ? 'each time ' : 'when ') + 'he leaves the barn with your order.';
-  const tell = 'text you an updated arrival time ' + barn;
+  const leaves = (inTrips ? 'each time ' : 'when ') + 'he leaves with your order.';
+  const tell = 'text you an updated arrival time ' + leaves;
   const forTrips = inTrips ? (nTrips === 2 ? ' for both trips' : ' for all ' + nWords + ' trips') : '';
   let driving;
   if (gap) {
@@ -468,10 +471,11 @@ export function dayBeforeUpdateText({
   const between = 'between ' + clockWords(rangeStart) + ' and ' + clockWords(rangeEnd);
   const letKnow = 'Please let ' + (person ? 'me' : 'us') + ' know if that creates any issue.';
   /* LYLE'S STYLE CARRIES INTO THE UPDATE (day-before-style-1): what they are getting, and that the driver texts the
-     precise time when he leaves the barn, as the first text said. The total is not repeated: it has not changed. */
+     precise time when he leaves with the order, as the first text said (never "the barn" to a customer, owner
+     2026-10-18). The total is not repeated: it has not changed. */
   const yours = 'your ' + (what || 'delivery');
-  const barn = Driver ? ', and he\'ll text you an updated arrival time when he leaves the barn with your order'
-    : ', and your driver will text you an updated arrival time when they leave the barn with your order';
+  const leaves = Driver ? ', and he\'ll text you an updated arrival time when he leaves with your order'
+    : ', and your driver will text you an updated arrival time when they leave with your order';
   if (kind === 'CANCEL') {
     return withoutEmDash(hello + 'Quick update: we are not able to deliver your firewood ' +
       (when || 'on that day') + ' after all. Sorry for the change. Please let ' + (person ? 'me' : 'us') +
@@ -480,10 +484,10 @@ export function dayBeforeUpdateText({
   }
   if (kind === 'DAY') {
     return withoutEmDash(hello + 'Quick update: we need to move your delivery to ' + dayDestination(when) +
-      '. ' + (Driver || 'Your driver') + ' is expected ' + between + ' that day' + barn + '. Sorry for the change. ' + letKnow);
+      '. ' + (Driver || 'Your driver') + ' is expected ' + between + ' that day' + leaves + '. Sorry for the change. ' + letKnow);
   }
   return withoutEmDash(hello + 'Quick update on ' + yours + ' ' +
-    (when || 'soon') + ': ' + (Driver || 'your driver') + ' is now expected ' + between + barn + '. ' +
+    (when || 'soon') + ': ' + (Driver || 'your driver') + ' is now expected ' + between + leaves + '. ' +
     'Sorry for the change. ' + letKnow);
 }
 

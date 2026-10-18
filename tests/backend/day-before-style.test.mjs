@@ -2,7 +2,7 @@
  *
  * Lyle: "hi Mr. Ashcroft this is {sender} with High School Firewood very much looking forward to making your delivery
  * tomorrow for three juniors which will be a total of $900. Your driver will be Jed and Jed will text you tomorrow with
- * an updated ETA once he leaves the barn with your order... This tells them what they're getting and it tells them again
+ * an updated ETA once he leaves with your order... This tells them what they're getting and it tells them again
  * what they owe." Bray: make it sound better and keep it that way.
  *
  * Against the real schema in memory and the real modules and handlers, no server:
@@ -115,7 +115,7 @@ console.log('\n== 1. the words, exactly ==');
   const cards = await firsts(db);
   const say = (id) => (cardFor(cards, id) || {}).suggested_text || null;
   const HI = 'Hi Mr. Willingham, this is Lyle with High School Firewood. ';
-  const TOBIN = 'Tobin will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated arrival time when he leaves the barn with your order. ';
+  const TOBIN = 'Tobin will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated arrival time when he leaves with your order. ';
   const LOWELL = TOBIN.replace('Tobin', 'Lowell');
   eq('one Junior', say(one), HI + 'We\'re looking forward to delivering your Junior tomorrow, for a total of $295. ' + TOBIN + LINE + ' Thank you!');
   eq('3 Juniors (the owner\'s example)', say(three), HI + 'We\'re looking forward to delivering your 3 Juniors tomorrow, for a total of $885. ' + TOBIN + LINE + ' Thank you!');
@@ -194,7 +194,7 @@ console.log('\n== 3. one order in two trucks: one text, both recorded ==');
   eq('the text: what, two trips, the single total paid on the last trip, one window for both loads', text,
     'Hi Mr. Willingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow in two trips, ' +
     'for a total of $885 paid on the last trip. Tobin will be your driver for both trips, arriving between 7:30 AM and 12:35 PM, ' +
-    'and he\'ll text you an updated arrival time each time he leaves the barn with your order. ' + LINE + ' Thank you!');
+    'and he\'ll text you an updated arrival time each time he leaves with your order. ' + LINE + ' Thank you!');
   ok('  never the $0 visit\'s amount', !/\$0\b/.test(text || ''), text);
   eq('  the card knows its other trip', [card && card.trips, card && card.companion_order_id, card && card.companion_route_stop_id], [2, FIRST, 'stp_first']);
   guarded('two trips', text);
@@ -261,7 +261,7 @@ console.log('\n== 4. the change follow-up says what they are getting ==');
   const u = (await customerMessagesDue(db, { identity: 'OPERATOR' }, { today: TODAY })).filter((m) => m.kind === 'DAY_BEFORE_UPDATE');
   eq('one update', u.length, 1);
   ok('  "Quick update on your 3 Juniors tomorrow", the new window, and the barn line', u[0] &&
-     /^Hi Mr\. Willingham, this is Lyle with High School Firewood\. Quick update on your 3 Juniors tomorrow: Tobin is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves the barn with your order\. Sorry for the change\./.test(u[0].suggested_text),
+     /^Hi Mr\. Willingham, this is Lyle with High School Firewood\. Quick update on your 3 Juniors tomorrow: Tobin is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves with your order\. Sorry for the change\./.test(u[0].suggested_text),
      u[0] && u[0].suggested_text);
   ok('  no em dash', u[0] && !/—/.test(u[0].suggested_text));
 }

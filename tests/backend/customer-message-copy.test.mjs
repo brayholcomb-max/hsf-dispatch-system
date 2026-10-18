@@ -7,7 +7,7 @@
  *                    order" and nothing more.
  *   DAY-BEFORE       Lyle, the day before, in his own style (2026-10-16): what they
  *                    are getting, the total they owe, the driver, a general window,
- *                    and that the driver texts the precise time from the barn. It used to say "I'll send you a more
+ *                    and that the driver texts the precise time when he leaves (never "the barn", owner 2026-10-18). It used to say "I'll send you a more
  *                    precise arrival time tomorrow", signed by Lyle; the precise
  *                    time is texted from the DRIVER's phone, so that was a
  *                    promise in the wrong name. And "tomorrow" was said even
@@ -51,7 +51,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   const text = acknowledgmentText({ ...order, ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('Lyle, the one confirmation', text,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
-    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'Thanks again for choosing High School Firewood!');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
   ok('a named day is still refused', acknowledgmentCopyProblems('We will text you the day before Saturday.').length > 0);
@@ -62,7 +62,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10', ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('no time promised: the confirmation asks for one', noTime,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
-    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   eq('  the question passes the forbidden-words check (it asks, it promises nothing)', acknowledgmentCopyProblems(noTime).length, 0);
   eq('  and a day named OUTSIDE the approved sentences is still refused', acknowledgmentCopyProblems(noTime + ' See you Saturday.').length > 0, true);
@@ -88,7 +88,7 @@ console.log('\n== 2. day-before: Lyle\'s style (owner 2026-10-16): what they get
   ok('says what they are getting and when', /We're looking forward to delivering your 3 Juniors tomorrow, /.test(t), t);
   ok('says again what they owe, once, in the owner\'s words', /, for a total of \$885\. /.test(t) && (t.match(/\$/g) || []).length === 1, t);
   ok('names the assigned driver and gives a general window', /Sam will be your driver, arriving between 9:00 AM and 10:30 AM, /.test(t), t);
-  ok('says the DRIVER texts the precise time, from the barn', /and he'll text you an updated arrival time when he leaves the barn with your order\./.test(t), t);
+  ok('says the DRIVER texts the precise time when he leaves (never "the barn", owner 2026-10-18)', /and he'll text you an updated arrival time when he leaves with your order\./.test(t), t);
   ok('says it could change, then thanks them', /This could change, and we'll let you know if it does\. Thank you!$/.test(t), t);
   ok('no longer promises a text in Lyle\'s name', !/I[’']ll send you/.test(t), t);
   ok('no review language', !REVIEW.test(t));
@@ -102,7 +102,7 @@ console.log('\n== 2. day-before: Lyle\'s style (owner 2026-10-16): what they get
   ok('  it says that day', /delivering your 3 Juniors on Saturday, September 19, for a total/.test(later), later);
   const noDriver = dayBeforeRouteText({ ...base, driverFirstName: null, when: 'tomorrow' });
   /* Every HSF driver is a guy (owner 10/16): "he'll", even with no first name on the card. */
-  ok('with no driver name, the sentence still starts with a capital, names no one, and says he', /\. Your driver will arrive between 9:00 AM and 10:30 AM, and he'll text you an updated arrival time when he leaves the barn/.test(noDriver), noDriver);
+  ok('with no driver name, the sentence still starts with a capital, names no one, and says he', /\. Your driver will arrive between 9:00 AM and 10:30 AM, and he'll text you an updated arrival time when he leaves with your order/.test(noDriver), noDriver);
   const free = dayBeforeRouteText({ ...base, totalCents: 0, when: 'tomorrow' });
   ok('a $0 delivery (a make-good) is never "a total of $0"', !/\$/.test(free) && !/total/.test(free), free);
   const unknown = dayBeforeRouteText({ ...base, totalCents: null, what: null, when: 'tomorrow' });

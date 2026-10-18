@@ -184,7 +184,7 @@ console.log('\n== 4. the planner\'s trips are ONE night-before text, one window,
     c.range_start_min <= 480 && c.range_end_min >= 675 + 40, [c.range_start_min, c.range_end_min, text]);
   const read = parseSentWindow(text);
   ok('  the send reads exactly that one window back', !!read && !read.ambiguous && read.start === c.range_start_min && read.end === c.range_end_min, read);
-  ok('  Tobin for both trips, and he\'ll text each time he leaves the barn', /Tobin will be your driver for both trips, arriving between .*, and he'll text you an updated arrival time each time he leaves the barn/.test(text), text);
+  ok('  Tobin for both trips, and he\'ll text each time he leaves with your order', /Tobin will be your driver for both trips, arriving between .*, and he'll text you an updated arrival time each time he leaves with your order/.test(text), text);
   eq('  the card counts the trips and lists them', [c.trips, (c.trip_ranges || []).map((t) => t.route_stop_id)], [2, ['stp_t1', 'stp_t2']]);
   ok('  no em dash', text.indexOf('—') === -1, text);
 }

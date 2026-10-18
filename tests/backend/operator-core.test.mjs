@@ -228,7 +228,7 @@ let orderA, orderB, orderC;
   ok('it thanks them for the order, at the start and again at the end (owner 2026-10-12)',
     /Thank you so much for your order/.test(draft) && /Thanks again for choosing High School Firewood!$/.test(draft), draft);
   ok('and it names no day and promises only the approved sentences',
-    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn\./.test(draft), draft);
+    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\./.test(draft), draft);
   /* Owner 2026-10-08 (owner-review-train-3): "ONE version only, no variations". The three wordings are gone; the one
      draft that is offered is RECOMMENDED (acknowledgment.test.mjs holds the same rule). */
   const ackVariants = (preview.data.card && preview.data.card.variants) || [];

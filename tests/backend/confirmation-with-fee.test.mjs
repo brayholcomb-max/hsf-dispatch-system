@@ -136,7 +136,7 @@ let feeText, plainText, addressText;
   plainText = a0.suggested_text;
   eq('no fee needed: the confirmation is the plain one, unchanged', a0.ack_fee, null);
   eq('  word for word (owner 2026-10-12: thanks at both ends, the package, the promise, the ask for a time)', plainText,
-    'Hi Ms. Nearby, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the barn. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
+    'Hi Ms. Nearby, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and it promises nothing it should not', acknowledgmentCopyProblems(plainText).length === 0, acknowledgmentCopyProblems(plainText));
 
   /* WITH THE FEE: 51 minutes, a Junior and a Sophomore. */
