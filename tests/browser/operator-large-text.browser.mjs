@@ -298,8 +298,8 @@ try {
       ok(at + ': no control is off the side', m.offscreenCount === 0, m.offscreen);
       ok(at + ': every control is thumb-sized', m.smallCount === 0, m.small);
       ok(at + ': the bottom bar covers nothing', m.covered.length === 0, m.covered);
-      ok(at + ': all four tabs are reachable (NOW added, ops-lane-1)',
-         m.tabs.length === 4 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
+      ok(at + ': all five tabs are reachable (NOW added, ops-lane-1; SCHEDULE, schedule-tab-1)',
+         m.tabs.length === 5 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
       ok(at + ': no tab label overlaps another, is clipped, or spills out of its tab',
          m.labelOverlaps.length === 0 && m.tabs.every((t) => t.labelInTab && !t.labelClipped), { overlaps: m.labelOverlaps, tabs: m.tabs });
       ok(at + ': no tab label is broken mid-word', m.tabs.every((t) => t.labelText.indexOf('|') === -1), m.tabs.map((t) => t.labelText));
@@ -330,8 +330,8 @@ try {
     await sleep(400);
     const m = await measure();
     const at = '  fresh reload at ' + w + 'px' + (px ? ', 200% text' : '');
-    ok(at + ': four tabs, every one inside the screen and 44px tall',
-       m.tabs.length === 4 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
+    ok(at + ': five tabs, every one inside the screen and 44px tall',
+       m.tabs.length === 5 && m.tabs.every((t) => t.inside && t.h >= 44), m.tabs);
     ok(at + ': no tab label overlaps another, is clipped, or spills out of its tab',
        m.labelOverlaps.length === 0 && m.tabs.every((t) => t.labelInTab && !t.labelClipped), { overlaps: m.labelOverlaps, tabs: m.tabs });
     ok(at + ': no tab label is broken mid-word', m.tabs.every((t) => t.labelText.indexOf('|') === -1), m.tabs.map((t) => t.labelText));

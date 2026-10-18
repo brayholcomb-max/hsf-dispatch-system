@@ -122,8 +122,9 @@ try {
   })()`);
   /* ops-lane-1: the owner asked for NOW as a whole tab (10/5, "a whole tab in HSF, like 'See
      what's going on now'"), so the bar is the three jobs plus NOW, second. */
-  eq('the tab bar is the three jobs the owner named, plus NOW (owner 10/5)', JSON.stringify(tabs),
-     JSON.stringify(['today', 'now', 'orders', 'money']));
+  /* schedule-tab-1: plus SCHEDULE, third (owner 2026-10-18). */
+  eq('the tab bar is the three jobs the owner named, plus NOW (owner 10/5) and SCHEDULE (owner 10/18)', JSON.stringify(tabs),
+     JSON.stringify(['today', 'now', 'schedule', 'orders', 'money']));
   ok('ROUTES is no longer a standing daily job', tabs.indexOf('routes') < 0, { tabs });
 
   /* --------------------------------------------- 2. CAUGHT UP LOOKS LIKE IT */

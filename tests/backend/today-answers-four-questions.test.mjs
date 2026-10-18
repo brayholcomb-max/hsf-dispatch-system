@@ -95,8 +95,9 @@ console.log('\n== the three primary tabs are untouched, plus NOW second ==');
   const tabs = (html.match(/data-screen="(\w+)"/g) || []).map((m) => m.split('"')[1]);
   /* ops-lane-1: the owner asked for NOW as a whole tab on 2026-10-05 ("it should be able to be a
      whole tab in HSF, like 'See what's going on now'"). The three jobs keep their order around it. */
-  eq('TODAY, NOW, ORDERS, MONEY, in that order', JSON.stringify(tabs),
-     JSON.stringify(['today', 'now', 'orders', 'money']));
+  /* schedule-tab-1 (owner 2026-10-18): plus SCHEDULE, third. */
+  eq('TODAY, NOW, SCHEDULE, ORDERS, MONEY, in that order', JSON.stringify(tabs),
+     JSON.stringify(['today', 'now', 'schedule', 'orders', 'money']));
   eq('and exactly one badge, on TODAY', (html.match(/class="badge"/g) || []).length, 1);
 }
 

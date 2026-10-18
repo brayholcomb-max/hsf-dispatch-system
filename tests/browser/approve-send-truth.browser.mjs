@@ -270,7 +270,7 @@ flow = 'blocked → fixed → sent';
     var hit=false;for(var i=0;i<ls.length;i++)for(var j=i+1;j<ls.length;j++){var a=ls[i],b=ls[j];if(a.left<b.right-1&&b.left<a.right-1&&a.top<b.bottom-1&&b.top<a.bottom-1)hit=true;}
     var bar=document.getElementById('reviewBar').getBoundingClientRect(), t=document.querySelector('.tabs').getBoundingClientRect();
     return {labels:ls.length, overlap:hit, barBottom:Math.round(bar.bottom), tabsTop:Math.round(t.top)};})()`);
-  ok('  the tab labels do not overlap each other, and the send bar ends where the tab bar begins', tabs200 && tabs200.labels === 4 &&
+  ok('  the tab labels do not overlap each other, and the send bar ends where the tab bar begins', tabs200 && tabs200.labels === 5 &&
      !tabs200.overlap && tabs200.barBottom <= tabs200.tabsTop + 1, tabs200);
   ok('  the full sentence is still on the page, in the list at the top', /outside the normal delivery area/.test(await text('#sendPanel') || ''));
   await chrome.screenshot('ast-blocked-320-200pct');

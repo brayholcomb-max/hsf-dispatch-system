@@ -277,8 +277,10 @@ console.log('\n== three operating tabs, MORE in the header ==');
 const screens = (opHtml.match(/data-screen="([a-z]+)"/g) || []).map((m) => m.match(/"([a-z]+)"/)[1]);
 /* ops-lane-1: plus NOW, second (owner 2026-10-05: "it should be able to be a whole tab in HSF,
    like 'See what's going on now'"). Exact order, so a fifth tab still fails here. */
-eq('four tabs: the three jobs plus NOW', screens.length, 4);
-eq('and they are the three jobs the owner named, with NOW second', screens.join(','), 'today,now,orders,money');
+/* schedule-tab-1 (owner 2026-10-18: "a live updated and clear schedule for the operator ... that has its own tab"):
+   plus SCHEDULE, third. */
+eq('five tabs: the three jobs plus NOW and SCHEDULE', screens.length, 5);
+eq('and they are the three jobs the owner named, with NOW second and SCHEDULE third', screens.join(','), 'today,now,schedule,orders,money');
 ok('MORE is a header action', /id="moreBtn"/.test(opHtml));
 
 /* ==========================================================================

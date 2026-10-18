@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.122.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.122.1';
 
   var state = {
     screen: 'today',
@@ -835,7 +835,7 @@
       }
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
-    else if (['today', 'orders', 'money', 'activity'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    else if (['today', 'orders', 'money', 'activity', 'schedule'].indexOf(h) !== -1) { state.screen = h; took = true; }
     /* REORDER OPPORTUNITIES: the evening reminder opens the reorder rows of the customer-message
        queue (owner bug 2026-10-06), and #messages opens the whole queue. #reorders stays an ALIAS
        (customer-messaging-2): 5.0H.106.1 gave it its own screen, and every notification and link
@@ -1255,6 +1255,7 @@
     if (state.screen === 'problems') return renderProblems();
     if (state.screen === 'activity') return renderActivity();
     if (state.screen === 'now') return renderNow();
+    if (state.screen === 'schedule') return renderSchedule();
     if (state.screen === 'paid') return renderPaid();
     if (state.screen === 'messages') return renderMessages();
     if (state.screen && state.screen.indexOf('more:') === 0) {
@@ -3261,6 +3262,165 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'visible' && state.screen === 'now' && el('nowList')) loadNow();
   });
+
+  /* =========================================================================
+     SCHEDULE — what is booked, day by day (schedule-tab-1, owner 2026-10-18)
+
+     Owner: "make a live updated and clear schedule for the operator to look at in the app that has its own tab."
+     One card per day, today first and open, the rest one tap away. A day says one of three things: sent to
+     the drivers, not sent yet, or nothing booked. A sent day is each driver with his barn time and phone,
+     and his stops in order (who, where, what, how much, the promise, the planned arrival); today each stop
+     also says done, on the way, there now or to go. A day not sent yet is its orders and who said YES.
+
+     ONLY LOOKING. Nothing here changes anything: a stop or an order opens the order sheet, a driver's number
+     calls him. STATUS ONLY WHEN WRONG: an order booked for a sent day but on no route, a day with orders and
+     nobody who said yes. Read from GET /operator/schedule, which never runs the planner.
+
+     REFRESHES ITSELF every refresh_seconds (60) while it is open and in view, the same one-ticker pattern as
+     NOW, and says "Updated h:mm" quietly.
+     ========================================================================= */
+  var schedTick = null, schedSeq = 0, schedLastAsk = 0;
+  function renderSchedule() {
+    el('main').innerHTML =
+      '<div class="dayhead sch-head-bar">' +
+        '<h1 class="dayhead-title" id="schedTitle">Schedule</h1>' +
+        '<div class="dayhead-tools"><span class="sub sch-updated" id="schedUpdated"></span></div>' +
+      '</div>' +
+      '<div id="schedList">' + (state.schedData ? schedDaysHtml(state.schedData) :
+        '<section class="card"><p class="empty">Loading the schedule…</p></section>') + '</div>';
+    if (state.schedData) paintSchedUpdated();
+    loadSchedule();
+  }
+  function ensureSchedTicker() {
+    if (schedTick) return;
+    schedTick = setInterval(function () {
+      if (state.screen !== 'schedule' || !el('schedList')) { clearInterval(schedTick); schedTick = null; return; }
+      if (document.visibilityState !== 'visible' || overlayOpen()) return;
+      var every = Math.max(30, Number(state.schedData && state.schedData.refresh_seconds) || 60) * 1000;
+      if (Date.now() - schedLastAsk >= every) loadSchedule();
+    }, 1000);
+  }
+  function loadSchedule() {
+    var seq = ++schedSeq;
+    schedLastAsk = Date.now();
+    ensureSchedTicker();
+    return api('/operator/schedule?days=7').then(function (d) {
+      if (seq !== schedSeq || state.screen !== 'schedule' || !el('schedList')) return;
+      state.schedData = d;
+      state.schedAt = Date.now();
+      el('schedList').innerHTML = schedDaysHtml(d);
+      paintSchedUpdated();
+      document.body.setAttribute('data-hsf-schedule', String(state.schedAt));
+    }).catch(function (err) {
+      if (seq !== schedSeq) return;
+      var box = el('schedList');
+      /* A failed refresh keeps what is on the screen; only an empty screen says why. */
+      if (box && !state.schedData) box.innerHTML = '<section class="card"><p class="err">Could not load the schedule: ' + esc(err.message) + '</p></section>';
+      else if (el('schedUpdated')) el('schedUpdated').textContent = 'Not updated: no connection';
+    });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.screen === 'schedule' && el('schedList')) loadSchedule();
+  });
+  function paintSchedUpdated() {
+    var u = el('schedUpdated');
+    if (u && state.schedAt) u.textContent = 'Updated ' + nowClock(new Date(state.schedAt).toISOString()).replace(/ [AP]M$/, '');
+  }
+  function schedIsOpen(day) {
+    var o = state.schedOpen || {};
+    return Object.prototype.hasOwnProperty.call(o, day.date) ? !!o[day.date] : !!day.is_today;
+  }
+  function schedCallHtml(phone, who) {
+    var digits = String(phone || '').replace(/[^0-9+]/g, '');
+    if (!digits) return '';
+    return '<a class="sch-call" href="tel:' + esc(digits) + '" aria-label="Call ' + esc(who) + '">' +
+      esc(phoneWords(phone) || phone) + '</a>';
+  }
+  function schedOrderHtml(o, n) {
+    var bits = [o.package_words, o.amount_words].filter(Boolean).join(' · ');
+    var when = [o.promise, o.planned_arrival ? 'planned ' + o.planned_arrival : ''].filter(Boolean).join(' · ');
+    var st = o.status && o.status !== 'TO_GO'
+      ? '<span class="sch-st sch-st--' + esc(String(o.status).toLowerCase()) + '">' + esc(o.status_words) + '</span>' : '';
+    return '<li><button type="button" class="sch-stop' + (o.status === 'DONE' ? ' sch-stop--done' : '') + '" data-act="order-edit" data-id="' + esc(o.order_id) + '"' +
+        (o.status ? ' data-status="' + esc(o.status) + '"' : '') + '>' +
+      (n ? '<span class="sch-n">' + n + '</span>' : '') +
+      '<span class="sch-stop-main">' +
+        '<span class="sch-who"><strong>' + esc(o.customer_name) + '</strong>' + (o.town ? ' · ' + esc(o.town) : '') + st + '</span>' +
+        (bits ? '<span class="sch-what">' + esc(bits) + (o.trip ? ' · ' + esc(o.trip) : '') + '</span>' : '') +
+        (o.fee_words ? '<span class="sch-what">' + esc(o.fee_words) + '</span>' : '') +
+        (when ? '<span class="sch-time">' + esc(when) + '</span>' : '') +
+        (o.preferred_driver ? '<span class="sch-time">Driver: ' + esc(o.preferred_driver) + '</span>' : '') +
+      '</span></button></li>';
+  }
+  function schedPeopleHtml(list) {
+    return list.map(function (p) {
+      return '<li class="sch-person"><span><strong>' + esc(p.driver_name) + '</strong>' +
+        (p.hours ? ' <span class="sub">' + esc(p.hours) + '</span>' : '') + '</span>' +
+        schedCallHtml(p.driver_phone, p.driver_name) + '</li>';
+    }).join('');
+  }
+  function schedDayHtml(day) {
+    var open = schedIsOpen(day);
+    var sum = day.state === 'NOTHING' ? 'Nothing booked'
+      : day.state_words + ' · ' + day.deliveries + (day.deliveries === 1 ? ' delivery' : ' deliveries') +
+        (day.money_cents ? ' · ' + day.money_words : '');
+    var body = '';
+    if (day.state === 'SENT') {
+      body += (day.drivers || []).map(function (d) {
+        var line = [d.barn_time ? 'Barn ' + d.barn_time : 'Barn time not set',
+          d.stops.length + (d.stops.length === 1 ? ' stop' : ' stops'), d.money_words].join(' · ');
+        var live = day.is_today ? [d.now_words, d.done ? d.done + ' of ' + d.stops.length + ' done' : ''].filter(Boolean).join(' · ') : '';
+        return '<div class="sch-drv" data-driver="' + esc(d.driver_id) + '">' +
+          '<div class="sch-drv-head"><strong class="sch-drv-name">' + esc(d.driver_name) + '</strong>' +
+            schedCallHtml(d.driver_phone, d.driver_name) + '</div>' +
+          '<p class="sub sch-drv-line">' + esc(line) + '</p>' +
+          (live ? '<p class="sub sch-drv-now">' + esc(live) + '</p>' : '') +
+          '<ol class="sch-stops">' + d.stops.map(function (s) { return schedOrderHtml(s, s.number); }).join('') + '</ol>' +
+        '</div>';
+      }).join('');
+      if ((day.not_on_route || []).length) {
+        body += '<div class="sch-wrong"><p class="sch-wrong-head"><span class="pill pill--bad">Booked for this day, on no route</span></p>' +
+          '<ul class="sch-stops">' + day.not_on_route.map(function (o) { return schedOrderHtml(o, 0); }).join('') + '</ul></div>';
+      }
+      if ((day.free || []).length) {
+        body += '<div class="sch-free"><p class="sch-sec">Free, not used</p><ul class="sch-people">' + schedPeopleHtml(day.free) + '</ul></div>';
+      }
+    } else if (day.state === 'NOT_SENT') {
+      body += '<ul class="sch-stops">' + (day.orders || []).map(function (o) { return schedOrderHtml(o, 0); }).join('') + '</ul>' +
+        ((day.said_yes || []).length
+          ? '<div class="sch-free"><p class="sch-sec">Said YES</p><ul class="sch-people">' + schedPeopleHtml(day.said_yes) + '</ul></div>'
+          : '<p class="sch-wrong-head"><span class="pill pill--warn">No driver has said YES yet</span></p>');
+    } else {
+      body += (day.said_yes || []).length
+        ? '<div class="sch-free"><p class="sch-sec">Said YES</p><ul class="sch-people">' + schedPeopleHtml(day.said_yes) + '</ul></div>'
+        : '<p class="empty">No orders and no driver has said YES.</p>';
+    }
+    return '<section class="card sch-day sch-day--' + esc(String(day.state).toLowerCase()) + '" data-date="' + esc(day.date) + '" data-state="' + esc(day.state) + '">' +
+      '<button type="button" class="sch-toggle" data-act="sch-toggle" data-date="' + esc(day.date) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="sch-when"><strong>' + esc(day.is_today ? 'Today' : day.day_words.split(',')[0]) + '</strong> ' +
+          '<span class="sub">' + esc(day.is_today ? day.day_words : day.day_words.split(', ').slice(1).join(', ')) + '</span></span>' +
+        '<span class="sch-sum' + (day.state === 'NOT_SENT' ? ' sch-sum--notsent' : '') + '">' + esc(sum) + '</span>' +
+        '<span class="sch-chev" aria-hidden="true">' + (open ? '▾' : '▸') + '</span>' +
+      '</button>' +
+      '<div class="sch-body"' + (open ? '' : ' hidden') + '>' + body + '</div>' +
+    '</section>';
+  }
+  function schedDaysHtml(d) {
+    var days = (d && d.schedule) || [];
+    if (!days.length) return '<section class="card"><p class="empty">Nothing booked.</p></section>';
+    return days.map(schedDayHtml).join('');
+  }
+  function schedToggle(t) {
+    var date = t.getAttribute('data-date');
+    var card = t.closest('.sch-day');
+    var body = card && card.querySelector('.sch-body');
+    if (!body) return;
+    state.schedOpen = state.schedOpen || {};
+    state.schedOpen[date] = body.hidden;
+    body.hidden = !body.hidden;
+    t.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
+    var ch = t.querySelector('.sch-chev'); if (ch) ch.textContent = body.hidden ? '▸' : '▾';
+  }
 
   /* "10:42 AM" on the business clock (HSFBusinessDate.clock gives Georgia's HH:MM): the one policy,
      never a second spelling of the timezone here. */
@@ -9659,6 +9819,8 @@
   var READ_ONLY_ACTS = {
     /* The task menu's own arming and cancelling only change what the menu shows (notify-deeplink-1). */
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
+    /* SCHEDULE (schedule-tab-1): opening or closing a day is only looking. */
+    'sch-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
     'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
@@ -9967,6 +10129,7 @@
     }
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
+    if (act === 'sch-toggle') { schedToggle(t); return; }
     /* REORDER TEXTS DUE: TODAY's card opens the reorder rows of the shared customer-message queue
        (owner bug 2026-10-06: never ORDERS, which shows active orders only). */
     if (act === 'go-reorders') { openMessages('REORDER'); return; }

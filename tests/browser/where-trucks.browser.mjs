@@ -170,7 +170,7 @@ try {
   {
     const tabs = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('#tabs .tab'), function (t) {
       var r = t.getBoundingClientRect(); return { s: t.getAttribute('data-screen'), text: t.innerText.trim(), h: r.height }; }))`));
-    eq('the tab bar: Today, Now, Orders, Money', tabs.map((t) => t.s), ['today', 'now', 'orders', 'money']);
+    eq('the tab bar: Today, Now, Schedule, Orders, Money', tabs.map((t) => t.s), ['today', 'now', 'schedule', 'orders', 'money']);
     ok('  every tab is thumb-sized', tabs.every((t) => t.h >= 44), tabs);
     await js(`document.querySelector('#tabs [data-screen="now"]').click(); 1`);
     ok('the NOW tab opens "What\u2019s going on now"', await waitFor(`document.getElementById('nowTitle') && document.body.getAttribute('data-hsf-now')`, 20000));
