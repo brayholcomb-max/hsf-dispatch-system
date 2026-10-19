@@ -387,7 +387,8 @@ console.log('\n== the "..." menu: snooze, resolve and don\u2019t ask again, in o
   const measure = () => js(`(function(){var all=[].slice.call(document.querySelectorAll('#main .taskmenu summary'));var best={w:0,h:0};
     all.forEach(function(s){var r=s.getBoundingClientRect();if(r.height>best.h){best={w:r.width,h:r.height};}});return best;})()`);
   let sizes = await measure();
-  if (!sizes.h) { await js(`(function(){var b=document.querySelector('#main [data-act="today-more"]');if(b)b.click();return 1;})()`); await wait(800); sizes = await measure(); }
+  /* operator-redesign-1: the cards are on Other things, one per page; open it at a card that carries the menu. */
+  if (!sizes.h) { await js(`(function(){var m=document.querySelector('#main .exc .taskmenu summary');if(!m)return 0;if(!m.id)m.id='__menuSummary';return window.__hsfShowCard('#__menuSummary');})()`); await wait(800); sizes = await measure(); }
   ok('  and its button is a real touch target (44 px)', sizes.w >= 43.5 && sizes.h >= 43.5, sizes);
   ok('the alert\u2019s own sheet carries the same menu at the bottom (the fee sheet)', await (async () => { await openFresh(urlOf(A.fee2)); await waitFor(sheetHas('/Hank|Faraway/'), 20000);
     return waitFor(`!!document.querySelector('#opSheet .taskmenu')`, 15000); })());

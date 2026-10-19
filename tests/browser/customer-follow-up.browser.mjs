@@ -124,23 +124,26 @@ ok('the Operator app opens (as Bray, who owns the day-after texts)', await waitF
  * to 43. The check-in itself did not change: it moved behind one door. */
 /* followups-card-1 (owner 2026-10-17): the top card, "Yesterday's deliveries: N follow-up texts" (or the older line),
    with One at a time for this sheet. It replaced the one-line DAY-AFTER TEXTS: N card. */
-ok('a follow-ups card is waiting on TODAY',
-   await waitFor(`document.querySelector('#fuCard [data-act="dayafter-open"]')`, 40000));
+/* operator-redesign-1 (owner 2026-10-18): ONE block on TODAY, "Follow-up texts", with the count; it opens one customer
+   per page. The one-at-a-time day-after sheet is one tap from each page ("More choices") and from Customer messages. */
+ok('the Follow-up texts path is waiting on TODAY',
+   await waitFor(`document.querySelector('#todayBlocks [data-path="follow"]')`, 40000));
 ok('  and a person can actually see it, not just the DOM, without opening anything', await js(`(function(){
-  var b=document.querySelector('#fuCard [data-act="dayafter-open"]');
-  if(!b || b.closest('.today-off')) return false;
+  var b=document.querySelector('#todayBlocks [data-path="follow"]');
+  if(!b || b.closest('[hidden]')) return false;
   var r=b.getBoundingClientRect();
   return r.width > 0 && r.height > 0;})()`));
 {
-  const words = await js(`(document.getElementById('fuCard')||{}).innerText||''`);
-  ok('  saying how many are owed', /deliveries: \d+ follow-up texts?|\d+ older follow-ups?/i.test(words), words.slice(0, 300));
-  ok('  and that HSF does not send them', /sends nothing/i.test(words), words.slice(0, 300));
+  const words = await js(`(document.querySelector('#todayBlocks [data-path="follow"]')||{}).innerText||''`);
+  ok('  saying how many are owed', /^\d+$/.test(await js(`(document.querySelector('#todayBlocks [data-path="follow"] .path-count')||{}).textContent||''`)), words.slice(0, 300));
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('follow-up-today-390');
 
-/* ONE TAP TO THE ONE-AT-A-TIME SHEET; VIEW ALL IS THE LIST, and this customer is in it by name. */
-await js(`document.querySelector('#fuCard [data-act="dayafter-open"]').click()`);
+/* ONE TAP TO THE ONE-AT-A-TIME SHEET (from Customer messages); VIEW ALL IS THE LIST, and this customer is in it by name. */
+await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','more-open'); b.setAttribute('data-id','messages'); b.hidden = true; document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+await waitFor(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]')`, 20000);
+await js(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]').click()`);
 ok('one tap opens the day-after sheet', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
 await js(`(function(){var v=document.querySelector('#daBody [data-act="da-viewall"]'); if (v) v.click(); return 1;})()`);
 ok('VIEW ALL opens the list of every day-after text', await waitFor(`document.querySelectorAll('[data-followup]').length > 0`, 20000));

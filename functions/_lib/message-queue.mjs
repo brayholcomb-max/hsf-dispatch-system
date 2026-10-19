@@ -412,7 +412,7 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
   const since = addDays(today, -14) + 'T00:00:00.000Z';
   const [sent, skipped] = await Promise.all([
     db.prepare(
-      `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, o.customer_name, o.title
+      `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
@@ -426,16 +426,57 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
         ORDER BY c.occurred_at DESC LIMIT 50`).bind(since).all().then((r) => r.results || [], () => [])
   ]);
   const who = (r) => { const g = salutationForOrder(r); return g.ok ? g.salutation : (r.customer_name || null); };
+  /* TEXTS ALREADY SENT (operator-redesign-1, Claude Design O7): the full name a person reads ("Gordon Pike", never a
+     salutation or an id), the Georgia day it went out (rows are grouped one per person per day), and the words that were
+     sent, for the tap on a row. */
   const sentRows = sent.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
-    customer: who(r), status: STATUS.SENT }));
+    customer: who(r), name: displayName(r.customer_name), day: geoDay(r.occurred_at, null), body_text: r.body_text || null,
+    status: STATUS.SENT }));
   /* The last seven days of sends (a Friday text still shows on Saturday), today's among them. */
   return {
     today,
     sent: sentRows,
     sent_today: sentRows.filter((r) => r.at >= w.startIso),
     skipped: skipped.map((r) => ({ type: r.type, at: r.occurred_at, by: r.actor_id || null, order_id: r.order_id,
-      customer: who(r), why: r.body_text || null, status: STATUS.SKIPPED }))
+      customer: who(r), name: displayName(r.customer_name), day: geoDay(r.occurred_at, null),
+      why: r.body_text || null, status: STATUS.SKIPPED })),
+    dont_text: await dontTextList(db)
   };
+}
+
+/* DON'T TEXT (operator-redesign-1, O7): the customers whose number HSF must not text, as recorded (contact_consent_events:
+   a STOP or a wrong number stops every text; "not interested" stops the reorder texts). One row per number, named from
+   the newest order with that number when there is one, never inferred. Read-only. */
+const DONT_TEXT_WHY = { STOP: 'Asked us to stop', WRONG_NUMBER: 'Wrong number', NOT_INTERESTED: 'No reorder texts' };
+export async function dontTextList(db) {
+  const rows = await db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
+                                  WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => []);
+  const consent = consentByPhone(rows);
+  const keys = [...consent.entries()].filter(([, c]) => c.all || c.marketing).map(([k]) => k);
+  if (!keys.length) return [];
+  const names = new Map();
+  for (let i = 0; i < keys.length; i += 80) {
+    const slice = keys.slice(i, i + 80);
+    const found = await db.prepare(
+      `SELECT r.phone_key, o.customer_name FROM reorder_opportunities r JOIN orders o ON o.id = r.anchor_order_id
+        WHERE r.phone_key IN (${slice.map(() => '?').join(',')}) ORDER BY o.created_at`).bind(...slice).all()
+      .then((r) => r.results || [], () => []);
+    for (const f of found) if (f.customer_name) names.set(f.phone_key, displayName(f.customer_name));
+  }
+  /* A number with no reorder record is named from its newest order with that number (few rows: opt-outs are rare). */
+  for (const k of keys.filter((x) => !names.has(x))) {
+    const tail = String(k).slice(-4);
+    if (!/^\d{4}$/.test(tail)) continue;
+    const rows2 = await db.prepare(`SELECT customer_name, phone FROM orders WHERE phone LIKE ? ORDER BY created_at DESC LIMIT 25`)
+      .bind('%' + tail).all().then((r) => r.results || [], () => []);
+    const hit = rows2.find((o) => o.customer_name && normalizePhone(o.phone || '') === k);
+    if (hit) names.set(k, displayName(hit.customer_name));
+  }
+  return keys.map((k) => {
+    const c = consent.get(k);
+    const why = c.all || c.marketing;
+    return { name: names.get(k) || 'Number ending ' + String(k).slice(-4), why: DONT_TEXT_WHY[why] || 'Asked us to stop' };
+  }).sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
 
 /* THE OWNER'S EDIT, KEEP, OR REBUILD (spec 7). Append-only; the latest row per key is the answer. */

@@ -133,7 +133,8 @@ ok('  and it says which day and what it is for',
 /* BRAY'S TODAY SHOWS ONE ITEM AT A TIME (owner-review-train-3): when something else leads, the day to close out is one tap away on
    "N more things". The day review is Bray's now (close-out, owner 2026-10-12), so open that page if it is not the lead. */
 if (!(await js(`(function(){var b=${sel};var r=b&&b.getBoundingClientRect();return !!(r&&r.height>0);})()`))) {
-  await js(`(function(){var m=document.querySelector('[data-act="today-more"]');if(m)m.click();})()`); await wait(500);
+  /* operator-redesign-1: Other things is one card per page; open it at this card. */
+  await js(`(function(){var b=${sel}; if(!b) return 0; if(!b.id) b.id='__dayReviewBtn'; return window.__hsfShowCard('#' + b.id);})()`); await wait(500);
 }
 ok('  (the card is on the lead page or the one-tap "more" page)', await js(`(function(){var b=${sel};var r=b&&b.getBoundingClientRect();return !!(r&&r.height>0);})()`));
 for (const w of [320, 375, 390, 430]) {

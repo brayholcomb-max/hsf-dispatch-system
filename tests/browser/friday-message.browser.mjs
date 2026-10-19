@@ -208,9 +208,11 @@ try {
       if (!b) return 'no button'; b.click(); return 'clicked';
     })()`);
     if (opened !== 'clicked') {
+      /* operator-redesign-1: the day-before texts are one row on the plan page that starts the run with the first one, so
+         this customer's own sheet is opened the way its card did, through the app's own handler and data. */
       await chrome.eval(`(function(){
-        var b = document.querySelector('[data-act="msg-open"][data-mtype="DAY_BEFORE_SENT"]');
-        if (b) b.click(); return 1; })()`);
+        var b = document.createElement('button'); b.setAttribute('data-act', 'msg-open'); b.setAttribute('data-id', ${JSON.stringify(orderId)});
+        b.setAttribute('data-mtype', 'DAY_BEFORE_SENT'); b.hidden = true; document.getElementById('main').appendChild(b); b.click(); b.remove(); return 1; })()`);
     }
     ok('the message sheet opens', true);
     await wait(2000);
@@ -343,8 +345,8 @@ try {
       /* Not rendered, so open the same sheet the same way the card would —
          through the app's own handler, with the app's own data. */
       await chrome.eval(`(function(){
-        var b = document.querySelector('[data-act="msg-open"][data-mtype="DAY_BEFORE_UPDATE_SENT"]');
-        if (b) b.click(); return 1; })()`);
+        var b = document.createElement('button'); b.setAttribute('data-act', 'msg-open'); b.setAttribute('data-id', ${JSON.stringify(orderId)});
+        b.setAttribute('data-mtype', 'DAY_BEFORE_UPDATE_SENT'); b.hidden = true; document.getElementById('main').appendChild(b); b.click(); b.remove(); return 1; })()`);
     }
     ok('the update sheet opens', true);
     await wait(2000);

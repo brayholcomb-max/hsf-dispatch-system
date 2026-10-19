@@ -4,8 +4,8 @@
  * PDF... I find this incredibly helpful." It was a quiet PRINT SATURDAY on a sent day's workspace and an entry under
  * MORE. This suite holds the fix to what Lyle and Bray see on a 390-wide phone:
  *
- *   TODAY carries a DAILY PLAN (PDF) button for today's approved day, on sight, without opening MORE, for Lyle's
- *   identity (OPERATOR) AND Bray's (BRAY); NOW carries the same button;
+ *   TODAY's first path is the plan (operator-redesign-1, O2): one tap and its page carries "Open the daily plan (PDF)"
+ *   for today's approved day, on sight, without opening MORE, for Lyle (OPERATOR) AND Bray (BRAY); NOW does not repeat it;
  *   one tap opens the plan, already built: one table per driver, his approved barn time, every stop numbered, the
  *   customer's phone, "Collect $..." or "No payment this trip", money per driver and for the day;
  *   SAVE AS PDF / PRINT is the one primary and calls window.print();
@@ -117,21 +117,36 @@ async function enroll(identity) {
 }
 /* The fixture day is "today" on the page's own business-date clock. */
 const pointTodayAt = (d) => js(`(function(){ if (!window.__realToday) window.__realToday = HSFBusinessDate.today;
-  HSFBusinessDate.today = function (at) { return at === undefined || at === null ? ${J(d)} : window.__realToday(at); }; return 1; })()`);
+  HSFBusinessDate.today = function (at) { return at === undefined || at === null ? ${J(d)} : window.__realToday(at); };
+  /* The server's day card knows nothing of the page's pointed clock: on this phone it asks nothing, so the plan path is
+     the fixture day's approved plan (operator-redesign-1: a day card that asks something leads the plan path). */
+  if (!window.__dpShim) { window.__dpShim = true; var f = window.fetch; window.fetch = function (u, o) { var p = f.call(this, u, o);
+    if (String(u).indexOf('/api/operator/today?') === -1) return p;
+    return p.then(function (r) { return r.clone().json().then(function (j) { var x = j && j.data ? j.data : j;
+      if (x.saturday && x.saturday.cycle) x.saturday.cycle.action = null;
+      return new Response(JSON.stringify(j), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }); }); }; }
+  return 1; })()`);
 const openTab = (screen) => js(`(function(){ document.querySelector('#tabs [data-screen="${screen}"]').click(); return 1; })()`);
 const noSideways = `document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1`;
-const cardOnSight = `(function(){ var b = document.querySelector('#main #dailyPlanCard [data-act="daily-plan-open"]'); if (!b) return false;
+const onSight = (sel) => `(function(){ var b = document.querySelector(${J(sel)}); if (!b || b.closest('[hidden]')) return false;
   var r = b.getBoundingClientRect(); return r.height >= 44 && r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth + 1; })()`;
+const cardOnSight = onSight('#main #dailyPlanCard[data-act="daily-plan-open"]');
 const visibleText = (sel) => js(`(function(){ var n = document.querySelector(${J(sel)}); return n ? n.innerText : ''; })()`);
 
+/* operator-redesign-1 (owner 2026-10-18, O2): the plan is TODAY's first path, "Today's plan"; its page has the day in four
+   rows and the main button "Open the daily plan (PDF)". */
 async function todayButton(who) {
   await pointTodayAt(DAY);
   await openTab('now'); await wait(300); await openTab('today');
-  ok(who + ': TODAY shows DAILY PLAN (PDF) for today, on sight at 390, without opening MORE',
+  ok(who + ': TODAY shows the plan path, Today’s plan, on sight at 390, without opening MORE',
+    await waitFor(`${onSight('#todayBlocks [data-path="plan"]')} && /^Today’s plan$/.test(document.querySelector('#todayBlocks [data-path="plan"] .path-title').textContent)`, 20000));
+  ok('  it is the first path', await js(`(document.querySelector('#todayBlocks .path')||{getAttribute:function(){return null;}}).getAttribute('data-path') === 'plan'`));
+  await js(`document.querySelector('#todayBlocks [data-path="plan"]').click(); 1`);
+  ok('  one tap: the plan page carries Open the daily plan (PDF) for today, on sight',
     await waitFor(`document.querySelector('#dailyPlanCard[data-date=${J(DAY)}]') && ${cardOnSight}`, 20000));
-  eq('  the button says so', (await js(`(document.querySelector('#dailyPlanCard [data-act="daily-plan-open"]')||{}).textContent`) || '').trim(), 'DAILY PLAN (PDF)');
-  ok('  it is not behind MORE (it is on TODAY itself)', await js(`!!document.querySelector('#main #dailyPlanBody #dailyPlanCard') && !/^more/.test(document.body.getAttribute('data-screen') || '')`));
-  ok('  it is not a second primary on TODAY', await js(`!document.querySelector('#dailyPlanCard .btn--primary')`));
+  eq('  the button says so', (await js(`(document.querySelector('#dailyPlanCard')||{}).textContent`) || '').trim(), 'Open the daily plan (PDF)');
+  ok('  it is not behind MORE (it is on TODAY’s own plan page)', await js(`!!document.querySelector('#main #todayPlanPg #dailyPlanBody #dailyPlanCard')`));
+  ok('  one main button on the page', await js(`[].filter.call(document.querySelectorAll('#todayPlanPg .btn-main, #todayPlanPg .btn--primary'), function (b) { return b.getBoundingClientRect().height > 0; }).length <= 1`));
   ok('  TODAY never scrolls sideways', await js(noSideways));
 }
 
@@ -146,7 +161,7 @@ try {
 
   console.log('\n== one tap opens the plan ==');
   await js(`(function(){ window.__printed = 0; window.print = function () { window.__printed++; }; return 1; })()`);
-  await js(`document.querySelector('#dailyPlanCard [data-act="daily-plan-open"]').click(); 1`);
+  await js(`document.querySelector('#dailyPlanCard[data-act="daily-plan-open"]').click(); 1`);
   ok('the plan is built, no second tap', await waitFor(`document.querySelectorAll('#packetBody .packet-driver').length === 2`, 20000));
   eq('  for the day it was opened for', await js(`document.getElementById('packetDate').value`), DAY);
   eq('one table per driver', await js(`[].map.call(document.querySelectorAll('#packetBody .packet-driver'), function (s) { return s.querySelectorAll('table.dp-table').length; })`), [1, 1]);
@@ -206,17 +221,16 @@ try {
 
   console.log('\n== back, and NOW ==');
   await js(`document.querySelector('[data-act="packet-back"]').click(); 1`);
-  ok('‹ Today goes back to TODAY', await waitFor(`document.getElementById('dailyPlanBody') && document.getElementById('needsBody')`, 15000));
+  ok('‹ Today goes back to TODAY', await waitFor(`document.getElementById('dailyPlanBody') && document.getElementById('todayLead')`, 15000));
+  /* NOW is trucks and road problems only (operator-redesign-1, O8): the plan is TODAY's, not repeated on NOW. */
   await openTab('now');
-  ok('NOW carries the same button', await waitFor(`document.querySelector('#nowDailyPlan #dailyPlanCard[data-date=${J(DAY)}]') && ${cardOnSight}`, 20000));
-  await js(`document.querySelector('#nowDailyPlan [data-act="daily-plan-open"]').click(); 1`);
-  ok('  and opens the same plan', await waitFor(`document.querySelectorAll('#packetBody .packet-driver').length === 2`, 20000));
-  ok('  whose Back says Now', /Now/.test(await visibleText('[data-act="packet-back"]')));
+  await waitFor(`!!document.getElementById('nowList')`, 15000); await wait(800);
+  ok('NOW does not repeat the daily plan button (it is TODAY\u2019s plan path)', !(await js(`!!document.querySelector('#main #dailyPlanCard, #main [data-act="daily-plan-open"]')`)));
 
   console.log('\n== Bray (BRAY): the same button on his TODAY ==');
   ok('the Operator opens as Bray', await enroll('BRAY'));
   await todayButton('Bray');
-  await js(`document.querySelector('#dailyPlanCard [data-act="daily-plan-open"]').click(); 1`);
+  await js(`document.querySelector('#dailyPlanCard[data-act="daily-plan-open"]').click(); 1`);
   ok('  and it opens the plan, one table per driver', await waitFor(`document.querySelectorAll('#packetBody .packet-driver table.dp-table').length === 2`, 20000));
 } catch (e) {
   failures++;

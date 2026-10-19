@@ -167,7 +167,12 @@ console.log('\n== what Lyle sees, in order ==');
     return ids.map(function(i){var n=document.getElementById(i);
       return n && n.getClientRects().length ? n.getBoundingClientRect().top + window.scrollY : -1;});})()`);
   const shown = order.filter((v) => v >= 0);
-  ok('urgent, then what needs me, then the day, then what changed (the sections that are shown)', shown.length >= 2 && shown.every((v, i) => i === 0 || v >= shown[i - 1]), order);
+  /* operator-redesign-1 (O1): TODAY itself is the urgent strip, then the paths; what needs Lyle is a path of its own
+     (Other things), the day and what changed are on the plan path's page. So on TODAY the urgent strip is shown, and it
+     comes before the paths. */
+  const paths = await js(`(function(){ var b = document.getElementById('todayBlocks'); return b && b.getClientRects().length ? b.getBoundingClientRect().top + window.scrollY : -1; })()`);
+  ok('urgent first, then the paths (the sections that are shown on TODAY)', shown.length >= 1 && order[0] >= 0 && paths >= 0 && order[0] < paths &&
+    shown.every((v, i) => i === 0 || v >= shown[i - 1]), { order, paths });
   ok('exactly one red card on the screen, and it holds only urgent things', await js(`(function(){
     var red=document.querySelectorAll('.card--urgent'); if(red.length!==1) return false;
     return Array.prototype.every.call(red[0].querySelectorAll('.exc'), function(x){return /exc--(urgent|miss)|exc(?!--risk)/.test(x.className);});})()`));

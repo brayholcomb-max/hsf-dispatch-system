@@ -150,7 +150,8 @@ const layout = async (name, primarySel, scopeSel) => {
     /* A toast is a message that goes away by itself, not a layout fault: wait it out. */
     await waitFor(`![].slice.call(document.querySelectorAll('.toast')).some(function(t){var r=t.getBoundingClientRect(); return r.width>0&&r.height>0&&getComputedStyle(t).opacity>0.05&&getComputedStyle(t).visibility!=='hidden';})`, 8000);
     /* owner-review-train-3: TODAY shows one item; a card that is not it is on the "N more things" page */
-    await js(`(function(){ var b=document.querySelector(${JSON.stringify(primarySel)}); if (b && b.closest('.today-off')) { var m=document.querySelector('#main [data-act="today-more"]'); if (m) m.click(); } return 1; })()`); await wait(200);
+    /* operator-redesign-1: a card is on its own page of TODAY (Other things, one per page, or the plan); open it there. */
+    await js(`(function(){ var b=document.querySelector(${JSON.stringify(primarySel)}); if (b && (b.closest('.today-off') || b.closest('[hidden]'))) window.__hsfShowCard(${JSON.stringify(primarySel)}); return 1; })()`); await wait(300);
     const m = await js(`(function(){
       var b=document.querySelector(${JSON.stringify(primarySel)}); if(!b) return {missing:true};
       b.scrollIntoView({block:'center'});

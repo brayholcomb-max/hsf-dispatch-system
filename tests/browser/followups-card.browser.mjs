@@ -1,18 +1,18 @@
-/* YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS, THE TOP CARD ON TODAY AND NOW (followups-card-1, owner 2026-10-17).
+/* YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS (followups-card-1, owner 2026-10-17; a TODAY path since operator-redesign-1).
  *
  * Lyle, Saturday 10/17: "I still do not have a way to know who got orders yesterday so I can send a follow up text to
  * get our five star reviews... I've been asking for this forever." The texts were owed; they lived behind Customer
  * messages, under its filters, on Bray's TODAY only.
  *
- * At 390 wide, as LYLE (OPERATOR) and as BRAY:
- *   - TODAY's first card is "Yesterday's deliveries: N follow-up texts", visible without MORE or any filter;
- *   - each customer is a row with the driver's first name, the number, and ONE button, TEXT;
- *   - TEXT is the existing two-step Google Voice sheet (number, then words), then "Did you send it?"; I SENT IT records
- *     through the existing endpoint and the row leaves the card, for both owners (server truth);
- *   - "N older follow-ups" is one line: SEND opens its rows, SKIP ALL OLDER THAN 7 DAYS asks first and records skips
- *     (nothing is ever sent);
- *   - the same card is on NOW, on top.
- * Screenshots: followups-today-390, followups-now-390 (tests/browser/artifacts).
+ * At 390 wide, as LYLE (OPERATOR) and as BRAY (operator-redesign-1, owner 2026-10-18: "Follow-up texts (ONE block to
+ * click into, not per-customer cards)"):
+ *   - TODAY carries ONE block, Follow-up texts, with the count of every one owed and "N from yesterday";
+ *   - it opens one customer per page, newest first, "1 of 7" in the header, "<driver> delivered yesterday", the words;
+ *   - Text is the existing two-step sheet (number, then words), then "Did you send it?"; I sent it records through the
+ *     existing endpoint and the next customer slides in, for both owners (server truth);
+ *   - SKIP ALL OLDER THAN 7 DAYS asks first and records skips (nothing is ever sent);
+ *   - NOW does not repeat it.
+ * Screenshots: followups-today-390, followups-page-390 (tests/browser/artifacts).
  *
  *   node tests/browser/followups-card.browser.mjs
  */
@@ -88,6 +88,7 @@ const ALICE = fixture('Alice ' + LAST, D1, SILAS), BOB = fixture('Bob ' + LAST, 
 const DAN = fixture('Dan ' + LAST, D4, CONRAD);
 const ERIN = fixture('Erin ' + LAST, D10, SILAS), FRED = fixture('Fred ' + LAST, D10, CONRAD), GINA = fixture('Gina ' + LAST, D20, SILAS);
 const MINE = [ALICE, BOB, CARA, DAN, ERIN, FRED, GINA];
+let LYLE_SENT = null, BRAY_KEY = null;
 const events = async (id) => (await call('/api/operator/comms?order_id=' + id)).data.events || [];
 
 {
@@ -120,44 +121,39 @@ const instrument = (js) => js(`(function(){
   window.__hsfGvNoNav = true; window.__hsfGvLog = []; window.__copied = [];
   try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function (t) { window.__copied.push(t); return Promise.resolve(); } } }); } catch (e) {}
   return 1; })()`);
-/* The card as a person sees it: where it is, what it says, its rows. */
-const CARD = (host) => `(function(){
-  var c = document.querySelector('#${host} #fuCard'); if (!c) return JSON.stringify({ none: true });
-  var r = c.getBoundingClientRect();
-  var hidden = !!c.closest('.today-off') || r.height === 0;
-  var first = (function(){ var m = document.getElementById('main'); var kids = [].filter.call(m.querySelectorAll('section.card, .exc, .dailyplan-bar'), function (x) {
-    var b = x.getBoundingClientRect(); return b.height > 0 && !x.closest('.today-off') && !x.closest('[hidden]'); });
-    return kids.length ? (kids[0].id || kids[0].className) : ''; })();
-  var rows = [].map.call(c.querySelectorAll('.fu-rows > .fu-row'), function (x) {
-    var b = x.getBoundingClientRect();
-    return { key: x.getAttribute('data-fu-key'), name: (x.querySelector('.fu-name') || {}).textContent || '',
-      driver: (x.querySelector('.fu-driver') || {}).textContent || '', num: (x.querySelector('.msgq-num') || {}).textContent || '',
-      buttons: [].map.call(x.querySelectorAll('button.btn'), function (b) { return b.textContent.trim(); }),
-      primaries: x.querySelectorAll('.btn--primary').length, l: b.left, r: b.right };
-  });
-  var older = c.querySelector('.fu-older');
-  return JSON.stringify({ top: r.top, left: r.left, right: r.right, hidden: hidden, first: first, vw: window.innerWidth,
-    sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
-    title: (c.querySelector('.fu-title') || {}).textContent || '', rows: rows,
-    older: older ? (older.querySelector('.fu-older-what') || {}).textContent || '' : null,
-    olderRows: [].map.call(c.querySelectorAll('.fu-older-rows .fu-row'), function (x) { return x.getAttribute('data-fu-key'); }),
-    olderOpen: !!(c.querySelector('.fu-older-rows') && !c.querySelector('.fu-older-rows').hidden),
-    skip: !!c.querySelector('[data-act="fu-older-skip"]'), send: !!c.querySelector('[data-act="fu-older-send"]') });
-})()`;
-/* Tap TEXT on a row, walk the two-step sheet, then answer "Did you send it?" with YES. */
-const textAndSend = async ({ js, waitFor }, host, key) => {
-  await js(`(function(){ var r = document.querySelector('#${host} [data-fu-key="${key}"]'); r.scrollIntoView({ block: 'center' }); r.querySelector('[data-act="msgq-text"]').click(); return 1; })()`);
+/* THE PATH AS A PERSON SEES IT (operator-redesign-1): the Follow-up texts block on TODAY, then one customer per page. */
+const BLOCK = `(function(){ var b = document.querySelector('#todayBlocks [data-path="follow"]'); if (!b) return JSON.stringify({ none: true });
+  var r = b.getBoundingClientRect();
+  return JSON.stringify({ title: (b.querySelector('.path-title')||{}).textContent, hint: (b.querySelector('.path-hint')||{}).textContent,
+    count: (b.querySelector('.path-count')||{}).textContent, top: r.top, left: r.left, right: r.right, vw: window.innerWidth,
+    sideways: document.documentElement.scrollWidth > window.innerWidth + 1, oldCard: !!document.getElementById('fuCard') }); })()`;
+const PAGE = `(function(){ var p = document.querySelector('#todayRunPg .run'); if (!p) return JSON.stringify({ none: true });
+  return JSON.stringify({ kind: p.getAttribute('data-run'), phase: p.getAttribute('data-phase'), order: p.getAttribute('data-order'), key: p.getAttribute('data-key'),
+    name: (p.querySelector('.run-name')||{}).textContent || '', line: (p.querySelector('.run-line')||{}).textContent || '',
+    count: (document.getElementById('barCount')||{}).textContent || '', words: (document.getElementById('runText')||{}).textContent || '',
+    buttons: [].map.call(p.querySelectorAll('.pg-actions button'), function (b) { return b.textContent.trim(); }),
+    mains: p.querySelectorAll('.btn-main').length, sideways: document.documentElement.scrollWidth > window.innerWidth + 1 }); })()`;
+/* Text the customer on the page: the two-step sheet, DONE, then "Did you send it?" and I sent it. */
+const textAndSend = async ({ js, waitFor }, orderId) => {
+  await js(`document.querySelector('#todayRunPg [data-act="run-text"]').click(); 1`);
   const step1 = await waitFor(`!!document.querySelector('#gvSheet[data-gv-step="1"] #gvCopyNumber') && /\\d{3}-\\d{4}/.test(document.getElementById('gvNumber').textContent)`, 8000);
   await js(`document.getElementById('gvNext').click(); 1`);
   const step2 = await waitFor(`!!document.getElementById('gvMsg')`, 5000);
   const words = await js(`(document.getElementById('gvMsg')||{}).value||''`);
   await js(`document.getElementById('gvCopyOpen').click(); 1`);
   await waitFor(`!!document.getElementById('gvDone')`, 5000);
-  const nothingYet = !(await events(key.split(':')[1])).some((e) => /_SENT$/.test(e.type));
+  const nothingYet = !(await events(orderId)).some((e) => /_SENT$/.test(e.type));
   await js(`document.getElementById('gvDone').click(); 1`);
-  const asked = await waitFor(`/Did you send it/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000);
-  await js(`(function(){ var y = document.querySelector('.float-panel [data-yes]'); if (y) y.click(); return 1; })()`);
+  const asked = await waitFor(`!!document.querySelector('#todayRunPg .run[data-phase="ask"]') && /Did you send it/.test(document.querySelector('#todayRunPg .pg-title').textContent)`, 5000);
+  await js(`document.querySelector('#todayRunPg [data-act="run-sent"]').click(); 1`);
   return { step1, step2, words, nothingYet, asked };
+};
+const openFollow = async ({ js, waitFor }) => {
+  await js(`(function(){ document.querySelector('.tab[data-screen="money"]').click(); document.querySelector('.tab[data-screen="today"]').click(); return 1; })()`);
+  await waitFor(`!!document.querySelector('#todayBlocks [data-path="follow"]')`, 40000);
+  await wait(400);
+  await js(`document.querySelector('#todayBlocks [data-path="follow"]').click(); 1`);
+  return waitFor(`!!document.querySelector('#todayRunPg .run[data-run="follow"][data-phase="item"]')`, 15000);
 };
 
 /* ================================================================== LYLE */
@@ -169,76 +165,65 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('the Operator app opens as Lyle (OPERATOR)', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
   await instrument(js);
 
-  console.log('\n== Lyle\'s TODAY: the top card, no MORE, no filter ==');
-  ok('the card is on TODAY', await waitFor(`!!document.querySelector('#fuTodayBody #fuCard .fu-row')`, 40000));
-  let c = JSON.parse(await js(CARD('fuTodayBody')));
-  eq('  it says whose deliveries and how many', c.title, 'Yesterday\'s deliveries: 3 follow-up texts');
-  ok('  it is showing, at the top of the screen, the first card', !c.hidden && c.top < 300 && /fuCard|fu-card/.test(c.first), { top: c.top, first: c.first, hidden: c.hidden });
-  ok('  inside the screen sideways at 390, the page does not scroll sideways', c.left >= -0.5 && c.right <= c.vw + 0.5 && !c.sideways && c.rows.every((r) => r.l >= c.left - 0.5 && r.r <= c.right + 0.5), c);
-  eq('  one row each for yesterday\'s customers', c.rows.map((r) => r.key).sort(), ['FOLLOW_UP:' + ALICE, 'FOLLOW_UP:' + BOB, 'FOLLOW_UP:' + CARA].sort());
-  const aliceRow = c.rows.find((r) => r.key === 'FOLLOW_UP:' + ALICE) || {};
-  ok('  a row names the customer, the driver\'s first name and the number', /Alice/.test(aliceRow.name) && /Silas/.test(aliceRow.driver) && /555/.test(aliceRow.num), aliceRow);
-  ok('  Cara\'s driver is Conrad', /Conrad/.test((c.rows.find((r) => r.key === 'FOLLOW_UP:' + CARA) || {}).driver || ''), c.rows);
-  ok('  ONE button on each row, TEXT, and it is the only primary', c.rows.every((r) => r.buttons.length === 1 && r.buttons[0] === 'TEXT' && r.primaries === 1), c.rows.map((r) => r.buttons));
-  eq('  the older ones are ONE line', c.older, '4 older follow-ups');
-  ok('  with SEND and SKIP ALL OLDER THAN 7 DAYS, and its rows folded away', c.send && c.skip && !c.olderOpen, c);
+  console.log('\n== Lyle\'s TODAY: ONE block, Follow-up texts, no MORE, no filter (operator-redesign-1) ==');
+  ok('the Follow-up texts path is on TODAY', await waitFor(`!!document.querySelector('#todayBlocks [data-path="follow"]')`, 40000));
+  let c = JSON.parse(await js(BLOCK));
+  eq('  it counts every one owed', c.count, '7');
+  eq('  and says how many are yesterday\'s', c.hint, '3 from yesterday');
+  ok('  one block, not a card per customer (the old card is gone)', !c.oldCard && !(await js(`!!document.querySelector('#main .fu-row')`)), c);
+  ok('  inside the screen sideways at 390, the page does not scroll sideways', c.left >= -0.5 && c.right <= c.vw + 0.5 && !c.sideways, c);
   await js(`window.scrollTo(0,0); var t = document.getElementById('toast'); if (t) t.hidden = true; 1`);
   await lyle.screenshot('followups-today-390');
 
-  console.log('\n== the number copies; TEXT is the existing two-step sheet; I SENT IT takes the row off ==');
-  await js(`(function(){ document.querySelector('#fuTodayBody [data-fu-key="FOLLOW_UP:${ALICE}"] [data-act="msgq-copynum"]').click(); return 1; })()`);
-  ok('tapping the number copies it, digits only', await waitFor(`window.__copied.some(function (t) { return /^5550171\\d{3}$/.test(t); })`, 5000), await js(`window.__copied`));
-  const sent = await textAndSend(t, 'fuTodayBody', 'FOLLOW_UP:' + ALICE);
-  ok('TEXT opens step 1: the number, with COPY NUMBER', sent.step1);
+  console.log('\n== one customer per page, newest first; Text is the existing two-step sheet; I sent it records it ==');
+  ok('the block opens the first customer', await openFollow(t));
+  let pg = JSON.parse(await js(PAGE));
+  eq('  1 of 7 in the header', pg.count, '1 of 7');
+  ok('  yesterday\'s first: one of Alice, Bob or Cara, and who delivered', [ALICE, BOB, CARA].includes(pg.order) && /^(Silas|Conrad) delivered yesterday$/.test(pg.line), pg);
+  ok('  ONE main button, Text <first name>; Skip and Skip all older than 7 days (3) beside it',
+    pg.mains === 1 && /^Text \w+/.test(pg.buttons[pg.buttons.length - 1]) && pg.buttons.includes('Skip') && pg.buttons.includes('Skip all older than 7 days (3)'), pg.buttons);
+  ok('  the words are on the page, signed by Lyle', /this is Lyle with High School Firewood/.test(pg.words), pg.words);
+  ok('  inside the screen at 390', !pg.sideways);
+  await lyle.screenshot('followups-page-390');
+  const first = pg.order;
+  LYLE_SENT = first;
+  const sent = await textAndSend(t, first);
+  ok('Text opens step 1: the number, with COPY NUMBER', sent.step1);
   ok('  step 2 is the check-in\'s own words, signed by Lyle, with no em dash', sent.step2 && /^Hi .*, this is Lyle with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(sent.words) && !/—/.test(sent.words), sent.words);
-  ok('  opening Google Voice recorded nothing', sent.nothingYet);
+  ok('  opening the texting app recorded nothing', sent.nothingYet);
   ok('  DONE asks "Did you send it?"', sent.asked);
-  ok('I SENT IT takes Alice\'s check-in off the card', await waitFor(`!document.querySelector('#fuTodayBody [data-fu-key="FOLLOW_UP:${ALICE}"]')`, 15000));
-  const aliceSent = (await events(ALICE)).find((e) => e.type === 'FOLLOW_UP_SENT');
-  ok('  recorded through the existing endpoint, as Lyle', !!aliceSent && aliceSent.actor_id === 'OPERATOR', aliceSent);
+  ok('I sent it slides straight to the next customer (2 of 7)', await waitFor(`(document.getElementById('barCount')||{}).textContent === '2 of 7'`, 15000));
+  const firstSent = (await events(first)).find((e) => e.type === 'FOLLOW_UP_SENT');
+  ok('  recorded through the existing endpoint, as Lyle', !!firstSent && firstSent.actor_id === 'OPERATOR', firstSent);
 
-  console.log('\n== N older follow-ups: SEND opens them; SKIP ALL OLDER THAN 7 DAYS asks first and sends nothing ==');
-  await js(`document.querySelector('#fuTodayBody [data-act="fu-older-send"]').click(); 1`);
-  ok('SEND opens the older rows', await waitFor(`document.querySelectorAll('#fuTodayBody .fu-older-rows:not([hidden]) .fu-row').length === 4`, 5000), JSON.parse(await js(CARD('fuTodayBody'))).olderRows);
-  c = JSON.parse(await js(CARD('fuTodayBody')));
-  eq('  newest first, Dan (4 days) leading', c.olderRows[0], 'FOLLOW_UP:' + DAN);
-  ok('  each with its own TEXT', await js(`[].every.call(document.querySelectorAll('#fuTodayBody .fu-older-rows .fu-row'), function (r) { return r.querySelectorAll('[data-act="msgq-text"]').length === 1; })`));
-  await js(`document.querySelector('#fuTodayBody [data-act="fu-older-skip"]').click(); 1`);
-  ok('SKIP ALL OLDER THAN 7 DAYS asks first, saying how many and that nothing is sent',
-    await waitFor(`/3/.test((document.querySelector('.float-panel')||{}).innerText||'') && /nothing is sent/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000),
+  console.log('\n== SKIP ALL OLDER THAN 7 DAYS asks first and sends nothing ==');
+  await js(`document.querySelector('#todayRunPg [data-act="run-skip-older"]').click(); 1`);
+  ok('it asks first, saying how many and that nothing is sent',
+    await waitFor(`/Skip 3 older texts\\?/i.test((document.querySelector('.float-panel')||{}).textContent||'') && /nothing is sent/i.test((document.querySelector('.float-panel')||{}).innerText||'')`, 5000),
     await js(`(document.querySelector('.float-panel')||{}).innerText||''`));
   await js(`(function(){ var c = document.querySelector('.float-panel [data-no]'); if (c) c.click(); return 1; })()`);
   await wait(600);
-  ok('  Cancel records nothing', !(await events(ERIN)).some((e) => e.type === 'FOLLOW_UP_SKIPPED'));
-  await js(`document.querySelector('#fuTodayBody [data-act="fu-older-skip"]').click(); 1`);
+  ok('  Keep them records nothing', !(await events(ERIN)).some((e) => e.type === 'FOLLOW_UP_SKIPPED'));
+  await js(`document.querySelector('#todayRunPg [data-act="run-skip-older"]').click(); 1`);
   await waitFor(`!!document.querySelector('.float-panel [data-yes]')`, 5000);
   await js(`document.querySelector('.float-panel [data-yes]').click(); 1`);
-  ok('  YES leaves one older follow-up (Dan, 4 days), and no skip button for it', await waitFor(`(function(){ var w = document.querySelector('#fuTodayBody .fu-older-what'); return w && w.textContent === '1 older follow-up' && !document.querySelector('#fuTodayBody [data-act="fu-older-skip"]'); })()`, 20000),
-    JSON.parse(await js(CARD('fuTodayBody'))));
+  ok('  Skip them leaves Dan (4 days) as the only older one, and no skip-older button', await waitFor(`!document.querySelector('#todayRunPg [data-act="run-skip-older"]') && !!document.querySelector('#todayRunPg .run[data-phase="item"]')`, 20000),
+    JSON.parse(await js(PAGE)));
   for (const [nm, id] of [['Erin', ERIN], ['Fred', FRED], ['Gina', GINA]]) {
     const ev = await events(id);
     ok('  ' + nm + ': a skip is on the record, with its reason, and nothing was sent', ev.some((e) => e.type === 'FOLLOW_UP_SKIPPED' && e.body_text) && !ev.some((e) => /_SENT$/.test(e.type)), ev.map((e) => [e.type, e.status]));
   }
-  ok('  and their review requests do not come back in their place', await js(`!document.querySelector('#fuTodayBody [data-fu-key$=":${ERIN}"], #fuTodayBody [data-fu-key$=":${FRED}"], #fuTodayBody [data-fu-key$=":${GINA}"]')`));
   ok('  Dan was never touched', !(await events(DAN)).length);
 
-  console.log('\n== the same card, on top of NOW ==');
+  console.log('\n== NOW does not repeat it ==');
   await js(`document.querySelector('#tabs [data-screen="now"]').click(); 1`);
-  ok('NOW carries the card', await waitFor(`!!document.querySelector('#nowFollowups #fuCard .fu-row')`, 30000));
-  c = JSON.parse(await js(CARD('nowFollowups')));
-  ok('  at the top of NOW', !c.hidden && c.top < 300, { top: c.top });
-  ok('  with the same rows: Bob and Cara still owed their check-in', c.rows.some((r) => r.key === 'FOLLOW_UP:' + BOB) && c.rows.some((r) => r.key === 'FOLLOW_UP:' + CARA), c.rows.map((r) => r.key));
-  ok('  inside the screen sideways', c.left >= -0.5 && c.right <= c.vw + 0.5 && !c.sideways, c);
-  await js(`window.scrollTo(0,0); var t = document.getElementById('toast'); if (t) t.hidden = true; 1`);
-  await lyle.screenshot('followups-now-390');
-  const fromNow = await textAndSend(t, 'nowFollowups', 'FOLLOW_UP:' + CARA);
-  ok('TEXT on NOW is the same sheet and question', fromNow.step1 && fromNow.step2 && fromNow.asked, fromNow);
-  ok('  and I SENT IT takes Cara off the card on NOW', await waitFor(`!document.querySelector('#nowFollowups [data-fu-key="FOLLOW_UP:${CARA}"]')`, 15000));
+  await waitFor(`!!document.getElementById('nowList')`, 15000); await wait(1500);
+  ok('NOW carries no follow-up texts (they are TODAY\'s path)', !(await js(`!!document.querySelector('#main #fuCard, #main .fu-row, #main .run')`)));
   lyle.close();
 }
 
 /* ================================================================== BRAY */
-console.log('\n== Bray\'s TODAY: the same card, the same server truth ==');
+console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
 {
   const bray = await Chrome.launch('tests/browser/artifacts');
   if (!bray) ok('Chrome for Bray started', false);
@@ -247,22 +232,26 @@ console.log('\n== Bray\'s TODAY: the same card, the same server truth ==');
     await enroll(bray, 'BRAY', 'FC Bray');
     ok('the Operator app opens as Bray', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
     await instrument(js);
-    ok('Bray\'s TODAY carries the card', await waitFor(`!!document.querySelector('#fuTodayBody #fuCard .fu-row')`, 40000));
-    const c = JSON.parse(await js(CARD('fuTodayBody')));
-    ok('  showing, as the first card', !c.hidden && /fuCard|fu-card/.test(c.first), { first: c.first, hidden: c.hidden });
-    ok('  Lyle\'s sends are gone for Bray too (Alice\'s and Cara\'s check-ins)', !c.rows.some((r) => r.key === 'FOLLOW_UP:' + ALICE || r.key === 'FOLLOW_UP:' + CARA), c.rows.map((r) => r.key));
-    ok('  Bob is still owed his check-in', c.rows.some((r) => r.key === 'FOLLOW_UP:' + BOB), c.rows.map((r) => r.key));
-    const b = await textAndSend(t, 'fuTodayBody', 'FOLLOW_UP:' + BOB);
-    ok('  Bray\'s TEXT is the same sheet, signed by Bray', b.step1 && /this is Bray with High School Firewood/.test(b.words), b.words);
-    ok('  I SENT IT takes Bob off', await waitFor(`!document.querySelector('#fuTodayBody [data-fu-key="FOLLOW_UP:${BOB}"]')`, 15000));
-    const bobSent = (await events(BOB)).find((e) => e.type === 'FOLLOW_UP_SENT');
-    ok('  recorded as Bray', !!bobSent && bobSent.actor_id === 'BRAY', bobSent);
+    ok('Bray\'s TODAY carries the path, and it opens', await openFollow(t));
+    const p = JSON.parse(await js(PAGE));
+    /* The delivery Lyle checked in on moves to its next step (a review request) only when the queue says so; its check-in is gone. */
+    ok('  Lyle\'s send is gone for Bray too: no check-in for that delivery, and the first page is one of yesterday\'s', [ALICE, BOB, CARA].includes(p.order) && p.key !== 'FOLLOW_UP:' + LYLE_SENT, { p, LYLE_SENT });
+    ok('  and the three skipped are gone too (1 of 3 or 1 of 4)', /^1 of [34]$/.test(p.count), p.count);
+    const b = await textAndSend(t, p.order);
+    /* Whatever the first page is (a check-in, or the review request that follows Lyle's check-in), it is signed and recorded as Bray. */
+    if (/^FOLLOW_UP:/.test(p.key || '')) ok('  Bray\'s Text is the same sheet, signed by Bray', b.step1 && /this is Bray with High School Firewood/.test(b.words), b.words);
+    else ok('  Bray\'s Text is the same sheet, with the next step\'s words', b.step1 && b.step2 && b.words.length > 20, b.words);
+    ok('  I sent it moves on', await waitFor(`!document.querySelector('#todayRunPg .run[data-key="${p.key}"]')`, 15000));
+    const want = /^REVIEW_REQUEST:/.test(p.key || '') ? 'REVIEW_REQUEST_SENT' : (/^THANK_YOU:/.test(p.key || '') ? 'THANK_YOU_SENT' : 'FOLLOW_UP_SENT');
+    const bSent = (await events(p.order)).find((e) => e.type === want && e.actor_id === 'BRAY');
+    ok('  recorded as Bray', !!bSent, (await events(p.order)).map((e) => [e.type, e.actor_id]));
+    BRAY_KEY = p.key;
     bray.close();
   }
 }
 {
   const q = (await call('/api/operator/messages?type=DAY_AFTER')).data.items || [];
-  ok('server truth: no check-in left for Alice, Bob or Cara', !q.some((i) => i.type === 'FOLLOW_UP' && [ALICE, BOB, CARA].includes(i.order_id)), q.filter((i) => MINE.includes(i.order_id)).map((i) => i.key));
+  ok('server truth: Lyle\'s check-in and Bray\'s text are gone for both', !q.some((i) => i.key === 'FOLLOW_UP:' + LYLE_SENT || i.key === BRAY_KEY), q.filter((i) => MINE.includes(i.order_id)).map((i) => i.key));
 }
 
 /* leave the database as it was found: this suite's deliveries are finished */

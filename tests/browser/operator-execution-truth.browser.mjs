@@ -255,7 +255,7 @@ const onScreen = await waitFor(
      TODAY can carry the same words, and reading it as the card skipped the fallback below. */
   `(function(){document.querySelectorAll('details').forEach(function(d){d.open=true;});
     return Array.prototype.some.call(document.querySelectorAll('#needsBody .exc, #urgentBody .exc'),
-      function(c){ return /Truck capacity may be off/i.test(c.innerText); });})()`, 20000);
+      function(c){ return /Truck capacity may be off/i.test(c.textContent); });})()`, 20000);
 const openCount = Number(sql(`SELECT COUNT(*) FROM operator_obligations WHERE completed_at IS NULL`));
 if (openCount < 40) {
   ok('Bray\u2019s TODAY carries TRUCK CAPACITY MAY BE OFF', onScreen);

@@ -3684,3 +3684,155 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .sch-wrong { margin-top: 0.5rem; }
 .sch-wrong-head { margin: 0.75rem 0 0.25rem; }
 .sch-wrong-head .pill { white-space: normal; }
+
+/* =====================================================================================================================
+   OPERATOR REDESIGN (operator-redesign-1, owner 2026-10-18; Claude Design "HSF Simplified Flows", Operator O1-O9 and its
+   components). Every size is rem, so the phone's text setting grows everything (tests/backend/operator-os.test.mjs counts
+   px font sizes) and nothing sits sideways at 320 pixels wide or 200% text.
+   ===================================================================================================================== */
+:root { --ds-red: #ba0c2f; --ds-ink: #16181d; --ds-muted: #6b7280; --ds-line: #e5e7eb; --ds-bg: #f7f7f8; --ds-ok: #0f7b3d;
+  --ds-head: Archivo, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+
+/* APP BAR: HSF or a back button on the left, an optional "1 of 3" in the middle, Help on the right. */
+.bar { min-height: 3.75rem; }
+.bar-id strong { font-family: var(--ds-head); font-weight: 900; font-size: 1.25rem; letter-spacing: 0; color: var(--ds-red); text-transform: none; }
+.bar[data-back="1"] .bar-mark, .bar[data-back="1"] .bar-id { display: none; }
+.bar[data-back="1"] .bar-back { margin-right: auto; }
+.bar .bar-back, .bar .bar-help {
+  min-height: 3rem; padding: 0 0.875rem; border: 0; background: none; color: var(--ds-ink);
+  font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; letter-spacing: 0;
+}
+.bar .bar-help { margin-left: auto; }
+.bar .bar-help[aria-current="page"] { color: var(--ds-red); }
+.bar-count { flex: 0 1 auto; font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; color: var(--ds-muted); white-space: nowrap; }
+.bar-count[hidden] { display: none; }
+.bar-menu, .bar-menu:not([hidden]) { display: none !important; }
+
+/* TAB BAR: Today, Now, Schedule, Orders, Money. Taller, with bigger labels; its height is still measured at runtime. */
+/* (Its height stays the 56 pixels set where the bar is first laid out: at 200% text five tabs wrap into rows, and a
+   taller row would push the send bar and the cards up off the screen.) */
+.tabs .tab { font-family: var(--ds-head); font-weight: 700; }
+/* Five tabs share the width equally (a short label like "Now" still gets a thumb-wide target); a label never shrinks
+   below its own width, and the bar still wraps when five will not fit (large text). */
+.tabs .tab { flex: 1 1 0; }
+.tabs .tab .tab-l { font-size: 0.9375rem; }
+
+/* PAGES */
+.today-pg[hidden] { display: none !important; }
+.pg-title { margin: 0.5rem 0.25rem 0.875rem; font-family: var(--ds-head); font-weight: 800; font-size: 2rem; line-height: 1.15;
+  letter-spacing: -0.01em; text-transform: none; overflow-wrap: anywhere; }
+.pg-sub { margin: -0.5rem 0.25rem 1rem; color: var(--ds-muted); font-size: 1.0625rem; }
+
+/* PATH BLOCK (Operator Today): title, one hint line, count pill. The whole block taps. */
+.paths { display: flex; flex-direction: column; gap: 0.75rem; }
+.path {
+  display: flex; align-items: center; gap: 0.875rem; width: 100%; min-height: 6rem; margin: 0; padding: 1.25rem;
+  background: #fff; border: 0.0625rem solid var(--ds-line); border-radius: 1rem; color: var(--ds-ink);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.path + .path { margin-left: 0; }
+.path:active { background: #fafafa; }
+.path--row { min-height: 4.5rem; margin-bottom: 0.75rem; }
+.path-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.125rem; }
+.path-title { font-family: var(--ds-head); font-weight: 800; font-size: 1.375rem; line-height: 1.2; overflow-wrap: anywhere; }
+.path-hint { color: var(--ds-muted); font-size: 1.0625rem; overflow-wrap: anywhere; }
+.path[data-alert="1"] .path-hint { color: var(--ds-red); font-weight: 700; }
+.path-count {
+  flex: 0 0 auto; min-width: 2.75rem; height: 2.75rem; padding: 0 0.5rem; border-radius: 99rem; color: #fff;
+  font-family: var(--ds-head); font-weight: 800; font-size: 1.25rem; display: inline-flex; align-items: center; justify-content: center;
+}
+.path-count--red { background: var(--ds-red); }
+.path-count--ink { background: var(--ds-ink); }
+.path-go { flex: 0 0 auto; font-size: 1.75rem; color: var(--ds-red); line-height: 1; }
+.today-clear h2 { text-transform: none; letter-spacing: 0; font-family: var(--ds-head); font-size: 1.375rem; margin: 0; }
+.pg-foot { display: flex; justify-content: center; margin-top: 1.5rem; }
+.pg-quiet { min-height: 3.25rem; padding: 0 1rem; border: 0; background: none; color: var(--ds-muted);
+  font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; cursor: pointer; }
+
+/* PROBLEM BANNER: only when wrong. Title, one line, one main button. */
+.prob-banner { border: 0.125rem solid var(--bad); background: #fef2f2; }
+.prob-banner--road { padding: 1.25rem; }
+.prob-title { margin: 0 0 0.25rem; font-family: var(--ds-head); font-weight: 800; font-size: 1.375rem; line-height: 1.2;
+  text-transform: none; letter-spacing: 0; color: var(--ds-ink); overflow-wrap: anywhere; }
+.prob-line { margin: 0 0 1rem; font-size: 1.0625rem; color: var(--ds-ink); }
+
+/* LIST ROW: 3.5 to 4rem, label left, value or a chevron right. */
+.lrows { padding: 0.25rem 1.25rem; }
+.lrow { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 3.5rem; padding: 0.875rem 0;
+  border-bottom: 0.0625rem solid var(--ds-line); font-size: 1.1875rem; }
+.lrow:last-child { border-bottom: 0; }
+.lrow-l { color: var(--ds-muted); min-width: 0; overflow-wrap: anywhere; }
+.lrow-l--ink { color: var(--ds-ink); font-weight: 600; }
+.lrow-v { text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.lrow-v--muted { color: var(--ds-muted); font-weight: 400; font-size: 1.0625rem; }
+.lrow-go { color: var(--ds-red); font-size: 1.5rem; line-height: 1; flex: 0 0 auto; }
+.lrow--tap { width: 100%; margin: 0; background: none; border: 0; border-bottom: 0.0625rem solid var(--ds-line); font: inherit;
+  font-size: 1.1875rem; color: inherit; text-align: left; cursor: pointer; }
+.lrow--tap:last-child { border-bottom: 0; }
+.lrow--tap .lrow-v { margin-left: auto; }
+.lgroup { margin: 1.25rem 0.25rem 0.5rem; font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; color: var(--ds-ink); }
+.msgq-sent .lgroup:first-child { margin-top: 0.75rem; }
+
+/* MAIN / QUIET / TEXT BUTTONS. One main button per screen, at the bottom. */
+.pg-actions { display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1.5rem; }
+.btn-main {
+  display: flex; align-items: center; justify-content: center; width: 100%; min-height: 4rem; margin: 0; padding: 0.75rem 1rem;
+  background: var(--ds-red); color: #fff; border: 0; border-radius: 1rem; text-decoration: none; cursor: pointer;
+  font-family: var(--ds-head); font-weight: 800; font-size: 1.1875rem; text-align: center;
+}
+.btn-main:disabled { opacity: 0.55; }
+.btn-quiet2 {
+  display: flex; align-items: center; justify-content: center; width: 100%; min-height: 3.5rem; margin: 0; padding: 0.625rem 1rem;
+  background: #fff; color: var(--ds-ink); border: 0.125rem solid #d1d5db; border-radius: 1rem; cursor: pointer;
+  font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; text-align: center;
+}
+.btn-quiet2:disabled { opacity: 0.45; cursor: default; }
+.btn-text { min-height: 3.25rem; margin: 0; padding: 0 0.5rem; border: 0; background: none; color: var(--ds-muted); cursor: pointer;
+  font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; text-align: center; }
+.btn-text--left { text-align: left; padding: 0; min-height: 2.75rem; }
+.pg-pager { display: flex; gap: 0.75rem; margin: 0.75rem 0 1rem; }
+.pg-pager .btn-quiet2 { flex: 1 1 0; }
+.dailyplan-go.btn-quiet2, .dailyplan-go.btn-main { margin-top: 0; }
+
+/* ONE CUSTOMER PER PAGE (O3-O6). The buttons sit at the bottom of the screen. */
+.pg.run { display: flex; flex-direction: column; min-height: calc(100vh - 12rem); }
+@supports (height: 100dvh) { .pg.run { min-height: calc(100dvh - 12rem); } }
+.pg.run .pg-actions { margin-top: auto; padding-top: 1.5rem; }
+.run-name { margin-bottom: 0.25rem; }
+.run-name--sm { margin: 0 0.25rem; font-size: 1.1875rem; font-weight: 600; }
+.run-line { margin: 0 0.25rem 0.25rem; font-size: 1.1875rem; overflow-wrap: anywhere; }
+.run-wait { margin: 0 0.25rem 0.75rem; color: var(--ds-muted); font-size: 1.0625rem; }
+.run-wait--late { color: var(--warn); font-weight: 700; }
+.run-note { margin: 0.25rem 0 0.75rem; padding: 0.75rem 1rem; border-radius: 0.75rem; background: #fff7ed; color: #7c2d12; font-size: 1rem; }
+.run-note--bad { background: #fef2f2; color: #991b1b; }
+.run-label { margin: 0.75rem 0.25rem 0.375rem; font-size: 0.875rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ds-muted); }
+/* MESSAGE PREVIEW: a white card with the exact text that will be filled in. */
+.msgcard { display: block; width: 100%; margin: 0 0 0.25rem; padding: 1rem 1.125rem; background: #fff; border: 0.0625rem solid var(--ds-line);
+  border-radius: 1rem; font-size: 1.1875rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ds-ink); }
+.msgcard--edit { font: inherit; font-size: 1.1875rem; resize: vertical; min-height: 8rem; }
+/* DONE SCREEN: green check, short title, what's next, one button. */
+.run--done { align-items: stretch; text-align: center; }
+.done-mark { width: 4.5rem; height: 4.5rem; margin: 2.5rem auto 1rem; border-radius: 99rem; background: #dcfce7; color: var(--ds-ok);
+  font-size: 2.5rem; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+.done-title { margin-bottom: 0.5rem; }
+.run--done .run-line { color: var(--ds-muted); }
+
+/* OTHER THINGS: one card per page. */
+#todayMorePg .card--needs .exc { border-top: 0; padding-top: 0.25rem; }
+
+/* NOW (O8): trucks and road problems only. One row per truck. */
+.trk--row { padding: 0; }
+.trk--row .trk-open { display: flex; align-items: center; gap: 0.75rem; width: 100%; min-height: 4rem; padding: 1rem 1.25rem; margin: 0;
+  background: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.trk--row .trk-who { display: flex; flex-direction: column; gap: 0.125rem; flex: 1 1 auto; min-width: 0; }
+.trk--row .trk-name { font-family: var(--ds-head); font-weight: 800; font-size: 1.25rem; overflow-wrap: anywhere; }
+.trk-where { color: var(--ds-muted); font-size: 1.0625rem; overflow-wrap: anywhere; }
+.trk--row .trk-seenline, .trk--row > .sub, .trk--row > .note-inline, .trk--row > section, .trk--row > div { margin: 0 1.25rem 1rem; }
+
+/* CHOICE ROW: a radio list, tall rows; the chosen one has a thick ink border. */
+.choices { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.5rem 0; }
+.choice { display: flex; align-items: center; gap: 0.75rem; min-height: 3.625rem; padding: 0 1rem; border: 0.125rem solid var(--ds-line);
+  border-radius: 0.875rem; font-size: 1.1875rem; cursor: pointer; background: #fff; }
+.choice input { width: auto; margin: 0; }
+.choice:has(input:checked) { border: 0.1875rem solid var(--ds-ink); }
+#planOpenDay .card { margin-top: 0.75rem; }

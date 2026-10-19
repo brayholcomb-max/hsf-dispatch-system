@@ -200,22 +200,27 @@ ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hid
 /* ------------------------------------------------- THE POINT OF THE WHOLE PASS */
 /* followups-card-1 (owner 2026-10-17): ONE card on top, "Yesterday's deliveries: N follow-up texts" with a row each for
    yesterday's customers and the rest as ONE older line. Still one card, never one per delivery. */
-ok('TODAY carries ONE follow-ups card, not ' + N,
-   await waitFor(`document.querySelectorAll('#fuCard').length === 1 && document.querySelectorAll('.exc [data-act="dayafter-open"]').length === 0`, 40000));
+/* operator-redesign-1 (owner 2026-10-18): ONE block, Follow-up texts, never a card per delivery; one customer per page. */
+ok('TODAY carries ONE Follow-up texts path, not ' + N + ' cards',
+   await waitFor(`document.querySelectorAll('#todayBlocks [data-path="follow"]').length === 1 && document.querySelectorAll('.exc [data-act="dayafter-open"]').length === 0`, 40000));
 ok('  and no per-customer follow-up card survives anywhere on it',
    await js(`document.querySelectorAll('[data-act="followup-copy"]').length === 0`));
 {
-  const words = await js(`(document.getElementById('fuCard')||{}).innerText||''`);
-  ok('  the card counts every one owed', Number(await js(`document.getElementById('fuCard').getAttribute('data-owed')`)) === TOTAL, words.slice(0, 300));
-  ok('  yesterday\'s on top, the backlog as ONE older line', /^Yesterday's deliveries: \d+ follow-up texts?$/i.test(await js(`document.querySelector('#fuCard .fu-title').textContent`)) &&
-     /\d+ older follow-ups?/.test(words), words.slice(0, 300));
-  ok('  and the customer HSF fixed something for is on it, in the older line', !!(await js(`!!document.querySelector('#fuCard .fu-older-rows [data-fu-order="${HURT}"]')`)));
+  const words = await js(`(document.querySelector('#todayBlocks [data-path="follow"]')||{}).innerText||''`);
+  ok('  the block counts every one owed', Number(await js(`document.querySelector('#todayBlocks [data-path="follow"]').getAttribute('data-count')`)) === TOTAL, words.slice(0, 300));
+  ok('  and says how many are yesterday\'s', /^\d+ from yesterday$/.test(await js(`(document.querySelector('#todayBlocks [data-path="follow"] .path-hint')||{}).textContent||''`)), words.slice(0, 300));
+  /* The customer HSF fixed something for is one of the pages (opened at that customer, the way a tap names it). */
+  await js(`window.__hsfOpenPath('follow', ${JSON.stringify(HURT)}); 1`);
+  ok('  and the customer HSF fixed something for is one of its pages', await waitFor(`(document.querySelector('#todayRunPg .run[data-run="follow"]')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(HURT)}`, 20000));
+  await js(`(function(){ var b=document.getElementById('backBtn'); if (b && !b.hidden) b.click(); return 1; })()`);
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
 }
 await chrome.screenshot('fq-today-390');
 
 /* ----------------------------------------------------------- one tap, one customer; VIEW ALL, the list */
-await js(`document.querySelector('#fuCard [data-act="dayafter-open"]').click()`);
+await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','more-open'); b.setAttribute('data-id','messages'); b.hidden = true; document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+await waitFor(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]')`, 20000);
+await js(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]').click()`);
 ok('one tap opens the sheet, one customer at a time', await waitFor(`document.querySelector('#daBody[data-da-order]')`, 20000));
 await js(`document.querySelector('#daBody [data-act="da-viewall"]').click()`);
 ok('VIEW ALL opens the whole list', await waitFor(`document.querySelectorAll('[data-followup]').length === ${TOTAL}`, 20000));

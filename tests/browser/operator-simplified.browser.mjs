@@ -136,6 +136,7 @@ try {
     var m = document.getElementById('main');
     return {
       clear: !!m.querySelector('.card--clear'),
+      paths: m.querySelectorAll('#todayBlocks .path').length,
       stage: !!m.querySelector('.card--stage'),
       /* THE STAGE CARD'S ONE ACTION, whatever weight it is drawn at.
          A Saturday with nothing booked deliberately draws a quiet control
@@ -242,9 +243,9 @@ try {
 
   /* The caught-up state is the commonest state in the product; it should be a
      statement, not the absence of one. */
-  const caughtUpWorks = todayShape.clear ||
-    todayShape.headings.some((h) => /needs? you/i.test(h));
-  ok('TODAY either says you are caught up or says how many things need you',
+  /* operator-redesign-1 (O1): the work is said as paths, each with its count; with none, "Nothing to do right now." */
+  const caughtUpWorks = todayShape.clear || todayShape.paths > 0;
+  ok('TODAY either says you are caught up or shows the paths with what needs you',
      caughtUpWorks, todayShape);
 
   /* ------------------------------------- 3. NO MACHINERY WORDS ON THE SCREEN */

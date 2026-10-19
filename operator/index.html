@@ -18,17 +18,20 @@
 <body>
 <!-- 5.0G: no build banner. Which release this is belongs in About, not across
      the top of the screen someone runs their business from. -->
-<header class="bar">
-  <!-- owner-review-train-3 (2026-10-08): the header is a back button where the screen is not TODAY, the name of the
-       app, and ONE small Menu button. Who is signed in, whether this phone buzzes, MORE and LOCK all live in the
-       menu; none of them is a status to read on every screen. The ids are unchanged. -->
+<header class="bar" id="bar">
+  <!-- operator-redesign-1 (owner 2026-10-18, Claude Design "HSF Simplified Flows" O1-O9): the header is HSF (or a back
+       button), an optional "1 of 3" in the middle while Lyle works through a path, and Help. Help is a screen, not a
+       menu: texting app, reorder texts a day, add an order, call Bray, how the app works, notifications, settings and
+       lock all live there. #barMenu stays as the home of the old controls (alerts, MORE, LOCK, who is signed in) so
+       their ids and handlers are unchanged; Help reaches each of them. It is never opened as a dropdown any more. -->
   <button type="button" id="backBtn" class="btn btn--quiet btn--sm bar-back" hidden aria-label="Back">&lsaquo; Back</button>
   <img class="bar-mark" src="/assets/icons/icon-192.png" alt="" width="34" height="34">
   <div class="bar-id">
-    <strong>Operator</strong>
+    <strong>HSF</strong>
   </div>
-  <button type="button" id="menuBtn" class="btn btn--quiet btn--sm bar-menu-btn" hidden
-          aria-haspopup="true" aria-expanded="false" aria-controls="barMenu" data-alerts-off="0">Menu</button>
+  <span class="bar-count" id="barCount" hidden></span>
+  <button type="button" id="menuBtn" class="btn btn--quiet btn--sm bar-menu-btn bar-help" hidden
+          aria-label="Help" data-alerts-off="0">Help</button>
   <div id="barMenu" class="bar-menu" hidden>
     <p class="bar-menu-who">Signed in as <span id="barIdentity">&mdash;</span></p>
     <!-- notify-lyle-1: is this phone set up to buzz? One tap to the Notifications screen. -->
