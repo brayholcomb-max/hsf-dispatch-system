@@ -155,7 +155,10 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
   ok('  the set stays small enough to mean something', members.length <= 12, members.length);
   ok('  and the twelfth is Lyle’s one cash card, bounded at six', members.includes('CASH_HANDOVER'), members);
   /* followups-card-1 (owner 2026-10-17): the day-after line left the list altogether. The follow-up texts are the top card
-     of TODAY and NOW, drawn outside this capped list (RENDERED_ELSEWHERE), so nothing here can cut them; the set is eleven. */
+     of TODAY and NOW, drawn outside this capped list (RENDERED_ELSEWHERE), so nothing here can cut them; the set is eleven.
+     Twelve again, made out loud (release-c-1): DRIVER_FIRST_ROUTES, Lyle's ride-along marker, which replaced the CRITICAL
+     DRIVER_NOT_TRAINED and as a WARN fell off TODAY in the gate's crowded database. Bounded: one per new driver on the
+     day's routes, only while the day has work for him. */
   ok('  and the day-after line is not a member: it is not in the capped list at all any more',
      !members.includes('OBLIGATION_CUSTOMER_FOLLOW_UP') && /RENDERED_ELSEWHERE = new Set\(\[[^\]]*'CUSTOMER_FOLLOW_UP'/.test(SRC), members);
   ok('  and every rescue is still bounded by a limit',

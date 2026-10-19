@@ -149,6 +149,13 @@ async function order(date, label, extra) {
   return res.data && res.data.order_id;
 }
 
+/* The whole order is three Juniors at the LIVE price, never a literal: operator-core runs earlier in gate order and
+   leaves a Junior price revision active ($305), so a hard-coded $885 failed only in the gate (round 1 of 72290fa). */
+const STD = (await call('/api/operator/standards')).data.standards.inputs;
+const WHOLE = 3 * Math.round(Number(STD.JUNIOR.price) * 100);
+ok('live Junior price read', WHOLE > 0, { WHOLE });
+const DOLLARS = (WHOLE / 100).toFixed(2);
+
 console.log('\n== one driver, a 2.24 truck, two 3-Junior orders ==');
 const date = OWN_DAYS[0];
 const tobin = await driver('Tobin', 2.24, date);
@@ -175,7 +182,7 @@ ok('trips say "Trip 1 of 2" and "Trip 2 of 2" in delivery order',
   rTrips[0] && /^Trip 1 of 2 · /.test(rTrips[0].package_label) && rTrips[1] && /^Trip 2 of 2 · /.test(rTrips[1].package_label),
   rTrips.map((s) => s.package_label));
 eq('the earlier trip collects nothing', rTrips[0] && rTrips[0].amount_due_cents, 0);
-eq('the last trip collects the whole order ($885)', rTrips[1] && rTrips[1].amount_due_cents, 88500);
+eq('the last trip collects the whole order (3 Juniors)', rTrips[1] && rTrips[1].amount_due_cents, WHOLE);
 const promiseTrip = rTrips.find((s) => s.visit && s.visit.key === 1);
 ok('Raymond\'s "before 10:00am" is kept by his first portion (done by 10:00)',
   promiseTrip && promiseTrip.planned_departure_min !== null && promiseTrip.planned_departure_min <= 600, promiseTrip);
@@ -200,7 +207,7 @@ const rows = sql(`SELECT order_id || '|' || COALESCE(visit_key,'') || '|' || COA
 const rRows = rows.split('\n').filter((l) => l.startsWith(R + '|')).map((l) => l.split('|'));
 eq('two route stops for Raymond', rRows.length, 2);
 ok('  numbered 1 and 2 of 2', rRows.map((r) => r[2] + '/' + r[3]).join(',') === '1/2,2/2', rRows);
-ok('  frozen at $0 then $885', rRows.map((r) => r[4]).join(',') === '0,88500', rRows);
+ok('  frozen at $0 then the whole order', rRows.map((r) => r[4]).join(',') === '0,' + WHOLE, rRows);
 
 console.log('\n== the phone ==');
 const rt = await call('/api/driver/route/current?date=' + date + '&view=full', { token: tobin.token });
@@ -210,10 +217,10 @@ const pR = phoneStops.filter((s) => s.order_id === R);
 ok('Raymond\'s first trip: "Trip 1 of 2", no payment step, 2 Juniors',
   pR[0] && pR[0].visit && pR[0].visit.label === 'Trip 1 of 2' && pR[0].payment_obligation === 'NO_PAYMENT_DUE' &&
   pR[0].snapshot && pR[0].snapshot.items_summary === '2× Junior', pR[0]);
-ok('  and it knows what the last trip collects', pR[0] && pR[0].visit && pR[0].visit.order_amount_due_cents === 88500, pR[0] && pR[0].visit);
-ok('Raymond\'s last trip collects $885 for 1 Junior',
+ok('  and it knows what the last trip collects', pR[0] && pR[0].visit && pR[0].visit.order_amount_due_cents === WHOLE, pR[0] && pR[0].visit);
+ok('Raymond\'s last trip collects the whole order for 1 Junior',
   pR[1] && pR[1].visit && pR[1].visit.final === true && pR[1].payment_obligation === 'PAYMENT_DUE' &&
-  pR[1].amount_due_display === '885.00' && pR[1].snapshot.items_summary === '1× Junior', pR[1]);
+  pR[1].amount_due_display === DOLLARS && pR[1].snapshot.items_summary === '1× Junior', pR[1]);
 ok('each trip is its own load on the phone', pR[0] && pR[1] && pR[0].load_index < pR[1].load_index, pR.map((s) => s.load_index));
 
 console.log('\n== an earlier trip is not the order ==');
@@ -227,18 +234,18 @@ eq('  and no money is booked for trip 1', sql(`SELECT COUNT(*) FROM revenue_entr
 if (pR[1]) {
   await call('/api/driver/events', { token: tobin.token, body: { events: [{
     event_id: 'split_pay_' + stamp, route_stop_id: pR[1].stop_id, event_type: 'PAYMENT',
-    client_created_at: new Date().toISOString(), payload: { method: 'CASH', verified_amount_cents: 88500 } }] } });
+    client_created_at: new Date().toISOString(), payload: { method: 'CASH', verified_amount_cents: WHOLE } }] } });
   await call('/api/driver/events', { token: tobin.token, body: { events: [{
     event_id: 'split_t2_' + stamp, route_stop_id: pR[1].stop_id, event_type: 'COMPLETE',
     client_created_at: new Date().toISOString(), payload: {} }] } });
 }
 eq('Raymond is COMPLETED after the last trip', sql(`SELECT order_status FROM orders WHERE id='${R}'`), 'COMPLETED');
 eq('  ONE ledger line for the order', sql(`SELECT COUNT(*) FROM revenue_entries WHERE source_key='HSF-ORDER-${R}'`), '1');
-eq('  of $885', sql(`SELECT amount_cents FROM revenue_entries WHERE source_key='HSF-ORDER-${R}'`), '88500');
+eq('  of the whole order', sql(`SELECT amount_cents FROM revenue_entries WHERE source_key='HSF-ORDER-${R}'`), String(WHOLE));
 eq('  on the stop that collected', sql(`SELECT source_ref FROM revenue_entries WHERE source_key='HSF-ORDER-${R}'`), 'stop:' + (pR[1] && pR[1].stop_id));
 const money = await call('/api/operator/money-by-driver?date=' + date);
 const card = ((money.data && money.data.drivers) || []).find((d) => d.driver_id === tobin.id);
-eq('MONEY expects $885 from Tobin for Raymond, once', card && Number(card.expected_cents), 88500);
+eq('MONEY expects the whole order from Tobin for Raymond, once', card && Number(card.expected_cents), WHOLE);
 
 console.log('\n== the database keeps one worker per order ==');
 {

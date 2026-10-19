@@ -184,7 +184,14 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
       ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
       ...(extra || {})
     });
-    pinResult = planWithPins({ build, recommend: (inp) => recommendPlan(inp, { judgements }), pins });
+    /* A PIN TO A DRIVER WHO IS NOT ON THE DAY CANNOT BE HANDED TO THE SOLVER (release-c-1). Since a dropped
+       driver goes to this whole-day repair (replan-after-drop-1), the pin Lyle set on the driver who just said
+       NO reached planWithPins, which refuses the whole decided day when ANY one decision cannot be kept: every
+       other pin was dropped with it, and each was then reported with the dead pin's reason ("Zzstay ... That
+       driver is not driving this day"), about a driver who is. The dead pin is still judged and named below
+       (pinsNotKept, DRIVER_NOT_ON_DAY); the solver is given only the pins it can keep. */
+    const solvable = pins.filter((p) => !p.target_driver_id || availableIds.has(String(p.target_driver_id)));
+    pinResult = planWithPins({ build, recommend: (inp) => recommendPlan(inp, { judgements }), pins: solvable });
     futurePlan = pinResult.plan;
   }
 

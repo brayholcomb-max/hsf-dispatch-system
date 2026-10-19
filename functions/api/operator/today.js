@@ -644,7 +644,10 @@ export const onRequestGet = handler(async (context) => {
     /* FIRST ROUTES: RIDE-ALONG WITH LYLE (owner 2026-10-17). Training never blocks a route; a driver
        who has never finished a delivery before this day is said once, for Lyle (task-ownership:
        OPERATIONS), so he knows to ride along. It goes away by itself after the driver's first day. */
-    if (r.driver_id && Number(r.prior_completed || 0) === 0 && !rideAlongSaid.has(r.driver_id)) {
+    /* Only while that day still has work for him (release-c-1): a past first day with every stop delivered is
+       not a ride-along anybody can still go on, and the card stayed up on it for good (lifecycle, once the card
+       stopped being cut by the forty-card cap). The plan's marker is unchanged. */
+    if (r.driver_id && Number(r.prior_completed || 0) === 0 && Number(r.open_stops) > 0 && !rideAlongSaid.has(r.driver_id)) {
       rideAlongSaid.add(r.driver_id);
       add('WARN', 'DRIVER_FIRST_ROUTES', RIDE_ALONG_WORDS,
         (r.driver_name || 'This driver') + ' has not delivered for HSF before this day. Lyle rides along on his first routes.',
@@ -1261,7 +1264,11 @@ export const onRequestGet = handler(async (context) => {
   /* WITHIN A SEVERITY, THE CUSTOMER WHO HAS AN ISSUE COMES FIRST (day-after-1). An open customer issue (a
      service-recovery case) outranks the other cards of its severity. (The day-after texts are no longer a card here:
      followups-card-1.) Array.sort is stable, so everything else keeps the order it was built in. */
-  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1 : 0);
+  /* AND THE RIDE-ALONG MARKER COMES LAST IN ITS SEVERITY (release-c-1). "First routes: ride-along with Lyle" is a
+     plain marker for the day, not something that went wrong; built in the route loop, it led TODAY ahead of a later
+     WARN about the same driver's phone not sharing location (operator-location-permission), so the problem Lyle can
+     fix was folded under "more things" behind it. */
+  const tiebreak = (n) => (n.type === 'SERVICE_RECOVERY_DUE' ? -1 : n.type === 'DRIVER_FIRST_ROUTES' ? 1 : 0);
   needs.sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9) || tiebreak(a) - tiebreak(b));
 
   /* ---- whose job is this? (5.0H.72) ----------------------------------------
@@ -1468,7 +1475,11 @@ export const onRequestGet = handler(async (context) => {
        something Lyle's phone may just have buzzed about. (A dropped driver is CRITICAL and urgent,
        so it sorts to the top and is never the card the cap reaches; the set is ten.) The day-after line that made it
        eleven is gone from this list (followups-card-1): the follow-up texts are the top card, outside the capped list. */
-    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK'
+    'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
+    /* FIRST ROUTES: RIDE-ALONG WITH LYLE (release-c-1). It replaced DRIVER_NOT_TRAINED, which was CRITICAL and
+       sorted to the top; as a WARN it sorted below forty older HARD cards in the gate's crowded database and fell
+       off Lyle's TODAY on the one day it is true. Bounded: one per new driver on the day's routes. */
+    'DRIVER_FIRST_ROUTES'
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);

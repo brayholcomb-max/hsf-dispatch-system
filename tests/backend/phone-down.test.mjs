@@ -84,10 +84,19 @@ const mine = (n) => {
          orderIds.some((o) => hay.includes(o));
 };
 
+/* FIRST ROUTES (owner 2026-10-17, release-c-1): the fixture drivers are brand new, so each one's first day carries
+   Lyle's one WARN "First routes: ride-along with Lyle" while it still has deliveries. That is the owner's marker for a
+   driver who has never delivered, not something a normal Saturday of experienced drivers asks for, so it is counted
+   apart (and checked to be only that card, a WARN, for Lyle). */
+const rideAlong = (n) => n.type === 'DRIVER_FIRST_ROUTES';
 const attentionItems = async () => {
   const t = await api('/api/operator/today?date=' + day);
   const needs = (t.data && t.data.needs_you) || [];
-  return needs.filter((n) => n.severity !== 'INFO').filter(mine);
+  return needs.filter((n) => n.severity !== 'INFO').filter(mine).filter((n) => !rideAlong(n));
+};
+const rideAlongItems = async () => {
+  const t = await api('/api/operator/today?date=' + day);
+  return ((t.data && t.data.needs_you) || []).filter(mine).filter(rideAlong);
 };
 
 /* Kept separate so the report can state honestly what else was on the screen
@@ -167,8 +176,13 @@ harlanDecisions += 1;
 console.log('\n== Harlan has now sent the day. Count from here. ==');
 const baseline = await attentionItems();
 const foreign = await foreignItems();
-eq('nothing about THIS Saturday needs him the moment it is sent',
-   baseline.length, 0, baseline.map((n) => n.title));
+ok('nothing about THIS Saturday needs him the moment it is sent  got=' + baseline.length,
+   baseline.length === 0, baseline.map((n) => n.type + ': ' + n.title));
+{
+  const ra = await rideAlongItems();
+  ok('  the only other card is Lyle\u2019s ride-along WARN for these new drivers',
+     ra.every((n) => n.severity === 'WARN' && drivers.some((d) => d.id === n.driver_id)), ra.map((n) => [n.severity, n.title]));
+}
 console.log('   (' + foreign.length + ' unrelated item(s) on screen from other days ' +
             'and this shared test database — correctly business-wide, not counted here)');
 
@@ -217,8 +231,8 @@ for (const route of routeRows) {
 
 console.log('\n== THE TEST ==');
 const afterNormalDay = await attentionItems();
-eq('AFTER SEND, A NORMAL SATURDAY ASKS HARLAN FOR NOTHING',
-   afterNormalDay.length, 0, afterNormalDay.map((n) => n.severity + ': ' + n.title));
+ok('AFTER SEND, A NORMAL SATURDAY ASKS HARLAN FOR NOTHING  got=' + afterNormalDay.length,
+   afterNormalDay.length === 0, afterNormalDay.map((n) => n.type + ': ' + n.title));
 
 const quiet = afterNormalDay.filter((n) =>
   /departed|left the barn|completed|on schedule|reload|returned|loaded/i

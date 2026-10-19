@@ -20,6 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from '../backend/_approve-helper.mjs';
+import { CREW_CLOSING } from '../../functions/_lib/day-packet.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -110,14 +111,16 @@ try {
   eq('the sheet opens CURRENT', s.status, 'CURRENT');
   ok('two cards: the driver group text and Lyle\'s text, both NOT SENT, each in its own words', s.group && s.lyle && s.group.pill === 'NOT SENT' && s.lyle.pill === 'NOT SENT', [s.group && s.group.pill, s.lyle && s.lyle.pill]);
   ok('  Drafted from the plan\'s version, "Not sent."', new RegExp('from plan ' + version + '\\. Not sent').test(s.group.meta || '') && /Drafted from plan/.test(s.text), [s.group.meta, version]);
-  ok('  the drivers\' text has each driver\'s barn arrival and departure from the sent plan, exactly', planned.every((a) => {
+  /* crew-text-1 (owner 2026-10-17): the crew text is the schedule only. Each routed driver's line is his barn time from
+     the sent plan, in the exact shape pay reads ("Name: at the barn H:MM AM"); the departure is no longer said. */
+  ok('  the drivers\' text has each driver\'s barn arrival from the sent plan, exactly', planned.length > 0 && planned.every((a) => {
     const first = DRIVERS.find((d) => d.id === (a.driver_id || a.driverId)).first;
-    const seg = (a.load_segments || [])[0] || {};
-    return s.group.text.includes(first + ': at the barn ' + a.starts_at_barn + ', out ') && (!seg.leaves_barn || s.group.text.includes(seg.leaves_barn));
+    return new RegExp('^' + first + ': at the barn ' + a.starts_at_barn + '(, loads first)?\\.$', 'm').test(s.group.text);
   }), s.group.text);
   ok('  Lyle\'s text names when he must arrive, from the plan', /Be at the barn by \d{1,2}:\d{2} [AP]M, when /.test(s.lyle.text), s.lyle.text);
-  ok('  the rules are there: one truck, bring your own, GO, FINISH DAY, text Bray', /One truck in the barn at a time/.test(s.group.text) && /Bring your own wheelbarrow and strap/.test(s.group.text) &&
-    /Tap GO only when you are actually leaving/.test(s.group.text) && /FINISH DAY/.test(s.group.text) && /text Bray/.test(s.group.text), s.group.text);
+  /* crew-text-1 (owner 2026-10-17): the rules every driver already knows left the crew text; one closing line instead. */
+  ok('  the rules every driver knows are gone; the one closing line ends it', !/One truck in the barn|Tap GO|FINISH DAY|looks wrong/.test(s.group.text) &&
+    s.group.text.trim().endsWith(CREW_CLOSING), s.group.text);
   ok('  nothing is missing, so no marker; no em dash', !s.text.includes('(not in the plan yet)') && !DASH.test(s.group.text + s.lyle.text));
   eq('  exactly one primary action on the sheet, and it is I SENT IT on the first text', [s.primaries, await js(`(document.querySelector('#opSheet .btn--primary')||{}).innerText`)], [1, 'I SENT IT']);
   await noSideways('day texts, current');
@@ -147,13 +150,19 @@ try {
   await tapIn('[data-dp-driver="' + cedar.id + '"] [data-act="dp-equip"][data-item="wheelbarrow"]');
   s = await settle((x) => x.group && x.group.state === 'STALE_NEW_PLAN');
   eq('what was sent reads STALE, NEW PLAN (both texts name the exception)', [s.group.state, s.group.pill, s.lyle.state], ['STALE_NEW_PLAN', 'STALE, NEW PLAN', 'STALE_NEW_PLAN']);
-  ok('  the new draft carries the exception for him, and is NOT SENT (I SENT IT is offered again)', new RegExp('Exception today: ' + cedar.first + ' has HSF\'s wheelbarrow').test(s.group.text) && s.group.sentBtn && s.group.stale, s.group);
+  /* crew-text-1: the exception is said in his own block ("Using HSF's wheelbarrow today."), and the re-offer is only what changed. */
+  ok('  the new draft carries the exception for him, and is NOT SENT (I SENT IT is offered again)', new RegExp('^' + cedar.first + ': at the barn [^\\n]*\\nUsing HSF\'s wheelbarrow today\\.$', 'm').test(s.group.text) && s.group.sentBtn && s.group.stale, s.group);
   ok('  the old words that were sent are kept, apart', /See you there\.$/.test(s.group.oldText || ''), s.group.oldText);
   await noSideways('day texts, stale');
   await chrome.screenshot('dpk-stale-320');
   await js(`(function(){ var n = document.querySelector('#opSheet #dp_note_${cedar.id}'); if (n) { n.value = 'his own is in the shop'; n.dispatchEvent(new Event('change', { bubbles: true })); } return 1; })()`);
-  s = await settle((x) => /his own is in the shop/.test((x.group || {}).text || ''));
-  ok('  a note on the exception goes into the text', /has HSF's wheelbarrow \(his own is in the shop\)/.test(s.group.text), s.group.text);
+  /* crew-text-1: the crew text is the schedule only, so the note ("Why (optional)") is the Operator's record of the
+     exception and is not said to the group; it is kept on the day and the exception line stays in the draft. */
+  const noteSaved = async () => { for (let i = 0; i < 40; i++) { if (sql(`SELECT note FROM day_packet_equipment WHERE delivery_date = ${lit(D)} AND driver_id = ${lit(cedar.id)}`) === 'his own is in the shop') return true; await sleep(250); } return false; };
+  ok('  a note on the exception is saved with it', await noteSaved());
+  s = await sheet();
+  ok('  and the draft still carries the exception, not sent', /^Using HSF's wheelbarrow today\.$/m.test(s.group.text || '') && s.group.state === 'STALE_NEW_PLAN', s.group);
+  await sleep(1100); // the app disables a tapped button for 0.9 s (double-tap guard); the settle above used to give it that time
   await tapIn('[data-dp-driver="' + cedar.id + '"] [data-act="dp-equip"][data-item="wheelbarrow"]');
   s = await settle((x) => x.group && x.group.state === 'SENT');
   eq('turned off again: the words that were sent are SENT again', [s.group.state, s.lyle.state], ['SENT', 'SENT']);

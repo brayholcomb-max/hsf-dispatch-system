@@ -681,9 +681,25 @@ export const onRequestGet = handler(async (context) => {
              the crew that is actually coming, which is what a dropped driver needs. */
           const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
             : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
-               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY', 'DRIVER_WITHDREW'];
+               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
           const s = repaired.summary || {};
-          const droppedWork = (s.withdrawn || []).some((x) => (x.released || []).length);
+          const withdrew = (s.withdrawn || []).some((x) => (x.released || []).length) ||
+            !!(signals.needed && signals.reasons.some((r) => r.kind === 'DRIVER_WITHDREW'));
+          /* ONLY WHEN ROLLING'S ANSWER IS NOT ENOUGH (release-c-1). The whole-day repair re-solves every future stop,
+             so the driver who stayed could get his own customers back in a different order, after they were told a
+             window, while REVIEW REPAIR said everybody else was unchanged (operator-capacity G, 2 runs of 3). It is
+             needed when ROLLING could not place somebody, or when somebody who can drive the day is not on the sent
+             routes (production 10/17: Milo, free from 3 PM, was never asked); otherwise ROLLING's insertion of the
+             dropped driver's customers is the answer, as it was before replan-after-drop-1. */
+          let freshDriver = false;
+          if (withdrew && !woodAboard && !(s.refused || []).length) {
+            const onSent = new Set(((committedForSignal && committedForSignal.assignments) || [])
+              .filter((a) => (a.stops || []).length).map((a) => String(a.driver_id)));
+            const withdrawnIds = new Set((s.withdrawn || []).map((x) => String(x.driver_id)));
+            const can = await loadInputs(db, date).then((x) => x.planDrivers || []).catch(() => []);
+            freshDriver = can.some((d) => !onSent.has(String(d.id)) && !withdrawnIds.has(String(d.id)));
+          }
+          const droppedWork = withdrew && ((s.refused || []).length > 0 || freshDriver);
           /* ROLLING REFUSING FOR WANT OF A SENT TIME IS NOT AN ANSWER (replan-after-drop-1). A route sent
              with no planned times cannot have anybody timed onto it; the whole-day repair times every
              load from the barn itself, so it answers instead of a refusal. */

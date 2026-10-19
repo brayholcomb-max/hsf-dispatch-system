@@ -3132,8 +3132,13 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    (operator-large-text now measures the labels, on a fresh reload too). A tab is never narrower
    than its label: when four will not fit in one row the bar wraps to a second row (its height is
    measured at runtime into --nav-height, so nothing hides behind it). Labels never break. */
+/* FIVE TABS AT 320px (release-c-1, SCHEDULE added). With `flex: 1 1 auto` each tab got its label plus an
+   equal share of what was left, so the shortest label stayed the narrowest tab: "Now" was 40.67pt wide at
+   320 x 568, under the 44pt thumb minimum (mobile-measure, ux-audit). A zero basis shares the row equally
+   (64pt each at 320) and min-width still keeps every tab at least as wide as its label, so at 200% text
+   the bar wraps exactly as before. */
 .tabs { flex-wrap: wrap; }
-.tabs .tab { flex: 1 1 auto; min-width: max-content; }
+.tabs .tab { flex: 1 1 0; min-width: max-content; }
 .tab-l { white-space: nowrap; overflow-wrap: normal; word-break: normal; }
 
 /* A HIDDEN BADGE IS HIDDEN (ops-lane-1). `.badge { display: inline-block }` beat the `hidden`

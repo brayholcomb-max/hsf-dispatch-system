@@ -295,9 +295,17 @@ try {
   await sleep(500);
   const s4 = await stopFor(B);
   eq('  the stop is live again', s4.status, 'PENDING');
-  eq('  on the customer-present branch at Placement', s4.present + '/' + s4.step, 'true/placement');
+  /* release-c-1 (owner 2026-10-16): "the agenda is said as soon as they walk up to the door, the first time they see the
+     customer" -- its own step, first, before placement. So the customer coming out lands on the agenda, then placement. */
+  eq('  on the customer-present branch at the agenda (the first time he sees the customer)', s4.present + '/' + s4.step, 'true/agenda');
   ok('  the knock and the text stay on the record', s4.knocked === true && s4.absentTextSent === true, s4);
   ok('  and the moved-on reason is gone from the issue', !/insufficient placement/i.test(String(s4.issue || '')), s4);
+  ok('  the agenda is what he says first', /Say something like this to the customer/.test(await screen()), (await screen()).slice(0, 300));
+  for (let i = 0; i < 5; i++) {
+    await tap('[data-act="flow-work-check"][data-key^="agenda_"][aria-pressed="false"]');
+    await sleep(250);
+  }
+  eq('  the five agenda points said, he is at Placement', (await stopFor(B)).step, 'placement');
   const pl = await screen();
   ok('  Placement shows the instructions to confirm with the customer', /garage/.test(pl) && /placement confirmed with the customer/i.test(pl), pl.slice(0, 400));
   await chrome.screenshot('fr1-nothome-6-movedon-back-390');

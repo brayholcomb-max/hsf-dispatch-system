@@ -32,7 +32,7 @@ const TODAY = businessToday();
 const TOMORROW = dayBeforeDeliveryDate(TODAY);
 const NOW = new Date().toISOString();
 const sha = (s) => createHash('sha256').update(s).digest('hex');
-const DEVICE = 'hsfd_test_release_c_phone';
+const DEVICE = 'hsfd_relc_phone';
 
 function world() {
   const { raw, db } = freshDb();
