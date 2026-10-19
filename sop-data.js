@@ -85,8 +85,8 @@ HSF.YOU_BRING = {
   /* The three tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
      they have to bring"). Ids are the Driver's own; START TODAY keeps its server items. */
   items: [
-    { id: 'barrow', text: 'I have my own wheelbarrow', must: true },
-    { id: 'strap',  text: 'I have my own tie-down strap', must: true },
+    { id: 'barrow', text: 'I have my own wheelbarrow', short: 'My wheelbarrow', must: true },
+    { id: 'strap',  text: 'I have my own tie-down strap', short: 'My strap', must: true },
     { id: 'blower', text: 'I have a leaf blower or broom' }
   ]
 };

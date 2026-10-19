@@ -15,6 +15,11 @@
  *      Back; the QR is large on a white quiet zone; the order opens in big type with no phone number.
  * Creates ZZ fixture drivers, trucks and orders on an empty far-future fixture Saturday.
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): the same rules on the redrawn screens. The
+ * night before, Home is one title and ONE red button (no tiles: they moved to Help); the agenda is five tick rows in
+ * the SOP's own words, the moisture words on a light card, each with its own answer; the design's order is agenda,
+ * moisture, placement.
+ *
  *   node tests/browser/night-before-home.browser.mjs */
 import { Chrome } from './_chrome.mjs';
 import { emptyDays } from '../fixture-day.mjs';
@@ -125,30 +130,30 @@ try {
   ok('  and no "0 of 2" / "of 1 stops" anywhere', !/\b\d+ of \d+ stops?\b/.test(home) && !/0 of 2/.test(home), home.slice(0, 400));
   ok('  and no "Go to" a customer', !/Go to /i.test(home), home.slice(0, 400));
   ok('  and no START TODAY', !/START TODAY/.test(home));
-  const prep = await js(`(function(){ var w = document.querySelector('#main [data-night-before]'); var b = w && w.querySelector('button');
-    return b ? { act: b.getAttribute('data-act'), text: b.innerText.replace(/\\s+/g, ' ').trim(), cls: b.className, day: w.getAttribute('data-night-before') } : null; })()`);
-  /* release-c-1 (owner 2026-10-16): the card is redesigned: the customer's name on the card, the day above it, and the one
-     button says Prepare for tomorrow (release-c-driver.browser.mjs walks the card itself). */
   const dayName = new Date(DAY + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  const cardText = await js(`(document.querySelector('#main .nightcard') || {}).innerText || ''`);
-  ok('the one primary card names the customer and the day, and its button says Prepare for tomorrow',
-    !!prep && prep.text === 'Prepare for tomorrow' && /btn--primary/.test(prep.cls) && cardText.indexOf(MIKE) > -1 && cardText.toLowerCase().indexOf(dayName.toLowerCase()) > -1 && prep.day === DAY, [prep, cardText]);
-  eq('  it is the only primary button on Home', await js(`document.querySelectorAll('#main .btn--primary').length`), 1);
-  ok('  no em dash in what it says', !!prep && prep.text.indexOf('—') === -1, prep);
-  const tile = await js(`(function(){ var b = document.querySelector('#main .hubgrid [data-act="goto-stops"]'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : null; })()`);
-  ok('the Stops tile says the day and the count, not "0 of 1 done"', tile === 'Stops ' + dayName + ': 1 stop', tile);
-  ok('every other tile is still there (Ready for tomorrow, Before you leave, Practice Mode, Settings)',
-    await js(`['goto-checkapp','goto-readiness','goto-practice','goto-setup','goto-resources'].every(function (a) { return !!document.querySelector('#main .hubgrid [data-act="' + a + '"]'); })`));
+  const prep = await js(`(function(){ var w = document.querySelector('#main [data-home][data-night-before]'); var b = document.querySelector('#actionbar .btn--primary');
+    return w && b ? { act: b.getAttribute('data-act'), text: b.innerText.replace(/\\s+/g, ' ').trim(), cls: b.className, day: w.getAttribute('data-night-before'),
+      card: w.innerText } : null; })()`);
+  ok('Home the night before: the day, the barn or the route, and ONE button: Prepare for tomorrow',
+    !!prep && prep.text === 'Prepare for tomorrow' && /btn--primary/.test(prep.cls) && prep.card.toLowerCase().indexOf(dayName.toLowerCase()) > -1 && prep.day === DAY, prep);
+  eq('  it is the only red button on Home', await js(`document.querySelectorAll('#main .btn--primary, #actionbar .btn--primary').length`), 1);
+  ok('  no em dash in what it says', !!prep && (prep.text + prep.card).indexOf('\u2014') === -1, prep);
+  ok('  "1 stop", and no tiles (they are on Help)', /\b1 stop\b/.test(prep && prep.card) && !(await js(`!!document.querySelector('#main .hubgrid')`)), prep);
+  ok('Help has what the tiles had (Prepare is Home\'s button; the departure checklist, practice, settings, photos)', await (async () => {
+    await render('#/help'); await wait(300);
+    const h = await js(`['goto-readiness','goto-practice','goto-setup','goto-resources'].every(function (a) { return !!document.querySelector('#main [data-act="' + a + '"]'); })`);
+    await render('#/home'); await wait(300); return h; })());
   ok('no sideways scroll at 390', !(await hScroll()));
+  await chrome.screenshot('night-before-home-390');  ok('no sideways scroll at 390', !(await hScroll()));
   await chrome.screenshot('night-before-home-390');
   await chrome.setViewport(320, 700); await render(); await wait(400);
   ok('no sideways scroll at 320, and the Prepare button is not cut off', !(await hScroll()) &&
-    await js(`(function(){ var b = document.querySelector('#main [data-night-before] button'); var r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1 && b.scrollWidth <= b.clientWidth + 2; })()`));
+    await js(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); var r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth + 1 && b.scrollWidth <= b.clientWidth + 2; })()`));
   await chrome.screenshot('night-before-home-320');
   await chrome.setViewport(390, 844); await render(); await wait(300);
-  eq('tapping it opens Ready for tomorrow', [await click('#main [data-night-before] button'), await js('location.hash')], ['OK', '#/checkapp']);
+  eq('tapping it opens Prepare for tomorrow', [await click('#actionbar .btn--primary'), await js('location.hash')], ['OK', '#/checkapp']);
   await wait(600);
-  ok('  which has the YOU BRING check-off and the route and offline checks', /YOU BRING/i.test(await mainText()) && /Offline ready/.test(await mainText()));
+  ok('  which has the wheelbarrow and the strap and the stops', /My wheelbarrow/.test(await mainText()) && /My strap/.test(await mainText()) && (await mainText()).indexOf(MIKE) > -1);
   await render('#/stops'); await wait(500);
   const bar = await js(`(function(){ var b = document.querySelector('#actionbar button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
   ok('the Stops screen\'s big button is Prepare, not Go to', bar.indexOf('Prepare for tomorrow') === 0, bar);
@@ -171,25 +176,24 @@ try {
   await syncNow(); await render('#/home'); await wait(400);
   sh = await shiftNow();
   eq('the next sync takes the stray stop off, and the old start with it', [sh.stops.length, sh.startedAt], [1, null]);
-  ok('  Home is the Prepare card again', !!(await js(`!!document.querySelector('#main [data-night-before]')`)) && !(await js(`!!document.querySelector('#main .shiftline')`)));
+  ok('  Home is the night before again', !!(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
 
   console.log('\n== 3. on the route\'s own day: the normal flow, exactly as before ==');
   await setToday(DAY); await render('#/home'); await wait(400);
-  ok('Home offers START TODAY', await js(`!!document.querySelector('#main [data-act="goto-start"].btn--primary')`), (await mainText()).slice(0, 300));
-  ok('  and no Prepare card', !(await js(`!!document.querySelector('#main [data-night-before]')`)));
-  eq('  the Stops tile counts again', await js(`document.querySelector('#main .hubgrid [data-act="goto-stops"]').innerText.replace(/\\s+/g, ' ').trim()`), 'Stops 0 of 1 done');
+  ok('Home offers Start today', await js(`!!document.querySelector('#actionbar [data-act="goto-start"].btn--primary')`), (await mainText()).slice(0, 300));
+  ok('  and no night-before Home', !(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
   await render('#/stop/' + sid); await wait(400);
-  ok('  and the stop is a real stop (navigation, the arrival time)', !(await js(`!!document.querySelector('[data-stop-preview]')`)) && /Open navigation/i.test(await mainText()));
+  ok('  and the stop is a real stop (drive there, the map buttons, I\'m parked)', !(await js(`!!document.querySelector('[data-stop-preview]')`)) && /Google Maps/.test(await mainText()) && /I.m parked/.test(await mainText()));
   await setToday(null);
 
   console.log('\n== 3b. a route dated more than 14 days out keeps the old behaviour (the gate\'s fixture days) ==');
   await render('#/home'); await wait(300);
   ok('with the real date (' + DAY + ' is decades ahead) Home is the ordinary START TODAY, no Prepare card',
-    !(await js(`!!document.querySelector('#main [data-night-before]')`)) && await js(`!!document.querySelector('#main [data-act="goto-start"]')`));
+    !(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)) && await js(`!!document.querySelector('#actionbar [data-act="goto-start"]')`));
   await setToday(addDays(DAY, -14)); await render('#/home'); await wait(300);
-  ok('  14 days before it, it is the Prepare card', await js(`!!document.querySelector('#main [data-night-before]')`));
+  ok('  14 days before it, it is the Prepare card', await js(`!!document.querySelector('#main [data-home][data-night-before]')`));
   await setToday(addDays(DAY, -15)); await render('#/home'); await wait(300);
-  ok('  15 days before it, the old behaviour', !(await js(`!!document.querySelector('#main [data-night-before]')`)));
+  ok('  15 days before it, the old behaviour', !(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
   await setToday(null);
 
   console.log('\n== 4. several stops: Prepare for tomorrow: N stops ==');
@@ -197,12 +201,12 @@ try {
   await setToday(addDays(DAY2, -3));
   await syncNow(); await render('#/home'); await wait(400);
   const dayName2 = new Date(DAY2 + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  let label = await js(`(function(){ var b = document.querySelector('#main [data-night-before] button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
+  let label = await js(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
   eq('two stops, days away: Prepare for ' + dayName2, label, 'Prepare for ' + dayName2);
-  eq('  and the card names both customers', await js(`Array.prototype.map.call(document.querySelectorAll('#main .nightcard-who a'), function (a) { return a.textContent; }).length`), 2);
+  ok('  and Home counts both customers', /\b2 stops\b/.test(await mainText()));
   const eve = await js(`HSFBusinessDate.addDays(${J(DAY2)}, -1)`);
   await setToday(eve); await render('#/home'); await wait(300);
-  label = await js(`(function(){ var b = document.querySelector('#main [data-night-before] button'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
+  label = await js(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? b.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`);
   eq('the evening before: Prepare for tomorrow', label, 'Prepare for tomorrow');
   await chrome.screenshot('night-before-home-two-stops-390');
   await setToday(null);
@@ -213,48 +217,38 @@ try {
   await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); s.flow.parked = true; s.flow.startedDriving = true; s.flow.present = true; s.flow.cardReviewed = true;
     s.flow.enoughWood = true; s.flow.step = 'agenda'; s.flow.far = 'agenda'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(s2)}; HSFApp.render(); return 1; })()`);
   await wait(500);
-  const say = await js(`(function(){ var b = document.querySelector('.saythis[data-say="agenda"]'); if (!b) return null; var w = b.querySelector('.saythis-words');
-    return { head: b.querySelector('.saythis-head').textContent, words: w.textContent, size: parseFloat(getComputedStyle(w).fontSize), folded: !!b.closest('details'),
-      top: b.getBoundingClientRect().top, bg: getComputedStyle(b).backgroundColor, color: getComputedStyle(w).color }; })()`);
-  ok('the agenda is on the screen under "Say something like this to the customer", not folded away', !!say && say.head === 'Say something like this to the customer' && !say.folded, say);
-  ok('  with the one example in the owner\'s words, on the screen', !!say && say.words.indexOf('In order to make the best use of your time, I\'d love to show you to the truck') > -1 &&
-    /100% satisfied, we.ll collect payment\. Does that work for you\? Let me know if you have any questions\./.test(say.words) && say.words.indexOf('—') === -1, say);
-  ok('  large (20px or more) and white on dark', !!say && say.size >= 20 && say.color === 'rgb(255, 255, 255)', say);
-  const pts = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('.saythis[data-say="agenda"] .saypoint'), function (b) {
-    return { key: b.getAttribute('data-key'), text: b.innerText.replace(/\\s+/g, ' ').trim(), on: b.getAttribute('aria-pressed'), imp: b.classList.contains('saypoint--important') }; }))`));
-  eq('five points, as questions, in the owner\'s order', pts.map((p) => p.key), ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment', 'agenda_works']);
-  ok('  1 open with the best use of their time, 2 the truck and the wood, 3 where they want it, 4 stacking then payment, 5 does that work',
-    /Did you open with: In order to make the best use of your time\?/.test(pts[0].text) && /show them to the truck and talk a little about the wood\?/.test(pts[1].text) &&
-    /they.ll show you where they want the wood\?/.test(pts[2].text) && /do the stacking, and once they.re 100% satisfied, you.ll collect payment\?/.test(pts[3].text) &&
-    /Did you ask: Does that work for you\? Let me know if you have any questions\./.test(pts[4].text), pts);
-  ok('  the payment point, and only it, is marked IMPORTANT', pts.map((p) => p.imp).join() === 'false,false,false,true,false' && /IMPORTANT 4\. /.test(pts[3].text), pts);
+  const pts = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-say="agenda"] .rd-tick'), function (b) {
+    return { key: b.getAttribute('data-key'), text: b.innerText.replace(/\\s+/g, ' ').trim(), on: b.getAttribute('aria-pressed'), imp: b.classList.contains('rd-tick--standout'),
+      size: parseFloat(getComputedStyle(b.querySelector('.rd-tick-txt')).fontSize), folded: !!b.closest('details') }; }))`));
+  eq('the agenda is on the screen, five points in the owner\'s order', pts.map((p) => p.key), ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment', 'agenda_works']);
+  ok('  in the owner\'s example words, not folded away, 18px or more', pts.length === 5 && /In order to make the best use of your time/.test(pts[0].text) && /show you to the truck and talk a little bit about the wood/.test(pts[1].text) &&
+    /show me where you want the wood/.test(pts[2].text) && /do the stacking, and after you.re 100% satisfied, we.ll collect payment/.test(pts[3].text) &&
+    /Does that work for you\? Let me know if you have any questions\./.test(pts[4].text) && pts.every((p) => !p.folded && p.size >= 18) && pts.every((p) => p.text.indexOf('\u2014') === -1), pts);
+  ok('  the payment point, and only it, stands out', pts.map((p) => p.imp).join() === 'false,false,false,true,false', pts);
   ok('  none ticked yet', pts.every((p) => p.on === 'false'));
-  ok('  the example and the note sit below the points, visible', await js(`(function(){ var e = document.querySelector('.saythis-example'); var p = document.querySelectorAll('.saypoint'); return !!e && e.getBoundingClientRect().top > p[p.length - 1].getBoundingClientRect().top && !e.closest('details'); })()`));
-  ok('  "Your own words are fine. Hit all five points." is said small', /Your own words are fine\. Hit all five points\./.test(await mainText()) && await js(`parseFloat(getComputedStyle(document.querySelector('.saythis-note')).fontSize) <= 14`));
-  ok('  and placement is the next step, with its own tap (release-c-1: the agenda comes first)', !(await js(`!!document.querySelector('[data-act="flow-work-check"][data-key="placement"]')`)));
+  ok('  and placement is a later page with its own tap (the agenda comes first)', !(await js(`!!document.querySelector('[data-act="rd-placement"]')`)));
   ok('no sideways scroll on the agenda step at 390', !(await hScroll()));
   await chrome.screenshot('agenda-step-390');
   for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(350); }
   const stuck = await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); var b = document.querySelector('#actionbar .btn--primary'); return { step: s.flow.step, agenda: !!s.flow.checks.agenda, bar: b ? b.innerText.trim() : '', dis: b ? b.disabled : null }; })()`);
-  ok('four of five points do not move on: the agenda is not said yet', stuck.step === 'agenda' && !stuck.agenda && /Tick all five agenda points/.test(stuck.bar) && stuck.dis === true, stuck);
+  ok('four of five points do not move on: the agenda is not said yet', stuck.step === 'agenda' && !stuck.agenda && /Tick all 5 to go on/.test(stuck.bar) && stuck.dis === true, stuck);
   await chrome.goto(API + '/#/stop/' + s2); await wait(2000);
-  ok('a reload keeps the four ticks', await js(`document.querySelectorAll('.saypoint[aria-pressed="true"]').length`) === 4);
+  ok('a reload keeps the four ticks', await js(`document.querySelectorAll('[data-say="agenda"] .rd-tick[aria-pressed="true"]').length`) === 4);
   await click('[data-key="agenda_payment"]'); await wait(500);
-  eq('with all five ticked the step moves on to placement', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'placement');
-  await click('[data-act="flow-work-check"][data-key="placement"]'); await wait(400);
-  eq('  and the placement tap moves on to moisture', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'moisture');
+  eq('with all five ticked the page waits for Done, next', [await js(`HSFApp.stopById(${J(s2)}).flow.step`), await js(`(document.querySelector('#actionbar .btn--primary') || {}).innerText`)], ['agenda', 'Done, next']);
+  await click('#actionbar [data-act="step-next"]'); await wait(500);
+  eq('  Done, next moves on to the moisture test', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'moisture');
   eq('  and the agenda counts as said', await js(`!!HSFApp.stopById(${J(s2)}).flow.checks.agenda`), true);
-  const ms = await js(`(function(){ var b = document.querySelector('.saythis[data-say="moisture"]'); if (!b) return null; return { words: b.querySelector('.saythis-words').textContent, folded: !!b.closest('details'),
-    size: parseFloat(getComputedStyle(b.querySelector('.saythis-words')).fontSize) }; })()`);
-  ok('the moisture words are on the screen, large, not folded away', !!ms && !ms.folded && ms.size >= 20 && /use the moisture meter yourself/.test(ms.words), ms);
-  ok('  its tap: I SAID IT AND THE CUSTOMER TESTED A PIECE', /I SAID IT AND THE CUSTOMER TESTED A PIECE/.test(await js(`(document.querySelector('[data-key="moisture"]') || {}).innerText || ''`)));
-  ok('  the rain and high-reading guidance stays folded below', await js(`(function(){ var d = document.querySelector('#main details.help'); return !!d && !d.open && /rain/.test(d.textContent); })()`));
-  ok('  CONTINUE waits for the tap', await js(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return !!b && b.disabled; })()`));
+  const ms = await js(`(function(){ var b = document.querySelector('[data-say="moisture"]'); if (!b) return null; return { words: b.textContent, folded: !!b.closest('details'),
+    size: parseFloat(getComputedStyle(b).fontSize), bg: getComputedStyle(b).backgroundColor }; })()`);
+  ok('the moisture words are on the screen, large, not folded away, on a light card', !!ms && !ms.folded && ms.size >= 19 && /use the moisture meter yourself/.test(ms.words) && ms.bg !== 'rgb(22, 24, 29)', ms);
+  ok('  its answers: They tested a piece, or They didn\'t want to', /They tested a piece/.test(await js(`(document.querySelector('#actionbar .btn--primary') || {}).innerText || ''`)) && /They didn.t want to/.test(await mainText()));
   await chrome.screenshot('moisture-step-390');
-  await click('[data-act="flow-work-check"][data-key="moisture"]'); await wait(400);
-  eq('after the tap the step moves on to the count', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'count');
+  await click('#actionbar .btn--primary[data-act="rd-moisture"]'); await wait(400);
+  eq('after the tap the page moves on to placement', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'placement');
+  await click('#actionbar [data-act="rd-placement"]'); await wait(400);
+  eq('  and placement on to the count', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'count');
   ok('the close-out rows still read the same fields', await js(`(function(){ var c = HSFApp.stopById(${J(s2)}).flow.checks; return !!(c.placement && c.agenda && c.moisture); })()`));
-  ok('no em dash in the words added on these steps', await js(`['.saythis-head', '.saythis-note'].every(function (q) { return Array.prototype.every.call(document.querySelectorAll(q), function (e) { return e.textContent.indexOf('\\u2014') === -1; }); })`));
 
   console.log('\n== 6. one full-screen viewer: photos, QR codes, the order ==');
   for (const [w, h] of [[390, 844], [320, 700]]) {
@@ -282,7 +276,8 @@ try {
   }
   await chrome.setViewport(390, 844);
   await render('#/stop/' + s2); await wait(500);
-  eq('the order button is on the stop (with the quick tools)', await js(`!!document.querySelector('.qtools') && !!document.querySelector('[data-zoom-order]')`), true);
+  await render('#/help'); await wait(400);
+  eq('Show the customer their order is on Help, for the stop he is at', await js(`!!document.querySelector('[data-zoom-order]')`), true);
   const cps0 = await js(`(HSFApp.getShift().stops[0].flow || {}).step`);
   await click('[data-zoom-order]'); await wait(300);
   const oz = await js(`(function(){ var z = document.getElementById('zoomView'); var o = z && z.querySelector('.zoom-order'); if (!z || z.hidden || !o) return null;

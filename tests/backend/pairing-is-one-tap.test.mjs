@@ -171,17 +171,17 @@ console.log('\n== the Operator trust model is untouched ==');
 console.log('\n== and the words that MUST be there, are ==');
 {
   const shared = visibleText('driver-shared.mjs');
-  ok('the first question is WHO ARE YOU?', /WHO ARE YOU\?/.test(shared), null);
-  ok('  and the card says PAIR YOUR PHONE', /PAIR YOUR PHONE/.test(shared), null);
-  ok('the control is a real dropdown', /<select id="driverPick"/.test(shared), null);
-  ok('  whose first option asks for a tap',
-     /Tap here and choose your name/.test(shared), null);
-  ok('  and whose last option covers a missing name',
-     /My name is not on this list/.test(shared), null);
+  /* driver-redesign-1 (owner-approved design D1): app.js draws the first screen; the names are the buttons. */
+  const appV = visibleText('app.js');
+  ok('the first question is Who are you?', /Who are you\?/.test(appV), null);
+  ok('  and it says what to do: Tap your name.', /Tap your name\./.test(appV), null);
+  ok('the control is the names themselves, one button each', /data-act="shared-pick-name" data-driver="/.test(appV), null);
+  ok('  a missing name is a call to the owner', /Not on the list\? Call the owner/.test(appV), null);
   ok('the technical wait is described as a phone, not a person',
      /Pairing this phone/.test(shared), null);
-  ok('choosing a name is what sets the phone up',
-     /Choose your name\. That sets this phone up/.test(shared), null);
+  ok('choosing a name is what sets the phone up (a paired phone sets itself up)',
+     /function rdAutoConfigure/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
+     /if \(!settings\.configured && rdPaired\(\)\) rdAutoConfigure\(\);/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')), null);
 }
 
 console.log('\n== the header carries the paired name, and the logo goes home ==');

@@ -161,14 +161,15 @@ ok('and states it holds no customer information',
 
 /* ===================== PAYMENT BEFORE REVIEW ===================== */
 console.log('\n== payment comes before review, in every branch ==');
-const seqBlock = appJs.slice(appJs.indexOf('function stepSequence'), appJs.indexOf('function stepSequence') + 1200);
-/* release-c-1: the agenda is its own step at the door, before placement. */
-const present = seqBlock.match(/seq = seq\.concat\(\['agenda', 'placement'[^\]]*\]\)/)[0];
-const absent = seqBlock.match(/seq = seq\.concat\(\['count'[^\]]*\]\)/)[0];
-ok('customer-present: payment then review',
-  present.indexOf("'payment'") < present.indexOf("'review'") && present.includes("'payment'"));
-ok('customer-absent: payment then review',
-  absent.indexOf("'payment'") < absent.indexOf("'review'") && absent.includes("'payment'"));
+const seqBlock = appJs.slice(appJs.indexOf('function stepSequence'), appJs.indexOf('function stepSequence') + 2400);
+/* driver-redesign-1: both branches (present: agenda, moisture, placement, count; absent: absent, count, video) are
+   followed by the SAME tail: payment (or the no-payment page), then the review, then complete. */
+ok('customer-present and customer-absent branches both come before the payment',
+  /seq = seq\.concat\(\['agenda', 'moisture', 'placement', 'count'\]\)/.test(seqBlock) &&
+  /seq = seq\.concat\(\['absent', 'count', 'video'\]\)/.test(seqBlock));
+ok('then payment, then review, in every branch',
+  seqBlock.indexOf("seq.push(paymentDue(s) ? 'payment' : 'nopay')") > -1 &&
+  seqBlock.indexOf("seq.push(paymentDue(s) ? 'payment' : 'nopay')") < seqBlock.indexOf("seq.push('review')"));
 ok('the step groups list Pay before Review',
   orderedIn(appJs, "label: 'Pay'", "label: 'Review'").ok);
 
@@ -187,10 +188,12 @@ ok('reporting it is wrapped so a failure cannot escape',
    have — read as a regression. What must stay true is that departure turns on
    the checklist and the truck, and never on the OPTIONAL load check. */
 {
-  const bar = appJs.slice(appJs.indexOf("'start-route-now', 'btn--primary'") - 400,
-                          appJs.indexOf("'start-route-now', 'btn--primary'") + 200);
-  ok('START THE ROUTE turns on the checklist and the truck',
-     /complete && shift\.truckConfirmed/.test(bar), bar.slice(-220));
+  /* driver-redesign-1: START TODAY turns on the gear check (the wheelbarrow and the strap, today) and the route;
+     the rest of the departure checklist and the truck are on Help. */
+  const bar = appJs.slice(appJs.indexOf("rdMain(label, 'start-route-now'") - 2400,
+                          appJs.indexOf("rdMain(label, 'start-route-now'") + 200);
+  ok('START THE ROUTE turns on the gear check and the route',
+     /var ok = rdBarnGearOk\(\);/.test(bar) && /'start-route-now', null, !\(ok && haveRoute\)/.test(bar), bar.slice(-220));
   ok('  and never on the optional load check',
      !/loadCheck|loadcheck|counted/i.test(bar), bar.slice(-220));
 }

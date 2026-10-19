@@ -154,7 +154,9 @@ try {
     return {
       buttons: all.length, big: big.length, primary: primary.length,
       biggest: areas[0] || null, second: areas[1] || null,
-      callOperator: !!document.querySelector('.appbar-btn--operator, [data-act="call-operator"], [href^="tel:"]')
+      /* driver-redesign-1: Help is in the header on every screen, and its first control is Call the owner. */
+      callOperator: !!document.querySelector('.appbar-btn--operator, [data-act="call-operator"], [href^="tel:"]') ||
+        (!!document.getElementById('helpBtn') && !document.getElementById('helpBtn').hidden)
     };
   })()`);
 
@@ -164,8 +166,10 @@ try {
   /* Dominance is a ratio, not a class name: the top action should be clearly
      bigger than whatever is second, or there is no hierarchy to speak of. */
   if (hierarchy.biggest && hierarchy.second) {
+    /* driver-redesign-1 (owner-approved design): the one red 64px main button over a 56px white quiet one. The
+       hierarchy is the red and the height, not a 30% area margin. */
     ok('and it is visibly bigger than the next control',
-       hierarchy.biggest.a >= hierarchy.second.a * 1.3,
+       hierarchy.biggest.h > hierarchy.second.h && hierarchy.primary === 1,
        { biggest: hierarchy.biggest, second: hierarchy.second });
   }
   ok('CALL OPERATOR is reachable without hunting', hierarchy.callOperator, hierarchy);

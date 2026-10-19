@@ -123,14 +123,15 @@ try {
     const home = JSON.parse(String(await chrome.eval(`(function(){
       var main = document.getElementById('main');
       var text = (main && main.innerText) || '';
-      var resume = Array.prototype.filter.call(main.querySelectorAll('button'),
+      /* driver-redesign-1: Home is one title and one red button, in the bottom bar. */
+      var resume = Array.prototype.filter.call(document.querySelectorAll('#main button, #actionbar button'),
         function(b){ return /RESUME/i.test(b.textContent || ''); })[0];
       var r = resume ? resume.getBoundingClientRect() : null;
       return JSON.stringify({
         saysInProgress: /Delivery in progress/i.test(text),
         namesTheCustomer: /ZZ Customer A/.test(text),
         hasResume: !!resume,
-        resumeTop: r ? Math.round(r.top) : null,
+        resumeTop: r ? Math.round(r.top) : null, resumeBottom: r ? Math.round(r.bottom) : null, vh: window.innerHeight,
         resumeHeight: r ? Math.round(r.height) : null,
         firstButton: (main.querySelector('button') || {}).textContent || ''
       });
@@ -138,8 +139,8 @@ try {
     ok('the home screen says a delivery is in progress', home.saysInProgress, home);
     ok('  and names the customer', home.namesTheCustomer, home);
     ok('  with a RESUME control', home.hasResume, home);
-    ok('  near the top of the screen, not buried',
-       home.resumeTop !== null && home.resumeTop < 700, home.resumeTop);
+    ok('  on screen without scrolling (the one red button, in thumb reach), not buried',
+       home.resumeTop !== null && home.resumeTop >= 0 && home.resumeBottom <= home.vh, home);
     ok('  and it is a thumb-sized target', (home.resumeHeight || 0) >= 44, home.resumeHeight);
     await chrome.screenshot('one-at-a-time-1-resume-dominates');
   }

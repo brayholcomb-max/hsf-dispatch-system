@@ -143,8 +143,10 @@ const surfaces = () => chrome.eval(`(function(){
        standards strip and the truck card. */
     saysNeedsRoute: /not on this phone/i.test(body),
     saysBeingPlanned: /still being planned/i.test(body),
-    saysReady: /YOU.RE READY/i.test(body),
-    saysNotReady: /NOT READY YET/i.test(body),
+    /* driver-redesign-1: Prepare for tomorrow's one button is the verdict: red "I'm ready", or grey with what is missing. */
+    saysReady: (function(){ var b = document.querySelector('#actionbar [data-act="rd-ready"]'); return !!b && !b.disabled; })(),
+    saysNotReady: (function(){ var b = document.querySelector('#actionbar [data-act="rd-ready"]'); return !!b && b.disabled; })(),
+    prepStops: document.querySelectorAll('#main [data-night-stops] li').length,
     startRouteLabel: (function(){ var b = document.querySelector('[data-act="start-route-now"]'); return b ? b.textContent.trim() : null; })(),
     truckConfirmed: !!(shift && shift.truckConfirmed),
     checklistDone: (function(){
@@ -156,8 +158,8 @@ const surfaces = () => chrome.eval(`(function(){
     shiftRoute: shift && shift.sharedRoute ? (shift.sharedRoute.routeId + '@' + shift.sharedRoute.routeVersion) : null,
     truth: truth, paired: st ? st.paired : null, driver: st && st.driver ? st.driver.name : null,
     manualMode: shift ? !!shift.manualMode : null,
-    hasRouteGet: act('route-get'), hasStartToday: act('goto-start') && /START TODAY/.test(body),
-    hasAccept: act('shared-accept'),
+    hasRouteGet: act('route-get'), hasStartToday: act('goto-start') && /Start today/i.test(body),
+    hasAccept: act('rd-new-route'),
     startRouteDisabled: (function(){ var b = document.querySelector('[data-act="start-route-now"]'); return b ? !!b.disabled : null; })(),
     stopRows: (function(){
       var ids = {}; var n = 0;
@@ -203,10 +205,10 @@ console.log('\n== before approval, no surface pretends there is a route ==');
   ok('the start screen will not start the route', st.startRouteDisabled === true, st.startRouteDisabled);
   ok('  and says the route is needed first', st.saysNeedsRoute, st.words.slice(0, 200));
   await nav('checkapp');
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="run-app-check"]'); if (b) b.click(); return !!b; })()`);
-  await wait(4500);
+  await chrome.eval(`(function(){ try { HSF.shared.reportReadiness(); } catch (e) {} return 1; })()`);
+  await wait(4500); await repaint();
   const rt = await surfaces();
-  ok('READY FOR TOMORROW says NOT READY, not "your route is saved"', rt.saysNotReady && !rt.saysReady, { notReady: rt.saysNotReady, ready: rt.saysReady });
+  ok('Prepare for tomorrow will not say ready: its button is grey, not "your route is saved"', rt.saysNotReady && !rt.saysReady, { notReady: rt.saysNotReady, ready: rt.saysReady });
   await chrome.screenshot('truth-1-before-approval-390');
   const receipt = await api('/api/driver/phone-ready', { token: TOKEN });
   eq('the receipt Lyle sees says the phone holds no route', Number(receipt.data && receipt.data.readiness && receipt.data.readiness.route_ready), 0);
@@ -228,10 +230,10 @@ let V1 = null, ROUTE = null;
   ok('  the route truth names a route and a version', !!ROUTE && Number(V1) >= 1, s.truth);
   eq('  and the execution store holds exactly that', s.shiftRoute, ROUTE + '@' + V1);
   await nav('checkapp');
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="run-app-check"]'); if (b) b.click(); return !!b; })()`);
-  await wait(4500);
+  await chrome.eval(`(function(){ try { HSF.shared.reportReadiness(); } catch (e) {} return 1; })()`);
+  await wait(4500); await repaint();
   const rt = await surfaces();
-  ok('READY FOR TOMORROW says YOU\'RE READY with 4 stops', rt.saysReady && /4 stops/.test(rt.words), { ready: rt.saysReady, words: rt.words.slice(0, 200) });
+  ok('Prepare for tomorrow offers I\'m ready, with the 4 stops listed', rt.saysReady && rt.prepStops === 4, { ready: rt.saysReady, stops: rt.prepStops, words: rt.words.slice(0, 200) });
   await chrome.screenshot('truth-2-ready-390');
   const receipt = await api('/api/driver/phone-ready', { token: TOKEN });
   eq('the receipt now says the phone holds the route', Number(receipt.data.readiness.route_ready), 1);
@@ -331,10 +333,10 @@ console.log('\n== a newer route AFTER work starts waits for the driver ==');
   eq('the live work is not replaced underneath him', s.shiftRoute, ROUTE + '@' + V2);
   ok('  an updated route is offered instead', s.hasAccept || (s.truth && s.truth.pendingUpdate), { accept: s.hasAccept, truth: s.truth });
   await chrome.screenshot('truth-4-update-waiting-390');
-  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="shared-accept"]'); if (b) b.click(); return !!b; })()`);
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="rd-new-route"]'); if (b) b.click(); return !!b; })()`);
   await wait(1500);
   const s2 = await surfaces();
-  ok('USE UPDATED ROUTE takes the newer version', Number(s2.truth && s2.truth.version) > Number(V2), { before: V2, after: s2.truth && s2.truth.version });
+  ok('See my new route takes the newer version', Number(s2.truth && s2.truth.version) > Number(V2), { before: V2, after: s2.truth && s2.truth.version });
   eq('  still four stops, none duplicated', s2.stops, 4);
 }
 

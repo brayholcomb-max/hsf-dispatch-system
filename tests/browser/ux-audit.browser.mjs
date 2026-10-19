@@ -111,6 +111,8 @@ const AUDIT = `(function(){
     if (s.overflow === 'auto' || s.overflow === 'scroll' || s.overflowY === 'auto') return;
     var t = (e.textContent||'').trim();
     if (!t) return;
+    /* A screen-reader-only label (the header's name and title, driver-redesign-1) is clipped on purpose. */
+    if (e.classList && e.classList.contains('sr-only')) return;
     if (e.scrollHeight > e.clientHeight + 2 || e.scrollWidth > e.clientWidth + 2) {
       out.clipped.push({ text: t.slice(0,40), sh: e.scrollHeight, ch: e.clientHeight });
     }
@@ -302,6 +304,9 @@ try {
     /* CHECK MY APP sits on the start-shift checklist and on SET UP THIS PHONE,
        which is where a driver preparing for Saturday actually is — not on the
        home screen, whose job is the route. */
+    /* driver-redesign-1: Home is the next thing only; Prepare for my next route is on Help. */
+    await chrome.eval(`(function(){ location.hash = '#/help'; HSFApp.render(); return 1; })()`);
+    await wait(600);
     const reached = await chrome.eval(`(function(){
       var direct = document.querySelector('[data-act="goto-checkapp"]');
       if (direct) { direct.click(); return 'OPENED'; }

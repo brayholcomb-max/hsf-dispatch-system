@@ -209,23 +209,22 @@ try {
 
     eq('he stands at the count with ' + run.counted + ' pieces recorded', await standAtCount(run.order, run.counted), 'OK');
     await sleep(600);
-    eq('he taps CUSTOMER SAID STOP', await click('[data-act="custom-final"]'), 'OK');
+    /* driver-redesign-1 (owner-approved design D9): the counter shows what is stacked; "Customer said stop: N
+       stacked" makes it final and moves straight on to payment, where the counted price is what he says. */
+    eq('he taps CUSTOMER SAID STOP', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
     await sleep(600);
-    const countScreen = await screenText();
+    const countScreen = await screenText() + await chrome.eval(`(document.getElementById('actionbar') || {}).innerText || ''`);
     ok('the count screen shows the counted total $' + dollars(run.countedCents),
       countScreen.includes('$' + dollars(run.countedCents)), countScreen.slice(0, 600));
     ok('  and not the estimate $' + dollars(run.estimateCents),
       !countScreen.includes('$' + dollars(run.estimateCents)), countScreen.slice(0, 600));
 
-    eq('he finishes delivering', await finishDelivery(run.order), 'OK');
-    await sleep(500);
-    eq('he moves on to payment', await click('[data-act="step-next"]'), 'OK');
-    await sleep(700);
+    eq('he is on payment', await chrome.eval(`(function(){ var s = (HSFApp.getShift().stops || []).find(function (x) { return x.sharedOrderId === ${JSON.stringify(run.order)}; }); return s.flow.step === 'payment' ? 'OK' : s.flow.step; })()`), 'OK');
     const atPay = await stopState(run.order);
     eq('  the payment screen is open', atPay && atPay.step, 'payment');
 
     const shown = await chrome.eval(`(function(){
-      var v = document.querySelector('.total-value');
+      var v = document.querySelector('.rd-money');
       if (!v) return null;
       var r = v.getBoundingClientRect();
       return JSON.stringify({ text: v.textContent.trim(), left: r.left, right: r.right, vw: window.innerWidth,
@@ -244,10 +243,11 @@ try {
       var i = document.querySelector('input[data-bind$=".result.amountCollected"]');
       return i ? i.getAttribute('placeholder') : null; })()`);
     eq('the collect prompt names the counted price', placeholder, 'Due: $' + dollars(run.countedCents));
+    await chrome.eval(`(function(){ var d = document.querySelector('#main details.help'); if (d) d.open = true; return 1; })()`);
     await chrome.focus('input[data-bind$=".result.amountCollected"]');
     await chrome.typeText(shown ? shown.text.replace('$', '') : '0');
     await sleep(400);
-    eq('he continues to the review', await click('[data-act="step-next"]'), 'OK');
+    eq('he continues to the review', await click('#actionbar [data-act="step-next"]'), 'OK');
     await sleep(700);
 
     await chrome.eval(`(function(){

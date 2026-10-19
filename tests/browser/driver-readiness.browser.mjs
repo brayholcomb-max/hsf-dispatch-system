@@ -149,13 +149,15 @@ try {
         '[data-act="toggle-start"][data-key="meter"],[data-act="toggle-start"][data-key="barrow"]').length
     });
   })()`));
-  ok('START SHIFT asks the departure checklist itself (DP1)', entry.departureRows >= 9, entry);
+  /* driver-redesign-1 (owner-approved design 2026-10-18): START TODAY asks only the wheelbarrow and the strap, fresh,
+     as the server's rows; the rest of the departure checklist is on Help, one tap away, and works as it did. */
+  eq('START TODAY asks the wheelbarrow and the strap, as the server\'s rows', entry.departureRows, 2);
   eq('  and does not ask the same things a second time from the SOP list', entry.duplicateAsks, 0);
-  ok('  the full list, with PROBLEM, is still one tap away', entry.button, entry);
   eq('FR1: no box asks the driver to vouch for offline photos or QR codes', entry.photoTicks, 0);
-  ok('  the phone shows its own OFFLINE READY truth instead', entry.offlineTruth, entry);
-  ok('  and ROUTE DOWNLOADED, checked by HSF', /ROUTE DOWNLOADED/.test(entry.routeTruth), entry);
-  ok('  while physical checks stay the driver\'s', entry.strapStillHuman, entry);
+  ok('  the physical checks stay the driver\'s', entry.strapStillHuman, entry);
+  await chrome.eval(`(function(){ window.location.hash = '#/help'; HSFApp.render(); return 1; })()`);
+  await wait(800);
+  ok('  the full list, with PROBLEM, is one tap away on Help', await chrome.eval(`!!document.querySelector('#main [data-act="goto-readiness"]')`));
 
   await chrome.eval(`(function(){
     document.querySelector('[data-act="goto-readiness"]').click(); return 1; })()`);

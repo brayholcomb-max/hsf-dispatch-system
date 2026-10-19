@@ -21,7 +21,16 @@
  *   and the boxes are real checkboxes, large tap targets, plain words, no em dash, nothing clipped, no
  *   sideways scroll, and no button or link in the block (a tick is not a commit).
  *
- * Drivers are picked in the pairing dropdown by option VALUE (the driver id), never by name.
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18) changed the shape, not the rule:
+ *   - tapping a name is the whole setup (design D1), so setup no longer holds a tick gate; the two that decide
+ *     whether he can drive are asked where they matter, the night before and at the barn;
+ *   - the leaf blower or broom tick is gone from the night before (it stays on the departure checklist on Help);
+ *     the WHEELBARROW and the STRAP are the two boxes, on Prepare for tomorrow and at the start of Practice;
+ *   - "I'm ready" is grey until both are ticked; the receipt Lyle reads still says whether the driver ticked;
+ *   - every new route date starts unticked; START TODAY still asks "in my truck right now", fresh;
+ *   - a phone re-paired to a different driver is asked again (his ticks are not the last driver's).
+ *
+ * Drivers are picked by tapping their name button (the driver id is on it), never by matching text.
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/driver-gear-checkoff.browser.mjs */
@@ -54,8 +63,9 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 /* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
    wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
 const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.';
-const LABELS = ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have a leaf blower or broom'];
-const KEYS = ['barrow', 'strap', 'blower'];
+const LABELS_PRACTICE = ['I have my own wheelbarrow', 'I have my own tie-down strap'];
+const LABELS_NIGHT = ['My wheelbarrow', 'My strap'];
+const KEYS = ['barrow', 'strap'];
 const tail = String(Date.now()).slice(-6);
 const NAME_A = 'ZZ Gearcheck A ' + tail, NAME_B = 'ZZ Gearcheck B ' + tail;
 
@@ -79,23 +89,24 @@ const MEASURE_SRC = `function(){
   var rows = Array.prototype.slice.call(b.querySelectorAll('label'));
   var info = rows.map(function (l) {
     l.scrollIntoView({ block: 'center' });
-    var r = l.getBoundingClientRect(), i = l.querySelector('input'), ir = i.getBoundingClientRect();
+    var r = l.getBoundingClientRect(), i = l.querySelector('input'), ir = (l.querySelector('.rd-tick-box') || i).getBoundingClientRect();
     var hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    var fs = parseFloat(getComputedStyle(l.querySelector('.check-txt')).fontSize);
-    return { text: (l.textContent || '').trim(), checked: !!i.checked, type: i.type, h: Math.round(r.height), boxW: Math.round(ir.width), boxH: Math.round(ir.height),
+    var tx = l.querySelector('.check-txt, .rd-tick-txt');
+    var fs = parseFloat(getComputedStyle(tx).fontSize);
+    return { text: (tx.textContent || '').trim(), checked: !!i.checked, type: i.type, h: Math.round(r.height), boxW: Math.round(ir.width), boxH: Math.round(ir.height),
       inside: r.left >= -1 && r.right <= vw + 1, tappable: !!hit && l.contains(hit), cover: hit && !l.contains(hit) ? (hit.tagName + '.' + hit.className + '@' + Math.round(r.top) + '-' + Math.round(r.bottom)) : '', fs: fs,
-      clipped: l.scrollWidth > l.clientWidth + 2 || l.querySelector('.check-txt').scrollWidth > l.querySelector('.check-txt').clientWidth + 2 };
+      clipped: l.scrollWidth > l.clientWidth + 2 || tx.scrollWidth > tx.clientWidth + 2 };
   });
   var p = b.querySelector('p');
   var br = b.getBoundingClientRect();
   return JSON.stringify({
     present: true, count: document.querySelectorAll('[data-gear="youbring"]').length,
     head: ((b.querySelector('strong') || {}).textContent || '').trim(),
-    sentence: ((p || {}).textContent || '').trim(),
+    sentence: ((p || {}).textContent || '').trim(), night: !!b.closest('.rd'),
     text: (b.innerText || '').replace(/\\s+/g, ' ').trim(),
     inputs: b.querySelectorAll('input[type="checkbox"]').length,
     otherControls: b.querySelectorAll('button, a, select, textarea, input:not([type="checkbox"]), [data-act]:not(input)').length,
-    rows: info, sentenceFs: p ? parseFloat(getComputedStyle(p).fontSize) : 0,
+    rows: info, sentenceFs: p ? parseFloat(getComputedStyle(p).fontSize) : (info[0] ? info[0].fs : 0),
     boxInside: br.left >= -1 && br.right <= vw + 1,
     hScroll: document.documentElement.scrollWidth > vw + 1, vw: vw
   });
@@ -114,12 +125,14 @@ async function layout(screen, shot, want) {
     const tag = screen + ' at ' + w + 'px' + (big ? ' / 200% text' : '');
     ok(tag + ': the block is there once', m.present && m.count === 1, m);
     if (!m.present) continue;
-    eq(tag + ': it says YOU BRING', m.head, 'YOU BRING');
-    eq(tag + ': the exact sentence', m.sentence, SENTENCE);
-    eq(tag + ': three real checkboxes, in order', m.rows.map((r) => r.text), LABELS);
-    ok(tag + ': they are type checkbox', m.inputs === 3 && m.rows.every((r) => r.type === 'checkbox'), m.rows);
+    if (!m.night) {
+      eq(tag + ': it says YOU BRING', m.head, 'YOU BRING');
+      eq(tag + ': the exact sentence', m.sentence, SENTENCE);
+    }
+    eq(tag + ': two real checkboxes, in order (the wheelbarrow and the strap)', m.rows.map((r) => r.text), m.night ? LABELS_NIGHT : LABELS_PRACTICE);
+    ok(tag + ': they are type checkbox', m.inputs === 2 && m.rows.every((r) => r.type === 'checkbox'), m.rows);
     eq(tag + ': no button, link or other control in the block', m.otherControls, 0);
-    eq(tag + ': ' + want + ' of 3 ticked', m.rows.filter((r) => r.checked).length, want);
+    eq(tag + ': ' + want + ' of 2 ticked', m.rows.filter((r) => r.checked).length, want);
     ok(tag + ': each row is a big tap target (60px and a 28px box)', m.rows.every((r) => r.h >= 56 && r.boxW >= 28 && r.boxH >= 28), m.rows);
     ok(tag + ': each row is on screen and tappable', m.rows.every((r) => r.inside && r.tappable), m.rows.filter((r) => !(r.inside && r.tappable)).map((r) => ({ t: r.text.slice(0, 12), cover: r.cover, inside: r.inside })));
     ok(tag + ': readable', m.sentenceFs >= (big ? 28 : 14) && m.rows.every((r) => r.fs >= (big ? 28 : 14)), { s: m.sentenceFs, rows: m.rows.map((r) => r.fs) });
@@ -147,9 +160,8 @@ const configured = async () => !!JSON.parse(await ev(`localStorage.getItem('hsf_
 
 async function pickDriver(id) {
   for (let i = 0; i < 30; i++) {
-    const r = await ev(`(function(){ var sel = document.getElementById('driverPick'); if (!sel) return 'NO_SELECT';
-      for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === ${J(id)}) { sel.selectedIndex = i; sel.dispatchEvent(new Event('change', { bubbles: true })); return 'OK'; }
-      return 'NO_OPTION'; })()`);
+    const r = await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(id)} + '"]'); if (!b) return 'NO_NAME';
+      b.click(); return 'OK'; })()`);
     if (r === 'OK') return true;
     await wait(1000);
   }
@@ -184,77 +196,18 @@ try {
   await api('/api/operator/assign', { body: { order_id: o.data.order_id, driver_id: A, date: DAY } });
 
   /* ------------------------------------------------ (a) setup, after pairing */
-  console.log('\n== (a) a new phone: it cannot SAVE AND START until all three are ticked ==');
+  console.log('\n== (a) a new phone: tapping a name is the whole setup ==');
   await chrome.setViewport(390, 844);
   await chrome.goto(API + '/');
   await ev(`(async function(){ try { localStorage.clear(); sessionStorage.clear(); } catch(e){}
     try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/'); await wait(1800);
-  eq('a fresh phone opens on the setup screen', await hash(), '#/setup');
-  ok('the roster has driver A under his id', await pickDriver(A));
+  eq('a fresh phone opens on the setup screen (Who are you?)', await hash(), '#/setup');
+  ok('the name list has driver A under his id', await pickDriver(A));
   ok('the phone is paired as A', await pairedAs(A));
-  await wait(2500);
-  eq('  still on the setup screen', await hash(), '#/setup');
-  await layout('setup, nothing ticked', 'setup-unticked', 0);
-
-  const gateRun = async (w, big) => {
-    const tag = 'setup gate at ' + w + 'px' + (big ? ' / 200% text' : '');
-    await chrome.setViewport(w, 700);
-    /* start every pass from a phone that has not been through setup, and has ticked nothing */
-    await ev(`(function(){ localStorage.removeItem(${J(GEAR_KEY)}); var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); s.configured = false;
-      localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(s)); return 1; })()`);
-    await ev(`location.hash = '#/setup'`); await ev(`location.reload()`); await wait(2200);
-    await ev(`location.hash = '#/setup'`); await wait(500);
-    await setTruck(); await wait(300);
-    let st = await saveState();
-    ok(tag + ': SAVE AND START is there and switched off', st.there && st.disabled, st);
-    ok(tag + ': and one line says what to do', st.hint, st);
-    {
-      /* even a forced tap on the switched-off button does nothing */
-      await ev(`(function(){ var b = document.querySelector('[data-act="finish-setup"]'); b.removeAttribute('disabled'); b.click(); return 1; })()`); await wait(500);
-      eq(tag + ': a forced tap does not continue', await hash(), '#/setup');
-      eq(tag + ':   and nothing is saved as set up', await configured(), false);
-    }
-    if (big) await ev(DOUBLE);
-    for (let i = 0; i < 2; i++) {
-      await tick(KEYS[i]);
-      st = await saveState();
-      ok(tag + ': after ' + (i + 1) + ' tick' + (i ? 's' : '') + ' it still cannot continue', st.disabled && st.hint, st);
-      eq(tag + ':   the boxes show it', (await ticked()).filter(Boolean).length, i + 1);
-      await ev(`(function(){ var b = document.querySelector('[data-act="finish-setup"]'); if (b) { b.removeAttribute('disabled'); b.click(); } return 1; })()`); await wait(500);
-      eq(tag + ':   a forced tap with ' + (i + 1) + ' ticked does not continue', await hash(), '#/setup');
-    }
-    await tick(KEYS[2]);
-    st = await saveState();
-    ok(tag + ': after all three it can continue', st.there && !st.disabled && !st.hint, st);
-    ok(tag + ':   the record names driver A and is a finished setup', (await recorded() || {}).driver === A && (await recorded() || {}).setup === true, await recorded());
-    if (big) await chrome.screenshot('gearcheck-setup-ticked-320-200');
-    else if (w === 390) await chrome.screenshot('gearcheck-setup-ticked-390');
-    else await chrome.screenshot('gearcheck-setup-ticked-320');
-    await ev(`(function(){ var b = document.querySelector('[data-act="finish-setup"]'); b.click(); return 1; })()`); await wait(900);
-    eq(tag + ': SAVE AND START goes to Home', await hash(), '#/home');
-    eq(tag + ':   and the phone is set up', await configured(), true);
-  };
-  await gateRun(390, false);
-  await gateRun(320, false);
-  await gateRun(320, true);
-  await chrome.setViewport(390, 844);
-
-  /* the unticked state at 320 and 200%, with a fresh record */
-  await ev(`localStorage.removeItem(${J(GEAR_KEY)})`);
-  await ev(`location.hash = '#/setup'`); await wait(600);
-  await layout('setup, nothing ticked (again)', null, 0);
-  await tick('barrow');
-  await layout('setup, one ticked', null, 1);
-  await tick('strap'); await tick('blower');
-  await layout('setup, all ticked', null, 3);
-
-  console.log('\n== (a2) asked once: not again for the same driver ==');
-  await chrome.goto(API + '/'); await wait(1800);
-  eq('reload: the phone opens on Home, not setup', await hash(), '#/home');
-  await ev(`location.hash = '#/setup'`); await wait(600);
-  eq('setup shows all three still ticked', await ticked(), [true, true, true]);
-  { const s = await saveState(); ok('  and SAVE is on', s.there && !s.disabled, s); }
+  await wait(1500);
+  eq('  and goes straight to Home, set up, with no tick gate on the way', [await hash(), await configured()], ['#/home', true]);
+  eq('  nothing was ticked for him', (await recorded() || {}).items ? Object.values((await recorded()).items).filter(Boolean).length : 0, 0);
 
   /* ------------------------------------------- (b) the night before */
   console.log('\n== (b) READY FOR TOMORROW ==');
@@ -268,53 +221,49 @@ try {
   }
   eq('the route is on the phone: one stop', Number(await ev(`HSFApp.getShift().stops.length`)), 1);
   /* setup was long ago: finished (so Home is not blocked) but the ticks are about another date */
-  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(A)}, items: { barrow: true, strap: true, blower: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true })); return 1; })()`);
+  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(A)}, items: { barrow: true, strap: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true })); return 1; })()`);
   const runCheck = async () => {
     await ev(`(function(){ var b = document.querySelector('[data-act="run-app-check"]'); if (b) b.click(); return !!b; })()`);
     await wait(4500);
   };
-  const verdict = () => ev(`(function(){ var n = document.querySelector('#main .note--ok, #main .note--warn'); return n ? n.innerText.replace(/\\s+/g,' ').trim() : ''; })()`);
+  /* The verdict is the one main button: grey "Tick both to finish", or red "I'm ready". */
+  const verdict = () => ev(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.replace(/\\s+/g,' ').trim() : ''; })()`);
   const receipt = async () => {
     const tok = await ev(`localStorage.getItem('hsfDriverDeviceToken_v1')`);
     const r = await api('/api/driver/phone-ready', { token: tok });
     return (r.data && r.data.readiness) || null;
   };
   await ev(`location.hash = '#/checkapp'`); await wait(900);
-  eq('READY FOR TOMORROW is open', await hash(), '#/checkapp');
-  eq('the ticks are empty for this date (setup was long ago)', await ticked(), [false, false, false]);
-  await runCheck();
+  eq('Prepare for tomorrow is open', await hash(), '#/checkapp');
+  eq('the ticks are empty for this date', await ticked(), [false, false]);
+  await ev(`HSF.shared.reportReadiness()`); await wait(2500);
   let v = await verdict();
-  ok('with the route, the phone and the name all fine, it says NOT READY YET', /NOT READY YET/.test(v), v);
-  ok('  and the one fix is "Tick what you bring."', /Tick what you bring\./.test(v) && !/Fix the item/.test(v), v);
-  eq('  the three checks above are all good (no NOT YET pill)', Number(await ev(`document.querySelectorAll('#main .pill--warn').length`)), 0);
+  ok('with nothing ticked the button is grey and says what is missing', v === 'OFF Tick both to finish', v);
   let rc = await receipt();
   ok('  the receipt Lyle reads says the driver has not ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') !== -1, rc && rc.reason_codes);
-  await layout('READY FOR TOMORROW, nothing ticked', 'tomorrow-unticked', 0);
-
-  await tick('barrow'); await tick('strap');
+  await layout('Prepare for tomorrow, nothing ticked', 'tomorrow-unticked', 0);
+  await tick('barrow');
   v = await verdict();
-  ok('two ticks: still NOT READY YET, same one fix', /NOT READY YET/.test(v) && /Tick what you bring\./.test(v) && !/YOU.RE READY/.test(v), v);
-  await tick('blower');
+  ok('one tick: still grey, same words', v === 'OFF Tick both to finish', v);
+  await tick('strap');
   v = await verdict();
-  ok('three ticks: YOU\'RE READY with 1 stop', /YOU.RE READY/.test(v) && /1 stop/.test(v) && !/NOT READY/.test(v), v);
-  ok('  CHECK AGAIN is still the big primary button', Number(await ev(`document.querySelectorAll('#main [data-act="run-app-check"].btn--primary').length`)) === 1);
-  await layout('READY FOR TOMORROW, all ticked', 'tomorrow-ticked', 3);
+  ok('both ticked: I\'m ready, red', v === 'ON I\u2019m ready', v);
+  await layout('Prepare for tomorrow, both ticked', 'tomorrow-ticked', 2);
   for (let i = 0; i < 10; i++) { rc = await receipt(); if (rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') === -1) break; await wait(1000); }
   ok('  and the receipt now says the driver ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') === -1, rc && rc.reason_codes);
   await chrome.goto(API + '/#/checkapp'); await wait(1800);
-  eq('the ticks are still there after the app is closed and opened', await ticked(), [true, true, true]);
+  eq('the ticks are still there after the app is closed and opened', await ticked(), [true, true]);
 
   console.log('\n== (b2) a new date starts unticked ==');
   await ev(`(function(){ window.__realToday = HSFBusinessDate.today; HSFBusinessDate.today = function () { return ${J(DAY2)}; };
     var r = HSFApp.getShift().sharedRoute; r.routeDate = ${J(DAY2)}; HSFApp.render(); return 1; })()`);
   await wait(500);
-  eq('next route date: all three are empty again', await ticked(), [false, false, false]);
+  eq('next route date: both are empty again', await ticked(), [false, false]);
   v = await verdict();
-  ok('  and it is NOT READY YET with "Tick what you bring."', /NOT READY YET/.test(v) && /Tick what you bring\./.test(v), v);
-  eq('  setup is not asked again (Home still opens)', (await recorded() || {}).setup, true);
+  ok('  and the button is grey again', v === 'OFF Tick both to finish', v);
   for (const k of KEYS) await tick(k);
   v = await verdict();
-  ok('  ticking the three for the new date gives YOU\'RE READY', /YOU.RE READY/.test(v), v);
+  ok('  ticking the two for the new date gives I\'m ready', v === 'ON I\u2019m ready', v);
   await ev(`(function(){ HSFBusinessDate.today = window.__realToday; var r = HSFApp.getShift().sharedRoute; r.routeDate = ${J(DAY)}; HSFApp.render(); return 1; })()`);
   await wait(400);
 
@@ -324,17 +273,18 @@ try {
   const start = await bodyText();
   ok('the barn list has "Wheelbarrow is in my truck right now"', /Wheelbarrow is in my truck right now/.test(start), start.slice(0, 500));
   ok('  and "Strap is in my truck right now"', /Strap is in my truck right now/.test(start), start.slice(0, 500));
-  ok('  and the blower or broom', /blower or broom/i.test(start), start.slice(0, 500));
-  eq('  and the three tick boxes are NOT repeated there', Number(await ev(`document.querySelectorAll('[data-gear="youbring"]').length`)), 0);
-  ok('  the strap and cleanup rows are the required ones', Number(await ev(`document.querySelectorAll('#main .check--required').length`)) >= 2);
+  eq('  and the night-before tick boxes are NOT repeated there', Number(await ev(`document.querySelectorAll('[data-gear="youbring"]').length`)), 0);
+  ok('  the two rows stand out (the owner\'s "can\'t drive" pair)', Number(await ev(`document.querySelectorAll('#main [data-gear="barn"] .rd-tick--standout').length`)) >= 2);
+  ok('  the rest of the departure checklist (fuel, the blower or broom) is not on the way; it is on Help', !/blower or broom|Full tank/i.test(start), start.slice(0, 500));
 
   /* ------------------------------------------------ (c) Practice Mode */
   console.log('\n== (c) Practice Mode ==');
   await ev(`localStorage.removeItem(${J(GEAR_KEY)})`);
   await ev(`location.hash = '#/home'`); await wait(700);
+  await ev(`location.hash = '#/help'`); await wait(600);
   await ev(`document.querySelector('[data-act="goto-practice"]').click()`); await wait(800);
   eq('Practice Mode is open', await hash(), '#/practice');
-  eq('the three ticks are at the start, empty', await ticked(), [false, false, false]);
+  eq('the two ticks are at the start, empty', await ticked(), [false, false]);
   const rowsOff = JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="practice-start"]'), function(b){ return !!b.disabled; }))`));
   ok('every scenario is switched off', rowsOff.length >= 4 && rowsOff.every(Boolean), rowsOff);
   ok('  with one line saying what to do', Number(await ev(`document.querySelectorAll('[data-gear="practice-hint"]').length`)) === 1);
@@ -344,44 +294,38 @@ try {
   await layout('Practice Mode start, nothing ticked', 'practice-unticked', 0);
   for (const k of KEYS) await tick(k);
   const rowsOn = JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="practice-start"]'), function(b){ return !!b.disabled; }))`));
-  ok('all three ticked: the scenarios are on', rowsOn.length >= 4 && rowsOn.every((x) => !x), rowsOn);
-  await layout('Practice Mode start, all ticked', 'practice-ticked', 3);
+  ok('both ticked: the scenarios are on', rowsOn.length >= 4 && rowsOn.every((x) => !x), rowsOn);
+  await layout('Practice Mode start, both ticked', 'practice-ticked', 2);
   await ev(`document.querySelector('[data-act="practice-start"][data-scenario="typical"]').click()`); await wait(900);
   ok('a scenario now starts', (await hash()) !== '#/practice', await hash());
   await ev(`location.hash = '#/practice'`); await wait(500);
   await ev(`document.querySelector('[data-act="practice-exit"]').click()`); await wait(600);
   eq('leaving Practice returns to the real app', await ev(`HSFApp.isPracticeMode()`), false);
-  await ev(`location.hash = '#/setup'`); await wait(600);
-  eq('the ticks made in Practice count for setup (all three on the setup screen)', await ticked(), [true, true, true]);
-  { const s = await saveState(); ok('  and SAVE is on, so the driver is not asked twice', s.there && !s.disabled, s); }
-
   /* --------------------------------------- re-paired to someone else */
   console.log('\n== re-pairing: the same driver is not asked again; a different driver is ==');
   const unpair = async () => {
-    await ev(`location.hash = '#/setup'`); await wait(500);
+    await ev(`location.hash = '#/help'`); await wait(500);
     await ev(`document.querySelector('[data-act="shared-unpair"]').click()`); await wait(500);
     await ev(`document.querySelector('[data-modal="confirm"]').click()`); await wait(1200);
   };
+  await ev(`location.hash = '#/checkapp'`); await wait(600);
+  for (const k of KEYS) if (!(await ticked())[KEYS.indexOf(k)]) await tick(k);
   await unpair();
   eq('unpaired: the phone has no driver', await ev(`HSF.shared.status().paired`), false);
-  ok('the roster still has A under his id', await pickDriver(A));
+  await ev(`location.hash = '#/setup'`); await wait(1500);
+  ok('the name list still has A under his id', await pickDriver(A));
   ok('the phone is paired as A again', await pairedAs(A));
-  await ev(`location.hash = '#/home'`); await wait(800);
-  eq('same driver: straight to Home, not sent back to setup', await hash(), '#/home');
-  await ev(`location.hash = '#/setup'`); await wait(600);
-  eq('  and his three ticks are still there', await ticked(), [true, true, true]);
+  await ev(`location.hash = '#/checkapp'`); await wait(800);
+  eq('same driver: his two ticks are still there', await ticked(), [true, true]);
   await unpair();
-  ok('the roster has B under his id', await pickDriver(B));
+  await ev(`location.hash = '#/setup'`); await wait(1500);
+  ok('the name list has B under his id', await pickDriver(B));
   ok('the phone is paired as B', await pairedAs(B));
-  await wait(1500);
-  await ev(`location.hash = '#/home'`); await wait(900);
-  eq('a different driver is sent to setup', await hash(), '#/setup');
-  eq('  where nothing is ticked', await ticked(), [false, false, false]);
-  { const s = await saveState(); ok('  and SAVE is switched off until he ticks', s.there && s.disabled, s); }
+  await wait(1000);
+  await ev(`location.hash = '#/checkapp'`); await wait(900);
+  eq('a different driver is asked again: nothing ticked for him', await ticked(), [false, false]);
   for (const k of KEYS) await tick(k);
-  eq('  after his three ticks the record is his', (await recorded() || {}).driver, B);
-  await ev(`location.hash = '#/home'`); await wait(800);
-  eq('  and Home opens', await hash(), '#/home');
+  eq('  after his two ticks the record is his', (await recorded() || {}).driver, B);
 } catch (e) {
   failures++; console.log('FAIL suite threw: ' + (e && e.stack || e));
 } finally {

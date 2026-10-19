@@ -186,37 +186,38 @@ try {
     return x.id === ${JSON.stringify(localId)}; }); return s && s.flow ? s.flow.step : null; })()`);
 
   console.log('\n== trip 1: what Tobin reads, and no payment step ==');
-  eq('he can stand at trip 1', stops[0] ? await standAt(stops[0].id, 'card') : 'NO_STOP', 'OK');
+  /* driver-redesign-1: what he reads before he starts is the stop's first page (drive there). */
+  eq('he can stand at trip 1', stops[0] ? await standAt(stops[0].id, 'navigate') : 'NO_STOP', 'OK');
   await sleep(800);
   const card1 = await screenText();
   ok('the stop says TRIP 1 OF 2', /TRIP 1 OF 2/i.test(card1), card1.slice(0, 500));
   ok('  and to bring 2 Juniors this trip', /2× Junior|2 Juniors/.test(card1), card1.slice(0, 500));
-  ok('  and that the $885 is collected on the last trip', /NO PAYMENT ON THIS TRIP/.test(card1) && /\$885\.00\) is on the last trip/.test(card1), card1.slice(0, 600));
-  ok('  and never asks how they paid', !/How did they pay/i.test(card1));
-  const payTab1 = await js(`(function(){ var n = document.querySelector('.stepper'); return n ? /\\bPay\\b/.test(n.textContent) : false; })()`);
-  eq('the progress bar has no Pay step on trip 1', payTab1, false);
-  eq('  and no Review step on trip 1 (the review is on the last trip)', await js(`(function(){ var n = document.querySelector('.stepper'); return n ? /\\bReview\\b/.test(n.textContent) : null; })()`), false);
+  ok('  and that the $885 is collected on the last trip', /No payment this trip/.test(card1) && /\$885\.00\) is on the last trip/.test(card1), card1.slice(0, 600));
+  ok('  and never asks how they paid', !/How did .* pay/i.test(card1));
+  eq('  six pages on trip 1: no payment choice and no review (the review is on the last trip)', await js(`(document.querySelector('[data-step-label]') || {}).getAttribute ? document.querySelector('[data-step-label]').getAttribute('data-step-label') : null`), '1/6');
   await chrome.screenshot('split-2-driver-trip1-390');
-  eq('trip 1: from the last delivery step', stops[0] ? await standAt(stops[0].id, 'final') : 'NO_STOP', 'OK');
+  eq('trip 1: from the last delivery step (the count)', stops[0] ? await standAt(stops[0].id, 'count') : 'NO_STOP', 'OK');
   await sleep(600);
-  eq('  he can move on', await tapNext(), 'OK');
+  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   /* release-c-1 (owner 2026-10-16): the review is asked on the LAST trip only, so trip 1 has no review step either. */
-  eq('  and the next step is pull away: no payment and no review on trip 1', stops[0] ? await stepOf(stops[0].id) : null, 'pullaway');
+  eq('  and the next page is "No payment this trip.", the last one: no payment and no review on trip 1',
+    [stops[0] ? await stepOf(stops[0].id) : null, await js(`(document.querySelector('#actionbar .btn--primary') || {}).getAttribute('data-act')`)].join('/'), 'nopay/rd-finish');
 
   console.log('\n== trip 2: the payment is here ==');
-  eq('he can stand at trip 2', stops[1] ? await standAt(stops[1].id, 'card') : 'NO_STOP', 'OK');
+  eq('he can stand at trip 2', stops[1] ? await standAt(stops[1].id, 'navigate') : 'NO_STOP', 'OK');
   await sleep(800);
   const card2 = await screenText();
   ok('the stop says TRIP 2 OF 2', /TRIP 2 OF 2/i.test(card2), card2.slice(0, 500));
-  ok('  and shows $885 due', /\$885\.00/.test(card2), card2.slice(0, 500));
   await chrome.screenshot('split-3-driver-trip2-390');
-  eq('trip 2: from the last delivery step', stops[1] ? await standAt(stops[1].id, 'final') : 'NO_STOP', 'OK');
+  eq('trip 2: from the last delivery step (the count)', stops[1] ? await standAt(stops[1].id, 'count') : 'NO_STOP', 'OK');
   await sleep(600);
-  eq('  he can move on', await tapNext(), 'OK');
+  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   eq('  and the next step is payment', stops[1] ? await stepOf(stops[1].id) : null, 'payment');
-  ok('  which asks how they paid', /How did they pay/i.test(await screenText()));
+  const pay2 = await screenText();
+  ok('  which asks how they paid', /How did .+ pay\?/i.test(pay2), pay2.slice(0, 300));
+  ok('  and shows $885 due', /\$885\.00/.test(pay2), pay2.slice(0, 300));
 } catch (e) {
   failures++;
   console.log('FAIL harness threw  ' + JSON.stringify(String(e && e.message || e)));

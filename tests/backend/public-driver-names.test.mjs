@@ -172,8 +172,10 @@ console.log('\n== pairing by id still works ==');
 console.log('\n== the driver app shows the short names as they come ==');
 {
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
-  ok('the picker option is the name the server sent',
-     /'<option value="' \+ esc\(d\.driver_id\) \+ '">' \+ esc\(d\.display_name\) \+ '<\/option>'/.test(shared), null);
+  const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  /* driver-redesign-1 (design D1): the names are buttons, drawn by app.js from the roster the server sent. */
+  ok('the name button is the name the server sent',
+     /data-driver="' \+\s*esc\(d\.driver_id\) \+ '"><span class="rd-name-txt">' \+ esc\(d\.display_name\) \+ '<\/span><\/button>'/.test(app), null);
   ok('  and pairing posts the id', /driver_id: state\.chosenDriverId/.test(shared) || /driver_id: d\.driver_id|driver_id: id/.test(shared), null);
 }
 

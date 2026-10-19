@@ -159,7 +159,7 @@ try {
     ok('  and ordinary practice returns without opening anything',
        /return \{ opened: false, practice: true \}/.test(fn), null);
     ok('  and says what would happen on a real route',
-       /PRACTICE — nothing sent\. On a route this opens Messages to the customer/.test(appJs),
+       /PRACTICE — nothing sent\. On a route this opens your texting app to the customer/.test(appJs),
        null);
 
     /* AND THE ONE EXCEPTION IS BOUNDED TO A NUMBER THAT CANNOT BE REAL.

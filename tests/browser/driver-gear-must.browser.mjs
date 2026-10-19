@@ -13,6 +13,12 @@
  *       done it still cannot start; tapping the two this morning starts it, and HSF's departure list (which
  *       Lyle reads) has them confirmed today.
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): setup is one tap on a name (no gear block
+ * there any more), the leaf blower or broom is no longer a night-before tick (it stays on the departure checklist,
+ * Help), and Prepare for tomorrow draws the two as the design's plain tick rows under "Bring your wheelbarrow and
+ * your strap" with the owner's line under them. Practice keeps the red block. START TODAY keeps the two, fresh,
+ * as the design's standout (red) rows, and the route still cannot start without them this morning.
+ *
  * Screenshots: gear-setup-390, gear-ready-tomorrow-390, gear-start-today-390 (tests/browser/artifacts).
  * Creates a ZZ fixture driver, truck and order on an empty far-future fixture Saturday.
  *
@@ -94,16 +100,14 @@ async function emphasis(screen, shot) {
     const tag = screen + (big ? ' at 320px / 200% text' : ' at 390px');
     ok(tag + ': the YOU BRING block is there', m.present, m);
     if (!m.present) continue;
-    eq(tag + ': wheelbarrow and strap first, the blower or broom after', m.order, ['barrow', 'strap', 'blower']);
-    ok(tag + ': the two are inside the red block, the blower or broom is not',
-       m.rows.length === 3 && m.rows[0].inMust && m.rows[1].inMust && !m.rows[2].inMust, m.rows);
+    eq(tag + ': the wheelbarrow and the strap, and only them (no leaf blower tick)', m.order, ['barrow', 'strap']);
+    ok(tag + ': both inside the red block', m.rows.length === 2 && m.rows[0].inMust && m.rows[1].inMust, m.rows);
     eq(tag + ': the plain words, above the two', [m.line && m.line.text, m.line && m.line.inMust, m.lineBeforeRows], [MUST, true, true]);
     ok(tag + ': the words are big, heavy and red', !!m.line && m.line.fs >= (big ? 40 : 20) && m.line.fw >= 800 && RED.test(m.line.color), m.line);
     ok(tag + ': the block is red', !!m.must && (RED.test(m.must.border) || RED.test(m.must.bg)), m.must);
-    ok(tag + ': the two rows are big and bold, bigger than the blower or broom (quieter)',
-       m.rows.length === 3 && m.rows[0].fs >= (big ? 40 : 20) && m.rows[1].fs >= (big ? 40 : 20) && m.rows[0].fw >= 800 &&
-       m.rows[2].fs < m.rows[0].fs, m.rows.map((r) => [r.id, r.fs, r.fw]));
-    eq(tag + ': still three real checkboxes and nothing else', [m.boxes, m.controls], [3, 0]);
+    ok(tag + ': the two rows are big and bold', m.rows.length === 2 && m.rows[0].fs >= (big ? 40 : 20) && m.rows[1].fs >= (big ? 40 : 20) && m.rows[0].fw >= 800,
+       m.rows.map((r) => [r.id, r.fs, r.fw]));
+    eq(tag + ': still two real checkboxes and nothing else', [m.boxes, m.controls], [2, 0]);
     ok(tag + ': nothing clipped, nothing off screen, no sideways scroll', m.rows.every((r) => r.inside && !r.clipped) && !m.lineClipped && !m.hScroll, m);
     ok(tag + ': no em dash', !/—|–/.test(m.text), m.text);
     if (!big && shot) {
@@ -111,6 +115,37 @@ async function emphasis(screen, shot) {
       await wait(200);
       await chrome.screenshot(shot);
     }
+    if (big) await ev(UNDOUBLE);
+  }
+  await chrome.setViewport(390, 844);
+  await render();
+}
+
+/* Prepare for tomorrow (design D3): the heading, the two plain tick rows, the owner's line under them. */
+async function nightRows(shot) {
+  for (const big of [false, true]) {
+    await chrome.setViewport(big ? 320 : 390, big ? 700 : 844);
+    await render();
+    if (big) await ev(DOUBLE);
+    const m = JSON.parse(await ev(`(function(){ var vw = document.documentElement.clientWidth; var b = document.querySelector('[data-gear="youbring"]');
+      if (!b) return JSON.stringify({ present: false });
+      var head = document.querySelector('#main [data-gear="must-line"]');
+      var rows = Array.prototype.map.call(b.querySelectorAll('label[data-gear-item]'), function (l) { var t = l.querySelector('.rd-tick-txt'), r = l.getBoundingClientRect();
+        return { id: l.getAttribute('data-gear-item'), text: t.textContent.trim(), fs: parseFloat(getComputedStyle(t).fontSize), h: Math.round(r.height),
+          type: (l.querySelector('input') || {}).type, inside: r.left >= -1 && r.right <= vw + 1, clipped: t.scrollWidth > t.clientWidth + 2 }; });
+      return JSON.stringify({ present: true, head: head ? head.textContent.trim() : '', rows: rows,
+        controls: b.querySelectorAll('button, a, select, textarea, input:not([type="checkbox"]), [data-act]:not(input)').length,
+        text: document.getElementById('main').innerText, hScroll: document.documentElement.scrollWidth > vw + 1 }); })()`));
+    const tag = 'Prepare for tomorrow' + (big ? ' at 320px / 200% text' : ' at 390px');
+    ok(tag + ': the block is there', m.present, m);
+    if (!m.present) continue;
+    eq(tag + ': "Bring your wheelbarrow and your strap"', m.head, 'Bring your wheelbarrow and your strap');
+    eq(tag + ': the two, in the design\'s words (no leaf blower tick)', m.rows.map((r) => [r.id, r.text]), [['barrow', 'My wheelbarrow'], ['strap', 'My strap']]);
+    ok(tag + ': real checkboxes, 64px rows, 19px or more', m.rows.every((r) => r.type === 'checkbox' && r.h >= 60 && r.fs >= (big ? 38 : 19)), m.rows);
+    eq(tag + ': nothing but the checkboxes in the block', m.controls, 0);
+    ok(tag + ': the owner\'s line is on the screen', m.text.indexOf(MUST) !== -1, m.text.slice(0, 400));
+    ok(tag + ': nothing clipped, no sideways scroll', m.rows.every((r) => r.inside && !r.clipped) && !m.hScroll, m);
+    if (!big && shot) await chrome.screenshot(shot);
     if (big) await ev(UNDOUBLE);
   }
   await chrome.setViewport(390, 844);
@@ -134,19 +169,16 @@ try {
   ok('one driver, one delivery on ' + DAY, !!driverId && !!(o.data && o.data.order_id));
 
   /* ------------------------------------------------------------ (a) setup */
-  console.log('\n== (a) setup: wheelbarrow and strap first, big and red ==');
+  console.log('\n== (a) setup: one tap on his name, no gear block on the way ==');
   await chrome.setViewport(390, 844);
   await chrome.goto(API + '/');
   await ev(`(async function(){ try { localStorage.clear(); sessionStorage.clear(); } catch(e){}
     try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/'); await wait(1800);
   eq('a fresh phone opens on setup', await ev(`location.hash`), '#/setup');
-  /* Paired the way a driver pairs: his name in the dropdown (by id, never by name). */
   let picked = false;
   for (let i = 0; i < 30 && !picked; i++) {
-    picked = (await ev(`(function(){ var sel = document.getElementById('driverPick'); if (!sel) return 'NO_SELECT';
-      for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === ${J(driverId)}) { sel.selectedIndex = i; sel.dispatchEvent(new Event('change', { bubbles: true })); return 'OK'; }
-      return 'NO_OPTION'; })()`)) === 'OK';
+    picked = (await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(driverId)} + '"]'); if (!b) return 'NO_NAME'; b.click(); return 'OK'; })()`)) === 'OK';
     if (!picked) await wait(1000);
   }
   let paired = false;
@@ -157,37 +189,28 @@ try {
   ok('the phone is paired as him', picked && paired);
   token = await ev(`localStorage.getItem('hsfDriverDeviceToken_v1')`);
   await wait(1500);
-  await ev(`(function(){ var set = function (bind, v) { var el = document.querySelector('[data-bind="' + bind + '"]'); if (!el) return; el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
-    set('settings.truck.year', '2015'); set('settings.truck.make', 'Ford'); set('settings.truck.model', 'F-150'); return 1; })()`);
-  eq('  still on setup', await ev(`location.hash`), '#/setup');
-  await emphasis('setup', 'gear-setup-390');
+  eq('  and it is on Home, set up', await ev(`location.hash`), '#/home');
+  eq('  no gear block was on the way', await ev(`document.querySelectorAll('[data-gear="youbring"]').length`), 0);
+  await chrome.screenshot('gear-setup-390');
 
   /* ------------------------------------------------------------ (a) READY FOR TOMORROW */
   console.log('\n== (a) READY FOR TOMORROW: the same, with nothing ticked for that date ==');
   const ap = await approveDay(call, DAY);
   ok('the day is approved and sent', ap.ok, { status: ap.status, reason: ap.reason });
-  /* Setup the way a driver does it: the three boxes, then SAVE AND START. */
-  for (const k of ['barrow', 'strap', 'blower']) {
-    await ev(`document.querySelector('[data-gear="youbring"] input[data-key="${k}"]').click()`); await wait(450);
-  }
-  await ev(`(function(){ var b = document.querySelector('[data-act="finish-setup"]'); if (b) b.click(); return !!b; })()`); await wait(1200);
-  ok('setup is saved: Home', (await ev(`location.hash`)) === '#/home', JSON.parse(await ev(`JSON.stringify({ hash: location.hash,
-    ticks: Array.prototype.map.call(document.querySelectorAll('[data-gear="youbring"] input'), function(i){ return i.checked; }),
-    toast: ((document.querySelector('.toast') || {}).textContent || ''), paired: (function(){ try { return HSF.shared.status(); } catch (e) { return String(e); } })() })`)));
   /* Setup was long ago: finished, but its ticks are about another date. */
-  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(driverId)}, items: { barrow: true, strap: true, blower: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true }));
+  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(driverId)}, items: { barrow: true, strap: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true }));
     return 1; })()`);
   await ev(`(function(){ return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); })()`);
   for (let i = 0; i < 12; i++) { if (Number(await ev(`HSFApp.getShift().stops.length`)) >= 1) break; await wait(1000); }
   eq('the route is on the phone', Number(await ev(`HSFApp.getShift().stops.length`)), 1);
   await ev(`location.hash = '#/checkapp'`); await wait(900);
-  eq('READY FOR TOMORROW is open', await ev(`location.hash`), '#/checkapp');
-  eq('  nothing ticked for that date', JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear="youbring"] input'), function(i){ return i.checked; }))`)), [false, false, false]);
-  await emphasis('READY FOR TOMORROW', 'gear-ready-tomorrow-390');
+  eq('Prepare for tomorrow is open', await ev(`location.hash`), '#/checkapp');
+  eq('  nothing ticked for that date', JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear="youbring"] input'), function(i){ return i.checked; }))`)), [false, false]);
+  await nightRows('gear-ready-tomorrow-390');
 
   /* ------------------------------------------------------------ (a) Practice */
   console.log('\n== (a) Practice: the same block ==');
-  await ev(`location.hash = '#/home'`); await wait(600);
+  await ev(`location.hash = '#/help'`); await wait(600);
   await ev(`(function(){ var b = document.querySelector('[data-act="goto-practice"]'); if (b) b.click(); return !!b; })()`); await wait(900);
   eq('Practice Mode is open', await ev(`location.hash`), '#/practice');
   await emphasis('Practice', null);
@@ -201,7 +224,7 @@ try {
      Eastern, so an afternoon or evening run saw last night's ticks as this morning's. */
   const lastNight = await ev(`new Date(Date.parse(HSFBusinessDate.addDays(HSFBusinessDate.today(), -1) + 'T23:30:00Z')).toISOString()`);
   await ev(`(function(){
-    localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(driverId)}, items: { barrow: true, strap: true, blower: true }, on: HSFBusinessDate.today(), 'for': ${J(DAY)}, setup: true }));
+    localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(driverId)}, items: { barrow: true, strap: true }, on: HSFBusinessDate.today(), 'for': ${J(DAY)}, setup: true }));
     var all = {}; all[${J(DAY)}] = {
       'DEPARTURE:WHEELBARROW': { state: 'CONFIRMED', note: null, at: ${J(lastNight)}, routeId: null, writeKey: 'rdy_WHEELBARROW_lastnight', sent: true },
       'DEPARTURE:STRAPS': { state: 'CONFIRMED', note: null, at: ${J(lastNight)}, routeId: null, writeKey: 'rdy_STRAPS_lastnight', sent: true } };
@@ -210,11 +233,12 @@ try {
   ok('the night-before gear is all ticked for the day', await ev(`HSFApp.gearConfirmed ? HSFApp.gearConfirmed(${J(DAY)}) : (function(){ var r = JSON.parse(localStorage.getItem(${J(GEAR_KEY)})); return r.for === ${J(DAY)}; })()`));
   await ev(`location.hash = '#/start'`); await wait(2200);
   const BARN = `(function(){ var vw = document.documentElement.clientWidth; var b = document.querySelector('[data-gear="barn"]'); if (!b) return JSON.stringify({ present: false });
-    var line = b.querySelector('[data-gear="must-line"]'), ls = line ? getComputedStyle(line) : null, bs = getComputedStyle(b);
+    var line = document.querySelector('#main [data-gear="must-line"]'), ls = line ? getComputedStyle(line) : null, bs = getComputedStyle(b);
     var rows = Array.prototype.map.call(b.querySelectorAll('[data-act="rdy-toggle"], [data-act="toggle-start"]'), function (r) {
-      var t = r.querySelector('.check-txt'), cs = getComputedStyle(t), rr = r.getBoundingClientRect();
+      var t = r.querySelector('.rd-tick-txt'), cs = getComputedStyle(t), rr = r.getBoundingClientRect();
       return { key: r.getAttribute('data-key'), text: (t.childNodes[0] && t.childNodes[0].textContent || t.textContent).trim(), on: r.getAttribute('aria-pressed') === 'true',
-        fs: parseFloat(cs.fontSize), fw: Number(cs.fontWeight), h: Math.round(rr.height), inside: rr.left >= -1 && rr.right <= vw + 1 }; });
+        fs: parseFloat(cs.fontSize), fw: Number(cs.fontWeight), h: Math.round(rr.height), inside: rr.left >= -1 && rr.right <= vw + 1,
+        border: getComputedStyle(r).borderTopColor + '|' + getComputedStyle(r).backgroundColor }; });
     var first = [].filter.call(document.querySelectorAll('#main h2.h'), function (h) { return /Before you go to the barn/.test(h.textContent); })[0] || null;
     var br = b.getBoundingClientRect();
     /* Only the block is this suite's: the CHECK WEATHER "Needs signal" tag further down is wider than 320 px at 200% on dbbc7095 too. */
@@ -229,29 +253,24 @@ try {
       hScroll: document.documentElement.scrollWidth > vw + 1 }); })()`;
   let barn = JSON.parse(await ev(BARN));
   ok('START TODAY has the barn gear block', barn.present, barn);
-  eq('  with the two, in the owner’s words', (barn.rows || []).map((r) => r.text), ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now']);
-  eq('  recorded on HSF’s departure list (WHEELBARROW, STRAPS)', (barn.rows || []).map((r) => r.key), ['WHEELBARROW', 'STRAPS']);
-  eq('  asked once on the screen (not again in the lists below)', barn.elsewhere, 2);
-  eq('  and NOT ticked, although he ticked everything last night', (barn.rows || []).map((r) => r.on), [false, false]);
+  const gearRows = (barn.rows || []).filter((r) => r.key === 'WHEELBARROW' || r.key === 'STRAPS');
+  eq('  with the two, in the owner’s words', gearRows.map((r) => r.text), ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now']);
+  eq('  recorded on HSF’s departure list (WHEELBARROW, STRAPS)', gearRows.map((r) => r.key), ['WHEELBARROW', 'STRAPS']);
+  eq('  asked once on the screen', barn.elsewhere, 2);
+  eq('  and NOT ticked, although he ticked everything last night', gearRows.map((r) => r.on), [false, false]);
   ok('  under the plain words, big, heavy and red', !!barn.line && barn.line.text === MUST && barn.line.fs >= 20 && barn.line.fw >= 800 && RED.test(barn.line.color), barn.line);
-  ok('  in a red block, before the rest of the list', RED.test(barn.red) && barn.beforeLists, barn);
-  ok('  the two rows are big, bold and thumb-sized', (barn.rows || []).length === 2 && barn.rows.every((r) => r.fs >= 20 && r.fw >= 800 && r.h >= 60 && r.inside), barn.rows);
+  ok('  the two rows stand out in red (the design\'s standout row), big and thumb-sized', gearRows.length === 2 &&
+    gearRows.every((r) => RED.test(r.border) && r.fs >= 18 && r.fw >= 700 && r.h >= 60 && r.inside), gearRows);
   eq('  the night-before boxes are not repeated here', barn.youBring, 0);
   ok('  no sideways scroll', !barn.hScroll);
 
-  /* Everything else done: truck, the home list, the rest of HSF's list. */
-  if (await ev(`!!document.querySelector('[data-act="truck-confirm"]')`)) { await ev(`document.querySelector('[data-act="truck-confirm"]').click()`); await wait(500); }
-  const OTHER = '[data-act="toggle-start"][aria-pressed="false"]:not([disabled]):not([data-key="barrow"]):not([data-key="strap"]), [data-act="rdy-toggle"][aria-pressed="false"]:not([data-key="WHEELBARROW"]):not([data-key="STRAPS"])';
-  for (let i = 0; i < 40; i++) {
-    const did = await ev(`(function(){ var e = document.querySelector(${J(OTHER)}); if (!e) return 0; e.click(); return 1; })()`);
-    if (!did) { await wait(700); if (!(await ev(`!!document.querySelector(${J(OTHER)})`))) break; continue; }
-    await wait(450);
-  }
-  await wait(800);
   const startBtn = async () => JSON.parse(await ev(`JSON.stringify((function(){ var b = document.querySelector('[data-act="start-route-now"]'); return b ? { text: b.textContent.trim(), disabled: !!b.disabled } : null; })())`));
+  /* The one-load day's own row (the load on the truck) is ticked; only the two remain. */
+  if (await ev(`!!document.querySelector('[data-gear="barn"] [data-key="load"][aria-pressed="false"]')`)) { await ev(`document.querySelector('[data-gear="barn"] [data-key="load"]').click()`); await wait(700); }
   let sb = await startBtn();
-  ok('everything else done: the route still cannot start', !!sb && sb.disabled && /Confirm every item first/.test(sb.text), sb);
-  ok('  and the screen says 2 items are left', /2 items left to confirm/.test(await ev(`document.getElementById('main').innerText`)));
+  ok('everything else done: the route still cannot start, the button says what is missing', !!sb && sb.disabled && /^Tick (both|all \d) to start$/.test(sb.text), sb);
+  ok('  a forced tap does not start it', await ev(`(function(){ var b = document.querySelector('[data-act="start-route-now"]'); b.removeAttribute('disabled'); b.click(); return !HSFApp.getShift().startRouteSent; })()`));
+  await wait(600); await render();
   await ev(`(function(){ var b = document.querySelector('[data-gear="barn"]'); window.scrollTo(0, Math.max(0, b.getBoundingClientRect().top + window.pageYOffset - 70)); return 1; })()`); await wait(250);
   await chrome.screenshot('gear-start-today-390');
   {
@@ -265,7 +284,7 @@ try {
     await ev(`document.querySelector('[data-gear="barn"] [data-key="${k}"]').click()`); await wait(700);
   }
   barn = JSON.parse(await ev(BARN));
-  eq('this morning he taps the two: both ticked', (barn.rows || []).map((r) => r.on), [true, true]);
+  eq('this morning he taps the two: both ticked', (barn.rows || []).filter((r) => r.key === 'WHEELBARROW' || r.key === 'STRAPS').map((r) => r.on), [true, true]);
   for (let i = 0; i < 10; i++) { sb = await startBtn(); if (sb && !sb.disabled) break; await wait(600); }
   ok('  and the route can start', !!sb && !sb.disabled, sb);
   let srv = null;

@@ -16,6 +16,12 @@
  *   - no em dash in the words;
  *   - Practice's wheelbarrow and cleanup steps carry "(your own wheelbarrow)" and "(your own broom or blower)".
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): tapping a name is the whole setup, so the
+ * block is no longer on setup; the night before it is Prepare for tomorrow's "Bring your wheelbarrow and your
+ * strap" with the two tick boxes; Practice keeps the YOU BRING block (the whole sentence, the blower or broom
+ * included, with the two boxes that decide whether he can drive); the counter and cleanup pages are gone from a
+ * stop, so the "(your own wheelbarrow)" reminder lives where a driver chooses the scenario.
+ *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/driver-required-gear.browser.mjs */
 import { mkdirSync } from 'node:fs';
@@ -70,14 +76,15 @@ const MEASURE_SRC = `function(){
   if (!b) return JSON.stringify({ present: false, count: 0 });
   window.scrollTo(0, Math.max(0, b.getBoundingClientRect().top + (window.pageYOffset || 0) - 150));
   var r = b.getBoundingClientRect();
-  var p = b.querySelector('p');
+  var p = b.querySelector('p') || b.querySelector('.rd-tick-txt');
   var fs = p ? parseFloat(getComputedStyle(p).fontSize) : 0;
   var cs = getComputedStyle(b);
-  var clipped = Array.prototype.some.call(b.querySelectorAll('*'), function(k){ return k.scrollWidth > k.clientWidth + 2; }) || b.scrollWidth > b.clientWidth + 2;
+  var clippedBy = Array.prototype.filter.call(b.querySelectorAll('*'), function(k){ return k.scrollWidth > k.clientWidth + 2; }).map(function (k) { return k.tagName + '.' + k.className; });
+  var clipped = clippedBy.length > 0 || b.scrollWidth > b.clientWidth + 2;
   return JSON.stringify({
     present: true,
     count: document.querySelectorAll('[data-gear="youbring"]').length,
-    head: ((b.querySelector('strong') || {}).textContent || '').trim(),
+    head: ((b.querySelector('strong') || document.querySelector('#main [data-gear="must-line"]') || {}).textContent || '').trim(), night: !!b.closest('.rd'),
     sentence: ((p || {}).textContent || '').trim(),
     text: (b.innerText || '').replace(/\\s+/g, ' ').trim(),
     controls: b.querySelectorAll('button, a, select, textarea, input:not([type="checkbox"]), [data-act]:not(input)').length,
@@ -85,7 +92,7 @@ const MEASURE_SRC = `function(){
     shown: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0,
     inside: r.left >= -1 && r.right <= vw + 1,
     hScroll: document.documentElement.scrollWidth > vw + 1,
-    clipped: clipped,
+    clipped: clipped, clippedBy: clippedBy,
     fontPx: fs,
     vw: vw,
     wide: Array.prototype.filter.call(document.querySelectorAll('body *'), function(k){ var q = k.getBoundingClientRect(); return q.width > 0 && q.right > vw + 1 && !b.contains(k); })
@@ -117,10 +124,10 @@ async function checkBlock(screen, shotName) {
     ok(tag + ': the YOU BRING block is there', m.present && m.shown, m);
     if (!m.present) continue;
     eq(tag + ': exactly one block', m.count, 1);
-    eq(tag + ': it says YOU BRING', m.head, 'YOU BRING');
-    eq(tag + ': the exact words', m.sentence, SENTENCE);
+    if (m.night) eq(tag + ': it says "Bring your wheelbarrow and your strap"', m.head, 'Bring your wheelbarrow and your strap');
+    else { eq(tag + ': it says YOU BRING', m.head, 'YOU BRING'); eq(tag + ': the exact words', m.sentence, SENTENCE); }
     ok(tag + ': no em dash', !/—|–/.test(m.text), m.text);
-    eq(tag + ': no button or link in it, only the three tick boxes', [m.controls, m.boxes], [0, 3]);
+    eq(tag + ': no button or link in it, only the two tick boxes (the wheelbarrow and the strap)', [m.controls, m.boxes], [0, 2]);
     ok(tag + ': readable text', m.fontPx >= (big ? 28 : 14), m.fontPx);
     ok(tag + ': inside the screen', m.inside, m);
     ok(tag + ': no sideways scroll', !m.hScroll, { hScroll: m.hScroll, vw: m.vw, wide: m.wide });
@@ -144,10 +151,10 @@ try {
     try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/'); await wait(1800);
   eq('a fresh phone opens on the setup screen', await ev(`location.hash`), '#/setup');
-  await ev(`(function(){
-    var sel = document.getElementById('driverPick'); var want = ${J(DRIVER_ID)};
-    for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
-    sel.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  for (let i = 0; i < 20; i++) {
+    const r = await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(DRIVER_ID)} + '"]'); if (!b) return 0; b.click(); return 1; })()`);
+    if (r) break; await wait(1000);
+  }
   let paired = false;
   for (let i = 0; i < 24 && !paired; i++) {
     await wait(1000);
@@ -155,30 +162,26 @@ try {
   }
   ok('the phone is paired', paired);
   await wait(4200);
-  eq('the header carries the driver\'s name', await ev(`(document.getElementById('appbarName')||{}).textContent||''`), DRIVER_NAME);
-  eq('  still on the setup screen', await ev(`location.hash`), '#/setup');
-  await checkBlock('after pairing (setup screen)', 'after-pairing');
+  eq('the header carries the driver\'s name (for a screen reader)', await ev(`(document.getElementById('appbarName')||{}).textContent||''`), DRIVER_NAME);
+  eq('  and the phone is on Home: one tap was the whole setup', await ev(`location.hash`), '#/home');
 
   /* ------------------------------------------- the phone is set up; home */
   await ev(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); s.configured = true; s.settingsVersion = 3;
     localStorage.setItem('hsf_driver_settings_v1', JSON.stringify(s)); return 1; })()`);
   /* Setup is done and he has ticked what he brings (the check-off itself is driver-gear-checkoff's). */
-  await tickGear(chrome);
   await chrome.goto(API + '/'); await wait(1800);
 
   /* ------------------------------------------------------- (c) tomorrow */
   console.log('\n== (c) the night-before screen ==');
   await ev(`(function(){ location.hash = '#/checkapp'; return 1; })()`); await wait(900);
-  eq('READY FOR TOMORROW is open', await ev(`location.hash`), '#/checkapp');
-  await checkBlock('READY FOR TOMORROW', 'tomorrow');
-  const tomorrowOrder = await ev(`(function(){ var b = document.querySelector('[data-gear="youbring"]'); var cards = Array.prototype.slice.call(document.querySelectorAll('#main .card'));
-    return JSON.stringify({ blockBeforeCards: !!b && cards.every(function(c){ return b.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING; }),
-      checkAgain: !!document.querySelector('[data-act="run-app-check"]') }); })()`);
-  ok('  it sits above the checks and CHECK AGAIN is still there', JSON.parse(tomorrowOrder).blockBeforeCards && JSON.parse(tomorrowOrder).checkAgain, tomorrowOrder);
+  eq('Prepare for tomorrow is open', await ev(`location.hash`), '#/checkapp');
+  await checkBlock('Prepare for tomorrow', 'tomorrow');
+  ok('  the I\'m ready button is below it, in the bottom bar', await ev(`!!document.querySelector('#actionbar [data-act="rd-ready"]')`));
+  await tickGear(chrome);
 
   /* ---------------------------------------------- (b) start of Practice */
   console.log('\n== (b) the start of Practice Mode ==');
-  await ev(`(function(){ location.hash = '#/home'; return 1; })()`); await wait(700);
+  await ev(`(function(){ location.hash = '#/help'; return 1; })()`); await wait(700);
   await ev(`document.querySelector('[data-act="goto-practice"]').click()`); await wait(700);
   eq('Practice Mode is open', await ev(`location.hash`), '#/practice');
   eq('  and it is practice', await ev(`HSFApp.isPracticeMode()`), true);
@@ -218,16 +221,10 @@ try {
   };
 
   const count = await stepText('juniorCount', 'count');
-  ok('the count step opens in practice', /THIS LOAD \/ WHEELBARROW/i.test(count.text), count);
-  ok('  and its "how the counter works" note says "(your own wheelbarrow)"', /count ONE wheelbarrow at a time \(your own wheelbarrow\)/.test(count.text), count.text.slice(0, 600));
-  await stepLayout('count step', 'count ONE wheelbarrow at a time (your own wheelbarrow)', 'gear-practice-count-320');
-
+  ok('the count page opens in practice (Stack and count)', /Stack and count/.test(count.text), count);
+  ok('  with the counter that starts at the expected number', await ev(`!!document.querySelector('.rd-counter input')`));
   const clean = await stepText('typical', 'cleanup');
-  ok('the cleanup step opens in practice', /Leave the area better than you found it/.test(clean.text), clean);
-  ok('  and says "(your own broom or blower)"', /\(your own broom or blower\)/.test(clean.text), clean.text.slice(0, 500));
-  ok('  and the confirm tap is still the same tap', /TAP TO CONFIRM: area cleaned with my blower or broom/.test(clean.text), clean.text.slice(0, 500));
-  ok('  no em dash in the reminder', !/—/.test((clean.text.match(/Clean it with[^.]*\./) || [''])[0]), clean.text);
-  await stepLayout('cleanup step', '(your own broom or blower)', 'gear-practice-cleanup-320');
+  ok('a stop saved on the old cleanup step opens on a page that exists (not a blank screen)', /Step \d of \d/.test(clean.text), clean.text.slice(0, 300));
 
   /* The list a driver reads after a run names the same thing. */
   const labels = JSON.parse(await ev(`(function(){ return JSON.stringify({ alive: typeof HSFApp.render === 'function' }); })()`));

@@ -13,6 +13,10 @@
  *   5. A phone that said no sees where to turn alerts back on.
  * Screenshots: driver-alerts-steps-390, driver-alerts-button-390, driver-alerts-settings-390.
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): Home has no cards. "Turn on alerts" is a
+ * quiet button above the one red button, only while alerts are off and he can turn them on; the Home Screen steps
+ * and the blocked words live on Help (Turn on alerts -> This phone), where a driver looks for a setting.
+ *
  *   node tests/browser/driver-alerts.browser.mjs */
 import { createServer } from 'node:http';
 import { Chrome } from './_chrome.mjs';
@@ -93,34 +97,39 @@ try {
   await js(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`);
   await refresh();
 
-  console.log('\n== 1. an iPhone in a Safari tab: the three steps, no button ==');
+  console.log('\n== 1. an iPhone in a Safari tab: the three steps, on Help, no button ==');
   {
-    const card = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('#main [data-alerts]'); if (!c) return null;
-      return { kind: c.getAttribute('data-alerts'), steps: c.querySelectorAll('ol li').length, text: c.innerText, buttons: c.querySelectorAll('.btn').length }; })())`));
-    eq('Home shows the Home Screen steps', card && card.kind, 'home-screen');
+    eq('Home says nothing about alerts (a button that cannot work here is not offered)', await js(`!!document.querySelector('[data-alerts]') || /alerts/i.test(document.getElementById('actionbar').innerText)`), false);
+    await js(`(function(){ location.hash = '#/help'; HSFApp.render(); return 1; })()`); await wait(400);
+    ok('Help offers Turn on alerts, which says how on this phone', /Turn on alerts/.test(await mainText()) && /How to, on this phone/.test(await mainText()));
+    await js(`(function(){ location.hash = '#/setup'; HSFApp.render(); return 1; })()`); await wait(500);
+    const card = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('[data-alerts-settings]'); if (!c) return null;
+      return { kind: c.getAttribute('data-alerts-settings'), steps: c.querySelectorAll('ol li').length, text: c.innerText, buttons: c.querySelectorAll('.btn').length }; })())`));
+    eq('  the steps are there', card && card.kind, 'NEEDS_HOME_SCREEN');
     ok('  three plain steps: Share, Add to Home Screen, open HSF from the Home Screen', !!card && card.steps === 3 &&
       /Share/.test(card.text) && /Add to Home Screen/.test(card.text) && /from your Home Screen/.test(card.text), card);
     eq('  and no button that cannot work here', card && card.buttons, 0);
     ok('  no sideways scroll', !(await js(`document.documentElement.scrollWidth > window.innerWidth + 1`)));
     await chrome.screenshot('driver-alerts-steps-390');
+    await js(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(300);
   }
 
   console.log('\n== 2. the same iPhone from the Home Screen: ONE big button ==');
   {
     await js(`localStorage.setItem('zz_standalone', '1')`);
     await refresh();
-    const card = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('#main [data-alerts]'); if (!c) return null;
+    const card = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('#actionbar [data-alerts]'); if (!c) return null;
       var b = c.querySelector('.btn'); return { kind: c.getAttribute('data-alerts'), buttons: c.querySelectorAll('.btn').length,
-        label: b ? b.innerText.trim() : '', act: b ? b.getAttribute('data-act') : '', h: b ? b.getBoundingClientRect().height : 0 }; })())`));
-    eq('Home shows the alerts card with one button', [card && card.kind, card && card.buttons], ['off', 1]);
-    eq('  TURN ON ALERTS', card && card.label, 'TURN ON ALERTS');
-    ok('  big enough to hit with a thumb (48px or more)', !!card && card.h >= 48, card);
-    eq('  and Home still has ONE primary (red) button: the day\'s next step', await js(`document.querySelectorAll('#main .btn--primary').length`), 1);
-    const order = await js(`(function(){ var m = document.getElementById('main'); var a = m.querySelector('[data-alerts]'); var p = m.querySelector('.btn--big:not([data-act="alerts-on"])');
-      return a && p ? !!(p.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) : null; })()`);
-    ok('  below the day\'s one next action, never above it', order === true, order);
+        label: b ? b.innerText.trim() : '', act: b ? b.getAttribute('data-act') : '', h: b ? b.getBoundingClientRect().height : 0, cls: b ? b.className : '' }; })())`));
+    eq('Home shows Turn on alerts, one button', [card && card.kind, card && card.buttons], ['off', 1]);
+    eq('  Turn on alerts', card && card.label, 'Turn on alerts');
+    ok('  big enough to hit with a thumb (48px or more), quiet (not red)', !!card && card.h >= 48 && !/btn--primary/.test(card.cls), card);
+    eq('  and Home still has ONE red button: the day\'s next step', await js(`document.querySelectorAll('#main .btn--primary, #actionbar .btn--primary').length`), 1);
+    const order = await js(`(function(){ var m = document.getElementById('actionbar'); var a = m.querySelector('[data-alerts]'); var p = m.querySelector('.btn--primary');
+      return a && p ? !!(a.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) : null; })()`);
+    ok('  a second choice, above the red button in the bottom bar', order === true, order);
     await chrome.screenshot('driver-alerts-button-390');
-    await js(`document.querySelector('#main [data-act="alerts-on"]').click()`);
+    await js(`document.querySelector('#actionbar [data-act="alerts-on"]').click()`);
     ok('one tap: alerts are on', await waitFor(`HSF.shared.alertsState().state === 'ON'`, 15000), await js(`JSON.stringify(HSF.shared.alertsState())`));
     const g = await api('/api/driver/push-subscription?endpoint=' + encodeURIComponent(ENDPOINT), { token });
     ok('  HSF has this phone, for this driver', g.status === 200 && g.data.this_phone.on === true, g.data);
@@ -129,8 +138,8 @@ try {
   console.log('\n== 3. on: Home says nothing; Settings has the test ==');
   {
     await js(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400);
-    eq('Home has no alerts card once they are on', await js(`!!document.querySelector('#main [data-alerts]')`), false);
-    ok('  and no alerts words at all', !/TURN ON ALERTS|Get HSF alerts/.test(await mainText()));
+    eq('Home has no alerts button once they are on', await js(`!!document.querySelector('[data-alerts]')`), false);
+    ok('  and no alerts words at all', !/Turn on alerts|TURN ON ALERTS|Get HSF alerts/i.test(await mainText() + await js(`document.getElementById('actionbar').innerText`)));
     await js(`(function(){ location.hash = '#/setup'; HSFApp.render(); return 1; })()`); await wait(600);
     const s = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('[data-alerts-settings]'); if (!c) return null;
       return { state: c.getAttribute('data-alerts-settings'), text: c.innerText, test: !!c.querySelector('[data-act="alerts-test"]') }; })())`));
@@ -181,8 +190,10 @@ try {
     await js(`(function(){ localStorage.setItem('zz_perm', 'denied'); return 1; })()`);
     await js(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`);
     await refresh();
-    const c = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('#main [data-alerts]'); return c ? { kind: c.getAttribute('data-alerts'), text: c.innerText } : null; })())`));
-    ok('Home: alerts are blocked, and the words say Settings > Notifications > HSF > Allow Notifications', !!c && c.kind === 'blocked' &&
+    eq('Home: no alerts button (nothing he can tap there would work)', await js(`!!document.querySelector('[data-alerts]')`), false);
+    await js(`(function(){ location.hash = '#/setup'; HSFApp.render(); return 1; })()`); await wait(500);
+    const c = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('[data-alerts-settings]'); return c ? { kind: c.getAttribute('data-alerts-settings'), text: c.innerText } : null; })())`));
+    ok('This phone (from Help): alerts are blocked, and the words say Settings > Notifications > HSF > Allow Notifications', !!c && c.kind === 'BLOCKED' &&
       /Settings/.test(c.text) && /Notifications/.test(c.text) && /Allow Notifications/.test(c.text), c);
   }
 } catch (e) {

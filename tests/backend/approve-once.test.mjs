@@ -65,11 +65,12 @@ ok('the Driver app leads with WHO ARE YOU?', /WHO ARE YOU\?/.test(shared));
  * So the assertions are inverted rather than deleted. The dropdown is
  * REQUIRED, and the vocabulary of approval is the thing asserted absent —
  * the full banned-copy scan lives in pairing-is-one-tap.test.mjs. */
-ok('the dropdown is the control', /<select id="driverPick"/.test(shared));
-ok('and it invites a tap rather than a spelling',
-  /Tap here and choose your name/.test(shared));
+/* driver-redesign-1 (design D1): the names themselves are the buttons, drawn by app.js, one tap each. */
+const appSrc = readFileSync(new URL('../../app.js', import.meta.url), 'utf8');
+ok('the names are the control', /data-act="shared-pick-name" data-driver="/.test(appSrc));
+ok('and it invites a tap rather than a spelling', /Tap your name\./.test(appSrc));
 ok('choosing a name is stated to be the whole setup',
-  /Choose your name\. That sets this phone up/.test(shared));
+  /TAPPING A NAME IS THE WHOLE SETUP/.test(appSrc) && /function rdAutoConfigure/.test(appSrc));
 ok('THIS IS ME is gone — a name is not confirmed twice',
   !/>THIS IS ME</.test(shared));
 /* Comments are stripped first: a comment describing the flow that was
@@ -80,8 +81,7 @@ const sharedVisible = shared.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/
 ok('no driver-visible approval survives',
   !/REQUEST ACCESS/.test(sharedVisible) && !/Waiting for approval/.test(sharedVisible) &&
   !/has to approve/.test(sharedVisible), 'approval copy survived in driver-shared.mjs');
-ok('and an unlisted name still has a real next step',
-  /not on this list/.test(shared) && /shared-ask-to-be-added/.test(shared));
+ok('and an unlisted name still has a real next step', /Not on the list\? Call the owner/.test(appSrc));
 /* 5.0H.14: there is no code box to put anywhere. */
 ok('the Driver screen offers no code entry at all',
   !/Use a code instead/.test(shared) && !/pairCode/.test(shared) &&

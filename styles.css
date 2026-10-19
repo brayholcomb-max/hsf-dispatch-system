@@ -930,3 +930,203 @@ img[data-zoomable] { cursor: zoom-in; }
 .pkgpick { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
 .pkgpick-img { flex: 0 0 auto; width: 76px; height: 76px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }
 .pkgpick .btn { flex: 1 1 auto; margin: 0; }
+
+/* =====================================================================
+   DRIVER REDESIGN 1 (owner-approved Claude Design "HSF Simplified Flows", 2026-10-18)
+   =====================================================================
+   The owner's first look at the release-c Driver (10/18): "immediately overwhelming". Three things at the top,
+   a required message, a big banner, tabs he did not know. The rule that came out of it: ONE THING AT A TIME,
+   page by page. Every screen below is one title, what it needs, and ONE red main button at the bottom in thumb
+   reach. A second choice is a quiet button (white, grey border) or a text button (no border). Status shows only
+   when something is wrong, as one problem banner that takes the main button until it is handled.
+
+   Fonts are the design's: Archivo for headings and buttons, Public Sans for reading. Both SIL Open Font
+   License, served from this app (latin subset, precached) so a phone at the barn with no signal draws the
+   same screen. A phone that cannot load them falls back to the system font and nothing moves. */
+@font-face {
+  font-family: 'Archivo'; font-style: normal; font-weight: 600 900; font-display: swap;
+  src: url('./assets/fonts/archivo-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Public Sans'; font-style: normal; font-weight: 400 700; font-display: swap;
+  src: url('./assets/fonts/public-sans-latin.woff2') format('woff2');
+}
+:root {
+  --font-head: 'Archivo', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-body: 'Public Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --appbar-h: 60px;
+}
+body { font-family: var(--font-body); }
+.btn, .opt, .modal-title, h1, h2, h3 { font-family: var(--font-head); }
+
+/* App bar: HSF (or ‹ Back) on the left, Help on the right. Nothing else. */
+.appbar { gap: 0; padding: var(--safe-t) 8px 0; border-bottom: 1px solid var(--surface-2); justify-content: space-between; }
+.appbar-mark {
+  display: flex; align-items: center; height: 48px; padding: 0 12px;
+  font-family: var(--font-head); font-weight: 900; font-size: 20px; color: var(--brand);
+  cursor: pointer; user-select: none;
+}
+.appbar-mark[hidden] { display: none; }
+.appbar-back, .appbar-help {
+  flex: 0 0 auto; height: 48px; padding: 0 14px; min-width: 48px;
+  display: flex; align-items: center; gap: 6px;
+  background: none; border: 0; border-radius: 10px;
+  font-family: var(--font-head); font-weight: 700; font-size: 17px; color: var(--ink);
+  cursor: pointer;
+}
+.appbar-back { padding-left: 12px; }
+.appbar-back span { font-size: 26px; line-height: 1; margin-top: -3px; }
+.appbar-back[hidden], .appbar-help[hidden] { display: none; }
+.appbar-back:active, .appbar-help:active { background: var(--surface-2); }
+.appbar-gap { flex: 1 1 auto; }
+
+/* A page: content first, the bottom bar (actionbar) holds the buttons. */
+.rd { padding-top: 12px; }
+.rd--home { padding-top: 28px; }
+.rd > * { margin: 0 0 14px; }
+.rd > :last-child { margin-bottom: 0; }
+.rd-kicker { font-family: var(--font-head); font-weight: 700; font-size: 17px; color: var(--brand); }
+.rd-step { font-family: var(--font-head); font-weight: 700; font-size: 16px; color: var(--muted); }
+.rd-label { font-family: var(--font-head); font-weight: 700; font-size: 16px; color: var(--muted); }
+.rd-h1 {
+  font-family: var(--font-head); font-weight: 800; font-size: 32px; line-height: 1.1;
+  letter-spacing: -0.01em; color: var(--ink); overflow-wrap: anywhere;
+}
+.rd--home .rd-h1 { font-size: 38px; line-height: 1.08; }
+.rd-sub { font-size: 19px; color: var(--ink-2); overflow-wrap: anywhere; }
+.rd-big { font-size: 21px; color: var(--ink); overflow-wrap: anywhere; }
+.rd-addr { font-size: 20px; overflow-wrap: anywhere; }
+.rd-strong { font-family: var(--font-head); font-weight: 700; font-size: 18px; }
+.rd-box { background: var(--surface); border-radius: var(--r); padding: 16px 18px; font-size: 19px; }
+.rd-box b, .rd-box strong { font-family: var(--font-head); font-weight: 800; font-size: 24px; }
+.rd-note-label { display: block; font-family: var(--font-head); font-weight: 700; font-size: 15px; color: var(--muted); }
+.rd-note-text { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.rd-money { font-family: var(--font-head); font-weight: 900; font-size: 52px; line-height: 1; font-variant-numeric: tabular-nums; }
+
+/* Say this card: light, not black, so it reads in sun. */
+.rd-say { background: var(--surface); border-radius: var(--r-lg); padding: 18px; font-size: 19px; line-height: 1.5; font-weight: 500; overflow-wrap: anywhere; }
+
+/* Main, quiet and text buttons. */
+.rd-main {
+  min-height: 64px; border-radius: var(--r); background: var(--brand); border: 2px solid var(--brand); color: #fff;
+  font-family: var(--font-head); font-weight: 800; font-size: 21px; letter-spacing: 0;
+}
+.rd-main[disabled], .rd-main.is-off { background: var(--surface-2); border-color: var(--surface-2); color: var(--muted); font-size: 20px; opacity: 1; }
+.rd-quiet { min-height: 56px; border-radius: var(--r); border: 2px solid var(--line); background: var(--bg); font-family: var(--font-head); font-weight: 700; font-size: 18px; }
+.rd-text { min-height: 52px; border: 0; background: none; color: var(--ink-2); font-family: var(--font-head); font-weight: 700; font-size: 17px; }
+.rd-text:active { background: var(--surface); }
+.rd-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.rd-two > .btn { margin: 0; }
+.actionbar .rd-text { margin-bottom: 4px; }
+.actionbar.rd-bar { padding-top: 12px; padding-bottom: calc(24px + var(--safe-b)); border-top-color: var(--surface-2); }
+
+/* Tick row: 64px, 30px box; ticked is green; the standout one is red on red tint with a small label. */
+.rd-tick {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px;
+  padding: 12px 16px; margin: 0 0 10px; text-align: left; cursor: pointer;
+  background: var(--bg); border: 2px solid var(--line); border-radius: var(--r);
+  font-family: var(--font-body); font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.35;
+}
+.rd-tick-box {
+  /* 30px at the app's size, in em so a phone set to big text grows the box with its tick. */
+  flex: 0 0 auto; font-size: 18px; line-height: 1; width: 1.667em; height: 1.667em; border: 2px solid var(--line-strong); border-radius: 7px;
+  display: flex; align-items: center; justify-content: center; color: transparent; font-weight: 800; background: var(--bg);
+}
+.rd-tick-txt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rd-tick[aria-pressed="true"], .rd-tick.is-on { border-color: var(--ok); background: var(--ok-tint); }
+.rd-tick[aria-pressed="true"] .rd-tick-box, .rd-tick.is-on .rd-tick-box { background: var(--ok); border-color: var(--ok); color: #fff; }
+.rd-tick--standout { border: 3px solid var(--brand); background: var(--brand-tint); padding: 12px 15px; }
+.rd-tick--standout .rd-tick-box { border-color: var(--brand); }
+.rd-tick--standout .rd-tick-txt { font-weight: 700; font-size: 18px; }
+.rd-tick-flag { display: block; font-family: var(--font-head); font-weight: 800; font-size: 14px; color: var(--brand); letter-spacing: 0.02em; }
+.rd-tick--standout[aria-pressed="true"] { border-color: var(--ok); background: var(--ok-tint); }
+.rd-tick--standout[aria-pressed="true"] .rd-tick-flag { color: var(--ok); }
+.rd-ticks > .rd-tick:last-child { margin-bottom: 0; }
+label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+
+/* Choice row: a radio list, 58px rows, the chosen one has a 3px ink border. */
+.rd-choices { display: grid; gap: 10px; }
+.rd-choice {
+  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 0 16px;
+  background: var(--bg); border: 2px solid var(--line); border-radius: var(--r); cursor: pointer;
+  font-family: var(--font-body); font-size: 19px; font-weight: 600; color: var(--ink); text-align: left;
+}
+.rd-choice-dot { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 99px; border: 2px solid var(--line-strong); box-sizing: border-box; }
+.rd-choice[aria-pressed="true"] { border: 3px solid var(--ink); padding: 0 15px; font-weight: 700; }
+.rd-choice[aria-pressed="true"] .rd-choice-dot { border: 8px solid var(--ink); }
+
+/* Counter: minus, the number, plus. 72px tall. The number is an input: tap it to type. */
+.rd-counter { display: grid; grid-template-columns: 72px 1fr 72px; gap: 10px; align-items: stretch; }
+.rd-counter .btn { margin: 0; height: 72px; min-height: 72px; padding: 0; border: 2px solid var(--line); border-radius: var(--r); font-size: 30px; font-weight: 800; }
+.rd-counter input {
+  width: 100%; min-width: 0; height: 72px; box-sizing: border-box; text-align: center;
+  border: 2px solid var(--ink); border-radius: var(--r); background: var(--bg);
+  font-family: var(--font-head); font-weight: 800; font-size: 36px; font-variant-numeric: tabular-nums;
+}
+.rd-counter-lbl { font-family: var(--font-head); font-weight: 700; font-size: 16px; color: var(--muted); margin: 6px 0 8px; }
+
+/* List row: 56px, label left, › right. */
+.rd-list { margin: 0; }
+.rd-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 56px;
+  padding: 8px 0; background: none; border: 0; border-bottom: 1px solid var(--surface-2); border-radius: 0;
+  font-family: var(--font-body); font-size: 19px; font-weight: 600; color: var(--ink); text-align: left;
+  text-decoration: none; cursor: pointer; margin: 0;
+}
+.rd-row::after { content: '\203A'; flex: 0 0 auto; font-size: 24px; color: var(--line-strong); }
+.rd-row:last-child { border-bottom: 0; }
+.rd-row-txt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rd-row small { display: block; font-size: 15px; font-weight: 500; color: var(--muted); }
+.rd-sec { font-family: var(--font-head); font-weight: 700; font-size: 15px; color: var(--muted); margin: 14px 0 2px; }
+.rd-sec:first-of-type { margin-top: 6px; }
+
+/* Your stops, the night before: a number, the name, the town and the trip. */
+.rd-stops { list-style: none; margin: 0; padding: 0; }
+.rd-stops li { margin: 0; }
+.rd-stops a {
+  display: flex; gap: 14px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--surface-2);
+  color: var(--ink); text-decoration: none;
+}
+.rd-stops li:last-child a { border-bottom: 0; }
+.rd-stops .rd-stops-n { font-family: var(--font-head); font-weight: 800; color: var(--brand); }
+.rd-stops .rd-stops-name { display: block; font-family: var(--font-head); font-weight: 700; font-size: 19px; overflow-wrap: anywhere; }
+.rd-stops .rd-stops-sub { display: block; color: var(--muted); font-size: 16px; }
+
+/* Problem banner: only when something is wrong. A title, one line, one main button. Dims the rest. */
+.rd-banner {
+  margin: -16px -16px 16px; padding: 20px; background: var(--brand-tint); border-bottom: 3px solid var(--brand);
+}
+.rd-banner > * { margin: 0 0 14px; }
+.rd-banner > :last-child { margin-bottom: 0; }
+.rd-banner-title { font-family: var(--font-head); font-weight: 800; font-size: 24px; line-height: 1.15; color: var(--brand-dark); }
+.rd-banner-text { font-size: 18px; }
+.rd-banner .btn { margin-bottom: 0; }
+.rd-banner .rd-text { min-height: 44px; }
+.rd-dim { opacity: 0.45; }
+.actionbar .rd-dim .btn, .rd-dim .btn { pointer-events: none; }
+
+/* Done screen: green check, short title, what is next, one button. */
+.rd-done-check {
+  width: 80px; height: 80px; border-radius: 99px; background: var(--ok); color: #fff;
+  display: flex; align-items: center; justify-content: center; font-size: 44px; font-weight: 800;
+}
+.rd--done { padding-top: 40px; }
+.rd--done .rd-h1 { font-size: 40px; line-height: 1.05; }
+.rd-next { font-size: 22px; line-height: 1.35; overflow-wrap: anywhere; }
+
+/* The names on the first screen: the names are the action. */
+.rd-names { display: grid; gap: 12px; }
+.rd-name {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 64px;
+  padding: 0 18px; margin: 0; border: 2px solid var(--line); border-radius: var(--r); background: var(--bg);
+  font-family: var(--font-head); font-weight: 700; font-size: 21px; color: var(--ink); text-align: left; cursor: pointer;
+}
+.rd-name::after { content: '\203A'; color: var(--line-strong); }
+.rd-name-txt { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 340px) {
+  .rd-h1 { font-size: 28px; }
+  .rd--home .rd-h1 { font-size: 32px; }
+  .rd-money { font-size: 44px; }
+  .rd-counter { grid-template-columns: 60px 1fr 60px; }
+}

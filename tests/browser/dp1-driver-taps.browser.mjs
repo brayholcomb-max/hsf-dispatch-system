@@ -15,6 +15,13 @@
  *     NOTE: the Driver's CSS is in px, so a 200% root font changes nothing on this app (design-perf
  *     checkpoint item 14, not in this pass); the check is still run so a later rem change is held.
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): a delivery is now the design's pages (drive
+ * there and park, the five agenda points then Done, the moisture test, placement, the count confirmed, payment,
+ * the review). The ETA text, the photo match, cleanup, the completion photo, showing the result and pull away are
+ * no longer pages, so they are not asked; the count at the door, the payment method and the amount still are,
+ * and the facts the server reads (PARKED, DELIVERED with the count, PAYMENT, REVIEW_STATUS, COMPLETE) are recorded.
+ * The morning asks the wheelbarrow and the strap, fresh, and nothing twice; GO records the departure.
+ *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/dp1-driver-taps.browser.mjs */
 import { Chrome } from './_chrome.mjs';
@@ -146,13 +153,13 @@ try {
   await tap('[data-act="start-route-now"]', 'LOAD THE TRUCK'); await wait(900);
   if ((await chrome.eval('location.hash')).indexOf('#/load/1') !== 0) {
     await chrome.eval(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400);
-    await tap('#main .btn--big', 'home to load');
+    await tap('#actionbar .btn--primary', 'home to load');
   }
   await tap('[data-act="load-confirm"]', 'LOAD READY'); await wait(600);
   await layout('load 1 ready (GO in the bar)');
   await chrome.eval(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400);
   await layout('home with GO');
-  await tap('#main .btn--big', 'GO');
+  await tap('#actionbar .btn--primary', 'GO');
   await wait(3000);
   const dep = await api('/api/driver/readiness?date=' + DAY, { token });
   eq('GO recorded the departure', dep.data.departed, true);
@@ -171,68 +178,43 @@ try {
   const seen = {};
   for (let guard = 0; guard < 40 && (await chrome.eval(`HSFApp.stopById(${J(id)}).status`)) !== 'COMPLETE'; guard++) {
     const st = await stepOf();
-    if (!seen[st] && (st === 'card' || st === 'photo')) { seen[st] = 1; const t0 = taps; await layout('stop step ' + st); taps = t0; }
-    if (st === 'navigate') {
-      await setBind('stop.' + id + '.flow.mapsArrival', '09:40');
-      if (await q('[data-act="flow-absent-check"][data-key="etaTextSent"][aria-pressed="false"]')) await tap('[data-act="flow-absent-check"][data-key="etaTextSent"]', 'eta');
-      await tap('[data-act="start-driving"]', 'start driving');
-    } else if (st === 'parked') await tap('[data-act="flow-park"]', 'park');
-    else if (st === 'card') {
-      for (const k of ['cardReviewed', 'enoughWood']) if (await q('[data-act="flow-check"][data-key="' + k + '"][aria-pressed="false"]')) await tap('[data-act="flow-check"][data-key="' + k + '"]', k);
-      if ((await still('card')) && await q('[data-act="flow-present"][data-v="yes"]')) await tap('[data-act="flow-present"][data-v="yes"]', 'here');
-    } else if (st === 'presentQ') {
-      await tap('[data-act="flow-present"][data-v="yes"]', 'here');
-      if (await still(st)) await tap('[data-act="step-next"]', 'next');
-    } else if (['agenda', 'placement', 'moisture', 'cleanup', 'final', 'count'].indexOf(st) > -1) {
-      if (st === 'count' && !(await chrome.eval(`(function(){ var l = HSFApp.stopById(${J(id)}).flow.loads || {}; return Object.keys(l).some(function (k) { return (l[k] || []).length > 0; }); })()`))) {
-        /* THE COUNT AT THE DOOR: still asked, still typed. */
-        const target = await chrome.eval(`(function(){ var m=(document.querySelector('.counter-target')||{}).innerText||''; var x=/target (\\d+)/i.exec(m); return x?Number(x[1]):0; })()`);
-        await chrome.eval(`(function(){ var b=document.querySelector('[data-act="load-add"]'); var i=document.getElementById(b.getAttribute('data-input')); i.value=${J(String(target || 1))}; b.click(); return 1; })()`);
-        taps++; fields++; await wait(500);
-        seen.countAsked = target > 0;
-      }
-      for (let k = 0; k < 7 && (await still(st)) && await q('[data-act="flow-work-check"][aria-pressed="false"]'); k++) await tap('[data-act="flow-work-check"][aria-pressed="false"]', st);
-      if (await still(st)) await tap('[data-act="step-next"]', 'next');
-    } else if (st === 'photomatch') {
-      seen.photomatch = true;
-      await tap('[data-act="visual-set"][data-v="MATCHES"]', 'matches');
-      if ((await still(st)) && await q('[data-act="visual-confirm"]')) await tap('[data-act="visual-confirm"]', 'recheck');
-      if (await still(st)) await tap('[data-act="step-next"]', 'next');
-    } else if (st === 'photo') {
-      if (await q('[data-act="flow-photo"][data-v="sent"]')) await tap('[data-act="flow-photo"][data-v="sent"]', 'photo');
-      else {
-        await tap('[data-act="flow-work-check"][data-key="photo"]', 'photo');
-        if (await q('[data-act="flow-absent-check"][data-key="photoSent"][aria-pressed="false"]')) await tap('[data-act="flow-absent-check"][data-key="photoSent"]', 'sent');
-      }
-      if (await still(st)) await tap('[data-act="step-next"]', 'next');
+    if (!seen[st] && (st === 'navigate' || st === 'count' || st === 'payment')) { seen[st] = 1; const t0 = taps; await layout('stop page ' + st); taps = t0; }
+    if (st === 'navigate') await tap('[data-act="rd-parked"]', 'I\'m parked');
+    else if (st === 'agenda') {
+      for (let k = 0; k < 6 && await q('[data-say="agenda"] [aria-pressed="false"]'); k++) await tap('[data-say="agenda"] [aria-pressed="false"]', 'agenda point');
+      await tap('#actionbar [data-act="step-next"]', 'Done, next');
+    } else if (st === 'moisture') await tap('#actionbar .btn--primary[data-act="rd-moisture"]', 'they tested a piece');
+    else if (st === 'placement') await tap('#actionbar [data-act="rd-placement"]', 'right spot');
+    else if (st === 'count') {
+      /* THE COUNT AT THE DOOR: still asked. The counter starts at the expected number; he confirms what he saw. */
+      seen.countAsked = Number(await chrome.eval(`Number((document.querySelector('.rd-counter input') || {}).value || 0)`)) > 0;
+      await tap('#actionbar [data-act="rd-count-done"]', 'N stacked');
     } else if (st === 'payment') {
       seen.payment = true;
       await tap('[data-act="pay-method"][data-v="CASH"]', 'cash');
+      await chrome.eval(`(function(){ var d = document.querySelector('#main details.help'); if (d) d.open = true; return 1; })()`);
       await setBind('stop.' + id + '.result.amountCollected', due);
-      await tap('[data-act="step-next"]', 'next');
+      await tap('#actionbar .btn--primary', 'paid in cash');
     } else if (st === 'review') {
-      await tap('[data-act="review-outcome"][data-v="ASKED"]', 'asked');
-      await tap('[data-act="review-agreed"][data-v="scanned"]', 'scanned');
-      if (await still(st)) await tap('[data-act="step-next"]', 'next');
-    } else if (st === 'pullaway') await tap('[data-act="flow-pulledaway"]', 'pulled away');
-    else if (st === 'complete') { await tap('[data-act="finish-stop"]', 'finish'); await wait(600); }
-    else throw new Error('unknown step ' + st);
+      await tap('#actionbar .btn--primary[data-act="rd-review"]', 'I asked');
+      await wait(600);
+    } else throw new Error('unknown step ' + st);
   }
   const s = JSON.parse(await chrome.eval(`JSON.stringify((function(){ var s=HSFApp.stopById(${J(id)}); return { status: s.status,
     pay: s.result.payMethod, amt: s.result.amountCollected, counted: (function(){ var l = s.flow.loads || {}, t = 0; Object.keys(l).forEach(function (k) { (l[k] || []).forEach(function (n) { t += Number(n) || 0; }); }); return t; })(),
-    checks: s.flow.checks, photoSent: s.flow.photoSent, eta: s.flow.etaTextSent, card: s.flow.cardReviewed, wood: s.flow.enoughWood,
-    review: s.result.reviewDetail }; })())`));
+    checks: s.flow.checks, parked: s.flow.parked, card: s.flow.cardReviewed, wood: s.flow.enoughWood, review: s.result.reviewOutcome,
+    delivered: !!s.flow.deliveredRecordedAt, paid: !!s.flow.paymentRecordedAt }; })())`));
   eq('the delivery is complete', s.status, 'COMPLETE');
+  eq('  and the Done page says what is next', await chrome.eval('location.hash').then((h) => h.indexOf('#/done/') === 0), true);
   console.log('   taps per delivery: ' + taps + ', typed fields: ' + fields);
-  /* 4.20.14 (owner 2026-10-15): the agenda is five key points, each ticked, where it was one tap shared with
-     placement, so the door costs five more taps on purpose. 18 + 5. */
-  ok('a normal delivery is at most 23 taps (was 30; 18 before the five agenda points)', taps <= 23, taps);
-  ok('  and at most 3 typed fields (unchanged: arrival time, count, amount)', fields <= 3, fields);
+  /* driver-redesign-1: open the stop, I'm parked, five agenda points and Done, moisture, placement, the count,
+     cash and Paid in cash, I asked: 14. */
+  ok('a normal delivery is at most 15 taps (was 23 with the step tabs and the in-between ticks)', taps <= 15, taps);
+  ok('  and at most 1 typed field (the amount, optional; the count is confirmed, not typed)', fields <= 1, fields);
   ok('the count at the door was still asked', !!seen.countAsked && s.counted > 0, s);
-  ok('the photo match was still asked', !!seen.photomatch);
   ok('the payment method and the amount were still asked', !!seen.payment && s.pay === 'CASH' && String(s.amt) === String(due), s);
-  ok('every fact the merged taps stand for is still recorded', s.eta && s.card && s.wood && s.photoSent &&
-     ['placement', 'agenda', 'moisture', 'delivered', 'neat', 'cleanup', 'photo', 'shown'].every((k) => s.checks[k]), s);
+  ok('every fact the server reads is still recorded (parked, delivered with the count, payment, the review)', s.parked && s.card && s.wood &&
+     s.delivered && s.paid && s.review === 'ASKED' && ['placement', 'agenda', 'moisture', 'delivered', 'neat'].every((k) => s.checks[k]), s);
 
   console.log('\n== the blocked FINISH card ==');
   await chrome.eval(`(function(){ var sh = HSFApp.getShift(); sh.stops.forEach(function (x) { if (x.status !== 'COMPLETE') { x.status = 'COMPLETE'; x.result.completedAt = Date.now(); } });

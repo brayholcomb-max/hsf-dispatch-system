@@ -281,10 +281,12 @@ ok('scoped separately from delivery counting', /d\.scope === 'quick'/.test(appJs
 ok('and says it records nothing', /Nothing here is recorded, sent, or used/.test(flat(appJs)));
 
 console.log('\n== the driver header ==');
-ok('the HSF mark is used', /appbar-mark/.test(idxHtml) && /icon-192/.test(idxHtml));
+/* driver-redesign-1 (owner-approved design 2026-10-18): HSF (or Back) on the left, Help on the right. The photos and
+   QR codes and Call the owner are Help's rows; Help is on every screen. */
+ok('the HSF mark is used', /appbar-mark/.test(idxHtml) && /id="appbarMark">HSF</.test(idxHtml));
 ok('the driver name is shown', /appbarName/.test(idxHtml) && /driverDisplayName/.test(appJs));
-ok('RESOURCES is always reachable', /resourcesBtn/.test(idxHtml));
-ok('CALL OPERATOR stays visible', /operatorBtn/.test(idxHtml));
+ok('RESOURCES is always reachable (Help, then Package photos and QR codes)', /id="helpBtn"/.test(idxHtml) && /rdRow\('Package photos and QR codes', 'goto-resources'\)/.test(appJs));
+ok('CALL OPERATOR stays reachable (Help\'s first control, Call the owner)', /phoneAction\('Call the owner', settings\.operatorPhone/.test(appJs));
 ok('the Outbox hides when empty', /btn\.hidden = n === 0/.test(appJs));
 ok('a full name is never invented', /Never\s+invented/.test(flat(appJs)));
 

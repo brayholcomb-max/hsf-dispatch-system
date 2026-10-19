@@ -102,8 +102,8 @@ try {
       if (!s.expectedHome) s.expectedHome = 'YES'; if (!s.reviewStatus) s.reviewStatus = 'NOT_REVIEWED';
       s.flow.step = 'navigate'; s.flow.mapsArrival = ${JSON.stringify(mapsArrival)};
       s.lastToldEta = ${JSON.stringify(lastTold)}; s.flow.lastToldEta = ${JSON.stringify(lastTold)};
-      var b = document.createElement('button'); b.setAttribute('data-act', 'goto-stop'); b.setAttribute('data-id', s.id);
-      document.body.appendChild(b); b.click(); b.remove(); return 1; })()`);
+      /* driver-redesign-1: the arrival text and its promise check are on Help (Text the customer when you will be there). */
+      window.HSFApp.saveShift(); location.hash = '#/eta/' + s.id; window.HSFApp.render(); return 1; })()`);
     await wait(600);
     return js(`document.body.innerText`);
   };
@@ -112,22 +112,22 @@ try {
      as the window opens and finishes at 10:55, inside the promise. The last
      text said 9:00 — an hour off, which the old rule would have called about. */
   let t = await showWith('09:55', '09:00');
-  ok('the real navigate screen is showing', /MAPS\/WAZE ARRIVAL TIME/i.test(t) && /Send the customer their ETA/i.test(t), t.slice(0, 300));
-  ok('on time for the promise: no alarm, even though the last text said 9:00', !/CALL THE CUSTOMER/.test(t), t.slice(Math.max(0, t.indexOf('CALL THE')), t.indexOf('CALL THE') + 500));
+  ok('the real arrival-text screen is showing', /What time does your map say you get there\?/i.test(t) && /when you will be there/i.test(t), t.slice(0, 300));
+  ok('on time for the promise: no alarm, even though the last text said 9:00', !/CALL THE CUSTOMER/i.test(t), t.slice(Math.max(0, t.indexOf('Call the')), t.indexOf('Call the') + 500));
   await chrome.screenshot('p2r-call-ontime-390');
 
   /* Estimated 10:03 → told 10:08 → finished 11:03: three minutes past the
      promise. The last text said 10:05 — three minutes off, which the old rule
      would have let pass. */
   t = await showWith('10:03', '10:05');
-  ok('late for the promise: CALL THE CUSTOMER', /CALL THE CUSTOMER/.test(t), t.slice(0, 400));
+  ok('late for the promise: CALL THE CUSTOMER', /CALL THE CUSTOMER/i.test(t), t.slice(0, 400));
   ok('  saying what was promised', /promised/i.test(t) && /10/.test(t) && /11/.test(t), t.slice(0, 400));
   ok('  and how far past it', /\d+ minutes past it/.test(t), t.slice(0, 400));
   await chrome.screenshot('p2r-call-late-390');
 
   /* Estimated 9:20 → told 9:25: before the window opens. */
   t = await showWith('09:20', '09:25');
-  ok('early for the promise: CALL THE CUSTOMER', /CALL THE CUSTOMER/.test(t) && /early/.test(t), t.slice(0, 400));
+  ok('early for the promise: CALL THE CUSTOMER', /CALL THE CUSTOMER/i.test(t) && /early/.test(t), t.slice(0, 400));
 
   const shiftText = await js(`JSON.stringify(window.HSFApp.getShift().stops.map(function(s){ return Object.keys(s); }))`);
   ok('the route the phone was sent never carries lastToldEta', !/lastToldEta"/.test(

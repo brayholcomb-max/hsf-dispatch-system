@@ -98,11 +98,19 @@ const tap = (sel) => chrome.eval(`(function(){ var b=document.querySelector(${J(
 const hash = () => chrome.eval('location.hash');
 const modal = () => chrome.eval(`!document.getElementById('modalBackdrop').hidden ? document.getElementById('modalBody').innerText : ''`);
 async function home() { await chrome.eval(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400); }
-/* START TODAY, the truck, and every question the start screen asks, answered by real taps. */
-async function startDay() {
+/* START TODAY's questions (the wheelbarrow and the strap, fresh), answered by real taps; then, because this suite is
+   about a CLEAN departure, the rest of the departure checklist, which driver-redesign-1 moved to Help (#/readiness),
+   answered there with I HAVE IT. A driver who skips it leaves anyway, recorded with what was outstanding. */
+async function startDay(full = true) {
+  if (full) {
+    await chrome.eval(`(function(){ location.hash = '#/readiness'; HSFApp.render(); return 1; })()`); await wait(1500);
+    for (let i = 0; i < 40; i++) {
+      if ((await tap('[data-act="rdy-confirm"]')) !== 'OK') { await wait(600); if ((await tap('[data-act="rdy-confirm"]')) !== 'OK') break; }
+      await wait(450);
+    }
+  }
   await home();
   await tap('[data-act="goto-start"]'); await wait(1500);
-  await tap('[data-act="truck-confirm"]'); await wait(300);
   for (let i = 0; i < 40; i++) {
     const r = await tap('[data-act="toggle-start"][aria-pressed="false"]:not([disabled]), [data-act="rdy-toggle"][aria-pressed="false"]');
     if (r !== 'OK') { await wait(600); if ((await tap('[data-act="toggle-start"][aria-pressed="false"]:not([disabled]), [data-act="rdy-toggle"][aria-pressed="false"]')) !== 'OK') break; }
@@ -132,12 +140,12 @@ try {
   eq('LOAD READY is tapped once', await tap('[data-act="load-confirm"]'), 'OK');
   await wait(800);
   await home();
-  const primary = await chrome.eval(`(function(){ var b=document.querySelector('#main .btn--big'); return b ? { act: b.getAttribute('data-act'), text: b.textContent.trim() } : null; })()`);
-  eq('loaded and still at the barn, the next action on home is GO', primary, { act: 'load-left-barn', text: 'GO' });
+  const primary = await chrome.eval(`(function(){ var b=document.querySelector('#actionbar .btn--primary'); return b ? { act: b.getAttribute('data-act'), text: b.textContent.trim() } : null; })()`);
+  eq('loaded and still at the barn, the next action on home is Go', primary, { act: 'load-left-barn', text: 'Go' });
   const beforeGo = await api('/api/driver/readiness?date=' + D1, { token: A.token });
   eq('before GO the server has no departure', beforeGo.data.departed, false);
   const tapAt = Date.now();
-  eq('ONE tap: GO', await tap('#main .btn--big'), 'OK');
+  eq('ONE tap: Go', await tap('#actionbar .btn--primary'), 'OK');
   await wait(3500);
   eq('  nothing else is asked', await modal(), '');
   ok('  and the driver is on the route', (await hash()).indexOf('#/stops') === 0, await hash());
@@ -239,16 +247,14 @@ try {
   /* Up to a minute: a slow first fetch backs off (DP1), and a loaded gate machine is slow. */
   let listed = false;
   for (let i = 0; i < 600 && !listed; i++) {
-    listed = await chrome.eval(`(function(){ var p = document.getElementById('driverPick');
-      return !!p && Array.prototype.some.call(p.options, function (o) { return o.value === ${J(subject.driverId)}; }); })()`);
+    listed = await chrome.eval(`!!document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(subject.driverId)} + '"]')`);
     if (!listed) await wait(100);
   }
   ok('the subject\'s driver is on the phone\'s name list', listed, listed ? subject.driverId :
     await chrome.eval(`JSON.stringify({ hash: location.hash, panel: ((document.getElementById('sharedPanel')||{}).innerText||'').slice(0, 200),
       token: !!localStorage.getItem('hsfDriverDeviceToken_v1') })`));
   if (!listed) throw new Error('section 8 could not pair a phone as the subject\'s driver');
-  await chrome.eval(`(function(){ var p = document.getElementById('driverPick'); p.value = ${J(subject.driverId)};
-    p.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await chrome.eval(`(function(){ document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(subject.driverId)} + '"]').click(); return 1; })()`);
   let paired = false;
   for (let i = 0; i < 400 && !paired; i++) {
     paired = await chrome.eval(`!!localStorage.getItem('hsfDriverDeviceToken_v1') && !!window.HSFApp && (HSFApp.getShift().stops || []).length > 0`);

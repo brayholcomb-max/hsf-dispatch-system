@@ -109,9 +109,13 @@ console.log('\n== one departure ==');
   const dep = (app.match(/function departNow\(after\)[\s\S]*?\n  \}\n/) || [''])[0];
   ok('  through the same queued, idempotent server path LEAVE THE BARN used', /HSF\.shared\.leaveBarn\(\{ routeId: d\.routeId, date: d\.date \}\)/.test(dep), dep.slice(0, 200));
   ok('  navigating first, so a barn with no signal never waits', dep.indexOf('after();') > -1 && dep.indexOf('after();') < dep.indexOf('leaveBarn('));
-  ok('  and LEAVE ANYWAY is offered, never taken by the phone', /leavingAnyway: true/.test(app.match(/function askBeforeLeaving[\s\S]*?\n  \}\n/)[0]) &&
-     !/leavingAnyway: true/.test(dep));
   const start = (app.match(/'start-route-now': function[\s\S]*?\n    \},/) || [''])[0];
+  /* driver-redesign-1 (owner-approved design 2026-10-18): the departure checklist left the day's path for Help.
+     The wheelbarrow and the strap, ticked fresh on START TODAY, are the gate on starting; a truck that then leaves
+     with other items unticked is recorded by the server's LEAVE ANYWAY path, which keeps the time AND the list
+     of what was outstanding. */
+  ok('  START TODAY\'s gear check gates the route, and a departure with unticked items is recorded as one',
+     /rdBarnGearOk\(\)/.test(start) && /leavingAnyway: true/.test(dep) && !/askBeforeLeaving/.test(dep));
   ok('START THE ROUTE is the departure on a one-load day, and opens the load on a reload day',
      /departNow\(/.test(start) && /loadCount\(\) > 1[\s\S]{0,80}goto-load/.test(start), start.slice(0, 400));
   const shared = read('driver-shared.mjs');

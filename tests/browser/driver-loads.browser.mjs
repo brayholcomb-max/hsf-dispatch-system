@@ -413,7 +413,8 @@ try {
            browser, and a lone backslash-d is swallowed before the page ever
            sees it — the regex arrives as /Load d+ of d+/ and matches nothing. */
         loadsRow: /Load \\d+ of \\d+/i.test(text),
-        reloadDue: /reload due/i.test(text)
+        /* driver-redesign-1: Home's title is "Back to the barn to reload" (design D13 note). */
+        reloadDue: /to reload/i.test(text)
       });
     })()`));
     ok('with load 1 delivered, the next action is the barn — not a customer',

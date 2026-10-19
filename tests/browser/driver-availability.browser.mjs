@@ -128,14 +128,17 @@ try {
   await chrome.goto(API + '/');
   await wait(2500);
 
-  /* ---- 1. IT IS REACHABLE. The assertion that would have failed before this pass. ---- */
+  /* ---- 1. IT IS REACHABLE. The assertion that would have failed before this pass. ----
+     driver-redesign-1 (owner-approved design D15): Home is the next thing only; "Days I can work" is on Help. */
+  await chrome.eval(`(function(){ location.hash = '#/help'; HSFApp.render(); return 1; })()`);
+  await wait(800);
   const entry = JSON.parse(await chrome.eval(`(function(){
     return JSON.stringify({
       button: !!document.querySelector('[data-act="goto-availability"]'),
       words: (document.querySelector('[data-act="goto-availability"]') || {}).innerText || null
     }); })()`));
-  ok('1. the home screen offers a way to say when he can work', entry.button, entry);
-  ok('   in words a driver would recognise', /when i can work/i.test(entry.words || ''), entry.words);
+  ok('1. Help offers a way to say when he can work', entry.button, entry);
+  ok('   in words a driver would recognise', /days i can work/i.test(entry.words || ''), entry.words);
 
   await chrome.eval(`(function(){ document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);
   await wait(3000);
@@ -265,7 +268,7 @@ try {
 
   /* Back to the home screen and in through the real door, so the screen loads the server's view
      afresh rather than re-rendering whatever this page already had in memory. */
-  await chrome.goto(API + '/');
+  await chrome.goto(API + '/#/help');
   await wait(2500);
   await chrome.eval(`(function(){
     document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);
@@ -321,7 +324,7 @@ try {
    * teenager reading this in a truck at dusk is exactly who turns the type up. */
   for (const [w, h, label] of [[320, 680, '320'], [375, 812, '375'], [390, 844, '390'], [430, 932, '430']]) {
     await chrome.setViewport(w, h);
-    await chrome.goto(API + '/');
+    await chrome.goto(API + '/#/help');
     await wait(2200);
     await chrome.eval(`(function(){ document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);
     await wait(2800);
@@ -341,7 +344,7 @@ try {
   }
 
   await chrome.setViewport(320, 680);
-  await chrome.goto(API + '/');
+  await chrome.goto(API + '/#/help');
   await wait(2000);
   await chrome.eval(`(function(){ document.documentElement.style.fontSize = '200%'; return 1; })()`);
   await chrome.eval(`(function(){ document.querySelector('[data-act="goto-availability"]').click(); return 1; })()`);

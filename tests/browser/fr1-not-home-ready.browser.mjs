@@ -14,6 +14,11 @@
  * with the wood stacked. A stop he had marked MOVED ON stayed moved on with
  * the customer standing in the driveway.
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design 2026-10-18): "Is the customer here?" is no longer its own
+ * page; the agenda page (said at the door) has "<name> isn't here" as its second choice, which is the way into the
+ * same absent routine. Payment shows the Venmo code one tap away (full screen). The "show the result" and "pull
+ * away" pages are gone, so BACK from payment is the count and the review answer finishes the stop.
+ *
  *   API=http://127.0.0.1:8793 node tests/browser/fr1-not-home-ready.browser.mjs
  */
 
@@ -178,8 +183,9 @@ try {
   eq('he stands at "Is the customer here?"', await standAt(A, 'presentQ', null), 'OK');
   await sleep(500);
   const q = await screen();
-  ok('the question is asked, not pre-answered by the expectation', /Is the customer here\?/.test(q) &&
-     (await chrome.eval(`!!document.querySelector('[data-act="flow-present"][data-v="yes"]')`)) === true, q.slice(0, 300));
+  ok('the question is his, not pre-answered by the expectation: the agenda page with "isn\'t here" as the other answer',
+     /Say this to/.test(q) && /may not be home/.test(q) &&
+     (await chrome.eval(`!!document.querySelector('#actionbar [data-act="flow-present"][data-v="no"]')`)) === true, q.slice(0, 300));
   eq('  and presence is still undecided', (await stopFor(A)).present, null);
   await chrome.screenshot('fr1-nothome-1-presentq-390');
 
@@ -217,13 +223,17 @@ try {
     { checks: { delivered: true, neat: true, cleanup: true, photo: true }, videoSent: true, photoSent: true }), 'OK');
   await sleep(400);
   const pay = await screen();
-  ok('it asks how they paid', /How did they pay/i.test(pay), pay.slice(0, 300));
-  for (const m of ['CASH', 'CHECK', 'VENMO', 'ZELLE']) ok('  ' + m + ' is offered', new RegExp('\\b' + m + '\\b').test(pay));
+  ok('it asks how they paid', /How did .+ pay\?/i.test(pay), pay.slice(0, 300));
+  for (const m of ['CASH', 'CHECK', 'VENMO', 'ZELLE']) ok('  ' + m + ' is offered', new RegExp('\\b' + m + '\\b', 'i').test(pay));
   eq('he picks VENMO', await tap('[data-act="pay-method"][data-v="VENMO"]'), 'OK');
+  await sleep(400);
+  eq('  the Venmo code is one tap away', await tap('[data-act="qt-qrshow"][data-v="venmo"]'), 'OK');
   await sleep(400);
   const qr = await chrome.eval(`(function(){ var i = document.querySelector('img[src*="qr-venmo"]');
     if (!i) return false; var r = i.getBoundingClientRect(); return r.width > 80; })()`);
   ok('  and the Venmo QR is on screen to hand over', qr === true);
+  await chrome.eval(`(function(){ var c = document.querySelector('#modalActions button'); if (c) c.click(); return 1; })()`);
+  await sleep(300);
   await chrome.screenshot('fr1-nothome-3-absent-payment-390');
 
   console.log('\n== the customer opens the door ==');
@@ -237,34 +247,22 @@ try {
   ok('  and the door panel is gone', !(await door()).shown);
   /* The customer-present steps are really there: BACK from payment is now
      "show the customer the result", and doing it brings him straight back. */
-  eq('BACK from payment', await tap('[data-act="step-back"]'), 'OK');
+  eq('BACK from payment', await tap('#backBtn'), 'OK');
   await sleep(300);
-  eq('  is the customer-present "show them the result" step', (await stopFor(A)).step, 'final');
-  eq('  he shows them', await tap('[data-act="flow-work-check"][data-key="shown"]'), 'OK');
-  await sleep(300);
-  if ((await stopFor(A)).step === 'final') await tap('[data-act="step-next"]');
+  eq('  is the customer-present count page', (await stopFor(A)).step, 'count');
+  eq('  he confirms the count', await tap('#actionbar [data-act="rd-count-done"]'), 'OK');
   await sleep(300);
   eq('  and is back at payment', (await stopFor(A)).step, 'payment');
   eq('he records cash in hand', await tap('[data-act="pay-method"][data-v="CASH"]'), 'OK');
   await sleep(300);
-  eq('and continues', await tap('[data-act="step-next"]'), 'OK');
+  eq('and continues', await tap('#actionbar [data-act="step-next"]'), 'OK');
   await sleep(400);
   eq('the review step comes next', (await stopFor(A)).step, 'review');
   const rv = await screen();
   ok('the review ask is the in-person one', /leave a review today\?/.test(rv), rv.slice(0, 600));
   await chrome.screenshot('fr1-nothome-4-present-review-390');
-  eq('he asked', await tap('[data-act="review-outcome"][data-v="ASKED"]'), 'OK');
-  await sleep(300);
-  eq('they scanned it', await tap('[data-act="review-agreed"][data-v="scanned"]'), 'OK');
-  await sleep(300);
-  /* DP1: a whole review answer moves the step on by itself; CONTINUE only if it did not. */
-  if ((await stopFor(A)).step === 'review') await tap('[data-act="step-next"]');
-  await sleep(300);
-  eq('the review answer moves him on to pulling away', (await stopFor(A)).step, 'pullaway');
-  eq('pull away', await tap('[data-act="flow-pulledaway"]'), 'OK');
-  await sleep(500);
-  const fin = await tap('[data-act="finish-stop"]');
-  eq('he can finish it as a normal delivery', fin, 'OK');
+  const fin = await tap('#actionbar .btn--primary[data-act="rd-review"]');
+  eq('"I asked" finishes it as a normal delivery', fin, 'OK');
   await sleep(900);
   const s3 = await stopFor(A);
   eq('  the stop is COMPLETE', s3.status, 'COMPLETE');
@@ -296,18 +294,19 @@ try {
   const s4 = await stopFor(B);
   eq('  the stop is live again', s4.status, 'PENDING');
   /* release-c-1 (owner 2026-10-16): "the agenda is said as soon as they walk up to the door, the first time they see the
-     customer" -- its own step, first, before placement. So the customer coming out lands on the agenda, then placement. */
+     customer" -- its own step, first. driver-redesign-1 (owner-approved design): then the moisture test, then placement. */
   eq('  on the customer-present branch at the agenda (the first time he sees the customer)', s4.present + '/' + s4.step, 'true/agenda');
   ok('  the knock and the text stay on the record', s4.knocked === true && s4.absentTextSent === true, s4);
   ok('  and the moved-on reason is gone from the issue', !/insufficient placement/i.test(String(s4.issue || '')), s4);
-  ok('  the agenda is what he says first', /Say something like this to the customer/.test(await screen()), (await screen()).slice(0, 300));
+  const pl = await screen();
+  ok('  the agenda is what he says first', /Say this to/.test(pl), pl.slice(0, 400));
   for (let i = 0; i < 5; i++) {
     await tap('[data-act="flow-work-check"][data-key^="agenda_"][aria-pressed="false"]');
     await sleep(250);
   }
-  eq('  the five agenda points said, he is at Placement', (await stopFor(B)).step, 'placement');
-  const pl = await screen();
-  ok('  Placement shows the instructions to confirm with the customer', /garage/.test(pl) && /placement confirmed with the customer/i.test(pl), pl.slice(0, 400));
+  await tap('#actionbar [data-act="step-next"]');
+  await sleep(400);
+  eq('  the five agenda points said and Done, next: the moisture test (design order), then placement', (await stopFor(B)).step, 'moisture');
   await chrome.screenshot('fr1-nothome-6-movedon-back-390');
 
   console.log('\n== back and forth at the door loses nothing ==');
@@ -319,9 +318,9 @@ try {
   await sleep(400);
   const s5 = await stopFor(B);
   ok('  the absent answers are still there (resolved, not restarted)', s5.present === false && s5.knocked === true && s5.absentTextSent === true, s5);
-  eq('and out again: YES', await standAt(B, 'presentQ', false), 'OK');
+  eq('and out again: THE CUSTOMER IS HERE', await standAt(B, 'presentQ', false), 'OK');
   await sleep(300);
-  await tap('[data-act="flow-present"][data-v="yes"]');
+  await tap('[data-act="customer-here"]');
   await sleep(300);
   await tap('[data-modal="confirm"]');
   await sleep(400);
@@ -336,7 +335,7 @@ try {
   await sleep(400);
   eq('he taps THE CUSTOMER IS HERE', await tap('[data-act="customer-here"]'), 'OK');
   await sleep(400);
-  eq('  he lands on showing them the result', (await stopFor(B)).step, 'final');
+  eq('  he lands on the count (the count was never confirmed on this stop)', (await stopFor(B)).step, 'count');
 } catch (e) {
   failures++;
   console.log('FAIL harness threw  ' + JSON.stringify(String(e && e.stack || e)));

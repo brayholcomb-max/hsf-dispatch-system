@@ -20,29 +20,20 @@
 
 <a class="skip-link" href="#main">Skip to main content</a>
 
-<!-- 5.0G header. The mark instead of the words: a driver knows what app this
-     is, and the space is better spent telling them WHO the phone thinks they
-     are. RESOURCES and CALL OPERATOR are always reachable; the Outbox only
-     asks for attention when something is actually waiting. -->
+<!-- DRIVER REDESIGN 1 (owner-approved design, 2026-10-18). The same bar on every screen: HSF on the left
+     (or Back, inside a task), Help on the right. Nothing else. Calling the owner, the photos and QR codes, the
+     SOP and every setting live on Help; the outbox only speaks up, on Home, when something is stuck. The
+     name this phone thinks it belongs to is on Help ("Not Jake? Switch driver") and stays readable here for
+     a screen reader. -->
 <header class="appbar" id="appbar">
-  <button type="button" class="appbar-btn" id="backBtn" aria-label="Go back">
-    <span aria-hidden="true">&#8249;</span>
+  <button type="button" class="appbar-back" id="backBtn" aria-label="Back" hidden>
+    <span aria-hidden="true">&#8249;</span> Back
   </button>
-  <img class="appbar-mark" id="appbarMark" src="./assets/icons/icon-192.png" alt="High School Firewood" width="30" height="30">
-  <div class="appbar-who">
-    <span class="appbar-title" id="appbarTitle">High School Firewood</span>
-    <span class="appbar-name" id="appbarName">Not paired</span>
-  </div>
-  <button type="button" class="appbar-btn" id="resourcesBtn" aria-label="Resources">
-    <span aria-hidden="true">&#9776;</span>
-  </button>
-  <button type="button" class="appbar-btn appbar-btn--outbox" id="outboxBtn" aria-label="Outbox" hidden>
-    <span aria-hidden="true">&#9993;</span>
-    <span class="ob-badge" id="outboxBadge" hidden>0</span>
-  </button>
-  <button type="button" class="appbar-btn appbar-btn--operator" id="operatorBtn" aria-label="Call operator help">
-    <span aria-hidden="true">&#9742;</span>
-  </button>
+  <span class="appbar-mark" id="appbarMark">HSF</span>
+  <span class="sr-only" id="appbarTitle">High School Firewood</span>
+  <span class="sr-only" id="appbarName">Not paired</span>
+  <span class="appbar-gap"></span>
+  <button type="button" class="appbar-help" id="helpBtn">Help</button>
 </header>
 
 <div class="previewbar" id="previewbar" hidden>PREVIEW &mdash; NOTHING HERE COUNTS</div>

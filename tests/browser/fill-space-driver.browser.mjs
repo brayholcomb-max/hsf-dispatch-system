@@ -249,8 +249,9 @@ try {
     sh.startRouteSent = true; sh.truckConfirmed = true;
     var s = sh.stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });
     s.flow.etaTextSent = true; s.flow.startedDriving = true; s.flow.parked = true;
-    s.flow.arrivedAt = Date.now() - 900000; s.flow.serviceStartedAt = Date.now() - 900000; s.flow.step = 'card';
-    a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 1; })()`);
+    s.flow.arrivedAt = Date.now() - 900000; s.flow.serviceStartedAt = Date.now() - 900000; s.flow.step = 'agenda';
+    /* driver-redesign-1: the whole customer card is one tap from Help (Customer details and notes). */
+    a.saveShift(); window.location.hash = '#/stopcard/' + s.id; a.render(); return 1; })()`);
   await sleep(800);
   const card = await mainText();
   const fb = await js(`(function(){ var b = document.querySelector('[data-fill-target]'); if (!b) return 'null';
@@ -285,7 +286,7 @@ try {
   if (reloaded) {
     await chrome.setViewport(390, 844);
     await js(`(function(){ var s = window.HSFApp.getShift().stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });
-      window.location.hash = '#/stop/' + s.id; window.HSFApp.render(); return 1; })()`);
+      window.location.hash = '#/stopcard/' + s.id; window.HSFApp.render(); return 1; })()`);
     await sleep(800);
     const off = await mainText();
     ok('reloaded with NO signal (served by the app cache), the stop card still says FILL MY SPACE and DO NOT STOP AT 275',
@@ -294,7 +295,7 @@ try {
     /* No service worker in this browser: prove the render with no signal on the live page instead. */
     await network(true); await phone(D1, DAY1); await network(false);
     await js(`(function(){ var s = window.HSFApp.getShift().stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });
-      window.location.hash = '#/stop/' + s.id; window.HSFApp.render(); return 1; })()`);
+      window.location.hash = '#/stopcard/' + s.id; window.HSFApp.render(); return 1; })()`);
     await sleep(800);
     const off = await mainText();
     ok('with NO signal, the stop card still says FILL MY SPACE and DO NOT STOP AT 275 (no app cache in this browser)',
@@ -312,29 +313,22 @@ try {
     a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 1; })()`);
   await sleep(800);
   const cnt = await mainText();
-  ok('the count screen leads with the fill target, and SPACE FULL is the primary button',
+  ok('the count page leads with the fill target, and SPACE FULL is the primary button',
     cnt.includes('Fill the customer’s rack/space completely') &&
-    (await js(`(function(){ var b = document.querySelector('[data-act="space-full"]'); return !!b && b.classList.contains('btn--primary'); })()`)), cnt.slice(0, 700));
+    (await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"][data-v="SPACE_FULL"]'); return !!b && b.classList.contains('btn--primary'); })()`)), cnt.slice(0, 700));
+  ok('  the counter shows what is stacked (312), never the planning estimate',
+    Number(await js(`(document.querySelector('.rd-counter input') || {}).value`)) === ACTUAL);
   ok('  CUSTOMER SAID STOP is still there for a customer who is present, as the secondary choice',
-    await js(`(function(){ var b = document.querySelector('[data-act="custom-final"]'); return !!b && !b.classList.contains('btn--primary'); })()`));
-  eq('  no bare 275 on the count screen', bare275(cnt), []);
+    await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'); return !!b && !b.classList.contains('btn--primary'); })()`));
+  eq('  no bare 275 on the count page', bare275(cnt), []);
+  const bar = String(await js(`document.getElementById('actionbar').innerText`));
+  ok('  the button repeats the actual count he confirms: Space full: 312 stacked', /Space full: 312 stacked/.test(bar), bar);
   await chrome.screenshot('fill-space-count-390');
-  eq('he taps SPACE FULL', await click('[data-act="space-full"]'), 'OK');
-  await sleep(600);
-  const ask = await mainText();
-  ok('SPACE FULL asks him to confirm the actual count stacked: 312', ask.includes('Actual count stacked: ' + ACTUAL + ' pieces'), ask.slice(0, 700));
   eq('  and nothing is final until he confirms', (await stopOf(CASEY)).customFinal, false);
-  await chrome.screenshot('fill-space-confirm-390');
-  eq('he confirms the actual count', await click('[data-act="space-full-confirm"]'), 'OK');
+  eq('he confirms SPACE FULL with the actual count', await click('#actionbar [data-act="rd-count-done"][data-v="SPACE_FULL"]'), 'OK');
   await sleep(600);
-  const fin = await mainText();
   const st1 = await stopOf(CASEY);
   eq('the count is final, set by SPACE FULL — not by a customer', [st1.customFinal, st1.finalBy], [true, 'SPACE_FULL']);
-  ok('FINAL SCREEN: Actual count 312 pieces, set by SPACE FULL (driver)', fin.includes(ACTUAL + ' pieces') && fin.includes('SPACE FULL (driver)'), fin.slice(0, 900));
-  ok('FINAL SCREEN: Final price is price(312) = $' + dollars(actualCents), fin.includes('$' + dollars(actualCents)), fin.slice(0, 900));
-  ok('  and not the estimate $' + dollars(estCents), !fin.includes('$' + dollars(estCents)));
-  ok('  no CUSTOMER SAID STOP claim anywhere on it', !/CUSTOMER SAID STOP|Customer said stop/i.test(fin), fin.slice(0, 900));
-  await chrome.screenshot('fill-space-final-390');
 
   /* The rest of an absent delivery, then the payment screen. */
   await js(`(function(){ var a = window.HSFApp, sh = a.getShift();
@@ -343,14 +337,14 @@ try {
     (window.HSF.VIDEO_STEPS || []).forEach(function (v) { s.flow.videoChecks[v.id] = true; }); s.flow.videoSent = true;
     s.flow.step = 'video'; a.saveShift(); a.render(); return 1; })()`);
   await sleep(600);
-  eq('he moves on to payment', await click('[data-act="step-next"]'), 'OK');
+  eq('he moves on to payment', await click('#actionbar [data-act="step-next"]'), 'OK');
   await sleep(700);
   eq('  the payment screen is open', (await stopOf(CASEY)).step, 'payment');
-  const pay = await js(`(function(){ var v = document.querySelector('.total-value'); return v ? v.textContent.trim() : null; })()`);
+  const pay = await js(`(function(){ var v = document.querySelector('.rd-money'); return v ? v.textContent.trim() : null; })()`);
   eq('PAYMENT: amount due is price(312)', pay, '$' + dollars(actualCents));
   eq('nobody home to pay: he picks UNPAID (the existing follow-up path)', await click('[data-act="pay-method"][data-v="UNPAID"]'), 'OK');
   await sleep(500);
-  eq('he continues', await click('[data-act="step-next"]'), 'OK');
+  eq('he continues', await click('#actionbar .btn--primary'), 'OK');
   await sleep(700);
   await js(`(function(){ var a = window.HSFApp, sh = a.getShift();
     var s = sh.stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });

@@ -224,11 +224,12 @@ console.log('\n== the delivery becomes durable the moment it is true ==');
   /* Walk the work steps the way a driver does: confirm what each one asks and
      continue. The count is what makes the delivery true. */
   /* The agenda is five points since 4.20.14 (owner 2026-10-15), each its own tap, and first since release-c-1. */
+  /* driver-redesign-1 (owner-approved design 2026-10-18): the five points and Done, next; the moisture test; placement. */
   for (const k of ['time', 'truck', 'where', 'payment', 'works']) await tap('[data-act="flow-work-check"][data-key="agenda_' + k + '"]');
-  await tap('[data-act="flow-work-check"][data-key="placement"]');
-  await tap('[data-act="flow-work-check"][data-key="moisture"]');
+  await tap('#actionbar [data-act="step-next"]');
+  await tap('#actionbar .btn--primary[data-act="rd-moisture"]');
+  await tap('#actionbar [data-act="rd-placement"]');
   await sleep(500);
-  await tap('[data-act="step-next"]');
 
   let s = await state();
   eq('he reaches the count step', s.step, 'count');
@@ -237,18 +238,17 @@ console.log('\n== the delivery becomes durable the moment it is true ==');
   /* The count. A Junior is 70 pieces; entered as one honest load here because
      the number of counting taps is measured separately below. */
   await chrome.eval(`(function(){
-    var i = document.querySelector('#main input[type="number"], #main input[inputmode="numeric"]');
+    var i = document.querySelector('#main .rd-counter input');
     if (i) { i.value = '70';
       i.dispatchEvent(new Event('input', { bubbles: true })); return 1; } return 0; })()`);
   await sleep(300);
-  await tap('[data-act="load-add"]');
 
   s = await state();
   eq('the count alone does not record a delivery', s.deliveredRecordedAt, null);
   ok('  because nobody has confirmed it yet', !s.checks.delivered);
 
   const beforeTaps = s.taps;
-  await tap('[data-act="flow-work-check"][data-key="delivered"]');
+  await tap('#actionbar [data-act="rd-count-done"]');
   s = await state();
 
   ok('confirming delivery records it there and then', !!s.deliveredRecordedAt, s);
@@ -261,8 +261,11 @@ console.log('\n== the delivery becomes durable the moment it is true ==');
 
   /* IDEMPOTENT ON THE PHONE. Toggling the box off and on again is a driver
      double-checking himself, not a second delivery. */
-  await tap('[data-act="flow-work-check"][data-key="delivered"]');
-  await tap('[data-act="flow-work-check"][data-key="delivered"]');
+  for (let i = 0; i < 2; i++) {
+    await chrome.eval(`(function(){ var a = window.HSFApp; var s = a.getShift().stops[0]; s.flow.step = 'count'; a.saveShift(); a.render(); return 1; })()`);
+    await sleep(400);
+    await tap('#actionbar [data-act="rd-count-done"]');
+  }
   await sleep(2200);
   const types = await onServer();
   eq('re-confirming does not record a second DELIVERED',
@@ -293,7 +296,7 @@ console.log('\n== the payment becomes durable when he chooses, not at the end ==
   eq('  the choice is held locally', s.payMethod, 'CASH');
 
   const before = s.taps;
-  await tap('[data-act="step-next"]');
+  await tap('#actionbar [data-act="step-next"]');
   s = await state();
   ok('leaving the payment step records it', !!s.paymentRecordedAt, s);
   eq('  exactly one PAYMENT event is queued',
@@ -326,31 +329,23 @@ console.log('\n== the measured cost of one ordinary stop ==');
   const before = JSON.parse(String(await chrome.eval('JSON.stringify({t: window.__taps||0})')));
 
   const seq = [
-    /* the agenda: five points, one tap each, since 4.20.14 (owner 2026-10-15), first since release-c-1 */
+    /* the agenda: five points, one tap each, then Done, next (design D6) */
     ...['time', 'truck', 'where', 'payment', 'works'].map((k) => '[data-act="flow-work-check"][data-key="agenda_' + k + '"]'),
-    '[data-act="flow-work-check"][data-key="placement"]',
-    '[data-act="flow-work-check"][data-key="moisture"]',
-    '[data-act="step-next"]'
+    '#actionbar [data-act="step-next"]',
+    '#actionbar .btn--primary[data-act="rd-moisture"]',
+    '#actionbar [data-act="rd-placement"]'
   ];
   for (const sel of seq) await tap(sel);
 
-  /* Seven wheelbarrow loads of ten, the way the SOP asks for it. */
-  let countingTaps = 0;
-  for (let i = 0; i < 7; i++) {
-    await chrome.eval(`(function(){
-      var i = document.querySelector('#main input[type="number"], #main input[inputmode="numeric"]');
-      if (i) { i.value = '10'; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; }
-      return 0; })()`);
-    await tap('[data-act="load-add"]');
-    countingTaps += 1;
-  }
-  await tap('[data-act="flow-work-check"][data-key="delivered"]');
-  await tap('[data-act="flow-work-check"][data-key="neat"]');
+  /* The count (design D9): the counter starts at the package's count; he checks it against what he stacked and
+     confirms. One tap when it is right. */
+  const countingTaps = 1;
+  await tap('#actionbar [data-act="rd-count-done"]');
 
   const s = await state();
   const workTaps = s.taps - before.t;
-  console.log('   MEASURED: placement→count, seven honest loads = ' + workTaps + ' in-app taps');
-  console.log('   MEASURED: counting alone = ' + countingTaps + ' taps (load-by-load, 7 × 10)');
+  console.log('   MEASURED: agenda to count confirmed = ' + workTaps + ' in-app taps');
+  console.log('   MEASURED: counting alone = ' + countingTaps + ' tap (the counter, confirmed)');
   ok('the work half of a stop is countable and small',
      workTaps > 0 && workTaps < 40, workTaps);
 

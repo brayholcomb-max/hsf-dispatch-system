@@ -33,7 +33,8 @@ chrome.ws.addEventListener('message', (ev) => {
   if (m.method === 'Network.requestWillBeSent') reqs.push({ t: Date.now(), url: m.params.request.url });
 });
 const pairAsks = (since) => reqs.filter((q) => q.t >= since && /\/api\/driver\/pair-request/.test(q.url)).length;
-const panel = () => chrome.eval(`(document.getElementById('sharedPanel')||{}).innerText || ''`);
+/* The shared panel and the first screen together (driver-redesign-1 draws the names in #main). */
+const panel = () => chrome.eval(`((document.getElementById('sharedPanel')||{}).innerText || '') + ' ' + ((document.getElementById('main')||{}).innerText || '')`);
 const setNet = (offline) => chrome.send('Network.emulateNetworkConditions', { offline, latency: offline ? 0 : 40,
   downloadThroughput: offline ? 0 : 1500000, uploadThroughput: offline ? 0 : 750000 });
 
@@ -48,8 +49,9 @@ try {
   await chrome.goto(API + '/'); await wait(2000);
   await chrome.eval(`(async function(){ await navigator.serviceWorker.ready; return 1; })()`);
   await chrome.goto(API + '/'); await wait(2000);
-  ok('online, the unpaired phone shows the name list', /WHO ARE YOU/.test(await panel()) &&
-     (await chrome.eval(`!!document.getElementById('driverPick')`)), (await panel()).slice(0, 200));
+  /* driver-redesign-1 (design D1): the names are buttons on the first screen. */
+  ok('online, the unpaired phone shows the name list', /WHO ARE YOU/i.test(await panel()) &&
+     (await chrome.eval(`document.querySelectorAll('[data-act="shared-pick-name"]').length > 0`)), (await panel()).slice(0, 200));
 
   console.log('\n== 17. no signal: an idle unpaired phone is quiet ==');
   await setNet(true);
@@ -63,8 +65,8 @@ try {
 
   console.log('\n== 19. and it says only what is true ==');
   ok('it says there is no signal', /No signal/.test(off), off.slice(0, 300));
-  ok('  and that the list comes by itself', /loads by itself when this phone has signal/.test(off), off.slice(0, 400));
-  ok('  and does not pretend to be loading it', !/Loading the driver list/.test(off), off.slice(0, 400));
+  ok('  and that the list comes by itself', /load by themselves when this phone has signal/.test(off), off.slice(0, 400));
+  ok('  and does not pretend to be loading it', !/Loading the names|Loading the driver list/.test(off), off.slice(0, 400));
   ok('  nor to be pairing, nor to be ready', !/Pairing this phone|\bREADY\b|ROUTE DOWNLOADED/.test(off), off.slice(0, 400));
   eq('  and nothing is paired', await chrome.eval(`!!localStorage.getItem('hsfDriverDeviceToken_v1')`), false);
   await chrome.screenshot('dp1-unpaired-offline-390');
@@ -74,7 +76,7 @@ try {
   await setNet(false);
   let back = null;
   for (let i = 0; i < 100; i++) {
-    if (await chrome.eval(`!!document.getElementById('driverPick') && document.getElementById('driverPick').options.length > 2`)) { back = Date.now() - r0; break; }
+    if (await chrome.eval(`document.querySelectorAll('[data-act="shared-pick-name"]').length > 1`)) { back = Date.now() - r0; break; }
     await wait(50);
   }
   ok('the name list is on screen within two seconds of the network returning', back !== null && back < 2000, back);

@@ -72,8 +72,12 @@
    button while they are off (on an iPhone in Safari, the three Add to Home Screen steps instead); Settings has
    Send me a test alert; the service worker shows a driver alert (bodiless push, words from
    /api/driver/push-latest) and a tap opens his Home, Stops or Ready for tomorrow. Migration 0105.
+   v83: 4.23.0 - driver-redesign-1 (on release-c-1, owner-approved design 2026-10-18): one thing at a time. HSF or
+   Back on the left and Help on the right; Home is the next thing and one red button; Prepare for tomorrow is the
+   barn time, the stops, the wheelbarrow and the strap; a delivery is "Step 2 of 6" pages; a Done page; problem
+   banners only when something is wrong; Help holds everything else. Archivo and Public Sans fonts (precached).
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v82';
+self.HSF_CACHE = 'hsf-driver-v83';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
@@ -105,7 +109,11 @@ self.HSF_PRECACHE = [
   './assets/icons/icon-192.png',
   './assets/icons/icon-512.png',
   './assets/icons/icon-maskable-512.png',
-  './assets/icons/favicon-32.png'
+  './assets/icons/favicon-32.png',
+  /* driver-redesign-1: the design's fonts (SIL Open Font License), so the barn with no signal draws the same
+     screen. Not critical: a phone without them falls back to the system font. */
+  './assets/fonts/archivo-latin.woff2',
+  './assets/fonts/public-sans-latin.woff2'
 ];
 
 /* The subset the OFFLINE READY check reports on by name, so an operator

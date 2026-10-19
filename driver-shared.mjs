@@ -2609,7 +2609,15 @@ async function checkForRecovery() {
   if (!remote || remote.completed) return null;
 
   const verdict = compareProgress(a.getShift(), remote);
-  if (verdict === 'NO_LOCAL' || verdict === 'SERVER_NEWER' || verdict === 'DIFFERENT_ROUTE') {
+  /* A SAVED ROUTE COMES BACK ON ITS OWN (driver-redesign-1, design D4: "If the app finds saved progress, it
+     restores it without asking"). recover() is the same two careful steps it always was: download the
+     authorized route, then lay the saved progress on the stop it belongs to, never inventing a count, a
+     payment or a review. Only saved work from a DIFFERENT route waits for a person (Home's banner). */
+  if (verdict === 'NO_LOCAL' || verdict === 'SERVER_NEWER') {
+    state.recovery = { remote, verdict };
+    return recover().then(() => state.recovery);
+  }
+  if (verdict === 'DIFFERENT_ROUTE') {
     state.recovery = { remote, verdict };
     a.renderIfIdle();
     return state.recovery;
@@ -3232,85 +3240,18 @@ function panelHtml(routeName) {
       return bitsOut.join('');
     }
 
-    let picker;
-    if (roster === null || roster === undefined) {
-      /* Never "loading" while nothing is being asked (DP1): with no signal the list waits for one. */
-      picker = st.requestError && /^No signal/.test(st.requestError)
-        ? '<p class="small muted">The driver list loads by itself when this phone has signal.</p>'
-        : '<p class="small muted">Loading the driver list\u2026</p>';
-    } else if (!roster.length) {
-      picker = '<p class="small muted">No drivers are set up yet. Call the Operator.</p>';
-    } else {
-      picker =
-        '<label class="small muted" for="driverPick" id="driverPickLabel">' +
-          'Your name</label>' +
-        '<select id="driverPick" class="pickdriver" aria-labelledby="driverPickLabel">' +
-          '<option value="">Tap here and choose your name\u2026</option>' +
-          roster.map((d) =>
-            '<option value="' + esc(d.driver_id) + '">' + esc(d.display_name) + '</option>').join('') +
-          '<option value="__unlisted">My name is not on this list</option>' +
-        '</select>' +
-        '<p class="sr-status" id="driverPickStatus" role="status" aria-live="polite"></p>';
-    }
-
-    /* THE NAME THAT IS NOT ON THE LIST. Unchanged in substance: it creates a
-       task on the Operator's phone carrying a typed name and this device's
-       label, grants nothing, and never creates a driver. It is now reached
-       from the last option in the dropdown rather than by failing to match. */
-    const unlisted =
-      '<div class="note note--warn" id="driverUnlisted" role="status"' +
-        (st.unlistedOpen ? '' : ' hidden') + '>' +
-        '<strong>Tell the Operator your name should be on the list.</strong>' +
-        '<p class="small" id="driverUnlistedHint" role="status" aria-live="polite" hidden></p>' +
-        '<div class="field-2" style="margin-top:8px">' +
-          '<label class="small muted" for="driverName">Type your first and last name</label>' +
-          '<input type="text" id="driverName" value="' + esc(String(st.typedName || '')) + '" ' +
-            'autocomplete="name" autocapitalize="words" autocorrect="off" spellcheck="false" ' +
-            'style="font-size:20px;padding:14px;width:100%;box-sizing:border-box">' +
-        '</div>' +
-        '<button type="button" class="btn btn--dark" data-act="shared-ask-to-be-added">' +
-          'SEND THIS TO THE OPERATOR</button>' +
-      '</div>' +
-      (st.addMeAsked
-        ? '<div class="note" role="status"><strong>The Operator has your name.</strong>' +
-          '<p class="small muted">They will add you. You can close the app.</p></div>'
-        : '');
-
-    bitsOut.push('<div class="card card--brand">' +
-      '<div class="card-head"><h3>WHO ARE YOU?</h3>' +
-        '<span class="pill pill--warn">PAIR YOUR PHONE</span></div>' +
-      '<p class="small muted" id="driverPickHelp">Choose your name. That sets this phone up ' +
-        'as yours \u2014 there is nothing else to do, and you only do it once.</p>' +
-      picker +
-      unlisted +
-    '</div>');
+    /* WHO ARE YOU? TAP YOUR NAME (driver-redesign-1, design D1). The names are drawn by app.js Screens.setup
+       from status().roster, as buttons: one tap pairs the phone (pairAs, unchanged: a nonce, one POST, the token
+       collected on the next poll), and a paired phone is set up, so the tap goes straight to Home. This panel
+       keeps only the round trip itself ("Pairing this phone...") and an error to say. */
 
     return bitsOut.join('');
   }
 
   const bits = [];
 
-  /* Work the server has that this phone does not. Offered, never applied for
-     the driver — and never on top of newer local work. */
-  if (st.recovery && (routeName === 'stops' || routeName === 'setup')) {
-    const r = st.recovery.remote;
-    const when = r.client_updated_at ? new Date(r.client_updated_at).toLocaleTimeString() : 'earlier';
-    if (st.recovery.verdict === 'DIFFERENT_ROUTE') {
-      bits.push('<div class="alarm"><h3>CALL OPERATOR — ROUTE DATA CONFLICT</h3>' +
-        '<p>This phone has a different route from the one the office has saved progress for. ' +
-        'Do not guess — call before you keep going. Nothing has been changed or deleted.</p>' +
-        '<button type="button" class="btn btn--ghost" data-act="shared-recover-dismiss">I have called</button>' +
-      '</div>');
-    } else {
-      bits.push('<div class="alarm"><h3>RECOVER IN-PROGRESS ROUTE</h3>' +
-        '<p>HSF found saved progress from your route (last saved ' + esc(when) + '). ' +
-        'Recover it on this phone?</p>' +
-        '<div class="btn-row" style="margin-top:10px">' +
-          '<button type="button" class="btn btn--primary" data-act="shared-recover">RECOVER MY ROUTE</button>' +
-          '<button type="button" class="btn btn--ghost" data-act="shared-recover-dismiss">NOT NOW</button>' +
-        '</div></div>');
-    }
-  }
+  /* SAVED WORK FROM THE SERVER COMES BACK ON ITS OWN (driver-redesign-1): see checkForRecovery. Saved work
+     from a DIFFERENT route is the one case that still needs a person, and Home says so as its problem banner. */
 
   /* A TRUCK IS FULL REPORT THAT HAS NOT LEFT THIS PHONE (P2R, 2026-09-21).
      The optimizer runs on the server, not here, so HSF does not pretend to
@@ -3327,50 +3268,9 @@ function panelHtml(routeName) {
   }
   if (st.pendingUpdate) state.routeUpdate = '';
 
-  if (st.pendingUpdate) {
-    /* WHAT A DRIVER NEEDS AT A SAFE BOUNDARY, AND NOTHING ELSE
-       (5.0H.57, Part 37).
-
-       This listed counts — "1 stop(s) added, 2 stop(s) updated" — which is an
-       accurate description of a diff and not an answer to the only question
-       somebody standing beside a truck is asking, which is WHERE AM I GOING
-       NOW. So the new next customer leads, the counts follow in one line, and
-       the reassurance that started work is kept stays because it is the thing
-       a driver would otherwise worry about.
-
-       Deliberately still two buttons. A route that changes under somebody is
-       worse than one that is out of date, so taking it remains a tap. */
-    const p = state.pendingPlan.plan;
-    const firstNew = (p.add || [])[0];
-    const counts = [
-      (p.add || []).length ? (p.add.length === 1 ? '1 new stop' : p.add.length + ' new stops') : '',
-      (p.update || []).length ? p.update.length + ' changed' : '',
-      (p.remove || []).length ? p.remove.length + ' removed' : ''
-    ].filter(Boolean).join(' · ');
-
-    /* SAME CUSTOMERS, NEW ORDER OR RELOAD (P2R): the diff lists every stop as
-       "changed", which is true and unhelpful. Said plainly instead. */
-    const onlyAdjusted = !(p.add || []).length && !(p.remove || []).length;
-    bits.push('<div class="alarm"><h3>ROUTE UPDATED</h3>' +
-      (onlyAdjusted
-        ? '<p>We\u2019ve adjusted your remaining stops. Same customers.</p>'
-        : (counts ? '<p>' + esc(counts) + '</p>' : '')) +
-      (firstNew
-        ? '<p style="margin:6px 0 0"><strong>NEXT: ' +
-            esc(firstNew.name || firstNew.address || 'a new customer') + '</strong></p>'
-        : '') +
-      ((p.protectedStops || []).length
-        ? '<p class="sub" style="margin:6px 0 0">' +
-            (p.protectedStops.length === 1
-              ? 'The stop you already started stays as it is.'
-              : 'The ' + p.protectedStops.length + ' stops you already started stay as they are.') +
-          '</p>'
-        : '') +
-      '<div class="btn-row" style="margin-top:10px">' +
-        '<button type="button" class="btn btn--primary" data-act="shared-accept">USE UPDATED ROUTE</button>' +
-        '<button type="button" class="btn btn--ghost" data-act="shared-dismiss">NOT NOW</button>' +
-      '</div></div>');
-  }
+  /* A NEWER ROUTE WAITING FOR A TAP is Home's one problem banner now ("Your route changed." / "See my new
+     route", design D14), not an alarm on every screen. Taking it is still a tap, and still only at Home: a
+     route that rearranges itself under somebody mid-delivery is worse than one that is out of date. */
 
   /* ---- YOUR TRUCK, ON THE SERVER (5.0H.13, Gate 1) ----
 
@@ -3384,7 +3284,7 @@ function panelHtml(routeName) {
      and move on; the app says so in as many words, because the alternative is
      someone typing a number to get past a form and the whole day being planned
      on it. */
-  if (routeName === 'setup') {
+  if (routeName === 'setup' || routeName === 'mytruck') {
     const t = state.truck;
     const sync = state.truckSync;
     const ready = state.truckReady;
@@ -3581,7 +3481,7 @@ function afterRender(routeName) {
 
   /* A paired phone opening Settings reads its truck from the server. There is
      no local copy to fall back to any more — that was the whole defect. */
-  if (sharedDataEnabled() && !state.revoked && routeName === 'setup' &&
+  if (sharedDataEnabled() && !state.revoked && (routeName === 'setup' || routeName === 'mytruck') &&
       state.truck === null && !state.truckLoading &&
       Date.now() - (state.truckTriedAt || 0) > 30000) {
     loadTruck();

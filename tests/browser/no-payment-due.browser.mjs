@@ -162,14 +162,15 @@ try {
   if (p) eq('the Junior is collected', p.paymentObligation, 'PAYMENT_DUE');
 
   console.log('\n== what Alton reads before he starts ==');
-  eq('he can stand at the make-good card', await standAt(FREE_ORDER, 'card'), 'OK');
+  /* driver-redesign-1: what he reads before he starts is the first page of the stop (drive there). */
+  eq('he can stand at the make-good\'s first page', await standAt(FREE_ORDER, 'navigate'), 'OK');
   await sleep(800);
   const card = await screenText();
-  ok('the card says MAKE-GOOD', /MAKE-GOOD/.test(card), card.slice(0, 400));
-  ok('  and NO PAYMENT DUE', /NO PAYMENT DUE/.test(card), card.slice(0, 400));
+  ok('it says make-good', /make-good/i.test(card), card.slice(0, 400));
+  ok('  and no payment due', /No payment due/i.test(card), card.slice(0, 400));
   /* The two sentences that used to send a driver the wrong way at this door. */
   ok('  and never "Priced from the count on site"', !/Priced from the count on site/.test(card));
-  ok('  and never asks how they paid', !/How did they pay/i.test(card));
+  ok('  and never asks how they paid', !/How did .* pay/i.test(card));
   /* No reference value, no discount, no revenue on a phone a customer can read. */
   ok('  and shows no dollar figure for this job', !/\$\s?\d/.test(card), card.slice(0, 400));
   const payTab = await chrome.eval(`(function(){
@@ -179,8 +180,11 @@ try {
   await chrome.screenshot('npd-1-makegood-card-390');
 
   console.log('\n== the payment step does not exist for him ==');
-  eq('he can stand at the last delivery step', await standAt(FREE_ORDER, 'final'), 'OK');
+  eq('he can stand at the last delivery step (the count)', await standAt(FREE_ORDER, 'count'), 'OK');
   await sleep(600);
+  eq('he confirms the count', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
+  await sleep(700);
+  ok('  the next page says so, once: no payment due', /No payment due\./.test(await screenText()) && !(await chrome.eval(`!!document.querySelector('[data-act="pay-method"]')`)));
   eq('he can move on', await tapNext(), 'OK');
   await sleep(700);
   const after = await stopFor(FREE_ORDER);
@@ -214,15 +218,15 @@ try {
   ok('  and never UNPAID', !/UNPAID/.test(String(msg)), msg);
 
   console.log('\n== the paid Junior is exactly as it was ==');
-  eq('he can stand at the Junior’s last delivery step', await standAt(PAID_ORDER, 'final'), 'OK');
+  eq('he can stand at the Junior’s last delivery step (the count)', await standAt(PAID_ORDER, 'count'), 'OK');
   await sleep(600);
-  eq('he can move on', await tapNext(), 'OK');
+  eq('he can move on', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   const paidAfter = await stopFor(PAID_ORDER);
   /* The removal is conditional. A paid delivery still collects. */
   eq('a paid delivery still reaches the payment step', paidAfter && paidAfter.step, 'payment');
   const payScreen = await screenText();
-  ok('  and it asks how they paid', /How did they pay/i.test(payScreen), payScreen.slice(0, 300));
+  ok('  and it asks how they paid', /How did .+ pay\?/i.test(payScreen), payScreen.slice(0, 300));
   await chrome.screenshot('npd-2-paid-junior-payment-390');
 } catch (e) {
   failures++;

@@ -58,8 +58,8 @@ try {
     try { var r = await navigator.serviceWorker.getRegistrations(); for (var i = 0; i < r.length; i++) await r[i].unregister(); } catch(e){}
     return 1; })()`);
   await chrome.goto(API + '/#/setup');
-  ok('the app is up on Settings', await until(`!!document.getElementById('privacyCard')`));
-  ok('the Add to Home Screen card is there in a browser', await js(`!!document.querySelector('[data-install-hint="home-screen"]')`));
+  /* driver-redesign-1: an unpaired phone opens on Who are you? (design D1), with Privacy and your data below the names. */
+  ok('the app is up on Who are you?, with the privacy card', await until(`!!document.getElementById('privacyCard') && !!document.querySelector('[data-pair="names"]')`));
   const webLinks = await js(`Array.prototype.map.call(document.querySelectorAll('#privacyCard a'), function (a) {
     return [a.textContent, a.getAttribute('href'), a.getAttribute('target')]; })`);
   eq('the privacy card links the policy and support, each opened beside the app', webLinks,
@@ -79,22 +79,8 @@ try {
   await chrome.send('Emulation.setUserAgentOverride', { userAgent: NATIVE_UA, platform: 'iPhone' });
   await chrome.goto(API + '/#/setup');
   ok('the app sees the iPhone app\'s user agent', await until(`/HSFDriverNative\\/1/.test(navigator.userAgent) && !!document.getElementById('privacyCard')`));
-  eq('no Add to Home Screen card', await js(`!!document.querySelector('[data-install-hint="home-screen"]')`), false);
-  const native = await text();
-  ok('  no "Add to Home Screen" anywhere on Settings', !/Add to Home Screen/i.test(native), native.slice(0, 300));
-  ok('  and no "Safari"', !/Safari/.test(native), (native.match(/.{0,60}Safari.{0,60}/) || [''])[0]);
-  ok('  and no "Home Screen"', !/Home Screen/i.test(native), (native.match(/.{0,60}Home Screen.{0,60}/i) || [''])[0]);
-  const hs = await headings();
-  const nums = hs.map((h) => (/^(\d+)\. /.exec(h) || [])[1]).filter(Boolean).map(Number);
-  eq('the cards are numbered 1..n in order', nums, nums.map((_, i) => i + 1));
-  ok('  and the privacy card is on the page', hs.some((h) => /^Privacy and your data$/.test(h)), hs);
-  ok('the Location card says GO to FINISH DAY', /from GO to FINISH DAY/.test(native), (native.match(/.{0,80}Location.{0,200}/) || [''])[0]);
-  ok('  and the owner\'s purposes: arrival times, dispatch, safety, speed, accountability, performance',
-     /arrival times and dispatch/.test(native) && /for your safety/.test(native) && /including speed/.test(native) && /evaluate driver\s+performance|evaluate driver performance/.test(native), native.slice(0, 200));
-  ok('  and no "leave the barn" start; says raw points are deleted after 90 days, summaries kept',
-     !/when you leave the barn/.test(native) && /location points are deleted after 90 days/.test(native) && /daily summaries are kept/.test(native));
-  eq('  the Location card links the privacy policy',
-     await js(`Array.prototype.map.call(document.querySelectorAll('a[href="./privacy.html"]'), function (a) { return a.getAttribute('target'); }).length >= 2`), true);
+  const first = await text();
+  ok('  no "Add to Home Screen", no "Safari" on the first screen', !/Add to Home Screen|Safari/i.test(first), first.slice(0, 300));
   console.log('\n== 3. Delete my data, before the phone is set up ==');
   await js(`(function(){ location.hash = '#/setup'; return 1; })()`);
   await until(`!!document.getElementById('privacyCard')`);
@@ -137,23 +123,28 @@ try {
   await chrome.send('Page.reload', {});
   await wait(1500);
   await js(`(function(){ location.hash = '#/setup'; return 1; })()`);
-  ok('a paired, not-yet-set-up phone is on Settings', await until(`!!(HSF.shared.status().paired) && !!document.querySelector('[data-act="finish-setup"]')`));
+  /* driver-redesign-1: a paired phone is set up by itself (tapping a name is the whole setup) and adopts the truck on file. */
+  ok('a paired phone is set up by itself', await until(`!!(HSF.shared.status().paired) && JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}').configured === true`));
   ok('  and has read its truck from HSF', await until(`!!(HSF.shared.serverTruck && HSF.shared.serverTruck() && HSF.shared.serverTruck().model === 'Ridgeline')`));
-  eq('  the phone\'s own truck draft is empty', await js(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}');
-    return s.truck ? [s.truck.year || '', s.truck.make || '', s.truck.model || ''].join('') : ''; })()`), '');
-  /* Each tick re-renders Settings, so tick one box at a time against the fresh page. */
-  for (let i = 0; i < 12; i++) {
-    const left = await js(`(function(){ var cb = document.querySelector('[data-act="gear-tick"][data-ctx="setup"]:not(:checked)');
-      if (cb) cb.click(); return !!cb; })()`);
-    if (!left) break;
-    await wait(200);
-  }
-  ok('  the gear check-off is ticked (still required)', await js(`document.querySelectorAll('[data-act="gear-tick"][data-ctx="setup"]').length > 0 &&
-    !document.querySelector('[data-act="gear-tick"][data-ctx="setup"]:not(:checked)')`));
-  await click('[data-act="finish-setup"]');
-  ok('Save and start goes home without typing the truck', await until(`location.hash === '#/home'`));
-  eq('  the phone\'s truck is the one on file', await js(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}');
-    return s.truck ? [s.truck.year, s.truck.make, s.truck.model].join(' ') : null; })()`), '2017 ZZ-Fixture Ridgeline');
+  ok('  the phone\'s truck is the one on file, nothing typed', await until(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}');
+    return !!s.truck && [s.truck.year, s.truck.make, s.truck.model].join(' ') === '2017 ZZ-Fixture Ridgeline'; })()`));
+
+  console.log('\n== 6. This phone (Help > Settings) inside the iPhone app ==');
+  await js(`(function(){ location.hash = '#/setup'; return 1; })()`);
+  ok('This phone is open', await until(`!!document.getElementById('privacyCard') && !document.querySelector('[data-pair="names"]')`));
+  eq('no Add to Home Screen card', await js(`!!document.querySelector('[data-install-hint="home-screen"]')`), false);
+  const native = await text();
+  ok('  no "Add to Home Screen" anywhere on it', !/Add to Home Screen/i.test(native), native.slice(0, 300));
+  ok('  and no "Safari"', !/Safari/.test(native), (native.match(/.{0,60}Safari.{0,60}/) || [''])[0]);
+  const hs = await headings();
+  const nums = hs.map((h) => (/^(\d+)\. /.exec(h) || [])[1]).filter(Boolean).map(Number);
+  eq('the cards are numbered 1..n in order', nums, nums.map((_, i) => i + 1));
+  ok('  and the privacy card is on the page', hs.some((h) => /^Privacy and your data$/.test(h)), hs);
+  ok('the Location card says GO to FINISH DAY', /from GO to FINISH DAY/.test(native), (native.match(/.{0,80}Location.{0,200}/) || [''])[0]);
+  ok('  and the owner\'s purposes: arrival times, dispatch, safety, speed, accountability, performance',
+     /arrival times and dispatch/.test(native) && /for your safety/.test(native) && /including speed/.test(native) && /evaluate driver\s+performance|evaluate driver performance/.test(native), native.slice(0, 200));
+  ok('  and no "leave the barn" start; says raw points are deleted after 90 days, summaries kept',
+     !/when you leave the barn/.test(native) && /location points are deleted after 90 days/.test(native) && /daily summaries are kept/.test(native));
 } finally {
   chrome.close();
 }

@@ -144,8 +144,8 @@ try {
       var shift = app.getShift();
       if (!shift.startedAt) shift.startedAt = Date.now();
       var s = app.stopById(${JSON.stringify(loaded.id)});
-      if (s) { s.flow.step = 'card'; }
-      window.location.hash = '#/stop/' + ${JSON.stringify(loaded.id)};
+      /* driver-redesign-1: the whole customer card (with CORRECT WHAT THEY TOOK) is one tap from Help. */
+      window.location.hash = '#/stopcard/' + ${JSON.stringify(loaded.id)};
       if (app.render) app.render();
       return 1; })()`);
     await new Promise((r) => setTimeout(r, 1600));

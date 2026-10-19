@@ -14,6 +14,10 @@
  *   offline mid-tap       the phone says so, and one retry finishes it
  *   revoke                the driver is told, in their words
  *
+ * driver-redesign-1 (Driver 4.23.0, owner-approved design D1, 2026-10-18): the dropdown is now the names
+ * themselves, one button each, under "Who are you? Tap your name." One tap pairs the phone and, because a paired
+ * phone is set up, goes straight to Home. A missing name is "Not on the list? Call the owner".
+ *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/pair-your-phone.browser.mjs
  */
@@ -58,6 +62,9 @@ const chrome = await Chrome.launch(ART);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const stamp = Date.now();
 const DRIVER_NAME = 'ZZ Pair ' + String(stamp).slice(-6);
+/* One tap on the driver's own name button (found by its id, never by its text). */
+const TAP_NAME = (id) => `(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${JSON.stringify(id)} + '"]');
+  if (!b) return 0; b.click(); window.__pairDuring = (document.getElementById('sharedPanel')||{}).innerText || ''; return 1; })()`;
 
 try {
   /* A driver on the roster with NO phone — exactly what a new hire looks like
@@ -76,66 +83,39 @@ try {
   await wait(1800);
 
   const first = JSON.parse(String(await chrome.eval(`(function(){
-    var panel = document.getElementById('sharedPanel');
-    var sel = document.getElementById('driverPick');
-    var text = document.body.innerText || '';
+    var names = Array.prototype.slice.call(document.querySelectorAll('[data-pair="names"] [data-act="shared-pick-name"]'));
+    var bar = document.getElementById('actionbar');
+    var copy = ((document.getElementById('main') || {}).innerText || '');
+    names.forEach(function (b) { copy = copy.replace(b.innerText, ''); });
     return JSON.stringify({
-      panelText: (panel && panel.innerText || '').slice(0, 400),
-      hasSelect: !!sel,
-      selectTag: sel ? sel.tagName : null,
-      optionCount: sel ? sel.options.length : 0,
-      firstOption: sel && sel.options[0] ? sel.options[0].text : null,
-      lastOption: sel && sel.options[sel.options.length-1] ? sel.options[sel.options.length-1].text : null,
-      names: sel ? Array.prototype.map.call(sel.options, function(o){ return o.text; }) : [],
-      ids: sel ? Array.prototype.map.call(sel.options, function(o){ return o.value; }) : [],
-      selectHeight: sel ? Math.round(sel.getBoundingClientRect().height) : 0,
-      askedAbout: (function(){
-        /* The card's copy, with the driver list taken out — see the note on
-           the offline check below. */
-        var p = document.getElementById('sharedPanel');
-        if (!p) return false;
-        var c = p.cloneNode(true);
-        var s2 = c.querySelector('#driverPick');
-        if (s2) s2.remove();
-        return /REQUEST ACCESS|Waiting for approval|NOT APPROVED|THIS IS ME|has to approve/i
-          .test(c.innerText || '');
-      })(),
+      h1: ((document.querySelector('#main h1') || {}).textContent || '').trim(),
+      text: (document.getElementById('main') || {}).innerText || '',
+      select: !!document.getElementById('driverPick') || !!document.querySelector('#main select'),
+      names: names.map(function (b) { return b.innerText.trim(); }),
+      ids: names.map(function (b) { return b.getAttribute('data-driver'); }),
+      minHeight: names.reduce(function (m, b) { return Math.min(m, Math.round(b.getBoundingClientRect().height)); }, 999),
+      footer: bar && !bar.hidden ? bar.innerText.trim() : '',
+      askedAbout: /REQUEST ACCESS|Waiting for approval|NOT APPROVED|THIS IS ME|has to approve/i.test(copy + ((document.getElementById('sharedPanel')||{}).innerText || '')),
       headerName: (document.getElementById('appbarName')||{}).textContent || ''
     });
   })()`)));
 
-  ok('the first screen asks who they are', /WHO ARE YOU\?/.test(first.panelText), first.panelText.slice(0, 120));
-  ok('  and calls it pairing this phone', /PAIR YOUR PHONE/.test(first.panelText), null);
-  eq('the control is a real dropdown', first.selectTag, 'SELECT');
-  ok('  holding the drivers', first.optionCount >= 3, first.optionCount);
+  eq('the first screen asks who they are', first.h1, 'Who are you?');
+  ok('  and says what to do: tap your name', /Tap your name\./.test(first.text), first.text.slice(0, 120));
+  eq('there is no dropdown any more: the names are the buttons', first.select, false);
+  ok('  holding the drivers', first.names.length >= 2, first.names.length);
   ok('  including this one (by its id)', first.ids.indexOf(driverId) !== -1, first.ids.slice(0, 6));
   ok('  shown by first name and last initial only, never the full name',
-     first.names.indexOf(DRIVER_NAME) === -1 && first.names.every(function (n) { return n.indexOf(DRIVER_NAME.split(' ').pop()) === -1 || n.indexOf('Tap here') === 0; }),
+     first.names.indexOf(DRIVER_NAME) === -1 && first.names.every(function (n) { return n.indexOf(DRIVER_NAME.split(' ').pop()) === -1; }),
      first.names.slice(0, 6));
-  ok('  led by an instruction, not by somebody else\'s name',
-     /choose your name/i.test(String(first.firstOption)), first.firstOption);
-  ok('  and ending with a way out for a missing name',
-     /not on this list/i.test(String(first.lastOption)), first.lastOption);
-  ok('the dropdown is a thumb-sized target', first.selectHeight >= 44, first.selectHeight);
-  ok('NOTHING on screen mentions an approval, a request or a second tap',
-     first.askedAbout === false, first.panelText.slice(0, 200));
-  eq('the header says the phone is not paired yet', first.headerName, 'Not paired');
-
+  ok('  each name is a thumb-sized target (64px)', first.minHeight >= 64, first.minHeight);
+  ok('  and a missing name is a call to the owner', /Not on the list\? Call the owner/.test(first.footer), first.footer);
+  ok('NOTHING on screen mentions an approval, a request or a second tap', first.askedAbout === false, first.text.slice(0, 200));
+  eq('the phone is not paired yet (said for a screen reader)', first.headerName, 'Not paired');
   await chrome.screenshot('pair-1-who-are-you');
 
   /* ------------------------------------------------- one tap, and paired */
-  await chrome.eval(`(function(){
-    var sel = document.getElementById('driverPick');
-    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
-    }
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    /* DP1: the token is now collected on a poll a quarter of a second after the request, so the
-       card that shows while it works is read in the same turn as the tap, not 400 ms later. */
-    window.__pairDuring = (document.getElementById('sharedPanel')||{}).innerText || '';
-    return 1;
-  })()`);
+  await chrome.eval(TAP_NAME(driverId));
 
   /* The card that shows while the token is collected. */
   await wait(400);
@@ -158,11 +138,13 @@ try {
     return JSON.stringify({
       headerName: (document.getElementById('appbarName')||{}).textContent || '',
       panelText: ((document.getElementById('sharedPanel')||{}).innerText || '').slice(0, 200),
-      stillAsking: !!document.getElementById('driverPick')
+      stillAsking: !!document.querySelector('[data-pair="names"]'),
+      hash: location.hash
     });
   })()`)));
-  eq('the header now carries the driver\'s name beside the logo', after.headerName, DRIVER_NAME);
-  eq('  and the pairing card is gone', after.stillAsking, false);
+  eq('the header now carries the driver\'s name (for a screen reader)', after.headerName, DRIVER_NAME);
+  eq('  and the names are gone', after.stillAsking, false);
+  eq('  and the phone went straight to Home: tapping a name is the whole setup', after.hash, '#/home');
 
   await chrome.screenshot('pair-2-paired');
 
@@ -173,7 +155,7 @@ try {
     return JSON.stringify({
       token: (function(){ try { return !!localStorage.getItem('hsfDriverDeviceToken_v1'); } catch(e){ return false; } })(),
       headerName: (document.getElementById('appbarName')||{}).textContent || '',
-      asksAgain: !!document.getElementById('driverPick')
+      asksAgain: !!document.querySelector('[data-pair="names"]')
     });
   })()`)));
   ok('a reload keeps the pairing', reloaded.token, null);
@@ -209,16 +191,7 @@ try {
   await chrome.send('Network.enable', {});
   await chrome.send('Network.emulateNetworkConditions',
     { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
-  await chrome.eval(`(function(){
-    var sel = document.getElementById('driverPick');
-    if (!sel) return 0;
-    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
-    }
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return 1;
-  })()`);
+  for (let i = 0; i < 10 && !(await chrome.eval(TAP_NAME(driverId))); i++) await wait(800);
   await wait(2500);
   /* The card's own words, not the driver list inside it: a roster in a local
      test database contains fixture names like "ZZ Gap Reapprove", and a copy
@@ -227,8 +200,6 @@ try {
     var panel = document.getElementById('sharedPanel');
     if (!panel) return '';
     var clone = panel.cloneNode(true);
-    var sel = clone.querySelector('#driverPick');
-    if (sel) sel.remove();
     return clone.innerText || '';
   })()`));
   ok('choosing a name with no signal says so, in the driver\'s words',
@@ -241,16 +212,7 @@ try {
     { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await chrome.goto(API + '/');
   await wait(1500);
-  await chrome.eval(`(function(){
-    var sel = document.getElementById('driverPick');
-    if (!sel) return 0;
-    var want = ${JSON.stringify(driverId)};   /* the option VALUE is the opaque id; its text is a short name */
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value === want) { sel.selectedIndex = i; break; }
-    }
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return 1;
-  })()`);
+  for (let i = 0; i < 10 && !(await chrome.eval(TAP_NAME(driverId))); i++) await wait(800);
   let repaired = false;
   for (let i = 0; i < 24 && !repaired; i++) {
     await wait(1000);
