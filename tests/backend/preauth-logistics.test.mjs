@@ -568,6 +568,18 @@ console.log('\n== availability records who was asked; it never sends ==');
    suite already filled on the gate's shared database. Asked of the server first (tests/fixture-day.mjs). */
 const [availDate] = await emptyDays((path) => call(path).then((r) => r.data), { seed: 10539 });
 
+/* THE PREFERRED GROUP THIS SECTION ASKS IS ITS OWN (release-d-1, 2026-10-19). It used to be whatever preferred
+   drivers earlier suites left behind: in gate order accepted-hours-bind and others leave some, so it passed; run
+   alone (a fresh seed has none) a PREFERRED round asked nobody and the day stayed NOT_STARTED. That showed up as
+   "fails after 8 PM" only because the evening runs were the ones run alone; it failed alone at 17:55 too, and on
+   base 6de094f4. No date or clock is involved. Put back to not preferred at the end of the section. */
+const prefDrv = await call('/api/operator/drivers', {
+  body: { display_name: 'ZZ Preferred Avail ' + tag, training_status: 'READY', driver_tier: 1, issue_device: false }
+});
+const prefId = prefDrv.data && prefDrv.data.driver_id;
+const prefSet = await call('/api/operator/roster', { body: { driver_id: prefId, preferred_group: true } });
+ok('setup: a driver in the preferred group', !!prefId && prefSet.status === 200, [prefDrv.status, prefSet.status, prefSet.data]);
+
 const before = await call('/api/operator/availability?date=' + availDate);
 eq('a fresh day has not started', before.data.stage, 'NOT_STARTED');
 eq('and the payload states that it sends nothing', before.data.sends_message, false);
@@ -621,6 +633,7 @@ const badScope = await call('/api/operator/availability', {
   body: { date: availDate, scope: 'EVERYONE_EVERYWHERE' }
 });
 eq('an unknown scope is refused', badScope.status, 400);
+if (prefId) await call('/api/operator/roster', { body: { driver_id: prefId, preferred_group: false } });
 
 /* ==========================================================================
    6. THE PLAN SAYS WHAT IT IS
