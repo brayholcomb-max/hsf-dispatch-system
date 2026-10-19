@@ -3836,3 +3836,27 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .choice input { width: auto; margin: 0; }
 .choice:has(input:checked) { border: 0.1875rem solid var(--ds-ink); }
 #planOpenDay .card { margin-top: 0.75rem; }
+
+/* ROUTES AND TRUCKS, DRAWN (operator-map-1, owner 2026-10-19). The live map at the top of NOW, and the day's route map on
+   SCHEDULE and the plan page. rem only, so large text grows the legend and the caption; the drawing scales to its width. */
+.livemap { padding: 0.5rem; overflow: hidden; }
+.livemap[hidden] { display: none; }
+.livemap-body[hidden] { display: none; }
+.livemap-body--google { height: 18rem; max-height: 50vh; border-radius: 0.75rem; overflow: hidden; }
+.livemap-line { margin: 0.375rem 0.25rem 0.125rem; font-size: 0.9375rem; color: var(--muted); }
+.rmap svg { display: block; width: 100%; height: auto; max-height: 60vh; }
+.rmap-bg { fill: #f3f4f6; stroke: var(--line); }
+.rmap-stop, .rmap-driver { cursor: pointer; }
+.rmap-stop:focus, .rmap-driver:focus { outline: none; }
+.rmap-stop:focus circle, .rmap-driver:focus rect { stroke: var(--ink); stroke-width: 3; }
+.rmap-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 0.875rem; margin: 0.5rem 0.25rem 0; font-size: 0.9375rem; color: var(--ink); }
+.rmap-key { display: inline-flex; align-items: center; gap: 0.375rem; }
+.rmap-key i { display: inline-block; width: 0.875rem; height: 0.875rem; border-radius: 99rem; }
+.rmap-key i.rmap-key-barn { border-radius: 0.25rem; background: #16181d; color: #fff; font-style: normal; font-size: 0.625rem;
+  font-weight: 800; width: 1rem; height: 1rem; display: inline-flex; align-items: center; justify-content: center; }
+.rmap-cap { margin: 0.375rem 0.25rem 0; font-size: 1rem; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.rmap-cap[hidden] { display: none; }
+.sch-map { margin: 0.75rem 0 0.25rem; }
+.plan-map { padding: 0.5rem; }
+/* A driver brought up from the map. */
+.trk--focus { box-shadow: 0 0 0 0.1875rem var(--brand); transition: box-shadow 0.2s ease; }

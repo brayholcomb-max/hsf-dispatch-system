@@ -281,7 +281,9 @@ try {
     const mark = await js(`document.body.getAttribute('data-hsf-now')`);
     ok('the screen reports what it drew', /drivers=4;live=2;silent=1;map=(GOOGLE|NONE)/.test(mark || ''), mark);
     if (/map=NONE/.test(mark)) {
-      ok('no street map: the map card is not shown, the list is the screen', await js(`document.getElementById('nowMapCard').hidden`));
+      /* operator-map-1: without a street map the day is drawn plainly above the rows (or one quiet line); never a blank box. */
+      ok('no street map: a plain drawing of where they are, or one quiet line, above the list', await js(`(function(){ var c = document.getElementById('nowMapCard');
+        return !!c && !c.hidden && (!!c.querySelector('.rmap svg') || !(document.getElementById('nowMapLine')||{}).hidden); })()`));
     } else {
       ok('a street map is configured: the map card is on the screen (or hidden if Google failed to load)',
          await js(`!!document.getElementById('nowMapCard')`));

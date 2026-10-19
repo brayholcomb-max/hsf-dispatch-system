@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.123.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.124.0';
 
   var state = {
     screen: 'today',
@@ -3096,8 +3096,12 @@
          TODAY are often the same thing ... don't show the same thing twice"). The follow-up texts and the daily plan are
          TODAY's paths now, so they are not drawn here as well. A problem a driver recorded on the road (unpaid, a count
          that is off, cannot reach the customer) is a banner with one button: call the driver. */
+      /* THE MAP FIRST (operator-map-1, owner 2026-10-19: "good visuals of the routes and of where the guys are"): where
+         each driver is and his stops; the problem banners and the rows below it, as they were. */
+      '<section class="card livemap" id="nowMapCard" hidden><div class="livemap-body" id="nowMap"></div>' +
+        '<p class="sub livemap-line" id="nowMapLine" hidden></p></section>' +
       (drv ? '' : '<div id="nowProblems"></div>') +
-      '<section class="card trk-mapcard" id="nowMapCard" hidden><div class="trk-map" id="nowMap"></div></section>' +
+
       '<div id="nowList"><section class="card"><p class="empty">Finding the trucks…</p></section></div>' +
       '<p class="sub trk-foot" id="nowFoot" hidden></p>';
     nowMap = null;
@@ -3275,7 +3279,8 @@
     var seq = ++schedSeq;
     schedLastAsk = Date.now();
     ensureSchedTicker();
-    return api('/operator/schedule?days=7').then(function (d) {
+    /* From this phone's business day (the server's default is the same day), so the schedule and its clock agree. */
+    return api('/operator/schedule?from=' + encodeURIComponent(HSFBusinessDate.today()) + '&days=7').then(function (d) {
       if (seq !== schedSeq || state.screen !== 'schedule' || !el('schedList')) return;
       state.schedData = d;
       state.schedAt = Date.now();
@@ -3337,6 +3342,10 @@
         (day.money_cents ? ' · ' + day.money_words : '');
     var body = '';
     if (day.state === 'SENT') {
+      /* THE DAY AS A ROUTE MAP (operator-map-1): the barn, each driver's stops numbered in his order, in his colour;
+         a tapped stop says its name and time. Drawn from the same answer as the rows, so they never disagree. */
+      var dayMap = routeMapSvg(dayMapModel(day, (state.schedData || {}).barn), { label: 'The routes for ' + day.day_words });
+      if (dayMap) body += '<div class="sch-map" data-sch-map="' + esc(day.date) + '">' + dayMap + '</div>';
       body += (day.drivers || []).map(function (d) {
         var line = [d.barn_time ? 'Barn ' + d.barn_time : 'Barn time not set',
           d.stops.length + (d.stops.length === 1 ? ' stop' : ' stops'), d.money_words].join(' · ');
@@ -3538,32 +3547,13 @@
       foot.hidden = !quiet;
       foot.textContent = quiet ? ((d.location_kind && d.location_kind.says) || '') : '';
     }
-    var card = el('nowMapCard');
-    var placed = drivers.filter(function (x) { return x.position || (x.trail && x.trail.length); });
-    if (!card) return;
-    if (!placed.length || !d.basemap || d.basemap.mode !== 'GOOGLE' || !d.basemap.browser_key || state.nowMapRefused) {
-      card.hidden = true;
-      return;
-    }
-    /* A KEY GOOGLE REFUSES (wrong site, billing off) draws Google's own grey error box. That box
-       is not a map: hide it and let the list be the screen, every position still opens in Maps. */
-    window.gm_authFailure = function () {
-      state.nowMapRefused = true;
-      var c = el('nowMapCard'); if (c) c.hidden = true;
-    };
-    /* SHOWN ONCE IT HAS DRAWN: a map still loading, or refused, must not push the drivers down. */
-    loadGoogleMaps(d.basemap.browser_key).then(function (gm) {
-      if (!el('nowMapCard') || state.screen !== 'now' || state.nowMapRefused) return;
-      card.hidden = false;
-      drawNowMap(gm, drivers, !!drv);
-      setTimeout(function () {
-        var c = el('nowMapCard');
-        if (c && c.querySelector('.gm-err-container')) { state.nowMapRefused = true; c.hidden = true; }
-      }, 2500);
-    }).catch(function () { card.hidden = true; });
+    paintNowMap(d, drivers, !!drv);
   }
 
-  function drawNowMap(gm, drivers, oneDriver) {
+  /* THE STREET MAP ON NOW (operator-map-1): each driver as a name tag with how old his position is (hollow when it is
+     not current), his trail faintly, his stops numbered in his colour (grey once delivered), and the barn. A tap on a
+     driver brings his row up. Fitted once; after that Lyle's own panning stands, and each refresh redraws in place. */
+  function drawNowMap(gm, model, oneDriver) {
     var host = el('nowMap');
     if (!host) return;
     if (!nowMap || nowMap.host !== host) {
@@ -3574,26 +3564,233 @@
     nowMap.shapes.forEach(function (sh) { sh.setMap(null); });
     nowMap.shapes = [];
     var bounds = new gm.LatLngBounds();
-    drivers.forEach(function (dv, i) {
-      var colour = LANES[i % LANES.length];
-      /* The trail is his day: on the one-driver screen always, on the overview faintly. */
+    var counts = { drivers: 0, stops: 0, barn: 0 };
+    if (model.barn) {
+      nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: model.barn, title: 'The barn', zIndex: 5,
+        label: { text: 'B', color: '#ffffff', fontSize: '12px', fontWeight: '800' },
+        icon: { path: 'M -10,-10 L 10,-10 L 10,10 L -10,10 Z', fillColor: '#16181d', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2, scale: 1 } }));
+      bounds.extend(model.barn); counts.barn = 1;
+    }
+    (model.drivers || []).forEach(function (dv) {
       if (dv.trail && dv.trail.length > 1) {
         nowMap.shapes.push(new gm.Polyline({ map: nowMap.map, path: dv.trail.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
-          strokeColor: colour, strokeOpacity: oneDriver ? 0.85 : 0.45, strokeWeight: oneDriver ? 4 : 3 }));
-        dv.trail.forEach(function (p) { bounds.extend(p); });
+          strokeColor: dv.colour, strokeOpacity: oneDriver ? 0.85 : 0.35, strokeWeight: oneDriver ? 4 : 3 }));
       }
-      if (dv.position) {
-        var first = String(dv.driver_name || '').split(' ')[0];
-        var stale = !dv.position.current;
-        var here = new gm.LatLng(dv.position.lat, dv.position.lng);
-        nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: here, title: dv.driver_name + ' — ' + (dv.seen.says || ''),
-          label: { text: first, color: stale ? colour : '#ffffff', fontSize: '12px', fontWeight: '700' },
-          icon: driverPillIcon(gm, first, colour, stale), opacity: stale ? 0.85 : 1 }));
-        bounds.extend(here);
+      dv.stops.forEach(function (st) {
+        nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: { lat: st.lat, lng: st.lng }, zIndex: st.done ? 1 : 3,
+          title: st.n + '. ' + st.name + (st.time ? ' \u00b7 about ' + st.time : '') + (st.done ? ' \u00b7 delivered' : ''),
+          label: { text: String(st.n), color: '#ffffff', fontSize: '11px', fontWeight: '700' },
+          icon: { path: gm.SymbolPath.CIRCLE, scale: 11, fillColor: st.done ? MAP_DONE : dv.colour, fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2 } }));
+        bounds.extend({ lat: st.lat, lng: st.lng }); counts.stops++;
+      });
+      if (dv.pos) {
+        var tag = dv.first + ' \u00b7 ' + posAgeWords(dv.pos.at);
+        var stale = !dv.pos.current;
+        var mk = new gm.Marker({ map: nowMap.map, position: { lat: dv.pos.lat, lng: dv.pos.lng }, zIndex: 10,
+          title: tag + (dv.says ? ' \u2013 ' + dv.says : ''),
+          label: { text: tag, color: stale ? dv.colour : '#ffffff', fontSize: '12px', fontWeight: '700' },
+          icon: driverPillIcon(gm, tag, dv.colour, stale), opacity: stale ? 0.9 : 1 });
+        mk.addListener('click', (function (id) { return function () { focusNowRow(id); }; })(dv.id));
+        nowMap.shapes.push(mk);
+        bounds.extend({ lat: dv.pos.lat, lng: dv.pos.lng }); counts.drivers++;
       }
     });
+    window.__hsfNowMapCounts = counts;
     if (!nowMap.fitted && !bounds.isEmpty()) { nowMap.map.fitBounds(bounds, 40); nowMap.fitted = true; }
   }
+
+  /* =========================================================================
+     ROUTES AND TRUCKS, DRAWN (operator-map-1, owner 2026-10-19: "good visuals of the routes and of where the guys are")
+
+     ONE MODEL, TWO DRAWINGS. A day is { barn, drivers: [{ id, first, colour, stops: [{ n, lat, lng, done, name, time }],
+     pos: { lat, lng, current, at } }] }, built from what the screens already read (where-trucks for NOW, the schedule for
+     SCHEDULE and the plan page). With a street-map key NOW draws it on the Google map the day review already loads; without
+     one, or on SCHEDULE and the plan page, it is a plain drawing (routeMapSvg): the stops' own coordinates scaled to fit,
+     one colour per driver, numbered in delivery order, grey once delivered, a black B for the barn. No lines between
+     pins: a straight line between two houses is not a road (5.0H.49B), and the numbers already say the order.
+
+     STATUS ONLY WHEN WRONG. A map with nothing to place says so in one quiet line; a map that cannot load says so in one
+     quiet line and the plain drawing stands in its place. Never a blank box. The rows below are the screen either way.
+     Nothing here asks the server on its own: each map is redrawn when its screen refreshes, never faster.
+     ========================================================================= */
+  function mapNum(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+  /* "just now", "4 min ago", "1 h ago", or the clock: how old a phone's last position is. */
+  function posAgeWords(iso) {
+    var t = Date.parse(iso || '');
+    if (!isFinite(t)) return '';
+    var min = Math.max(0, Math.round((Date.now() - t) / 60000));
+    if (min < 1) return 'just now';
+    if (min < 60) return min + ' min ago';
+    if (min < 180) return Math.floor(min / 60) + ' h ago';
+    return nowClock(iso);
+  }
+  /* NOW: the trucks on the road and their stops, in where-trucks' driver order (the colours follow it). */
+  function nowMapModel(d, drivers) {
+    var b = d && d.barn;
+    return {
+      barn: b && mapNum(b.lat) !== null && mapNum(b.lng) !== null ? { lat: b.lat, lng: b.lng } : null,
+      drivers: (drivers || []).map(function (dv, i) {
+        var p = dv.position;
+        return {
+          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: LANES[i % LANES.length],
+          stops: (dv.stops_map || []).filter(function (s) { return mapNum(s.lat) !== null && mapNum(s.lng) !== null; })
+            .map(function (s) { return { n: s.n, lat: s.lat, lng: s.lng, done: !!s.done, name: s.name || 'Customer', time: s.planned || '' }; }),
+          pos: p && mapNum(p.lat) !== null && mapNum(p.lng) !== null ? { lat: p.lat, lng: p.lng, current: !!p.current, at: p.at } : null,
+          trail: dv.trail || [], says: (dv.seen && dv.seen.says) || ''
+        };
+      })
+    };
+  }
+  /* SCHEDULE and the plan page: one sent day's routes, the stops in each driver's order. */
+  function dayMapModel(day, barn) {
+    return {
+      barn: barn && mapNum(barn.lat) !== null ? { lat: barn.lat, lng: barn.lng } : null,
+      drivers: ((day && day.drivers) || []).map(function (dv, i) {
+        return {
+          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: LANES[i % LANES.length], pos: null,
+          stops: (dv.stops || []).filter(function (s) { return mapNum(s.lat) !== null && mapNum(s.lng) !== null; })
+            .map(function (s) { return { n: s.number, lat: s.lat, lng: s.lng, done: s.status === 'DONE', name: s.customer_name || 'Customer', time: s.planned_arrival || '' }; })
+        };
+      })
+    };
+  }
+  function mapPlaced(model) {
+    var stops = 0, people = 0;
+    (model.drivers || []).forEach(function (d) { stops += d.stops.length; if (d.pos) people++; });
+    return { stops: stops, people: people, any: stops + people > 0 };
+  }
+  var MAP_DONE = '#9ca3af';
+  /* THE PLAIN DRAWING. `opts.people` adds each driver where his phone last was: a name tag with how old it is. */
+  function routeMapSvg(model, opts) {
+    opts = opts || {};
+    var pts = [];
+    (model.drivers || []).forEach(function (d) {
+      d.stops.forEach(function (s) { pts.push(s); });
+      if (opts.people && d.pos) pts.push(d.pos);
+    });
+    if (model.barn) pts.push(model.barn);
+    if (!pts.length) return '';
+    var W = 360, H = 240, PAD = 30;
+    var minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+    pts.forEach(function (p) {
+      minLat = Math.min(minLat, p.lat); maxLat = Math.max(maxLat, p.lat);
+      minLng = Math.min(minLng, p.lng); maxLng = Math.max(maxLng, p.lng);
+    });
+    var kx = Math.cos(((minLat + maxLat) / 2) * Math.PI / 180);
+    var spanX = Math.max((maxLng - minLng) * kx, 0.004), spanY = Math.max(maxLat - minLat, 0.004);
+    var scale = Math.min((W - 2 * PAD) / spanX, (H - 2 * PAD) / spanY);
+    var offX = (W - spanX * scale) / 2, offY = (H - spanY * scale) / 2;
+    var xy = function (p) { return { x: (offX + (p.lng - minLng) * kx * scale).toFixed(1), y: (offY + (maxLat - p.lat) * scale).toFixed(1) }; };
+    var stops = '', people = '';
+    (model.drivers || []).forEach(function (d) {
+      d.stops.forEach(function (s) {
+        var c = xy(s);
+        var cap = s.n + '. ' + s.name + (s.time ? ' · about ' + s.time : '') + (s.done ? ' · delivered' : '');
+        stops += '<g class="rmap-stop' + (s.done ? ' rmap-stop--done' : '') + '" data-act="map-stop" data-driver="' + esc(d.id) +
+            '" data-cap="' + esc(cap) + '" tabindex="0" aria-label="' + esc(cap) + '">' +
+          '<circle cx="' + c.x + '" cy="' + c.y + '" r="11" fill="' + (s.done ? MAP_DONE : d.colour) + '" stroke="#fff" stroke-width="2"/>' +
+          '<text x="' + c.x + '" y="' + (Number(c.y) + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">' + esc(String(s.n)) + '</text></g>';
+      });
+      if (opts.people && d.pos) {
+        var c = xy(d.pos);
+        var tag = d.first + ' · ' + posAgeWords(d.pos.at);
+        var w = Math.max(44, tag.length * 6.4 + 14);
+        var x = Math.min(Math.max(Number(c.x) - w / 2, 2), W - w - 2);
+        people += '<g class="rmap-driver' + (d.pos.current ? '' : ' rmap-driver--old') + '" data-act="map-driver" data-id="' + esc(d.id) +
+            '" tabindex="0" aria-label="' + esc(tag) + '">' +
+          '<circle cx="' + c.x + '" cy="' + c.y + '" r="5" fill="' + d.colour + '" stroke="#fff" stroke-width="2"/>' +
+          '<rect x="' + x.toFixed(1) + '" y="' + (Number(c.y) - 30).toFixed(1) + '" width="' + w.toFixed(1) + '" height="20" rx="10" fill="' +
+            (d.pos.current ? d.colour : '#fff') + '" stroke="' + d.colour + '" stroke-width="2"/>' +
+          '<text x="' + (x + w / 2).toFixed(1) + '" y="' + (Number(c.y) - 16).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="' +
+            (d.pos.current ? '#fff' : d.colour) + '">' + esc(tag) + '</text></g>';
+      }
+    });
+    var barn = '';
+    if (model.barn) {
+      var b = xy(model.barn);
+      barn = '<g class="rmap-barn"><title>The barn</title><rect x="' + (Number(b.x) - 11).toFixed(1) + '" y="' + (Number(b.y) - 11).toFixed(1) +
+        '" width="22" height="22" rx="5" fill="#16181d" stroke="#fff" stroke-width="2"/>' +
+        '<text x="' + b.x + '" y="' + (Number(b.y) + 4).toFixed(1) + '" text-anchor="middle" font-size="12" font-weight="800" fill="#fff">B</text></g>';
+    }
+    var legend = (model.drivers || []).filter(function (d) { return d.stops.length || (opts.people && d.pos); }).map(function (d) {
+      return '<span class="rmap-key"><i style="background:' + d.colour + '"></i>' + esc(d.first) + '</span>';
+    }).join('') + (model.barn ? '<span class="rmap-key"><i class="rmap-key-barn">B</i>Barn</span>' : '') +
+      ((model.drivers || []).some(function (d) { return d.stops.some(function (s) { return s.done; }); })
+        ? '<span class="rmap-key"><i style="background:' + MAP_DONE + '"></i>Delivered</span>' : '');
+    return '<div class="rmap" data-rmap-stops="' + pts.length + '">' +
+      '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(opts.label || 'The day’s stops by driver, numbered in delivery order') +
+        '" preserveAspectRatio="xMidYMid meet"><rect x="0.5" y="0.5" width="' + (W - 1) + '" height="' + (H - 1) + '" rx="10" class="rmap-bg"/>' +
+        barn + stops + people + '</svg>' +
+      '<div class="rmap-legend">' + legend + '</div>' +
+      '<p class="sub rmap-cap" hidden></p>' +
+    '</div>';
+  }
+  /* A tapped stop says its name and time under its map; a tapped driver brings his row up and marks it. */
+  function mapAction(act, t) {
+    if (act === 'map-stop') {
+      var box = t.closest('.rmap, .livemap');
+      var cap = box && box.querySelector('.rmap-cap, .livemap-line');
+      if (cap) { cap.textContent = t.getAttribute('data-cap') || ''; cap.hidden = false; }
+      return true;
+    }
+    if (act === 'map-driver') { focusNowRow(t.getAttribute('data-id')); return true; }
+    return false;
+  }
+  function focusNowRow(id) {
+    var row = id && document.querySelector('#nowList .trk[data-driver="' + String(id).replace(/"/g, '') + '"]');
+    if (!row) return;
+    [].forEach.call(document.querySelectorAll('#nowList .trk--focus'), function (r) { r.classList.remove('trk--focus'); });
+    row.classList.add('trk--focus');
+    try { row.scrollIntoView({ block: 'center' }); } catch (e) { /* cosmetic */ }
+    setTimeout(function () { row.classList.remove('trk--focus'); }, 2500);
+  }
+
+  /* NOW's map, at the top of the screen (O8 + operator-map-1). Redrawn on each of NOW's own refreshes. */
+  function paintNowMap(d, drivers, oneDriver) {
+    var card = el('nowMapCard'), host = el('nowMap'), line = el('nowMapLine');
+    if (!card || !host) return;
+    var model = nowMapModel(d, drivers);
+    var placed = mapPlaced(model);
+    var say = function (words) { if (line) { line.textContent = words || ''; line.hidden = !words; } };
+    /* Nobody out: the calm line below says so; no card. */
+    if (!drivers.length) { card.hidden = true; document.body.setAttribute('data-hsf-livemap', 'none'); return; }
+    card.hidden = false;
+    if (!placed.any) {
+      host.hidden = true; host.innerHTML = ''; nowMap = null;
+      say('No map yet: no phone has reported a location and no stop has a place on file.');
+      document.body.setAttribute('data-hsf-livemap', 'empty');
+      return;
+    }
+    host.hidden = false;
+    var noPos = placed.people ? '' : 'No phone location yet. The stops are drawn; the rows below say where each driver is.';
+    var drawStatic = function (why) {
+      nowMap = null;
+      host.className = 'livemap-body livemap-body--static';
+      host.innerHTML = routeMapSvg(model, { people: true, label: 'Where the drivers are and their stops' });
+      say([why, noPos].filter(Boolean).join(' '));
+      document.body.setAttribute('data-hsf-livemap', 'static;drivers=' + placed.people + ';stops=' + placed.stops);
+    };
+    if (!d.basemap || d.basemap.mode !== 'GOOGLE' || !d.basemap.browser_key || state.nowMapRefused) {
+      drawStatic(state.nowMapRefused ? 'Street map unavailable.' : '');
+      return;
+    }
+    /* A KEY GOOGLE REFUSES (wrong site, billing off) draws Google's own grey error box, which is not a map. */
+    window.gm_authFailure = function () { state.nowMapRefused = true; if (state.screen === 'now') drawStatic('Street map unavailable.'); };
+    /* While the street map loads, the plain drawing holds its place: never an empty box, and nothing jumps. */
+    if (host.className.indexOf('livemap-body--google') === -1) drawStatic('');
+    loadGoogleMaps(d.basemap.browser_key).then(function (gm) {
+      if (!el('nowMap') || state.screen !== 'now' || state.nowMapRefused) return;
+      if (host.className.indexOf('livemap-body--google') === -1) { host.className = 'livemap-body livemap-body--google trk-map'; host.innerHTML = ''; nowMap = null; }
+      drawNowMap(gm, model, oneDriver);
+      say(noPos);
+      document.body.setAttribute('data-hsf-livemap', 'google;drivers=' + placed.people + ';stops=' + placed.stops);
+      setTimeout(function () {
+        var h = el('nowMap');
+        if (h && h.querySelector('.gm-err-container')) { state.nowMapRefused = true; drawStatic('Street map unavailable.'); }
+      }, 2500);
+    }).catch(function () { drawStatic('Street map unavailable.'); });
+  }
+
   /* Read-only test hook: the day card the app draws, so a suite can check ON THE ROAD's link. */
   window.__hsfCycleCard = function (c) { return cycleCardHtml(c, null, null); };
 
@@ -3869,7 +4066,7 @@
     state.planSchedAsk = date;
     api('/operator/schedule?from=' + encodeURIComponent(date) + '&days=1').then(function (r) {
       if (state.planSchedAsk !== date) return;
-      state.planSched = { date: date, day: ((r && r.schedule) || [])[0] || null };
+      state.planSched = { date: date, day: ((r && r.schedule) || [])[0] || null, barn: (r && r.barn) || null };
       if (state.screen === 'today' && state.todayPage === 'plan') paintPlanPage();
     }).catch(function () { if (state.planSchedAsk === date) state.planSchedAsk = null; /* the rows wait; the day card and the PDF stand */ });
   }
@@ -3921,7 +4118,10 @@
           planRowHtml(drivers.length === 1 ? 'Driver' : 'Drivers', names || 'None') +
           planRowHtml('Stops', String(sc.deliveries || 0)) +
           (barnWords ? planRowHtml('At the barn', barnWords) : '') +
-        '</section>';
+        '</section>' +
+        /* The plan as a route map (operator-map-1): barn, then each driver's stops in order. */
+        (function () { var m = routeMapSvg(dayMapModel(sc, state.planSched.barn), { label: 'The plan for ' + longDayWords(sc.date) });
+          return m ? '<section class="card plan-map" id="planMap">' + m + '</section>' : ''; })();
       } else {
         var yes = (sc.said_yes || []).map(function (x) { return String(x.driver_name || '').replace(/^ZZ\s+/i, ''); }).join(', ');
         sum.innerHTML = '<section class="card lrows" id="planRows" data-state="' + esc(sc.state) + '">' +
@@ -10668,6 +10868,7 @@
        looks. I SENT IT and SKIP (run-sent, run-skip) record something and keep the guard. */
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
+    'map-stop': 1, 'map-driver': 1,
     'help-texting': 1, 'help-batch': 1, 'help-add-order': 1, 'help-call': 1, 'help-learn': 1, 'help-alerts': 1, 'help-more': 1, 'help-lock': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
@@ -10789,6 +10990,8 @@
     if ((act === 'path-open' || act === 'today-sent' || act.indexOf('run-') === 0 || act === 'more-prev' || act === 'more-next') && runAction(act, t)) return;
     if ((act === 'sent-row' || act === 'dont-text') && sentAction(act, t)) return;
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
+    /* THE MAPS (operator-map-1): a stop says its name and time; a driver brings his row up. Nothing is recorded. */
+    if ((act === 'map-stop' || act === 'map-driver') && mapAction(act, t)) return;
     if ((act.indexOf('wait-') === 0 || act.indexOf('newday-') === 0) && waitAction(act, t)) return;
     if (act === 'more-open' && id === 'messages') { openMessages(''); return; }
 
