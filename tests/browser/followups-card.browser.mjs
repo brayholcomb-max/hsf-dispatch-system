@@ -12,6 +12,9 @@
  *     existing endpoint and the next customer slides in, for both owners (server truth);
  *   - SKIP ALL OLDER THAN 7 DAYS asks first and records skips (nothing is ever sent);
  *   - NOW does not repeat it.
+ *   - THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the page carries the phone (big, tap to call) with Copy
+ *     number, the address, what was delivered and when, the driver; "Step 1 of 2: check in"; and a step-2 page asks
+ *     "How did they answer?" first, Happy bringing up the review request with the Google link.
  * Screenshots: followups-today-390, followups-page-390 (tests/browser/artifacts).
  *
  *   node tests/browser/followups-card.browser.mjs
@@ -184,6 +187,23 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
     pg.mains === 1 && /^Text \w+/.test(pg.buttons[pg.buttons.length - 1]) && pg.buttons.includes('Skip') && pg.buttons.includes('Skip all older than 7 days (3)'), pg.buttons);
   ok('  the words are on the page, signed by Lyle', /this is Lyle with High School Firewood/.test(pg.words), pg.words);
   ok('  inside the screen at 390', !pg.sideways);
+
+  console.log('\n== the customer card: the phone, Copy number, the facts, the step (follow-up-card-1) ==');
+  ok('the order is read: the address is on the page', await waitFor(`[].some.call(document.querySelectorAll('#todayRunPg .cc-fact dd'), function (d) { return /Cardcheck Rd/.test(d.textContent); })`, 15000));
+  const card = JSON.parse(await js(`(function(){ var p = document.querySelector('#todayRunPg .run'); var tel = document.getElementById('ccTel');
+    var facts = {}; [].forEach.call(p.querySelectorAll('.cc-fact'), function (f) { facts[f.querySelector('dt').textContent] = f.querySelector('dd').textContent; });
+    var r = tel ? tel.getBoundingClientRect() : null;
+    return JSON.stringify({ tel: tel ? tel.textContent : null, href: tel ? tel.getAttribute('href') : null, telH: r ? r.height : 0,
+      fontPx: tel ? parseFloat(getComputedStyle(tel).fontSize) : 0, copy: !!p.querySelector('[data-act="cc-copy-num"]'),
+      step: (document.getElementById('ccStep')||{}).textContent || '', facts: facts, label: (p.querySelector('.run-label')||{}).textContent || '' }); })()`));
+  ok('  the phone is on the page, big, as a tap-to-call link', /^555-017-11\d\d$/.test(card.tel || '') && /^tel:5550171/.test(card.href || '') && card.fontPx >= 24 && card.telH >= 40, card);
+  await js(`window.__copied = []; document.querySelector('#todayRunPg [data-act="cc-copy-num"]').click(); 1`);
+  ok('  Copy number copies it', await waitFor(`(window.__copied||[]).indexOf(${JSON.stringify(card.tel)}) !== -1`, 5000), await js(`JSON.stringify(window.__copied)`));
+  ok('  the facts: address, delivered (what and when), driver', /Cardcheck Rd, Cumming/.test(card.facts.Address || '') && /Sophomore|SOPHOMORE/i.test(card.facts.Delivered || '') &&
+    /^(Silas|Conrad) Cardcheck/.test(card.facts.Driver || ''), card.facts);
+  eq('  the step label', card.step, 'Step 1 of 2: check in');
+  eq('  the words are the suggested text', card.label, 'Suggested text');
+  ok('  Copy text is beside Text', await js(`!!document.querySelector('#todayRunPg .pg-actions [data-act="run-copy"]')`));
   await lyle.screenshot('followups-page-390');
   const first = pg.order;
   LYLE_SENT = first;
@@ -237,6 +257,17 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
     /* The delivery Lyle checked in on moves to its next step (a review request) only when the queue says so; its check-in is gone. */
     ok('  Lyle\'s send is gone for Bray too: no check-in for that delivery, and the first page is one of yesterday\'s', [ALICE, BOB, CARA].includes(p.order) && p.key !== 'FOLLOW_UP:' + LYLE_SENT, { p, LYLE_SENT });
     ok('  and the three skipped are gone too (1 of 3 or 1 of 4)', /^1 of [34]$/.test(p.count), p.count);
+    /* A STEP-2 PAGE ASKS FIRST (follow-up-card-1): the check-in went out, so how did they answer? Happy brings up the review request. */
+    await waitFor(`(document.querySelector('#todayRunPg .run')||{getAttribute:function(){return 'loading';}}).getAttribute('data-kind') !== 'loading'`, 15000);
+    if (/^REVIEW_REQUEST:/.test(p.key || '')) {
+      ok('  a step-2 page: "Step 2 of 2: ask for a review", How did they answer?, no Text yet',
+        await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' && !!document.getElementById('ccQuestion') && !document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000),
+        await js(`document.querySelector('#todayRunPg .run').outerHTML.slice(0, 900)`));
+      await js(`document.querySelector('#todayRunPg [data-act="cc-happy"]').click(); 1`);
+      ok('  Happy brings up the review request, with the Google link', await waitFor(`/g\.page\/r\//.test((document.getElementById('runText')||{}).textContent||'') && !!document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000));
+      ok('  and records what they said (ALL_GOOD), nothing sent', (await events(p.order)).some((e) => /ALL_GOOD/.test(e.type)) && !(await events(p.order)).some((e) => e.type === 'REVIEW_REQUEST_SENT'),
+        (await events(p.order)).map((e) => e.type));
+    }
     const b = await textAndSend(t, p.order);
     /* Whatever the first page is (a check-in, or the review request that follows Lyle's check-in), it is signed and recorded as Bray. */
     if (/^FOLLOW_UP:/.test(p.key || '')) ok('  Bray\'s Text is the same sheet, signed by Bray', b.step1 && /this is Bray with High School Firewood/.test(b.words), b.words);

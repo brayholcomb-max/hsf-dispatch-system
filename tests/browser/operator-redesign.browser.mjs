@@ -289,6 +289,11 @@ try {
   ok('  Skip all older than 7 days (2), Skip, Text', /Skip all older than 7 days \(2\)/.test(await text('#todayRunPg [data-act="run-skip-older"]') || '') &&
     (await text('#todayRunPg [data-act="run-skip"]')) === 'Skip' && /^Text /.test(await text('#todayRunPg [data-act="run-text"]') || ''));
   ok('  the real draft is shown', ((await text('#runText')) || '').length > 20);
+  /* THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the phone, Copy number, the facts, the step. */
+  ok('  the phone is on the page, tap to call, with Copy number', await waitFor(`/^\\d{3}-\\d{3}-\\d{4}$/.test((document.getElementById('ccTel')||{}).textContent||'') &&
+    /^tel:/.test(document.getElementById('ccTel').getAttribute('href')) && !!document.querySelector('#todayRunPg [data-act="cc-copy-num"]')`, 15000));
+  ok('  Step 1 of 2: check in', await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 1 of 2: check in'`, 15000), await text('#ccStep'));
+  ok('  the address and the driver are on it', await waitFor(`document.querySelectorAll('#todayRunPg .cc-fact').length >= 2`, 15000));
   await shot('O5-follow-up');
   const firstFu = await js(`document.querySelector('#todayRunPg .run').getAttribute('data-order')`);
   await click('#todayRunPg [data-act="run-skip"]');
@@ -333,8 +338,20 @@ try {
   ok('  no times, no ADMIN', !/\d:\d\d|ADMIN/.test(await text('#todaySentPg') || ''));
   await shot('O7-sent');
   await js(`(function(){ var r = [].filter.call(document.querySelectorAll('#todaySentPg [data-act="sent-row"]'), function (x) { return x.textContent.indexOf('Wade') === 0; })[0]; r.click(); return 1; })()`);
-  ok('  a tap shows the words that were sent', await waitFor(`[].some.call(document.querySelectorAll('.float-panel .msgcard'), function (m) { return m.textContent.length > 20; })`));
-  await js(`(function(){ var b = document.querySelector('.float-panel button'); if (b) b.click(); return 1; })()`);
+  /* follow-up-card-1: a row opens the customer card, the phone, and the words that were sent. */
+  ok('  a tap opens the customer card, with the phone and the words that were sent', await waitFor(`!!document.getElementById('ccCard') && /^\\d{3}-\\d{3}-\\d{4}$/.test((document.getElementById('ccTel')||{}).textContent||'') &&
+    [].some.call(document.querySelectorAll('#ccCard .msgcard--sent'), function (m) { return m.textContent.length > 20; })`, 15000));
+  ok('  titled with Wade\u2019s full name', (await js(`(document.querySelector('#opSheet .sheet > h2')||{}).textContent`)) === 'Wade ' + LAST);
+  await shot('O7-customer-card');
+  await js(`(function(){ var b = document.querySelector('#opSheet [data-sheet-cancel]'); if (b) b.click(); return 1; })()`);
+  /* ORDERS: the customer's name opens the same card. */
+  await js(`document.querySelector('.tab[data-screen="orders"]').click(); 1`);
+  ok('ORDERS: the name opens the same customer card', await waitFor(`[].some.call(document.querySelectorAll('#main .cc-name[data-act="cc-open"]'), function (b) { return b.textContent.indexOf('Wade') === 0; })`, 20000) &&
+    await js(`(function(){ var b = [].filter.call(document.querySelectorAll('#main .cc-name[data-act="cc-open"]'), function (x) { return x.textContent.indexOf('Wade') === 0; })[0]; b.click(); return 1; })()`) &&
+    await waitFor(`!!document.getElementById('ccCard') && (document.querySelector('#opSheet .sheet > h2')||{}).textContent === ${JSON.stringify('Wade ' + LAST)}`, 15000));
+  await js(`(function(){ var b = document.querySelector('#opSheet [data-sheet-cancel]'); if (b) b.click(); return 1; })()`);
+  await js(`document.querySelector('.tab[data-screen="today"]').click(); 1`);
+  await waitFor(`!document.getElementById('todayLead').hidden`, 15000);
 
   /* ---------------- O9 help ---------------- */
   await click('#menuBtn');

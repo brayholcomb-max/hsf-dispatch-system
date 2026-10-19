@@ -215,7 +215,7 @@ async function readFacts(db, orders) {
         WHERE original_order_id IN (${inList(part.length)})`).bind(...part).all()
       .catch(() => ({ results: [] }))).results || []),
     chunked(ids, async (part) => (await db.prepare(
-      `SELECT m.order_id, m.review_event_id, re.rating, re.phone AS review_phone,
+      `SELECT m.order_id, m.review_event_id, re.rating, re.phone AS review_phone, re.review_date,
               (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = m.review_event_id) AS thanked
          FROM review_matches m JOIN review_events re ON re.id = m.review_event_id
         WHERE m.order_id IN (${inList(part.length)}) AND m.status IN ('MATCHED', 'CONFIRMED')`).bind(...part).all()
@@ -274,7 +274,10 @@ function stateFor(order, f, { today, actor }) {
 
   const issueOpen = f.recov.some((r) => r.order_id === id && OPEN_NOT.indexOf(String(r.status || '').toUpperCase()) === -1);
   const hadIssue = f.recov.some((r) => r.order_id === id);
-  const match = f.matches.find((m) => m.order_id === id) || null;
+  /* A REVIEW OLDER THAN THE DELIVERY IS NOT ABOUT IT (follow-up-card-1, owner 2026-10-19): this season's matches include
+     8/29 imports matched by name. A match counts only when its review is dated on or after the delivery (or undated). */
+  const match = f.matches.find((m) => m.order_id === id &&
+    !(m.review_date && deliveredDate && String(m.review_date).slice(0, 10) < deliveredDate)) || null;
   const matchedReview = match ? { review_event_id: match.review_event_id, rating: match.rating } : null;
   const reviewedMark = !!lastOf(REVIEW_ALREADY_REVIEWED);
   const thanked = !!sentOf(THANK_YOU_SENT) || !!(match && Number(match.thanked) > 0);

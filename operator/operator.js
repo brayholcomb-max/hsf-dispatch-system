@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.124.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.124.1';
 
   var state = {
     screen: 'today',
@@ -4210,7 +4210,11 @@
   function runFirst(it) { return properFirst(it.customer_first_name || it.first_name || runName(it)) || 'them'; }
   function runDraft(it) {
     if (state.run && state.run.text !== null && state.run.text !== undefined) return state.run.text;
-    if (state.run && state.run.kind === 'follow') return it.draft || '';
+    if (state.run && state.run.kind === 'follow') {
+      /* The customer card's step (follow-up-card-1): the server's day-after state once the order is read, the row before. */
+      var fm = ccModel(it.order_id, ccDetails()[it.order_id] || null, it);
+      return fm.kind === 'send' ? (fm.text || '') : '';
+    }
     return (it.variants && it.variants.length ? it.variants[0].text : it.suggested_text) || '';
   }
   /* What the order is, in a line: "1 Junior, stacked · Saturday, Oct 10". */
@@ -4250,8 +4254,11 @@
       pg.innerHTML = '<div class="pg run" data-run="' + esc(r.kind) + '" data-phase="ask" data-order="' + esc(it.order_id) + '">' +
         '<h1 class="pg-title">Did you send it?</h1>' +
         '<p class="run-name run-name--sm">' + esc(name) + '</p>' +
+        (r.kind === 'follow' && CC_STEP[runFollowStep(it)] ? '<p class="cc-step" id="ccStep">' + esc(CC_STEP[runFollowStep(it)]) + '</p>' : '') +
         '<div class="pg-actions">' +
-          '<button type="button" class="btn-quiet2" data-act="run-text">Open the text again</button>' +
+          (r.via === 'copy'
+            ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy the text again</button>'
+            : '<button type="button" class="btn-quiet2" data-act="run-text">Open the text again</button>') +
           '<button type="button" class="btn-main" data-act="run-sent">I sent it</button>' +
         '</div></div>';
       paintHeaderChrome();
@@ -4278,33 +4285,57 @@
         ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>'
         : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">Open the order</button>';
     } else {
+      /* THE CUSTOMER CARD IS THE PAGE (follow-up-card-1, owner 2026-10-19): the phone, the facts, the step, the words. */
+      var dd = ccDetails()[it.order_id] || null;
+      if (!dd && !it._ccAsked) {
+        it._ccAsked = true;
+        ccFetch(it.order_id).then(function () { if (runItem() === it) paintRunIfOn(); }, function () { it._ccFailed = true; if (runItem() === it) paintRunIfOn(); });
+      }
+      var cm = ccModel(it.order_id, dd, it);
+      if (!dd && it._ccFailed && cm.kind === 'loading') cm.kind = 'send';
       var p = it.primary;
-      canText = !!(p && p.act === 'msgq-text' && phoneWords(it.phone) && draft);
       var skippable = ((state.fuCard && state.fuCard.older && state.fuCard.older.skippable) || []);
+      canText = cm.kind === 'send' && !!(phoneWords(cm.phone) && draft) && (dd ? true : !!(p && p.act === 'msgq-text'));
       html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
         '<p class="run-line">' + esc(runDeliveredWords(it)) + '</p>' +
-        (it.step_words && it.type !== 'FOLLOW_UP' ? '<p class="run-wait">' + esc(it.step_words) + '</p>' : '');
+        ccFactsHtml(cm) + ccStatusHtml(cm) +
+        (cm.kind === 'loading' ? '<p class="empty">Loading…</p>' : '') +
+        (cm.kind === 'answer' ? ccAnswerHtml(cm) : '') +
+        (cm.kind === 'linksent'
+          ? '<div class="cc-answers"><button type="button" class="btn-quiet2" data-act="cc-noanswer" data-order="' + esc(it.order_id) + '">No answer yet</button></div>' : '');
+      var links = ccReviewLinksHtml(cm);
       /* MORE CHOICES: the day-after sheet for this customer (snooze, they reviewed us, a customer with an issue). */
-      second = '<button type="button" class="btn-text" data-act="dayafter-open" data-id="' + esc(it.order_id) + '">More choices</button>' +
+      second = (cm.kind === 'send' && draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
+        (links ? links : '') +
+        '<button type="button" class="btn-text" data-act="dayafter-open" data-id="' + esc(it.order_id) + '">More choices</button>' +
         (skippable.length
           ? '<button type="button" class="btn-text" data-act="run-skip-older">Skip all older than ' +
               esc((state.fuCard.older.skip_days) || 7) + ' days (' + skippable.length + ')</button>' : '') +
-        '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>';
-      mainHtml = canText
-        ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>'
-        : (p && p.act === 'msgq-fix-name'
-          ? '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">' + esc(sentenceCase(p.label)) + '</button>'
-          : '<button type="button" class="btn-main" data-act="dayafter-open" data-id="' + esc(it.order_id) + '">Open</button>');
+        (cm.kind === 'hold' || cm.kind === 'none' ? '' : '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>');
+      if (cm.kind === 'hold' || cm.kind === 'none') {
+        mainHtml = '<button type="button" class="btn-main" data-act="run-next">Next customer</button>';
+      } else if (cm.kind !== 'send') {
+        mainHtml = '';
+      } else if (canText) {
+        mainHtml = '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>';
+      } else if (!phoneWords(cm.phone) && cm.loaded) {
+        mainHtml = '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">Add the phone</button>';
+      } else if (p && p.act === 'msgq-fix-name' || (cm.loaded && !draft)) {
+        mainHtml = '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">' + esc(sentenceCase((p && p.label) || 'Add the name')) + '</button>';
+      } else {
+        mainHtml = '<button type="button" class="btn-main" data-act="dayafter-open" data-id="' + esc(it.order_id) + '">Open</button>';
+      }
     }
     /* "The text" (component "Message preview"): the exact words that will be filled in. Change the words makes it a box. */
     var textHtml = draft
-      ? '<p class="run-label">The text</p>' +
+      ? '<p class="run-label">' + (r.kind === 'follow' ? 'Suggested text' : 'The text') + '</p>' +
         (r.editing
           ? '<textarea class="msgcard msgcard--edit" id="runText" rows="6">' + esc(draft) + '</textarea>'
           : '<div class="msgcard" id="runText">' + esc(draft) + '</div>' +
             '<button type="button" class="btn-text btn-text--left" data-act="run-edit">Change the words</button>')
       : '';
     pg.innerHTML = '<div class="pg run" data-run="' + esc(r.kind) + '" data-phase="item" data-order="' + esc(it.order_id) + '"' +
+        (r.kind === 'follow' ? ' data-step="' + esc(runFollowStep(it) || '') + '" data-kind="' + esc(ccModel(it.order_id, ccDetails()[it.order_id] || null, it).kind) + '"' : '') +
         (it.key ? ' data-key="' + esc(it.key) + '"' : '') + '>' +
       html + textHtml +
       '<div class="pg-actions">' + second + mainHtml + '</div></div>';
@@ -4334,7 +4365,7 @@
     r.items.shift();
     r.done += 1;
     r.phase = r.items.length ? 'item' : 'done';
-    r.text = null; r.editing = false;
+    r.text = null; r.editing = false; r.via = null;
     if (words) toast(words);
     if (state.screen === 'today' && state.todayPage === 'run') { paintRun(); window.scrollTo(0, 0); }
   }
@@ -4346,10 +4377,24 @@
     var text = runDraft(it);
     textInGoogleVoice(text, it.phone, runName(it)).then(function (went) {
       if (!went || state.run !== r || runItem() !== it) return;
-      r.text = text; r.phase = 'ask'; r.editing = false;
+      r.text = text; r.phase = 'ask'; r.editing = false; r.via = 'text';
       if (state.screen === 'today' && state.todayPage === 'run') paintRun();
     });
   }
+  /* COPY TEXT (follow-up-card-1): the words on the clipboard for any texting app, then Did you send it? */
+  function runCopy() {
+    var r = state.run, it = runItem();
+    if (!r || !it) return;
+    var box = el('runText');
+    if (box && box.tagName === 'TEXTAREA') r.text = box.value;
+    var text = runDraft(it);
+    if (!text) return;
+    copyText(text, 'Text copied. Paste it to ' + runFirst(it));
+    r.text = text; r.phase = 'ask'; r.editing = false; r.via = 'copy';
+    paintRunIfOn();
+  }
+  /* The step the follow-up page is on: the server's, once the order is read. */
+  function runFollowStep(it) { return ccModel(it.order_id, ccDetails()[it.order_id] || null, it).step; }
   /* I SENT IT, through the endpoint that has always recorded this kind of text. */
   function runSent(btn) {
     var r = state.run, it = runItem();
@@ -4358,9 +4403,11 @@
     if (btn) { btn.disabled = true; btn.textContent = 'Recording…'; }
     var again = function (msg) { if (btn) { btn.disabled = false; btn.textContent = 'I sent it'; } toast(msg); };
     if (r.kind === 'follow') {
-      if (!MSGQ_DAY_AFTER[it.type]) { again('This one is sent from Customer messages.'); return; }
-      return api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
+      var sentType = MSGQ_DAY_AFTER[runFollowStep(it)];
+      if (!sentType) { again('This one is sent from Customer messages.'); return; }
+      return api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: sentType,
         body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (res) {
+        ccForget(it.order_id);
         runAdvance(res && res.already ? 'Already recorded as sent' + (res.by ? ' by ' + msgqWho(res.by) : '') : 'Recorded as sent');
         loadTodayFollowups();
       }).catch(function (e) { again('Not recorded: ' + e.message); });
@@ -4404,6 +4451,8 @@
     if (!r || !it) { if (act.indexOf('run-') === 0) { setTodayPage('lead'); return true; } return false; }
     if (act === 'run-edit') { r.text = runDraft(it); r.editing = true; paintRun(); var ta = el('runText'); if (ta) ta.focus(); return true; }
     if (act === 'run-text') { runText(); return true; }
+    if (act === 'run-copy') { runCopy(); return true; }
+    if (act === 'run-next') { runAdvance(null); return true; }
     if (act === 'run-sent') { runSent(t); return true; }
     if (act === 'run-handled') {
       openAlreadyHandledSheet(it.order_id, it.type, function () {
@@ -4462,7 +4511,8 @@
       /* ONE ROW PER PERSON PER DAY (O7): two orders of one customer on a day are one row with both kinds. */
       var k = r.name ? 'n:' + String(r.name).toLowerCase() : (r.order_id || who);
       var g = byDay[day];
-      if (!g.rows[k]) { g.rows[k] = { name: who, kinds: [], texts: [], at: r.at }; g.keys.push(k); }
+      if (!g.rows[k]) { g.rows[k] = { name: who, kinds: [], texts: [], at: r.at, order_id: r.order_id || null }; g.keys.push(k); }
+      if (!g.rows[k].order_id && r.order_id) g.rows[k].order_id = r.order_id;
       var w = SENT_ROW_WORDS[r.type] || sentenceCase(String(r.type || 'Text').replace(/_/g, ' '));
       if (g.rows[k].kinds.indexOf(w) < 0) g.rows[k].kinds.push(w);
       g.rows[k].texts.push({ words: w, body: r.body_text || null, why: r.why || null, by: r.by || null });
@@ -4513,6 +4563,8 @@
     if (act === 'sent-row') {
       var row = (state.sentRows || [])[Number(t.getAttribute('data-i'))];
       if (!row) return true;
+      /* THE CUSTOMER CARD (follow-up-card-1): the phone, the facts, what is next, and the texts that went out. */
+      if (row.order_id) { openCustomerCard(row.order_id); return true; }
       openInfo(row.name, row.texts.map(function (x) {
         return '<p class="sub"><strong>' + esc(x.words) + '</strong>' + (x.by ? ' · ' + esc(msgqWho(x.by)) : '') + '</p>' +
           (x.body ? '<div class="msgcard">' + esc(x.body) + '</div>' : (x.why ? '<p class="sub">' + esc(x.why) + '</p>' : '<p class="sub">The words were not recorded.</p>'));
@@ -4526,6 +4578,266 @@
           return '<div class="lrow"><span class="lrow-l lrow-l--ink">' + esc(x.name || 'A customer') + '</span>' +
             '<span class="lrow-v lrow-v--muted">' + esc(x.why || '') + '</span></div>';
         }).join('') + '</div>');
+      return true;
+    }
+    return false;
+  }
+
+  /* =========================================================================
+     THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19). Lyle: "I found it but there's no phone number with it, so I have
+     to search through all the context to find the phone number ... I need it to open up with the phone number and all that,
+     and a suggested text."
+
+     ONE CUSTOMER: the full name; the phone as a big tap-to-call link with Copy number; the address, what was delivered and
+     when, the driver, how they paid. Then the day-after as TWO STEPS, read from the server's own day-after state
+     (customer-follow-up.mjs), with the same words and the same endpoints as the day-after sheet:
+       Step 1 of 2: check in           the check-in text, signed by whoever is using this phone. Text <name> / Copy text,
+                                       then Did you send it? -> I sent it (FOLLOW_UP_SENT).
+       Step 2 of 2: ask for a review   How did they answer?  Happy -> outcome ALL_GOOD, then the review request with the
+                                       Google link (Text / Copy text / I sent it, REVIEW_REQUEST_SENT).  Problem -> outcome
+                                       PROBLEM (service recovery; the ask waits until it is fixed, then comes back).  No
+                                       answer yet -> review NOT_NOW, back on the list tomorrow.  Nobody is dropped from the
+                                       ask for what they said: the request itself stays neutral (review-consent.mjs).
+     A REVIEW ON FILE for this delivery (matched to it, marked, or told to the driver) shows "Left a review ✓" and no ask.
+     "They left a review" records the existing ALREADY_REVIEWED answer; "Check Google reviews" opens the reviews page.
+     NOTHING IS EVER SENT BY THE APP: Text opens the texting app chosen on Help; only I sent it records anything.
+
+     The same card is the Follow-up texts page itself (O5), and opens from Texts already sent (O7), ORDERS and MONEY.
+     ========================================================================= */
+  var CC_PAID = { CASH: 'Cash', CHECK: 'Check', VENMO: 'Venmo', ZELLE: 'Zelle', CARD: 'Card', OTHER: 'Other',
+    UNPAID: 'Not paid yet', UNKNOWN: 'Not recorded', WRITTEN_OFF: 'Written off' };
+  var CC_HOLD = {
+    SNOOZED: 'The check-in is held until tomorrow.',
+    TOO_SOON: 'The check-in is ready the day after the delivery.',
+    EXPIRED: 'Delivered too long ago for a follow-up text.',
+    OPEN_SERVICE_ISSUE: 'They reported a problem. The review ask waits until it is fixed.',
+    ISSUE_OPEN: 'They reported a problem. The review ask waits until it is fixed.',
+    REQUEST_SENT: 'Review request sent.',
+    NOT_NOW: 'No answer yet. Back on the list tomorrow.',
+    DECLINED_IN_PERSON: 'They told the driver they would rather not leave a review.',
+    SKIPPED: 'The follow-up was skipped.'
+  };
+  var CC_STEP = { FOLLOW_UP: 'Step 1 of 2: check in', REVIEW_REQUEST: 'Step 2 of 2: ask for a review', THANK_YOU: 'Thank them for the review' };
+  function ccDetails() { if (!state.ccDetail) state.ccDetail = {}; return state.ccDetail; }
+  function ccFetch(orderId) {
+    return api('/operator/orders/' + encodeURIComponent(orderId)).then(function (d) { ccDetails()[orderId] = d; return d; });
+  }
+  function ccForget(orderId) { if (state.ccDetail) delete state.ccDetail[orderId]; }
+
+  /* What the card says, from the order detail (`d`, once it is here) and, on the Follow-up texts path, the queue's row. */
+  function ccModel(orderId, d, row) {
+    row = row || {};
+    var o = (d && d.order) || {}, fu = (d && d.follow_up) || null;
+    var name = o.customer_name || row.display_name || row.customer_name || 'Customer';
+    var reviewedBy = fu && fu.review ? (fu.review.reviewed_by || null) : null;
+    var step = d ? (fu ? fu.step : null) : (row.type || null);
+    var text = d ? (fu ? fu.text : null) : (row.draft || null);
+    var linkSent = d ? !!(fu && fu.link_already_sent) : !!row.link_already_sent;
+    var kind;
+    if (!d && step !== 'FOLLOW_UP') kind = 'loading';                // step 2 waits for the check-in's answer
+    else if (step === 'FOLLOW_UP' || step === 'THANK_YOU') kind = 'send';
+    else if (step === 'REVIEW_REQUEST') {
+      if (linkSent) kind = 'linksent';
+      else if (fu && fu.check_in === 'SENT' && !fu.outcome) kind = 'answer';
+      else kind = 'send';
+    } else kind = fu && fu.hold && fu.hold !== 'NOT_DELIVERED_YET' && fu.hold !== 'ARCHIVED' ? 'hold' : 'none';
+    var dayIso = (fu && fu.delivered_date) || row.delivery_date || null;
+    var what = (d && d.items_summary) || row.package_words || null;
+    var by = d && d.delivered_by_words;
+    var driver = by && by.value && by.value !== 'Not recorded'
+      ? by.value + (by.label === 'Assigned to' ? ' (on the route)' : '')
+      : (row.driver_words && row.driver_words !== 'Driver not recorded' ? row.driver_words : null);
+    var paid = d && d.paid_how ? (CC_PAID[d.paid_how] || sentenceCase(String(d.paid_how).replace(/_/g, ' '))) : null;
+    return {
+      order_id: orderId, name: name, first: properFirst(name) || 'them', phone: o.phone || row.phone || (fu && fu.phone) || null,
+      address: o.address || null,
+      delivered: [what, dayIso ? longDayWords(dayIso) : null].filter(Boolean).join(' · ') || null,
+      delivered_label: dayIso ? 'Delivered' : 'Order',
+      driver: driver, paid: paid,
+      fu: fu, loaded: !!d, step: step, text: text, kind: kind, reviewed_by: reviewedBy,
+      hold: fu ? fu.hold : null, says: fu ? fu.in_person_says : (row.in_person_says || null),
+      thanked: !!(fu && fu.thank_you && fu.thank_you.state === 'SENT'),
+      reviews_page: (d && d.reviews_page) || null,
+      sent: (d && d.sent_texts) || []
+    };
+  }
+  /* The name's phone, big, and a Copy number beside it. */
+  function ccFactsHtml(m) {
+    var digits = String(m.phone || '').replace(/[^0-9+]/g, '');
+    var shown = phoneWords(m.phone);
+    var phone = shown
+      ? '<div class="cc-phone"><a class="cc-tel" id="ccTel" href="tel:' + esc(digits) + '">' + esc(shown) + '</a>' +
+          '<button type="button" class="btn-quiet2 cc-copynum" data-act="cc-copy-num" data-phone="' + esc(shown) + '">Copy number</button></div>'
+      : (m.loaded ? '<p class="run-note run-note--bad" id="ccNoPhone">No phone number on this order.</p>' : '');
+    var rows = [['Address', m.address], [m.delivered_label, m.delivered], ['Driver', m.driver], ['Paid', m.paid]]
+      .filter(function (r) { return !!r[1]; });
+    return phone + (rows.length ? '<dl class="cc-facts">' + rows.map(function (r) {
+      return '<div class="cc-fact"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
+    }).join('') + '</dl>' : '');
+  }
+  /* The step, the review mark, and what is held and why: only what applies. */
+  function ccStatusHtml(m) {
+    var out = '';
+    if (m.reviewed_by) out += '<p class="cc-mark" id="ccReviewed" data-reviewed-by="' + esc(m.reviewed_by) + '">Left a review ✓</p>';
+    if (CC_STEP[m.step] && m.kind !== 'none' && m.kind !== 'hold') out += '<p class="cc-step" id="ccStep">' + esc(CC_STEP[m.step]) + '</p>';
+    if (m.kind === 'hold') {
+      var words = m.hold === 'ALREADY_REVIEWED' ? (m.thanked ? 'Thank-you sent.' : '') : (CC_HOLD[m.hold] || '');
+      if (words) out += '<p class="run-wait cc-hold" id="ccHold">' + esc(words) + '</p>';
+    }
+    if (m.kind === 'linksent' && m.says) out += '<p class="run-wait" id="ccLinkSent">' + esc(m.says) + '</p>';
+    return out;
+  }
+  /* Step 2's question: three ordinary answers, none of them the main button. */
+  function ccAnswerHtml(m) {
+    return '<p class="cc-q" id="ccQuestion">How did they answer?</p>' +
+      '<div class="cc-answers">' +
+        '<button type="button" class="btn-quiet2" data-act="cc-happy" data-order="' + esc(m.order_id) + '">Happy</button>' +
+        '<button type="button" class="btn-quiet2" data-act="cc-problem" data-order="' + esc(m.order_id) + '">Problem</button>' +
+        '<button type="button" class="btn-quiet2" data-act="cc-noanswer" data-order="' + esc(m.order_id) + '">No answer yet</button>' +
+      '</div>';
+  }
+  /* "They left a review" and the quiet link to look, wherever a review could still be asked for. */
+  function ccReviewLinksHtml(m) {
+    if (m.reviewed_by || !(m.step === 'REVIEW_REQUEST' || m.step === 'FOLLOW_UP' || m.hold === 'REQUEST_SENT' || m.hold === 'NOT_NOW')) return '';
+    return '<div class="cc-links">' +
+      '<button type="button" class="btn-text btn-text--left" data-act="cc-reviewed" data-order="' + esc(m.order_id) + '">They left a review</button>' +
+      (m.reviews_page ? '<a class="btn-text btn-text--left cc-greviews" id="ccGoogle" href="' + esc(m.reviews_page) +
+        '" target="_blank" rel="noopener">Check Google reviews</a>' : '') +
+    '</div>';
+  }
+  /* What already went out to them, newest first. */
+  function ccSentHtml(m) {
+    if (!m.sent.length) return '';
+    return '<p class="run-label">Texts sent</p>' + m.sent.slice().reverse().slice(0, 6).map(function (x) {
+      var w = SENT_ROW_WORDS[x.type] || sentenceCase(String(x.type || 'Text').replace(/_/g, ' '));
+      return '<p class="cc-sentwhat">' + esc(w) + (x.sent_at ? ' · ' + esc(longDayWords(bizDayOf(x.sent_at))) : '') + '</p>' +
+        (x.body_text ? '<div class="msgcard msgcard--sent">' + esc(x.body_text) + '</div>' : '');
+    }).join('');
+  }
+
+  /* ---- the card as a sheet (Texts already sent, ORDERS, MONEY) ---- */
+  function openCustomerCard(orderId) {
+    if (!orderId) return;
+    state.cc = { order_id: orderId, phase: 'item', text: null, via: null };
+    openSheet({ title: 'Customer', okLabel: null, cancelLabel: 'Close', staticActions: true,
+      body: '<p class="empty">Loading…</p>' });
+    var sh = document.querySelector('#opSheet .sheet');
+    if (sh) sh.classList.add('sheet--cc');
+    return ccFetch(orderId).then(function () { ccPaintSheet(); }).catch(function (err) {
+      var box = el('sheetBody');
+      if (box && state.cc && state.cc.order_id === orderId) box.innerHTML = '<p class="err">Could not open this customer: ' + esc(err.message) + '</p>';
+    });
+  }
+  window.__hsfOpenCustomer = function (orderId) { openCustomerCard(orderId); return true; };
+  function ccPaintSheet() {
+    var box = el('sheetBody'), c = state.cc;
+    if (!box || !c) return;
+    var d = ccDetails()[c.order_id];
+    if (!d) return;
+    var m = ccModel(c.order_id, d, null);
+    var h2 = document.querySelector('#opSheet .sheet > h2');
+    if (h2) h2.textContent = m.name;
+    var open = '<div class="cc" id="ccCard" data-order="' + esc(m.order_id) + '" data-kind="' + esc(m.kind) + '" data-step="' + esc(m.step || '') + '"';
+    if (c.phase === 'ask') {
+      box.innerHTML = open + ' data-phase="ask">' + ccStatusHtml(m) +
+        '<p class="cc-q">Did you send it?</p>' +
+        '<div class="pg-actions">' +
+          (c.via === 'copy'
+            ? '<button type="button" class="btn-quiet2" data-act="cc-copy-text" data-order="' + esc(m.order_id) + '">Copy the text again</button>'
+            : '<button type="button" class="btn-quiet2" data-act="cc-text" data-order="' + esc(m.order_id) + '">Open the text again</button>') +
+          '<button type="button" class="btn-main" data-act="cc-sent" data-order="' + esc(m.order_id) + '">I sent it</button>' +
+        '</div></div>';
+      return;
+    }
+    var body = '';
+    var text = c.text !== null && c.text !== undefined ? c.text : (m.text || '');
+    if (m.kind === 'send') {
+      var phoneOk = !!phoneWords(m.phone);
+      body = (text ? '<p class="run-label">Suggested text</p><div class="msgcard" id="ccText">' + esc(text) + '</div>'
+                   : '<p class="run-note run-note--bad">' + esc(lastNameNeededWords()) + '</p>') +
+        '<div class="pg-actions">' +
+          (text ? '<button type="button" class="btn-quiet2" data-act="cc-copy-text" data-order="' + esc(m.order_id) + '">Copy text</button>' : '') +
+          (text && phoneOk
+            ? '<button type="button" class="btn-main" data-act="cc-text" data-order="' + esc(m.order_id) + '">Text ' + esc(m.first) + '</button>'
+            : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(m.order_id) + '">' + (phoneOk ? 'Add the name' : 'Add the phone') + '</button>') +
+        '</div>';
+    } else if (m.kind === 'answer') {
+      body = ccAnswerHtml(m);
+    } else if (m.kind === 'linksent') {
+      body = '<div class="cc-answers">' +
+        '<button type="button" class="btn-quiet2" data-act="cc-noanswer" data-order="' + esc(m.order_id) + '">No answer yet</button></div>';
+    }
+    box.innerHTML = open + ' data-phase="item">' + ccFactsHtml(m) + ccStatusHtml(m) + body + ccReviewLinksHtml(m) + ccSentHtml(m) +
+      '<div class="cc-foot"><button type="button" class="btn-text btn-text--left" data-act="order-edit" data-id="' + esc(m.order_id) + '">Open the order</button></div>' +
+      '</div>';
+  }
+
+  /* ---- the answers, the same calls the day-after sheet makes ---- */
+  function ccPost(orderId, body) { return api('/operator/comms', { method: 'POST', body: Object.assign({ order_id: orderId }, body) }); }
+  function ccAfter(orderId, words, inRun, advance) {
+    ccForget(orderId);
+    if (words) toast(words);
+    if (inRun) {
+      if (advance) { runAdvance(null); loadTodayFollowups(); return; }
+      return ccFetch(orderId).then(function () { if (state.run) { state.run.text = null; state.run.editing = false; } paintRunIfOn(); });
+    }
+    if (state.screen === 'today') loadTodayFollowups();
+    return ccFetch(orderId).then(function () { if (state.cc && state.cc.order_id === orderId) { state.cc.phase = 'item'; state.cc.text = null; ccPaintSheet(); } });
+  }
+  function paintRunIfOn() { if (state.screen === 'today' && state.todayPage === 'run') paintRun(); }
+  function ccAction(act, t) {
+    if (act === 'cc-open') { openCustomerCard(t.getAttribute('data-id')); return true; }
+    if (act === 'cc-copy-num') { copyText(t.getAttribute('data-phone') || '', 'Number copied'); return true; }
+    var orderId = t.getAttribute('data-order');
+    if (!orderId) return false;
+    var inSheet = !!t.closest('#opSheet');
+    var it = runItem();
+    var inRun = !inSheet && !!(state.run && state.run.kind === 'follow' && it && it.order_id === orderId);
+    if (!inSheet && !inRun) { toast('That one is no longer on the screen'); return true; }
+    var d = ccDetails()[orderId] || null;
+    var m = ccModel(orderId, d, inRun ? it : null);
+    var fail = function (e) { toast('Not recorded: ' + e.message); };
+    if (act === 'cc-happy') {
+      ccPost(orderId, { outcome: 'ALL_GOOD' }).then(function () { return ccAfter(orderId, 'Recorded. Now the review ask', inRun, false); }).catch(fail);
+      return true;
+    }
+    if (act === 'cc-problem') {
+      ccPost(orderId, { outcome: 'PROBLEM' }).then(function () { return ccAfter(orderId, 'Recorded. It is on TODAY as something to fix', inRun, true); }).catch(fail);
+      return true;
+    }
+    if (act === 'cc-noanswer') {
+      ccPost(orderId, { review: 'NOT_NOW' }).then(function () { return ccAfter(orderId, 'Back on the list tomorrow', inRun, true); }).catch(fail);
+      return true;
+    }
+    if (act === 'cc-reviewed') {
+      ccPost(orderId, { review: 'ALREADY_REVIEWED' }).then(function () { return ccAfter(orderId, 'Recorded: they left a review', inRun, false); }).catch(fail);
+      return true;
+    }
+    /* Texting and copying from the sheet (the run page has its own run-text / run-copy / run-sent). */
+    var c = state.cc;
+    if (!inSheet || !c || c.order_id !== orderId) return true;
+    var text = c.text !== null && c.text !== undefined ? c.text : (m.text || '');
+    if (act === 'cc-text') {
+      if (!text) return true;
+      textInGoogleVoice(text, m.phone, m.name).then(function (went) {
+        if (!went || state.cc !== c) return;
+        c.text = text; c.phase = 'ask'; c.via = 'text'; ccPaintSheet();
+      });
+      return true;
+    }
+    if (act === 'cc-copy-text') {
+      if (!text) return true;
+      copyText(text, 'Text copied. Paste it to ' + m.first);
+      c.text = text; c.phase = 'ask'; c.via = 'copy'; ccPaintSheet();
+      return true;
+    }
+    if (act === 'cc-sent') {
+      var type = MSGQ_DAY_AFTER[m.step];
+      if (!type) { toast('Nothing to record for this one'); return true; }
+      t.disabled = true; t.textContent = 'Recording…';
+      ccPost(orderId, { type: type, body_text: text, confirm_sent: true, channel: 'SMS' }).then(function (r) {
+        return ccAfter(orderId, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent', false, false);
+      }).catch(function (e) { t.disabled = false; t.textContent = 'I sent it'; fail(e); });
       return true;
     }
     return false;
@@ -5938,7 +6250,8 @@
     return '<div class="rowcard' + (o.is_service_recovery_fulfilment ? ' rowcard--recovery' : '') + '"' +
         (o.is_service_recovery_fulfilment
           ? ' data-act="recovery-open" data-id="' + esc(o.service_recovery_id) + '"' : '') + '>' +
-      '<div class="rowcard-top"><strong>' + esc(o.customer_name || 'Unnamed') + '</strong>' +
+      '<div class="rowcard-top"><strong><button type="button" class="cc-name" data-act="cc-open" data-id="' + esc(o.id) + '">' +
+          esc(o.customer_name || 'Unnamed') + '</button></strong>' +
         '<span>' + (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span> ' : '') +
         (o.is_service_recovery_fulfilment
           ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
@@ -10869,6 +11182,9 @@
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
     'map-stop': 1, 'map-driver': 1,
+    /* follow-up-card-1: opening the customer card, copying the number or the words, and opening the texting app only
+       look. Happy / Problem / No answer yet / They left a review / I sent it record something and keep the guard. */
+    'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
     'help-texting': 1, 'help-batch': 1, 'help-add-order': 1, 'help-call': 1, 'help-learn': 1, 'help-alerts': 1, 'help-more': 1, 'help-lock': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
@@ -10989,6 +11305,8 @@
     /* TODAY'S PATHS, HELP, TEXTS ALREADY SENT (operator-redesign-1). */
     if ((act === 'path-open' || act === 'today-sent' || act.indexOf('run-') === 0 || act === 'more-prev' || act === 'more-next') && runAction(act, t)) return;
     if ((act === 'sent-row' || act === 'dont-text') && sentAction(act, t)) return;
+    /* THE CUSTOMER CARD (follow-up-card-1). */
+    if (act.indexOf('cc-') === 0 && ccAction(act, t)) return;
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
     /* THE MAPS (operator-map-1): a stop says its name and time; a driver brings his row up. Nothing is recorded. */
     if ((act === 'map-stop' || act === 'map-driver') && mapAction(act, t)) return;
@@ -13454,7 +13772,9 @@
       ? '<h3>Revenue at risk</h3>' +
         risk.map(function (x) {
           return '<div class="reread">' +
-            '<strong>' + esc(x.amount_due_display || '') + ' — ' + esc(x.customer_name || '') +
+            '<strong>' + esc(x.amount_due_display || '') + ' — ' + (x.order_id
+              ? '<button type="button" class="cc-name cc-name--inline" data-act="cc-open" data-id="' + esc(x.order_id) + '">' + esc(x.customer_name || '') + '</button>'
+              : esc(x.customer_name || '')) +
               '</strong> <span class="pill pill--bad">' + esc(x.risk) + '</span>' +
             (x.time_commitment ? ' <span class="pill">' + esc(x.time_commitment) + '</span>' : '') +
             '<br><span class="sub">' + esc(x.cause) + '</span>' +
@@ -13541,7 +13861,9 @@
     var label = { CONFIRM: ['to confirm', 'ans-maybe'], UNPAID: ['not paid', 'ans-no'], CHECK: ['check the amount', 'ans-maybe'],
       WITH_DRIVER: ['driver has it', 'ans-maybe'], WRITTEN_OFF: ['written off', 'ans-maybe'], PAID: ['paid', 'ans-yes'] }[r.state];
     return '<li class="paidrow paidrow--' + r.state.toLowerCase() + '" data-stop="' + esc(e.route_stop_id) + '">' +
-      '<div class="paidrow-top"><strong class="paidrow-name">' + esc(e.customer_name || 'Customer') + '</strong>' +
+      '<div class="paidrow-top"><strong class="paidrow-name">' + (e.order_id
+        ? '<button type="button" class="cc-name" data-act="cc-open" data-id="' + esc(e.order_id) + '">' + esc(e.customer_name || 'Customer') + '</button>'
+        : esc(e.customer_name || 'Customer')) + '</strong>' +
         '<span class="ans-label ' + label[1] + '">' + esc(label[0]) + '</span></div>' +
       '<p class="paidrow-meta">' + esc(PAID_METHOD[method] || (method ? method.charAt(0) + method.slice(1).toLowerCase() : 'Method not recorded')) +
         ' · ' + esc(dmMoney(cents)) + (e.driver_name ? ' · ' + esc(String(e.driver_name).split(/\s+/)[0]) : '') + '</p>' +
@@ -14048,8 +14370,9 @@
             '<p class="sub">These are marked completed, but nothing says what was delivered or paid, ' +
               'so they are not in the numbers above.</p>' +
             d.completed_unrecorded.map(function (c) {
-              return '<div class="rowcard"><div class="rowcard-top"><strong>' +
-                  esc(c.customer_name || 'Order') + '</strong>' +
+              return '<div class="rowcard"><div class="rowcard-top"><strong>' + (c.order_id
+                  ? '<button type="button" class="cc-name" data-act="cc-open" data-id="' + esc(c.order_id) + '">' + esc(c.customer_name || 'Order') + '</button>'
+                  : esc(c.customer_name || 'Order')) + '</strong>' +
                   '<span>' + esc(c.delivery_date || '') + '</span></div>' +
                 '<p class="rowcard-meta">' + esc(c.package || '') +
                   (c.due_display ? ' \u00b7 $' + esc(c.due_display) : '') + '</p>' +

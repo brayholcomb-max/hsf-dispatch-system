@@ -23,6 +23,7 @@ const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 350) : '')); } else { passes++; console.log('PASS ' + l); } };
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 
 const call = async (p, o = {}) => {
   const r = await fetch(API + p, { method: o.method || (o.body ? 'POST' : 'GET'),
@@ -42,6 +43,7 @@ const DB_FILE = (() => {
 })();
 const sql = (q) => execFileSync('sqlite3', ['-cmd', '.timeout 10000', DB_FILE, q], { encoding: 'utf8' }).trim();
 const lit = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+const REVIEW_FIX = [];
 
 /* A delivery that really happened, moved to yesterday so the check-in is owed today. */
 const [DAY] = await emptyDays((p) => call(p).then((r) => r.data), { seed: 6720, count: 1 });
@@ -284,6 +286,85 @@ ok('the order sheet offers the three answers',
     return d2.data.follow_up.review_state === 'ISSUE_OPEN' && d2.data.follow_up.step === null;
   })());
 }
+
+/* THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the phone, how they paid, and the review mark.
+ * A review matched to this delivery shows "Left a review ✓" and no ask. A match whose review is OLDER than the
+ * delivery is not about it (the 8/29 imports were matched by name) and is ignored. "They left a review" records the
+ * existing ALREADY_REVIEWED answer. */
+{
+  const card = () => js(`(function(){ var c = document.getElementById('ccCard'); if (!c) return JSON.stringify({ none: true });
+    var facts = {}; [].forEach.call(c.querySelectorAll('.cc-fact'), function (f) { facts[f.querySelector('dt').textContent] = f.querySelector('dd').textContent; });
+    return JSON.stringify({ order: c.getAttribute('data-order'), kind: c.getAttribute('data-kind'), step: c.getAttribute('data-step'),
+      tel: (document.getElementById('ccTel')||{}).textContent || null, facts: facts, label: (document.getElementById('ccStep')||{}).textContent || '',
+      reviewed: (document.getElementById('ccReviewed')||{}).textContent || '', question: !!document.getElementById('ccQuestion'),
+      text: (document.getElementById('ccText')||{}).textContent || '', hold: (document.getElementById('ccHold')||{}).textContent || '',
+      leftBtn: !!c.querySelector('[data-act="cc-reviewed"]'), google: (document.getElementById('ccGoogle')||{}).getAttribute ? document.getElementById('ccGoogle').getAttribute('href') : null }); })()`).then(JSON.parse);
+  const open = async (id) => {
+    await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); window.__hsfOpenCustomer(${JSON.stringify(id)}); return 1; })()`);
+    return waitFor(`(document.getElementById('ccCard')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(id)}`, 20000);
+  };
+  ok('the customer card opens for Jeffreyzz', await open(orderId));
+  let c = await card();
+  ok('  with the phone, tap-to-call', /^555-033-\d{4}$/.test(c.tel || ''), c);
+  eq('  how they paid, as the driver recorded it', c.facts.Paid, 'Cash');
+  ok('  the address and the driver', /9 Follow Rd/.test(c.facts.Address || '') && /^Bowmanzz Followdriver/.test(c.facts.Driver || ''), c.facts);
+  ok('  the open problem holds the ask, and says so (no question, no review words)', /reported a problem/.test(c.hold) && !c.question && !c.text, c);
+
+  /* Two more deliveries from yesterday, recorded the way the driver app records them. */
+  const plain = (tag, name) => {
+    const oid = 'ord_cfr_' + tag + stamp, rid = 'rte_cfr_' + tag + stamp, sid = 'stp_cfr_' + tag + stamp;
+    sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service, order_status, requested_date, planned_date,
+          amount_due_cents, created_at, updated_at, data_mode)
+         VALUES (${lit(oid)}, ${lit('cfr' + tag + stamp)}, ${lit(name)}, ${lit('(555) 034-' + String(4000 + tag.charCodeAt(0)))}, ${lit(tag + ' Review Rd, Cumming')},
+                 'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(YESTERDAY)}, ${lit(YESTERDAY)}, 10900, datetime('now'), datetime('now'), 'PRODUCTION');`);
+    sql(`INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
+         VALUES (${lit(rid)}, ${lit(YESTERDAY)}, ${lit(drv.data.driver_id)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
+    sql(`INSERT INTO route_stops (id, route_id, order_id, stop_sequence, status, created_at, updated_at)
+         VALUES (${lit(sid)}, ${lit(rid)}, ${lit(oid)}, 1, 'COMPLETE', datetime('now'), datetime('now'));`);
+    sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json, client_created_at, server_received_at)
+         VALUES (${lit('ev_cfr_' + tag + stamp)}, ${lit(sid)}, 'COMPLETE', '{"service":"STACKED"}', ${lit(YESTERDAY + 'T18:00:00.000Z')}, ${lit(YESTERDAY + 'T18:00:00.000Z')});`);
+    return oid;
+  };
+  const RITA = plain('R', 'Rita Reviewzz ' + stamp), SAM = plain('S', 'Sam Saidzz ' + stamp);
+  REVIEW_FIX.push(RITA, SAM);
+  const review = (tag, oid, day) => {
+    sql(`INSERT INTO review_events (id, source, reviewer_name, normalized_name, rating, review_text, review_date, imported_at)
+         VALUES (${lit('rev_cfr_' + tag + stamp)}, 'GOOGLE', 'Rita R', 'rita r', 5, 'Great wood', ${lit(day)}, datetime('now'));`);
+    sql(`INSERT INTO review_matches (id, review_event_id, order_id, status, confidence, created_at)
+         VALUES (${lit('rm_cfr_' + tag + stamp)}, ${lit('rev_cfr_' + tag + stamp)}, ${lit(oid)}, 'MATCHED', 'EXACT_UNIQUE', datetime('now'));`);
+  };
+  /* An August review matched to Rita by name: older than this delivery, so it is not about it. */
+  review('old', RITA, '2026-08-29');
+  ok('Rita’s card opens', await open(RITA));
+  c = await card();
+  ok('  a review older than the delivery is ignored: no mark, Step 1 of 2', !c.reviewed && c.label === 'Step 1 of 2: check in' && c.kind === 'send', c);
+  ok('  They left a review and Check Google reviews are offered', c.leftBtn && /^https:\/\/g\.page\/r\/CfjM3MezTkQxEBM$/.test(c.google || ''), c);
+  await chrome.screenshot('cc-customer-card-390');
+  /* Her own review, the day after the wood came. */
+  review('new', RITA, BUSINESS_TODAY);
+  ok('a review matched to this delivery: the card says Left a review ✓', await open(RITA) && (await card()).reviewed === 'Left a review ✓', await card());
+  c = await card();
+  ok('  and no ask: no step 1 or 2, no question, no review words, no They left a review', !/^Step/.test(c.label) && !c.question && !/g\.page/.test(c.text) && !c.leftBtn, c);
+  eq('  what is left is the thank-you', c.label, 'Thank them for the review');
+  await chrome.screenshot('cc-left-a-review-390');
+
+  ok('Sam’s card opens at step 1', await open(SAM) && (await card()).label === 'Step 1 of 2: check in');
+  await js(`document.querySelector('#ccCard [data-act="cc-reviewed"]').click(); 1`);
+  ok('They left a review records it and the mark replaces the ask', await waitFor(`/Left a review/.test((document.getElementById('ccReviewed')||{}).textContent||'')`, 20000) &&
+    ((await call('/api/operator/comms?order_id=' + SAM)).data.events || []).some((e) => e.type === 'REVIEW_ALREADY_REVIEWED'),
+    ((await call('/api/operator/comms?order_id=' + SAM)).data.events || []).map((e) => e.type));
+  c = await card();
+  ok('  no check-in, no review ask after it', !c.question && !/^Step/.test(c.label) && !c.leftBtn, c);
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+}
+/* Leave them finished: thanked, and the matches no longer pending anything. */
+for (const id of REVIEW_FIX) {
+  for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+    sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+         VALUES (${lit('ce_cfrpost_' + type + id)}, ${lit(id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)}, datetime('now'), datetime('now'));`);
+  }
+}
+sql(`UPDATE review_matches SET status = 'REJECTED' WHERE id LIKE ${lit('rm_cfr_%' + stamp)};`);
 
 await chrome.close();
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

@@ -25,6 +25,7 @@ import { quoteOrder, raiseDistanceObligations } from '../distance.js';
 import { distanceSummary } from '../../../_lib/distance-on-arrival.mjs';
 import { deliveredBy, deliveredByWords } from '../../../_lib/delivered-by.mjs';
 import { followUpFor } from '../../../_lib/customer-follow-up.mjs';
+import { REVIEW_LINK } from '../../../_lib/review-request.mjs';
 import { storableTitle, nameTruth } from '../../../_lib/customer-name.mjs';
 import { businessToday } from '../../../_lib/business-date.mjs';
 import { businessLocalTime } from '../../../_lib/acknowledgment.mjs';
@@ -160,7 +161,17 @@ export const onRequestGet = handler(async (context) => {
     sent_display: businessLocalTime(c.occurred_at) + ' BY ' + (c.actor_id || 'operator')
   }))).catch(() => []);
 
+  /* HOW THEY PAID, for the customer card (follow-up-card-1): what the driver recorded at the door, else the money record.
+     Words only; nothing is inferred when neither says. */
+  const paidRow = await db.prepare(
+    `SELECT COALESCE(
+        (SELECT p.method FROM payment_status p JOIN route_stops s ON s.id = p.route_stop_id
+          WHERE s.order_id = ?1 AND p.method IS NOT NULL ORDER BY p.updated_at DESC LIMIT 1),
+        (SELECT payment_method FROM revenue_entries WHERE order_id = ?1 AND status != 'VOID' AND payment_method IS NOT NULL
+          ORDER BY rowid DESC LIMIT 1)) AS how`).bind(order.id).first().catch(() => null);
+  const paidHow = paidRow && paidRow.how ? String(paidRow.how).toUpperCase() : null;
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    paid_how: paidHow, reviews_page: REVIEW_LINK.replace(/\/review$/, ''),
     no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
     no_package_fill_hint: noPackage && fillHint(order),
     items: sheetItems, items_summary: pricingView.items_summary,
