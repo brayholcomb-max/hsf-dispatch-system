@@ -218,6 +218,26 @@ try {
   eq('he is counting, on the absent branch', s1.step + '/' + s1.present, 'count/false');
   ok('  and the door panel follows him', (await door()).here);
 
+  console.log('\n== nobody home: the completion photo is still the proof ==');
+  /* driver-redesign-1 dropped the completion photo for a customer who is home (they saw the wood go down); with
+     nobody home the photo of the stacked wood is HSF's proof, so the not-home path still requires it. */
+  eq('he stands at the absent video, video sent', await standAt(A, 'video', false,
+    { checks: { delivered: true, neat: true }, videoSent: true }), 'OK');
+  await chrome.eval(`(function(){ var a = window.HSFApp; var s = a.getShift().stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(A)}; });
+    (window.HSF.VIDEO_STEPS || []).forEach(function (v) { s.flow.videoChecks[v.id] = true; });
+    s.flow.checks.photo = false; s.flow.photoSent = false; a.saveShift(); a.render(); return 1; })()`);
+  await sleep(400);
+  const vid = await screen();
+  ok('the not-home page asks for the completion photo', /COMPLETION PHOTO TAKEN AND TEXTED/i.test(vid), vid.slice(0, 500));
+  const blocked = await chrome.eval(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.trim() : ''; })()`);
+  eq('  and he cannot move on without it', blocked, 'OFF Take the completion photo first');
+  eq('he takes it and texts it', await tap('[data-act="flow-photo"][data-v="sent"]'), 'OK');
+  await sleep(400);
+  const open = await chrome.eval(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.trim() : ''; })()`);
+  eq('  then he can', open, 'ON Done, next');
+  ok('  and the photo is recorded on the stop', await chrome.eval(`(function(){ var s = window.HSFApp.getShift().stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(A)}; });
+    return !!(s.flow.checks.photo && s.flow.photoSent); })()`));
+
   console.log('\n== payment is never taken away from a not-home stop ==');
   eq('he stands at payment on the absent branch', await standAt(A, 'payment', false,
     { checks: { delivered: true, neat: true, cleanup: true, photo: true }, videoSent: true, photoSent: true }), 'OK');

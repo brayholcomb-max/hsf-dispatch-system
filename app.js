@@ -5980,8 +5980,9 @@
       case 'cleanup': return { ok: !!f.checks.cleanup, why: 'Confirm cleanup' };
       case 'photo': return { ok: !!f.checks.photo, why: 'Take the completion photo first' };
       case 'final': return { ok: !!f.checks.shown, why: 'Show the customer the finished result' };
+      /* Not home: the video to the customer AND the completion photo (the proof of the delivery). */
       case 'video': return {
-        ok: SOP.VIDEO_STEPS.every(function (v) { return !!f.videoChecks[v.id]; }) && f.videoSent,
+        ok: SOP.VIDEO_STEPS.every(function (v) { return !!f.videoChecks[v.id]; }) && f.videoSent && !!f.checks.photo,
         why: 'Finish and send the video'
       };
       case 'payment': {
@@ -6361,6 +6362,40 @@
 
 
 
+  /* Completion photo: taken in the normal Camera app, texted to the
+     Operator. Sending can stay PENDING with no signal - the route continues
+     and a persistent reminder follows the stop until confirmed sent.
+
+     NOT-HOME AND UNATTENDED DELIVERIES ONLY (driver-redesign-1, owner via coordinator 2026-10-18). With the
+     customer home, the customer saw the wood go down and the photo is no longer asked. With nobody home, the
+     photo of the stacked wood is HSF's proof of the delivery, so the absent branch still requires it (the video
+     page draws this and its gate waits for it). */
+  function photoBlockHtml(s) {
+    var f = s.flow;
+    /* TAKEN AND SENT IS ONE TAP (DP1). It was three: photo taken, photo sent, CONTINUE. With
+       no signal the photo is still recorded as taken and the stop stays flagged PHOTO PENDING
+       until it is sent, exactly as before. */
+    if (!f.checks.photo) {
+      return checkRow('photo', 'TAP TO CONFIRM: COMPLETION PHOTO TAKEN AND TEXTED TO THE OPERATOR', false, 'flow-photo', {
+          data: { id: s.id, v: 'sent' }, required: true,
+          hint: 'One attractive photo of the finished delivery, from the normal Camera app, texted to ' +
+            (settings.operatorPhone || '(404) 555-0188') + '.'
+        }) +
+        btn('No signal? Photo taken \u2014 send it later', 'flow-photo', 'btn--quiet btn--sm', { id: s.id, v: 'later' });
+    }
+    return checkRow('photo', 'TAP TO CONFIRM: TAKE COMPLETION PHOTO (normal Camera app)', !!f.checks.photo, 'flow-work-check', {
+        data: { id: s.id }, required: true, hint: 'One attractive photo of the finished delivery.'
+      }) +
+      (f.checks.photo
+        ? '<div class="card" style="margin-top:10px"><h2 class="h">Send photo to Operator</h2>' +
+          '<p class="lead" style="font-size:19px">' + esc(settings.operatorPhone || '(404) 555-0188') + '</p>' +
+          '<p class="small muted">Text/iMessage it from the Camera roll. ' + netTag('Needs signal') + '</p>' +
+          checkRow('photoSent', 'TAP TO CONFIRM: PHOTO SENT TO OPERATOR', !!f.photoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+          (!f.photoSent ? '<div class="note note--warn small"><strong>No signal? Continue.</strong> The stop stays flagged PHOTO PENDING until you confirm it sent.</div>' : '') +
+          '</div>'
+        : '');
+  }
+
   function pendingPhotoStops() {
     return shift.stops.filter(function (s) {
       return s.flow.checks.photo && !s.flow.photoSent && s.status !== 'CANCELED';
@@ -6387,10 +6422,11 @@
         }).join('') +
         '<div class="note note--info" style="margin-top:12px">After sending the video, ask one plain question:<br><strong>“' +
           esc(SOP.MESSAGES.reviewRequestVideo) + '”</strong></div>' +
-        checkRow('videoSent', 'TAP TO CONFIRM: I sent the video to the customer', f.videoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }),
-      /* driver-redesign-1: the completion photo texted to the owner was a required driver-to-owner message;
-         the video to the customer is the record here, and the DELIVERED milestone is the owner's. */
-      actionbar: rdMain(stepGate(s).ok ? 'Done, next' : 'Finish and send the video', rdNextAct(s), { id: s.id }, !stepGate(s).ok)
+        checkRow('videoSent', 'TAP TO CONFIRM: I sent the video to the customer', f.videoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
+        /* Nobody saw the wood go down: the photo of the stacked wood is the proof, and it is still required here. */
+        photoBlockHtml(s),
+      actionbar: rdMain(stepGate(s).ok ? 'Done, next' : (!f.checks.photo && f.videoSent ? 'Take the completion photo first' : 'Finish and send the video'),
+        rdNextAct(s), { id: s.id }, !stepGate(s).ok)
     };
   }
 
@@ -6883,10 +6919,12 @@
      pages, so practice no longer scores them. The SOP still describes all of them. */
   var RD_UNSCORED_STEPS = ['cleanup', 'visual', 'photo', 'shown'];
   function workSteps(s) {
-    var steps = s.flow.present === false
+    var absent = s.flow.present === false;
+    var steps = absent
       ? SOP.PRESENT_STEPS.filter(function (st) { return ABSENT_WORK_STEPS.indexOf(st.id) !== -1; })
       : SOP.PRESENT_STEPS;
-    return steps.filter(function (st) { return RD_UNSCORED_STEPS.indexOf(st.id) === -1; });
+    /* ...except the completion photo when nobody was home: that photo is the proof, still required and scored. */
+    return steps.filter(function (st) { return RD_UNSCORED_STEPS.indexOf(st.id) === -1 || (absent && st.id === 'photo'); });
   }
 
   function workStepsComplete(s) {
@@ -7827,6 +7865,8 @@
         ['Judged placement/access sufficient', function (s) { return s.flow.infoSufficient === true; }],
         ['Delivered and counted', chk('flow.checks.delivered')],
         ['Stacked neatly', chk('flow.checks.neat')],
+        /* Nobody home: the completion photo is the proof of the delivery, still required (driver-redesign-1). */
+        ['Completion photo affirmed', chk('flow.checks.photo')],
         ['Absent-customer video checklist complete', function (s) {
           return SOP.VIDEO_STEPS.every(function (v) { return !!s.flow.videoChecks[v.id]; });
         }],
