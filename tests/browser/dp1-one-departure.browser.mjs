@@ -271,7 +271,9 @@ try {
   await wait(2500);
   eq('the phone holds the subject route', await chrome.eval(`(function(){ var r = HSFApp.routeShape(); return r.route_id || r.routeId || null; })()`), subject.routeId);
 
-  await startDay();
+  /* driver-redesign-1 (owner's decision 2026-10-18): this driver answers START TODAY only (the wheelbarrow, the
+     strap, the moisture meter), never the Help checklist. That is the departure check now: an ordinary departure. */
+  await startDay(false);
   /* START THE ROUTE is the departure on a one-load day; on a reload day it opens load 1, whose GO is. */
   eq('START THE ROUTE', await tap('[data-act="start-route-now"]'), 'OK');
   await wait(1200);
@@ -298,6 +300,8 @@ try {
   const rows = await departureRows(subject.routeId);
   eq('after ' + goControl + ' THIS route has exactly one departure', rows.length, 1);
   eq('  and exactly one departure record in the audit', departures(await auditFor(subject.routeId)).length, 1);
+  eq('  an ORDINARY departure after START TODAY alone (nothing recorded as outstanding)',
+     departures(await auditFor(subject.routeId)).map((r) => r.action), ['ROUTE_DEPARTED']);
   eq('  and the driver\'s own read says he has left', (await api('/api/driver/readiness?date=' + today, { token: subjectToken })).data.departed, true);
   const c1 = await cycle();
   eq('after GO the Operator reads the truck as on the road', runStep(c1) && runStep(c1).state, 'RUNNING');

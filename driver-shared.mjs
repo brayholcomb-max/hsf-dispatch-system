@@ -1280,18 +1280,18 @@ async function runSystemReadiness(date) {
    Mirrors of DEPARTURE_ITEMS and RETURN_ITEMS in functions/_lib/readiness.mjs.
    tests/backend/dp1-driver-truth.test.mjs fails if they drift. */
 export const DEPARTURE_ITEMS_LOCAL = [
-  { key: 'FUEL', label: 'Full tank of fuel', ownership: 'DRIVER_OWNED', why: 'A fuel stop mid-route costs the customer their window.' },
-  { key: 'PHONE', label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
-  { key: 'WATER', label: 'Water', ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
-  { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
+  { key: 'FUEL', label: 'Full tank of fuel', ownership: 'DRIVER_OWNED', why: 'A fuel stop mid-route costs the customer their window.', optional: true },
+  { key: 'PHONE', label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.', optional: true },
+  { key: 'WATER', label: 'Water', ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.', optional: true },
+  { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.', optional: true },
   { key: 'WHEELBARROW', label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
   { key: 'STRAPS', label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
-  { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
+  { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', optional: true },
   { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
-  { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.' },
-  { key: 'MOISTURE_METER', label: 'Moisture meter', ownership: 'HSF_OWNED', why: 'It answers the one question customers ask most.' },
+  { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.', optional: true },
+  { key: 'MOISTURE_METER', label: 'Moisture meter', ownership: 'HSF_OWNED', why: 'It answers the one question customers ask most.', today_only: true },
   { key: 'LOCATION', label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
-  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.' },
+  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.', optional: true },
   { key: 'LOAD_CHECKED', label: 'Load checked against the route', ownership: 'DRIVER_OWNED', system: true, why: 'The wrong load is a wasted trip for everyone on it.' }
 ];
 export const RETURN_ITEMS_LOCAL = [
@@ -1440,8 +1440,9 @@ function mergeLocalReadiness(server, date) {
     return_items: apply(server.return_items, 'RETURN'),
     missing: required.filter((i) => i.state !== 'CONFIRMED' && i.state !== 'NOT_APPLICABLE')
       .map((i) => ({ key: i.key, label: i.label, why: i.why })),
-    ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE') &&
-      !items.some((i) => i.state === 'PROBLEM')
+    /* The server's rule (readiness.mjs): a required item answered and not reported broken; an optional item
+       marked missing never holds the truck (driver-redesign-1). */
+    ready: required.every((i) => i.state === 'CONFIRMED' || i.state === 'NOT_APPLICABLE')
   });
 }
 

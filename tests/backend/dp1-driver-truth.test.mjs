@@ -94,10 +94,13 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   ok('  no em dash in them', ((sop.YOU_BRING || {}).items || []).every((i) => !/[\u2014\u2013]/.test(i.text)));
   /* START TODAY is already the required check-off for the same three, on the server departure list. */
   const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
-  ok('START TODAY\'s departure list requires the wheelbarrow, the strap and the blower or broom (none optional)',
-    ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => byKey[k] && !byKey[k].optional && byKey[k].ownership === 'DRIVER_OWNED'));
-  eq('  and asks the wheelbarrow and the strap fresh at the barn (release-c gear)', [byKey.WHEELBARROW.label, byKey.STRAPS.label, !!byKey.WHEELBARROW.today_only, !!byKey.STRAPS.today_only],
-    ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', true, true]);
+  /* driver-redesign-1 (owner's decision 2026-10-18): the departure list requires exactly what START TODAY asks,
+     plus the system LOAD CHECKED; the blower or broom and the rest stay on the list, optional. */
+  ok('START TODAY\'s departure list requires the wheelbarrow, the strap and the moisture meter (none optional)',
+    ['WHEELBARROW', 'STRAPS', 'MOISTURE_METER'].every((k) => byKey[k] && !byKey[k].optional));
+  ok('  the blower or broom is still on the list, optional', !!byKey.BLOWER_BROOM && byKey.BLOWER_BROOM.optional === true);
+  eq('  and asks all three fresh at the barn', [byKey.WHEELBARROW.label, byKey.STRAPS.label, !!byKey.WHEELBARROW.today_only, !!byKey.STRAPS.today_only, !!byKey.MOISTURE_METER.today_only],
+    ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', true, true, true]);
 }
 
 console.log('\n== one departure ==');
@@ -109,13 +112,12 @@ console.log('\n== one departure ==');
   const dep = (app.match(/function departNow\(after\)[\s\S]*?\n  \}\n/) || [''])[0];
   ok('  through the same queued, idempotent server path LEAVE THE BARN used', /HSF\.shared\.leaveBarn\(\{ routeId: d\.routeId, date: d\.date \}\)/.test(dep), dep.slice(0, 200));
   ok('  navigating first, so a barn with no signal never waits', dep.indexOf('after();') > -1 && dep.indexOf('after();') < dep.indexOf('leaveBarn('));
+  ok('  and LEAVE ANYWAY is offered, never taken by the phone', /leavingAnyway: true/.test(app.match(/function askBeforeLeaving[\s\S]*?\n  \}\n/)[0]) &&
+     !/leavingAnyway: true/.test(dep));
   const start = (app.match(/'start-route-now': function[\s\S]*?\n    \},/) || [''])[0];
-  /* driver-redesign-1 (owner-approved design 2026-10-18): the departure checklist left the day's path for Help.
-     The wheelbarrow and the strap, ticked fresh on START TODAY, are the gate on starting; a truck that then leaves
-     with other items unticked is recorded by the server's LEAVE ANYWAY path, which keeps the time AND the list
-     of what was outstanding. */
-  ok('  START TODAY\'s gear check gates the route, and a departure with unticked items is recorded as one',
-     /rdBarnGearOk\(\)/.test(start) && /leavingAnyway: true/.test(dep) && !/askBeforeLeaving/.test(dep));
+  /* driver-redesign-1 (owner's decision 2026-10-18): START TODAY (the wheelbarrow, the strap, the moisture meter,
+     fresh) is the departure check, and the route cannot start without it. */
+  ok('  START TODAY\'s gear check gates the route', /rdBarnGearOk\(\)/.test(start), start.slice(0, 300));
   ok('START THE ROUTE is the departure on a one-load day, and opens the load on a reload day',
      /departNow\(/.test(start) && /loadCount\(\) > 1[\s\S]{0,80}goto-load/.test(start), start.slice(0, 400));
   const shared = read('driver-shared.mjs');

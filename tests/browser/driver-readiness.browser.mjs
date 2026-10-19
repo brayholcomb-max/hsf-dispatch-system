@@ -151,7 +151,8 @@ try {
   })()`));
   /* driver-redesign-1 (owner-approved design 2026-10-18): START TODAY asks only the wheelbarrow and the strap, fresh,
      as the server's rows; the rest of the departure checklist is on Help, one tap away, and works as it did. */
-  eq('START TODAY asks the wheelbarrow and the strap, as the server\'s rows', entry.departureRows, 2);
+  /* ...and, since the owner's decision 2026-10-18, the moisture meter: START TODAY's three are the departure check. */
+  eq('START TODAY asks the wheelbarrow, the strap and the moisture meter, as the server\'s rows', entry.departureRows, 3);
   eq('  and does not ask the same things a second time from the SOP list', entry.duplicateAsks, 0);
   eq('FR1: no box asks the driver to vouch for offline photos or QR codes', entry.photoTicks, 0);
   ok('  the physical checks stay the driver\'s', entry.strapStillHuman, entry);

@@ -22,21 +22,32 @@ import { newId, nowIso, auditStatement } from './db.mjs';
 import { businessDate } from './business-date.mjs';
 
 /* The list is data, not code, so adding "chains in December" is one line and
-   the Operator's screen, the Driver's screen and the gate all move together. */
+   the Operator's screen, the Driver's screen and the gate all move together.
+
+   WHAT HOLDS THE TRUCK AT THE BARN (driver-redesign-1, owner's decision via the coordinator 2026-10-18: "keep it
+   simple for the drivers"). The Driver app's START TODAY asks three things, fresh, that morning: the wheelbarrow,
+   the strap and the moisture meter (every stop uses the meter). Those three and the system LOAD CHECKED are the
+   REQUIRED departure items; a truck missing one is refused (DEPARTURE_CHECKLIST_INCOMPLETE), exactly as before.
+   Everything else on the list (fuel, phone, water, gloves and boots, blower or broom, the shirt, offline media)
+   is now `optional`: it stays on the checklist (Help, on the phone) and on the Operator's screen, a driver can
+   still tick it or say it is missing, and leaving without ticking it is an ordinary departure. What is recorded
+   as OUTSTANDING is only what the driver actively marked missing (PROBLEM), never an item he simply was not
+   asked. No migration: the rows and states are unchanged, only which items gate. */
 export const DEPARTURE_ITEMS = [
-  { key: 'FUEL',          label: 'Full tank of fuel',            ownership: 'DRIVER_OWNED', why: 'A fuel stop mid-route costs the customer their window.' },
-  { key: 'PHONE',         label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.' },
-  { key: 'WATER',         label: 'Water',                        ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.' },
-  { key: 'GLOVES_BOOTS',  label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.' },
+  { key: 'FUEL',          label: 'Full tank of fuel',            ownership: 'DRIVER_OWNED', why: 'A fuel stop mid-route costs the customer their window.', optional: true },
+  { key: 'PHONE',         label: 'Phone charged, charger in the truck', ownership: 'DRIVER_OWNED', why: 'The route, the photos and the payment screens all live on it.', optional: true },
+  { key: 'WATER',         label: 'Water',                        ownership: 'DRIVER_OWNED', why: 'Stacking is hot work.', optional: true },
+  { key: 'GLOVES_BOOTS',  label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.', optional: true },
   /* IN MY TRUCK RIGHT NOW (release-c gear, owner 2026-10-17: Bowman reached the barn with no wheelbarrow).
      `today_only`: a confirmation counts only on the business day it was made, so a tick from the night
      before does not let the truck leave in the morning (isStaleToday). */
   { key: 'WHEELBARROW',   label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
   { key: 'STRAPS',        label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
-  { key: 'BLOWER_BROOM',  label: 'Blower or broom',              ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.' },
+  { key: 'BLOWER_BROOM',  label: 'Blower or broom',              ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', optional: true },
   { key: 'WEATHER_GEAR',  label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
-  { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.' },
-  { key: 'MOISTURE_METER',label: 'Moisture meter',               ownership: 'HSF_OWNED',    why: 'It answers the one question customers ask most.' },
+  { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.', optional: true },
+  /* Asked on START TODAY with the wheelbarrow and the strap, fresh: a meter ticked last night is not in the truck now. */
+  { key: 'MOISTURE_METER',label: 'Moisture meter',               ownership: 'HSF_OWNED',    why: 'It answers the one question customers ask most.', today_only: true },
   { key: 'LOCATION',      label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
   /* THE TWO THE PHONE CAN ANSWER ITSELF (P2, 2026-09-20).
    *
@@ -50,7 +61,8 @@ export const DEPARTURE_ITEMS = [
    * is still a REQUIRED item — a phone that has not cached its media is genuinely not ready to
    * leave — it is simply not a question for a person. What the driver physically has in the
    * truck stays the driver's to confirm; nobody else can see it. */
-  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.' },
+  /* Optional since driver-redesign-1: a phone short of a cached photo still runs the route; the phone says so itself. */
+  { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.', optional: true },
   { key: 'LOAD_CHECKED',  label: 'Load checked against the route', ownership: 'DRIVER_OWNED', system: true, why: 'The wrong load is a wasted trip for everyone on it.' }
 ];
 
@@ -66,7 +78,7 @@ export const RETURN_ITEMS = [
   { key: 'LOCATION_OFF',   label: 'Location sharing ended',      ownership: 'DRIVER_OWNED', optional: true }
 ];
 
-const REQUIRED_DEPARTURE = DEPARTURE_ITEMS.filter((i) => !i.optional).map((i) => i.key);
+export const REQUIRED_DEPARTURE = DEPARTURE_ITEMS.filter((i) => !i.optional).map((i) => i.key);
 export const TODAY_ONLY = DEPARTURE_ITEMS.filter((i) => i.today_only).map((i) => i.key);
 
 /* A wheelbarrow or strap CONFIRMED on an earlier business day than `now` is not an answer now: it is
@@ -102,23 +114,26 @@ export async function readinessState(db, driverId, date, { dataMode = 'PRODUCTIO
     };
   });
 
+  /* A REQUIRED item that is not answered is missing; a required item marked PROBLEM is missing too (a driver
+     who says his strap is broken is not ready to leave). An OPTIONAL item marked PROBLEM never holds the truck:
+     it is what the driver said he left without, carried as `outstanding` onto the departure record. */
   const missing = items.filter(
     (i) => REQUIRED_DEPARTURE.indexOf(i.key) !== -1 &&
            i.state !== 'CONFIRMED' && i.state !== 'NOT_APPLICABLE');
   const problems = items.filter((i) => i.state === 'PROBLEM');
+  const blocking = problems.filter((i) => REQUIRED_DEPARTURE.indexOf(i.key) !== -1);
+  const outstanding = problems.filter((i) => REQUIRED_DEPARTURE.indexOf(i.key) === -1);
+  const ready = missing.length === 0 && blocking.length === 0;
 
   return {
-    ready: missing.length === 0 && problems.length === 0,
+    ready,
     items,
     missing: missing.map((i) => ({ key: i.key, label: i.label, why: i.why })),
     problems: problems.map((i) => ({ key: i.key, label: i.label, note: i.note })),
+    outstanding: outstanding.map((i) => ({ key: i.key, label: i.label, note: i.note })),
     /* The exact sentence the gate will use, so the Driver app and the refusal
        cannot describe the same state differently. */
-    summary: missing.length === 0 && problems.length === 0
-      ? 'Ready to leave.'
-      : problems.length
-        ? 'Not ready — ' + problems.map((p) => p.label).join(', ') + ' reported as a problem.'
-        : 'Not ready — still needed: ' + missing.map((m) => m.label).join(', ') + '.'
+    summary: readinessSummary(ready, missing, blocking, outstanding, (x) => x.label)
   };
 }
 
@@ -166,23 +181,35 @@ export async function readinessForDrivers(db, driverIds, date, { dataMode = 'PRO
       const st = states.get(key);
       return st !== 'CONFIRMED' && st !== 'NOT_APPLICABLE';
     });
-    const problems = [...states.entries()].filter(([, st]) => st === 'PROBLEM')
-      .map(([key]) => key);
+    const problems = [...states.entries()].filter(([key, st]) => st === 'PROBLEM' &&
+      DEPARTURE_ITEMS.some((i) => i.key === key)).map(([key]) => key);
+    const blocking = problems.filter((k) => REQUIRED_DEPARTURE.indexOf(k) !== -1);
+    const outstanding = problems.filter((k) => REQUIRED_DEPARTURE.indexOf(k) === -1);
     const label = (key) => {
       const def = DEPARTURE_ITEMS.find((i) => i.key === key);
       return def ? def.label : key;
     };
+    const ready = missing.length === 0 && blocking.length === 0;
     out.set(id, {
-      ready: missing.length === 0 && problems.length === 0,
+      ready,
       missing: missing.map((k) => ({ key: k, label: label(k) })),
-      summary: missing.length === 0 && problems.length === 0
-        ? 'Ready to leave.'
-        : problems.length
-          ? 'Not ready — ' + problems.map(label).join(', ') + ' reported as a problem.'
-          : 'Not ready — still needed: ' + missing.map(label).join(', ') + '.'
+      outstanding: outstanding.map((k) => ({ key: k, label: label(k) })),
+      summary: readinessSummary(ready, missing, blocking, outstanding, label)
     });
   }
   return out;
+}
+
+/* ONE SENTENCE FOR ONE STATE, whoever reads it (the refusal, the board, the departure record). */
+function readinessSummary(ready, missing, blocking, outstanding, label) {
+  if (ready) {
+    return outstanding.length
+      ? 'Ready to leave. Marked missing: ' + outstanding.map(label).join(', ') + '.'
+      : 'Ready to leave.';
+  }
+  return blocking.length
+    ? 'Not ready — ' + blocking.map(label).join(', ') + ' reported as a problem.'
+    : 'Not ready — still needed: ' + missing.map(label).join(', ') + '.';
 }
 
 /* THE RETURN IS NOT THE DEPARTURE (5.0H.18, Gate 5).

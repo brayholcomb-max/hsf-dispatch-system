@@ -423,20 +423,29 @@ export const onRequestPost = handler(async (context) => {
     }
 
     const ts = departedTs;
+    /* AN ORDINARY DEPARTURE (driver-redesign-1). The required items are answered. Whatever the driver marked
+       missing on the optional part of the checklist is written down with it, by name, and nothing else is:
+       an item he was never asked is not "outstanding". */
+    const outstanding = state.outstanding || [];
     await db.batch([
       db.prepare(
         `INSERT INTO route_departures
            (id, route_id, driver_id, delivery_date, departed_at, blocked_reason,
             write_key, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (route_id) DO UPDATE SET
            departed_at = COALESCE(route_departures.departed_at, excluded.departed_at),
-           blocked_reason = NULL, updated_at = excluded.updated_at`
+           blocked_reason = excluded.blocked_reason, updated_at = excluded.updated_at`
       ).bind(newId('dep'), routeId, who.driverId, route.route_date || date, ts,
-        body.write_key || null, receipt, receipt),
+        outstanding.length ? state.summary : null, body.write_key || null, receipt, receipt),
       ...timeAudits,
       ...loadEvents,
-      departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED', routeId, after: { departed_at: ts } })
+      departureAudit(db, { actorId: who.driverId, action: 'ROUTE_DEPARTED', routeId,
+        after: outstanding.length
+          ? { departed_at: ts, outstanding: outstanding.map((o) => o.key),
+              outstanding_labels: outstanding.map((o) => o.label),
+              problems: outstanding.map((o) => ({ key: o.key, note: o.note || null })) }
+          : { departed_at: ts } })
     ]);
 
     await goArrivalFact(db, route, { driverId: who.driverId, deviceId: who.deviceId || null, loadEvents,
@@ -446,6 +455,7 @@ export const onRequestPost = handler(async (context) => {
     if (departRedirectedFrom) await departureRedirectAudit(db, who.driverId, routeId, departRedirectedFrom);
     return ok({ departed: true, departed_at: after && after.departed_at,
       ...(departRedirectedFrom ? { route_id: routeId, redirected_from: departRedirectedFrom } : {}),
+      ...(outstanding.length ? { outstanding } : {}),
       note: 'Have a good one. The Operator can see you have left.',
       /* The state the server now holds, returned with the transition that
          caused it, so the phone never has to guess whether it worked. */

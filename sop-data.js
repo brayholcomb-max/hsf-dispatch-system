@@ -118,7 +118,8 @@ HSF.START_CHECKLIST = [
     hint: 'A flashlight is only needed if this Operator-coordinated route starts before about 30 minutes after sunrise or may continue after sunset. On a normal daylight route, tapping this simply means “not needed today.”' },
   { id: 'shirt',     stage: 'barn', departure: 'HSF_SHIRT', text: 'ONE HSF shirt received from the Operator — and ON',
     hint: 'The Operator hands each working driver one HSF shirt. It goes back after the shift. No visible earbuds around customers. No gum while interacting with customers.' },
-  { id: 'meter',     stage: 'barn', departure: 'MOISTURE_METER', text: 'ONE HSF moisture meter received from the Operator — physically in hand',
+  /* driver-redesign-1 (2026-10-18): asked with the wheelbarrow and the strap on START TODAY, fresh that morning. */
+  { id: 'meter',     stage: 'barn', departure: 'MOISTURE_METER', text: 'Moisture meter is in my truck right now', required: true, today: true,
     hint: 'Keep this assigned meter for the full route. It goes back with the shirt after the shift.' },
   { id: 'findmy',    stage: 'barn', departure: 'LOCATION', text: 'SHARE LOCATION WITH OPERATOR — (404) 555-0188',
     hint: 'Apple Find My → share with the Operator → “Until End of Day.” Required for the shift.', needsNet: true },

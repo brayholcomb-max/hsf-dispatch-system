@@ -14,7 +14,10 @@
  *     the screen says it left and that the office sees it when there is a bar;
  *   nothing reaches the server while offline, and nothing on the checklist resets;
  *   on reconnect it syncs EXACTLY ONCE: one departure, at the device time, one audit row naming
- *     FUEL and STRAPS; a second sync changes nothing.
+ *     MOISTURE_METER and STRAPS; a second sync changes nothing.
+ *   driver-redesign-1 (owner's decision 2026-10-18): the required departure items are START TODAY's (the
+ *     wheelbarrow, the strap, the moisture meter) plus the system load check, so the items left outstanding
+ *     here are two of those; fuel and the rest of the list are optional and never hold the truck.
  *   OS1 review B1 (DP1: through the one departure, START THE ROUTE on a one-load day): everything
  *     ticked with no signal, then the ordinary departure tap with no signal, is recorded on
  *     reconnect at the device time as a clean departure, once, however many times it syncs.
@@ -52,7 +55,7 @@ const date = new Date(stamp + 86400000 * (5600 + (Math.floor(stamp / 1000) % 170
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const artifacts = [];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const OUTSTANDING = ['FUEL', 'STRAPS'];
+const OUTSTANDING = ['MOISTURE_METER', 'STRAPS'];
 
 /* THE NETWORK, CUT AT THE BROWSER (the driver-survives-saturday pattern): every request the app
    issues, the service worker's included, fails the way a dead spot makes it fail. */
@@ -136,8 +139,8 @@ try {
   await wait(1500);
   const confirmedBefore = ((await api('/api/driver/readiness?date=' + date, { token: driverToken })).data.items || [])
     .filter((i) => i.state === 'CONFIRMED').map((i) => i.key).sort();
-  ok('everything but fuel and straps is confirmed on the server',
-     confirmedBefore.length >= 8 && !confirmedBefore.includes('FUEL') && !confirmedBefore.includes('STRAPS'), confirmedBefore);
+  ok('everything but the moisture meter and the strap is confirmed on the server',
+     confirmedBefore.length >= 8 && !confirmedBefore.includes('MOISTURE_METER') && !confirmedBefore.includes('STRAPS'), confirmedBefore);
 
   const screen = JSON.parse(String(await chrome.eval(`(function(){
     var leave = document.querySelector('[data-act="rdy-leave"]');
@@ -146,7 +149,7 @@ try {
       anyway: !!any, missing: any ? any.getAttribute('data-missing') : '' }); })()`)));
   eq('DP1: the checklist has no LEAVE THE BARN of its own (GO is the departure)', screen.leaveExists, false);
   ok('LEAVE ANYWAY is offered with physical items outstanding (FR1 hid it)', screen.anyway, screen);
-  ok('  and it knows what is missing', /fuel/i.test(screen.missing) && /strap/i.test(screen.missing), screen);
+  ok('  and it knows what is missing', /moisture meter/i.test(screen.missing) && /strap/i.test(screen.missing), screen);
   artifacts.push(await chrome.screenshot('os1-leave-anyway-offered'));
 
   /* ---- NO SIGNAL AT THE BARN ---- */
@@ -155,7 +158,7 @@ try {
   await wait(800);
   const modal = String(await chrome.eval(`(function(){ var b = document.getElementById('modalBody');
     return b ? b.innerText : ''; })()`));
-  ok('the confirm names what was not confirmed', /Not confirmed:/.test(modal) && /fuel/i.test(modal), modal);
+  ok('the confirm names what was not confirmed', /Not confirmed:/.test(modal) && /moisture meter/i.test(modal), modal);
   await chrome.eval(`(function(){ document.querySelector('[data-modal="confirm"]').click(); return 1; })()`);
   await wait(2500);
 

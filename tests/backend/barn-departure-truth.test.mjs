@@ -56,8 +56,12 @@ console.log('\n== the two items the phone can answer for itself ==');
   eq('offline media and the load-vs-route check are system-verified',
      system, ['LOAD_CHECKED', 'OFFLINE_MEDIA']);
   const physical = DEPARTURE_ITEMS.filter((i) => !i.system && !i.optional).map((i) => i.key);
-  ok('  and what is physically in the truck is still the driver’s to confirm',
-     physical.includes('FUEL') && physical.includes('WHEELBARROW') && physical.includes('STRAPS'), physical);
+  /* driver-redesign-1 (owner's decision 2026-10-18): what holds the truck is what START TODAY asks, fresh. */
+  eq('  and what is physically in the truck is still the driver’s to confirm: the START TODAY three',
+     physical.slice().sort(), ['MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
+  ok('  the rest of the list stays on it, optional (fuel, phone, water, gloves and boots, blower or broom, shirt, offline media)',
+     ['FUEL', 'PHONE', 'WATER', 'GLOVES_BOOTS', 'BLOWER_BROOM', 'HSF_SHIRT', 'OFFLINE_MEDIA'].every((k) => {
+       const d = DEPARTURE_ITEMS.find((i) => i.key === k); return !!d && d.optional === true; }));
   ok('  no system item pretends to know about physical wood or equipment',
      !system.includes('FUEL') && !system.includes('HSF_SHIRT'), system);
 }
@@ -208,22 +212,41 @@ console.log('\n== replaying it cannot move the time or make a second departure =
   eq('  and the departure time is unchanged', again.data.departed_at, firstDepartedAt);
 }
 
-console.log('\n== a clean departure is unchanged, and carries no outstanding list ==');
+console.log('\n== a clean departure after START TODAY, and outstanding only what he marked missing ==');
 {
   const state = await call('/api/driver/readiness?date=' + DAY, { token: B.token });
   const required = (state.data.items || []).filter((i) => !i.optional);
+  eq('the required items are what START TODAY asks, plus the system load check',
+     required.map((i) => i.key).sort(), ['LOAD_CHECKED', 'MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
   for (const item of required) {
     await call('/api/driver/readiness', { token: B.token,
       body: { item_key: item.key, state: 'CONFIRMED', date: DAY, phase: 'DEPARTURE',
               write_key: 'rdy_' + item.key + '_' + DAY + '_' + randomUUID() } });
   }
+  /* On the Help checklist he says the fuel is low. Nothing else optional is ticked or touched. */
+  const fuel = await call('/api/driver/readiness', { token: B.token,
+    body: { item_key: 'FUEL', state: 'PROBLEM', note: 'Quarter tank', date: DAY, phase: 'DEPARTURE',
+            write_key: 'rdy_FUEL_' + DAY + '_' + randomUUID() } });
+  eq('he marks the fuel missing on the checklist', fuel.status, 200);
+  const before = await call('/api/driver/readiness?date=' + DAY, { token: B.token });
+  ok('  the day is still ready (an optional item marked missing never holds the truck)', before.data.ready === true, before.data.summary);
+  eq('  and what he marked missing is carried as outstanding', (before.data.outstanding || []).map((o) => o.key), ['FUEL']);
   const res = await call('/api/driver/readiness', { token: B.token,
     body: { action: 'DEPART', route_id: routeB, date: DAY,
             write_key: 'dep_' + routeB + '_' + DAY } });
-  eq('it leaves cleanly', res.status, 200);
+  eq('it leaves cleanly: an ordinary departure, no LEAVE ANYWAY', res.status, 200);
   ok('  with a departure time', !!res.data.departed_at, res.data);
   ok('  and is NOT marked as having left with things outstanding',
      !res.data.left_with_outstanding, res.data);
+  eq('  but names what he marked missing', (res.data.outstanding || []).map((o) => o.key), ['FUEL']);
+  const audit = await call('/api/operator/export?entity=audit_log');
+  const mine = (audit.data.rows || []).filter((r) => r.entity_id === routeB);
+  const dep = mine.find((r) => r.action === 'ROUTE_DEPARTED');
+  let after = {};
+  try { after = JSON.parse(dep.after_json || dep.after || '{}'); } catch { after = {}; }
+  ok('  the audit records an ordinary ROUTE_DEPARTED, never WITH_OUTSTANDING', !!dep && !mine.some((r) => r.action === 'ROUTE_DEPARTED_WITH_OUTSTANDING'),
+     mine.map((r) => r.action));
+  eq('  carrying only the item he marked missing (not the ones he was never asked)', after.outstanding, ['FUEL']);
 }
 
 console.log('\n== and the day-after review can now say what the shift was worth ==');
@@ -242,9 +265,9 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
   const approvedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
   const bd = await call('/api/test/backdate', { body: { route_id: routeC, date: DAY, approved_at: approvedAt } });
   eq('the fixture route is approved two hours ago', bd.status, 200);
-  /* Everything confirmed EXCEPT two physical items: fuel and straps. */
+  /* Everything required confirmed EXCEPT two physical items: the moisture meter and the strap. */
   const st = await call('/api/driver/readiness?date=' + DAY, { token: C.token });
-  for (const item of (st.data.items || []).filter((i) => !i.optional && !['FUEL', 'STRAPS'].includes(i.key))) {
+  for (const item of (st.data.items || []).filter((i) => !i.optional && !['MOISTURE_METER', 'STRAPS'].includes(i.key))) {
     await call('/api/driver/readiness', { token: C.token,
       body: { item_key: item.key, state: 'CONFIRMED', date: DAY, phase: 'DEPARTURE',
               write_key: 'rdy_' + item.key + '_' + DAY + '_' + randomUUID() } });
@@ -252,8 +275,9 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
   const tapped = new Date(Date.now() - 40 * 60 * 1000).toISOString();
   const plain = await call('/api/driver/readiness', { token: C.token,
     body: { action: 'DEPART', route_id: routeC, date: DAY, client_departed_at: tapped } });
-  eq('an ordinary replay with fuel and straps outstanding is still refused', plain.status, 400);
-  ok('  naming them', (plain.data.error.missing || []).map((m) => m.key).sort().join() === 'FUEL,STRAPS',
+  eq('an ordinary replay with the meter and the strap outstanding is still refused', plain.status, 400);
+  eq('  as an incomplete checklist', plain.data.error.reason, 'DEPARTURE_CHECKLIST_INCOMPLETE');
+  ok('  naming them', (plain.data.error.missing || []).map((m) => m.key).sort().join() === 'MOISTURE_METER,STRAPS',
      plain.data.error.missing);
   ok('  and offering the override', plain.data.error.may_leave_anyway === true);
 
@@ -274,9 +298,9 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
   let after = {};
   try { after = JSON.parse(outRow.after_json || outRow.after || '{}'); } catch { after = {}; }
   ok('the audit trail records the departure with what was outstanding', !!outRow, mine.map((r) => r.action));
-  eq('  the physical items, by key', (after.physical_outstanding || []).slice().sort(), ['FUEL', 'STRAPS']);
+  eq('  the physical items, by key', (after.physical_outstanding || []).slice().sort(), ['MOISTURE_METER', 'STRAPS']);
   eq('  and nothing claimed as a system gap', after.system_outstanding || [], []);
-  ok('  and by name, so the owner can read it', (after.outstanding_labels || []).some((l) => /fuel/i.test(l)),
+  ok('  and by name, so the owner can read it', (after.outstanding_labels || []).some((l) => /moisture meter/i.test(l)),
      after.outstanding_labels);
   const late = mine.find((r) => r.action === 'ROUTE_DEPARTED_LATE_SYNC');
   let lateAfter = {};
@@ -294,7 +318,8 @@ console.log('\n== OS1: physical items outstanding, leaving anyway, from a barn w
   const afterC = await call('/api/driver/readiness?date=' + DAY, { token: C.token });
   const stillConfirmed = (afterC.data.items || []).filter((i) => !i.optional && i.state === 'CONFIRMED').map((i) => i.key);
   ok('  and leaving resets no completed step (everything confirmed before is still confirmed)',
-     stillConfirmed.length >= 8 && !stillConfirmed.includes('FUEL') && !stillConfirmed.includes('STRAPS'), stillConfirmed);
+     stillConfirmed.length >= 2 && stillConfirmed.includes('WHEELBARROW') && !stillConfirmed.includes('MOISTURE_METER') &&
+     !stillConfirmed.includes('STRAPS'), stillConfirmed);
 
   console.log('\n== OS1: a barn load event keeps the phone time ==');
   const leftAt = new Date(Date.now() - 35 * 60 * 1000).toISOString();

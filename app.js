@@ -4460,7 +4460,7 @@
      (on the server list, or on this phone) is not an answer this morning. The server judges the same
      (readiness.mjs today_only). Both days are read from instants, so a suite that pretends "today" is a
      fixture Saturday still compares a tap with the moment it is now. */
-  var BARN_NOW = { WHEELBARROW: 1, STRAPS: 1 };
+  var BARN_NOW = { WHEELBARROW: 1, STRAPS: 1, MOISTURE_METER: 1 };
   function saidToday(at) {
     var t = Date.parse(at || '');
     if (!isFinite(t)) return true;
@@ -4840,6 +4840,29 @@
       return !!HSF.shared.departureFor(d.routeId, d.date).recorded;
     } catch (e) { return false; }
   }
+  /* What still holds the truck: a required item not answered, or a required item reported as a problem. An
+     optional item marked missing never does (it goes up with the departure as outstanding). */
+  function departureNamesMissing(rd) {
+    return ((rd && rd.missing) || []).map(function (m) { return m.label; })
+      .concat(((rd && rd.items) || []).filter(function (i) { return i.state === 'PROBLEM' && !i.optional; })
+        .map(function (i) { return i.label + ' (problem)'; }));
+  }
+  function askBeforeLeaving(names, d) {
+    openModal({
+      title: 'Not confirmed yet',
+      bodyHtml: '<p><strong>' + esc(names.join(', ')) + '.</strong></p>' +
+        '<p>If you are leaving now, HSF records the time you left and what was still missing. ' +
+        'The office sees both.</p>' +
+        btn('OPEN THE CHECKLIST', 'depart-open-checklist', 'btn--ghost btn--sm'),
+      confirmLabel: 'LEAVE ANYWAY',
+      cancelLabel: 'STAY AND FIX IT',
+      onConfirm: function () {
+        closeModal();
+        HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date, leavingAnyway: true })
+          .then(function () { render(); });
+      }
+    });
+  }
   /* `after` is the navigation, and it never waits for the network. */
   function departNow(after) {
     after = after || function () {};
@@ -4867,22 +4890,20 @@
       .then(function () {
         if (departureKnown()) return;
         var rd = readinessData();
-        /* THE DEPARTURE CHECKLIST IS ON HELP NOW (driver-redesign-1, owner 2026-10-18). The wheelbarrow and the
-           strap were just ticked on START TODAY and are the gate (start-route-now). The rest of the list (fuel,
-           water, the shirt, the meter) is no longer a page a driver has to clear, so a truck that leaves with
-           some of it unticked is recorded as exactly that: the server's LEAVE ANYWAY path, which keeps the
-           departure time AND writes down, by name, what was still outstanding (ROUTE_DEPARTED_WITH_OUTSTANDING).
-           Server truth is unchanged; what changed is that the phone no longer stops him at a modal to say it. */
-        if (rd && !rd.ready) {
-          return HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date, leavingAnyway: true }).then(function () { render(); });
-        }
+        /* THE DEPARTURE CHECK IS START TODAY (driver-redesign-1, owner's decision 2026-10-18). The server's
+           required items are now exactly what START TODAY asks (the wheelbarrow, the strap, the moisture meter)
+           and the system LOAD CHECKED, so after START TODAY this is an ordinary departure. The rest of the list is
+           optional, on Help; only what the driver marked missing there goes up as outstanding. A required item
+           that is somehow still open (a tick that never landed) is asked about here, and LEAVE ANYWAY stays the
+           driver's own choice, never the phone's. */
+        if (rd && !rd.ready) { askBeforeLeaving(departureNamesMissing(rd), d); return; }
         return HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date }).then(function (res) {
           /* HSF's copy of the list disagreed with this phone's (a tick that never landed): the
              refusal names what it is missing, and the same two answers are offered. */
           var out = HSF.shared.departureOutstanding ? HSF.shared.departureOutstanding() : null;
           if (res && !res.ok && !res.offline && !res.checklist_pending && out &&
               out.routeId === d.routeId && !departureKnown()) {
-            return HSF.shared.leaveBarn({ routeId: d.routeId, date: d.date, leavingAnyway: true }).then(function () { render(); });
+            askBeforeLeaving(out.missing && out.missing.length ? out.missing : [out.says || 'The checklist'], d);
           }
           render();
         });
