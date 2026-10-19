@@ -4259,7 +4259,8 @@
       if (!day || day < since) return;
       if (!byDay[day]) { byDay[day] = { day: day, rows: {}, keys: [] }; order.push(day); }
       var who = r.name || r.customer || 'A customer';
-      var k = r.order_id || who;
+      /* ONE ROW PER PERSON PER DAY (O7): two orders of one customer on a day are one row with both kinds. */
+      var k = r.name ? 'n:' + String(r.name).toLowerCase() : (r.order_id || who);
       var g = byDay[day];
       if (!g.rows[k]) { g.rows[k] = { name: who, kinds: [], texts: [], at: r.at }; g.keys.push(k); }
       var w = SENT_ROW_WORDS[r.type] || sentenceCase(String(r.type || 'Text').replace(/_/g, ' '));

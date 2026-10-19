@@ -328,7 +328,8 @@ try {
   ok('O7: Texts already sent, last 7 days', await waitFor(`!document.getElementById('todaySentPg').hidden && document.querySelector('#todaySentPg .lrow--tap[data-act="sent-row"]')`, 20000));
   const sent = await js(`[].map.call(document.querySelectorAll('#todaySentPg [data-act="sent-row"]'), function (r) { return r.querySelector('.lrow-l').textContent + '|' + r.querySelector('.lrow-v').textContent; })`);
   ok('  full names with what went out (Order text / Skipped)', sent.some((s) => s === 'Wade ' + LAST + '|Order text') && sent.some((s) => /\|Skipped$/.test(s)), sent);
-  ok('  one row per person per day', new Set(sent).size === sent.length);
+  const perDay = await js(`[].map.call(document.querySelectorAll('#todaySentPg .lrows'), function (g) { return [].map.call(g.querySelectorAll('[data-act="sent-row"] .lrow-l'), function (x) { return x.textContent; }); }).filter(function (a) { return a.length; })`);
+  ok('  one row per person per day', perDay.every((names) => new Set(names).size === names.length), perDay);
   ok('  no times, no ADMIN', !/\d:\d\d|ADMIN/.test(await text('#todaySentPg') || ''));
   await shot('O7-sent');
   await js(`(function(){ var r = [].filter.call(document.querySelectorAll('#todaySentPg [data-act="sent-row"]'), function (x) { return x.textContent.indexOf('Wade') === 0; })[0]; r.click(); return 1; })()`);

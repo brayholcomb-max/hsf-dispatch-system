@@ -182,6 +182,8 @@ const entered = String(await chrome.eval(`(function(){
     document.getElementById('pinBtn').click(); return 'PIN'; }
   return 'ALREADY_OPEN'; })()`));
 await wait(3500);
+/* TODAY's paths are drawn from its own reads: wait for them, not for a fixed time. */
+await waitFor(`document.getElementById('todayBlocks') && !/Loading/.test(document.getElementById('todayBlocks').innerText)`, 30000);
 
 console.log('\n== and he is in (' + entered + ') ==');
 {
@@ -198,6 +200,10 @@ console.log('\n== and he is in (' + entered + ') ==');
       locked: document.body.getAttribute('data-locked') === '1' ||
               !!(pin && !pin.hidden) || !!(enroll && !enroll.hidden),
       chars: text.length,
+      /* operator-redesign-1: TODAY is a title and a few paths (or "Nothing to do right now."), so a calm morning can be
+         under 120 characters; what must be there is the title and something to do or the sentence that says nothing is. */
+      today: !!document.querySelector('#todayLead .pg-title') &&
+        !!document.querySelector('#todayBlocks .path, #todayClear, #urgentBody .exc'),
       /* THE FIRST THING ON SCREEN SHOULD BE THE DAY, not a menu of screens. */
       stageCard: !!document.querySelector('.card--stage'),
       firstButton: (function(){
@@ -211,7 +217,7 @@ console.log('\n== and he is in (' + entered + ') ==');
     });
   })()`)));
   ok('the lock screen is gone', home.locked === false, home);
-  ok('  and there is something on the screen', home.chars > 120, { chars: home.chars });
+  ok('  and there is something on the screen: TODAY with its paths, or "Nothing to do right now."', home.today === true && home.chars > 0, { chars: home.chars, today: home.today });
   ok('the day is the first thing he sees', home.stageCard === true, home);
   ok('  with a button that finishes the sentence', !!home.firstButton, home.firstButton);
   if (home.firstButton) console.log('   first action: "' + home.firstButton + '"');
@@ -370,6 +376,10 @@ console.log('\n== and to the money ==');
     });
     return JSON.stringify({
       chars: text.length,
+      /* operator-redesign-1: TODAY is a title and a few paths (or "Nothing to do right now."), so a calm morning can be
+         under 120 characters; what must be there is the title and something to do or the sentence that says nothing is. */
+      today: !!document.querySelector('#todayLead .pg-title') &&
+        !!document.querySelector('#todayBlocks .path, #todayClear, #urgentBody .exc'),
       undefinedOnScreen: /\\bundefined\\b/.test(text),
       nanOnScreen: /\\bNaN\\b/.test(text),
       dollarUndefined: /\\$\\s*(undefined|NaN)/i.test(text),
