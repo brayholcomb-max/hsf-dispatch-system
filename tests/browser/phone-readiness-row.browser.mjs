@@ -93,6 +93,8 @@ try {
   ok('  behind the one Recent changes link, one tap away', await js(`(function(){var b=document.getElementById('recentBox');
     var c=document.querySelector('.card--phones'); if(!b||!c||!b.contains(c)||b.open) return false;
     document.getElementById('recentLink').click(); return b.open;})()`));
+  /* operator-redesign-1: Recent changes is on the plan path's page; it is read there. */
+  await js(`window.__hsfShowCard('.card--phones')`); await wait(500);
 
   const row = (id) => js(`(function(){var r=document.querySelector('.card--phones [data-driver-id=${JSON.stringify(id)}]');
     if(!r)return null;return {text:(r.innerText||'').replace(/\\s+/g,' ').trim(),state:r.getAttribute('data-phone-state'),

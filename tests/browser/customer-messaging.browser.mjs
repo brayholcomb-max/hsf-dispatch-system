@@ -220,8 +220,13 @@ try {
     ok('  a row waiting on its plan has no TEXT (no words yet)', links.filter((l) => l.status === 'WAITING_ON_PLAN').every((l) => !l.tag));
     ok('a suppressed customer (STOP) has no row and no TEXT button', !links.some((l) => l.key === 'FOLLOW_UP:' + stopped) &&
       !(await js(`!!document.querySelector('a[href^="sms:"]')`)));
-    ok('  and is listed under Not sending, as words only', await js(`(function(){ var d = Array.prototype.find.call(document.querySelectorAll('#msgqList details'),
-      function (x) { return /Not sending/.test(x.textContent); }); return !!d && /Cmstopped/.test(d.textContent) && !d.querySelector('.msgq-sms'); })()`));
+    /* operator-redesign-1 (owner 2026-10-18: the "Sent and Skipped" section "looks bad"): who asked HSF to stop is ONE row,
+       "Don't text", at the end of Sent and skipped; it opens the names, words only, nothing to send. */
+    await js(`(function(){ var d = document.getElementById('msgqHistory'); if (d) d.open = true; return 1; })()`);
+    ok('  and is listed under Don\u2019t text, as words only', await waitFor(`!!document.getElementById('msgqDontText')`, 15000) &&
+      await js(`(function(){ document.getElementById('msgqDontText').click(); var p = [].filter.call(document.querySelectorAll('.float-panel'), function (x) { return /Don\u2019t text/.test(x.textContent); })[0];
+        var okk = !!p && /Cmstopped/.test(p.textContent) && !p.querySelector('.msgq-sms, [data-act="msgq-text"]'); if (p) p.querySelector('button').click(); return okk; })()`));
+    await js(`(function(){ var d = document.getElementById('msgqHistory'); if (d) d.open = false; return 1; })()`);
     /* Tapping TEXT: the clipboard gets the words and the app is asked for Google Voice (a test has neither app; the page records where it would go). */
     await js(`(function(){ window.__hsfGvNoNav = true; window.__hsfGvLog = []; window.__copied = null;
       try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function (t) { window.__copied = t; return Promise.resolve(); } } }); } catch (e) {}

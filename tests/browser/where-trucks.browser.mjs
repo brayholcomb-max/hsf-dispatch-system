@@ -173,13 +173,14 @@ try {
     eq('the tab bar: Today, Now, Schedule, Orders, Money', tabs.map((t) => t.s), ['today', 'now', 'schedule', 'orders', 'money']);
     ok('  every tab is thumb-sized', tabs.every((t) => t.h >= 44), tabs);
     await js(`document.querySelector('#tabs [data-screen="now"]').click(); 1`);
-    ok('the NOW tab opens "What\u2019s going on now"', await waitFor(`document.getElementById('nowTitle') && document.body.getAttribute('data-hsf-now')`, 20000));
-    eq('  titled for Lyle', await js(`document.getElementById('nowTitle').textContent`), 'What\u2019s going on now');
+    ok('the NOW tab opens "On the road"', await waitFor(`document.getElementById('nowTitle') && document.body.getAttribute('data-hsf-now')`, 20000));
+    /* operator-redesign-1 (Claude Design O8): NOW is trucks and road problems only. */
+    eq('  titled for Lyle', await js(`document.getElementById('nowTitle').textContent`), 'On the road');
     eq('  NOW is lit', await js(`document.querySelector('.tab--on').getAttribute('data-screen')`), 'now');
     ok('  it is about today', /^Today/.test(await js(`document.getElementById('nowWhen').textContent`)));
     const t = await js(`document.getElementById('nowList').innerText`);
     ok('  today: either the drivers out, or one calm line and the next delivery day',
-       /Nobody is on the road today\./i.test(t) ? /Next delivery day: |No delivery day is booked yet\./.test(t) : true, t.slice(0, 300));
+       /No trucks out right now\./i.test(t) ? /Next delivery day: |No delivery day is booked yet\./.test(t) : true, t.slice(0, 300));
   }
 
   console.log('\n== nobody out: one calm line and the next delivery day ==');
@@ -187,8 +188,8 @@ try {
     await js(`(function(){ location.hash = '#now:' + ${J(EMPTY)}; return 1; })()`);
     ok('an empty day says so', await waitFor(`document.getElementById('nowCalm')`, 15000));
     const t = await js(`document.getElementById('nowCalm').innerText`);
-    ok('  "Nobody is on the road on <day>." and when the trucks go out next',
-       /^Nobody is on the road on /i.test(t) && /(Next delivery day: [A-Z]+DAY, [A-Z]+ \d+\.|No delivery day is booked yet\.)/.test(t), t);
+    ok('  "No trucks out on <day>." and when the trucks go out next',
+       /^No trucks out on /i.test(t) && /(Next delivery day: [A-Z]+DAY, [A-Z]+ \d+\.|No delivery day is booked yet\.)/.test(t), t);
     eq('  nothing else on the screen', await js(`document.querySelectorAll('#nowList .trk').length`), 0);
     await chrome.screenshot('now-calm-390');
   }
@@ -207,27 +208,46 @@ try {
     ok('tapping it opens NOW for that day', await waitFor(`document.getElementById('nowTitle') && document.querySelectorAll('#nowList .trk').length === 4`, 20000));
   }
 
-  console.log('\n== the four drivers, as Lyle reads them ==');
+  console.log('\n== the four drivers, as Lyle reads them: one row each, his day one tap in (O8) ==');
   const c = await cards();
   const of = (kind) => c.find((x) => x.id === D[kind].id) || {};
   eq('four drivers on the screen', c.length, 4);
+  /* THE ROW: who, and where he is in his day ("Stop 1 of 1 · Wtbmoving, Cumming"); a status only when wrong. */
   eq('MOVING: seen live', of('MOVING').seen, 'LIVE');
-  ok('  "Moving 34 mph"', /Moving 34 mph/.test(of('MOVING').text), of('MOVING').text);
-  ok('  "Seen just now" or a minute or two ago, said quietly', /Seen (just now|[12] min ago)/.test(of('MOVING').text) && !of('MOVING').pill, of('MOVING'));
-  ok('  on the way to stop 1, with the customer\'s last name', /On the way to stop 1 · Wtbmoving/.test(of('MOVING').text), of('MOVING').text);
-  ok('  next stop and progress', /Next: stop 1 · Wtbmoving/.test(of('MOVING').text) && /0 delivered · 1 left/.test(of('MOVING').text), of('MOVING').text);
-  eq('  its map link is where he is now', of('MOVING').link, 'Open where he is in Maps');
+  ok('  his row says where he is in his day, with the customer\'s last name and town', /Stop 1 of 1 · Wtbmoving/.test(of('MOVING').text), of('MOVING').text);
+  ok('  and no status pill: a phone reporting normally says nothing on the row', !of('MOVING').pill, of('MOVING'));
   eq('STOPPED: seen live', of('STOPPED').seen, 'LIVE');
-  ok('  "Stopped 15 min" (or a minute or two more)', /Stopped 1[5-7] min/.test(of('STOPPED').text), of('STOPPED').text);
-  ok('  at stop 1 since a clock time', /At stop 1 · Wtbstopped/.test(of('STOPPED').text) && /since \d{1,2}:\d\d [AP]M/.test(of('STOPPED').text), of('STOPPED').text);
+  ok('  his row: stop 1, Wtbstopped', /Stop 1 of 1 · Wtbstopped/.test(of('STOPPED').text), of('STOPPED').text);
   eq('CLOSED: app closed', of('CLOSED').seen, 'APP_CLOSED');
-  ok('  "App closed since" a clock time, said out loud', /App closed since \d{1,2}:\d\d [AP]M/.test(of('CLOSED').pill || ''), of('CLOSED'));
+  ok('  "App closed since" a clock time, said out loud on the row', /App closed since \d{1,2}:\d\d [AP]M/.test(of('CLOSED').pill || ''), of('CLOSED'));
   ok('  greyed as not current', of('CLOSED').stale === true);
-  ok('  the speed is said in the past', /Was moving 29 mph at/.test(of('CLOSED').text), of('CLOSED').text);
-  ok('  its map link is the LAST position, with its time', /^Last position, \d{1,2}:\d\d [AP]M, in Maps$/.test(of('CLOSED').link || ''), of('CLOSED').link);
   eq('FINISHED: day finished', of('FINISHED').seen, 'FINISHED');
-  ok('  "Day finished" with the time', /Day finished \d{1,2}:\d\d [AP]M/.test(of('FINISHED').text), of('FINISHED').text);
-  ok('  no speed claimed', !/Moving|Stopped/.test(of('FINISHED').text), of('FINISHED').text);
+  /* HIS DAY, ONE TAP IN: what he is doing, moving or stopped, next stop, progress, where (Maps). */
+  const detail = async (kind) => {
+    await js(`document.querySelector('.trk[data-driver=${J(D[kind].id)}] [data-act="now-driver"]').click(); 1`);
+    await waitFor(`/view=DRIVER/.test(document.body.getAttribute('data-hsf-now') || '') && document.querySelectorAll('#nowList .trk').length === 1`, 15000);
+    const d = JSON.parse(await js(`(function(){ var c = document.querySelector('#nowList .trk'); return JSON.stringify({ text: c.innerText,
+      pill: (c.querySelector('.trk-seen') || {}).textContent || null, link: (c.querySelector('.trk-pos a') || {}).textContent || null }); })()`));
+    await js(`document.querySelector('[data-act="now-back"]').click(); 1`);
+    await waitFor(`document.querySelectorAll('#nowList .trk').length === 4`, 15000);
+    return d;
+  };
+  const mv = await detail('MOVING');
+  ok('MOVING, one tap in: "Moving 34 mph"', /Moving 34 mph/.test(mv.text), mv.text);
+  ok('  "Seen just now" or a minute or two ago, said quietly', /Seen (just now|[12] min ago)/.test(mv.text) && !mv.pill, mv);
+  ok('  on the way to stop 1, with the customer\'s last name', /On the way to stop 1 · Wtbmoving/.test(mv.text), mv.text);
+  ok('  next stop and progress', /Next: stop 1 · Wtbmoving/.test(mv.text) && /0 delivered · 1 left/.test(mv.text), mv.text);
+  eq('  its map link is where he is now', mv.link, 'Open where he is in Maps');
+  const st = await detail('STOPPED');
+  ok('STOPPED, one tap in: "Stopped 15 min" (or a minute or two more)', /Stopped 1[5-7] min/.test(st.text), st.text);
+  ok('  at stop 1 since a clock time', /At stop 1 · Wtbstopped/.test(st.text) && /since \d{1,2}:\d\d [AP]M/.test(st.text), st.text);
+  const cl = await detail('CLOSED');
+  ok('CLOSED, one tap in: the speed is said in the past', /Was moving 29 mph at/.test(cl.text), cl.text);
+  ok('  its map link is the LAST position, with its time', /^Last position, \d{1,2}:\d\d [AP]M, in Maps$/.test(cl.link || ''), cl.link);
+  const fi = await detail('FINISHED');
+  ok('FINISHED, one tap in: "Day finished" with the time', /Day finished \d{1,2}:\d\d [AP]M/.test(fi.text), fi.text);
+  ok('  no speed claimed', !/Moving|Stopped/.test(fi.text), fi.text);
+  c.splice(0, c.length, ...(await cards()));
   eq('the quiet phone is listed first', c[0].id, D.CLOSED.id);
   ok('no technical words on the screen', !/GPS|session|WEB_FOREGROUND|NULL|undefined|NaN/.test(c.map((x) => x.text).join(' ')),
      c.map((x) => x.text).join(' | ').slice(0, 600));

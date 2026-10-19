@@ -1,7 +1,7 @@
 /* OWNER REVIEW, ROUND 2 (owner-review-train-3, Operator 5.0H.118; Bray's review of 2026-10-08).
  *
- *   Header      alerts, the name, MORE and LOCK live in ONE small Menu button; the header is otherwise a back
- *               button (on every screen that is not TODAY) and the name of the app.
+ *   Header      (operator-redesign-1, O9) HSF or a back button, and Help. Help is a page: the texting app, reorder texts a
+ *               day, add an order, call Bray, how the app works, and the old menu's notifications, MORE, LOCK, name.
  *   Day screen  the date has a line of its own, Refresh is a quiet control in the corner (never against the
  *               date pill); "Who's available?" is a clean list: the name, the answer, the hours.
  *   Plan map    the review shows the day on a map above the stops. With no street-map key it is a drawn map:
@@ -89,30 +89,28 @@ await js(`(function(){var e=document.getElementById('enrollCard');
 ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
 await wait(1500);
 
-console.log('\n== the header: a back button, the name of the app, ONE Menu button ==');
+console.log('\n== the header: HSF or a back button, and Help (operator-redesign-1, O9; it was ONE Menu button) ==');
 {
   await js(`document.querySelector('.tab[data-screen="today"]').click()`); await wait(1500);
-  ok('on TODAY the closed header shows the app name and one Menu button, no Back', await js(vis('#menuBtn')) && !(await js(vis('#backBtn'))) && /Operator/.test(await js(`document.querySelector('.bar-id').textContent`)));
+  ok('on TODAY the header shows HSF and Help, no Back', await js(vis('#menuBtn')) && !(await js(vis('#backBtn'))) &&
+    (await js(`document.querySelector('.bar-id').textContent.trim()`)) === 'HSF' && (await js(`document.getElementById('menuBtn').textContent.trim()`)) === 'Help');
   ok('  and none of Alerts, MORE, LOCK or the signed-in name is on the screen',
     !(await js(vis('#alertsBtn'))) && !(await js(vis('#moreBtn'))) && !(await js(vis('#lockBtn'))) && !(await js(vis('#barIdentity'))));
   await js(`document.getElementById('menuBtn').click()`);
-  ok('the Menu opens one small panel: who is signed in, Alerts, MORE (and LOCK when this phone has one)',
-    await waitFor(`${vis('#barMenu')} && ${vis('#alertsBtn')} && ${vis('#moreBtn')} && ${vis('#barIdentity')} && /Bray|Lyle|Admin|Signed/.test(document.getElementById('barIdentity').textContent)`, 8000));
-  ok('  with aria-expanded on the button', (await js(`document.getElementById('menuBtn').getAttribute('aria-expanded')`)) === 'true');
-  await chrome.screenshot('r2-menu-open-390');
-  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
-  ok('Escape closes it', await waitFor(`!${vis('#barMenu')}`, 5000));
-  await js(`document.getElementById('menuBtn').click()`);
-  await js(`document.querySelector('#main').click()`);
-  ok('a tap outside closes it', await waitFor(`!${vis('#barMenu')}`, 5000));
-  await js(`document.getElementById('menuBtn').click(); document.getElementById('moreBtn').click()`);
-  ok('choosing MORE closes the menu and opens MORE, with a Back button', await waitFor(`!${vis('#barMenu')} && /More/.test((document.querySelector('#main h2')||{}).textContent||'') && ${vis('#backBtn')}`, 8000));
+  ok('Help is a page of rows: Texting with, Reorder texts a day, Add an order by hand, Call Bray, How the app works',
+    await waitFor(`(document.querySelector('#main .pg-title')||{}).textContent === 'Help' && document.querySelectorAll('#helpRows .lrow').length === 5`, 8000));
+  ok('  with the old menu\u2019s controls: notifications, settings and data, and who is signed in',
+    await js(`!!document.querySelector('[data-act="help-more"]') && /Signed in as (Bray|Lyle|Admin)/.test((document.getElementById('helpWho')||{}).textContent||'')`));
+  ok('  and a Back button', await js(vis('#backBtn')));
+  await chrome.screenshot('r2-help-390');
+  await js(`document.querySelector('[data-act="help-more"]').click()`);
+  ok('Settings and data opens MORE, with a Back button', await waitFor(`/More/.test((document.querySelector('#main h2')||{}).textContent||'') && ${vis('#backBtn')}`, 8000));
   await js(`document.getElementById('backBtn').click()`);
-  ok('  Back from MORE goes to TODAY (no Back on TODAY)', await waitFor(`!!document.getElementById('needsBody') && !${vis('#backBtn')}`, 8000));
+  ok('  Back from MORE goes to TODAY (no Back on TODAY)', await waitFor(`!!document.getElementById('todayLead') && !${vis('#backBtn')}`, 8000));
   await js(`document.querySelector('.tab[data-screen="orders"]').click()`); await wait(1000);
-  ok('on ORDERS there is a Back button, and it returns to TODAY', await js(vis('#backBtn')));
-  await js(`document.getElementById('backBtn').click()`);
-  ok('  back on TODAY', await waitFor(`!!document.getElementById('needsBody')`, 8000));
+  ok('a tab is a top level: ORDERS shows HSF, no Back', !(await js(vis('#backBtn'))) && await js(vis('.bar-id')));
+  await js(`document.querySelector('.tab[data-screen="today"]').click()`);
+  ok('  back on TODAY', await waitFor(`!!document.getElementById('todayLead')`, 8000));
   for (const [w, h, big] of [[320, 700, false], [320, 700, true]]) {
     await chrome.setViewport(w, h);
     if (big) await js(`document.documentElement.style.fontSize='32px'`);
@@ -207,7 +205,7 @@ console.log('\n== the plan on a map, above its stops ==');
     await js(`document.getElementById('backBtn').click()`);
     const day1 = await waitFor(`document.getElementById('routeDate') && !document.getElementById('reviewRoutes')`, 8000);
     await js(`document.getElementById('backBtn').click()`);
-    return day1 && await waitFor(`!!document.getElementById('needsBody')`, 8000);
+    return day1 && await waitFor(`!!document.getElementById('todayLead')`, 8000);
   })());
 }
 

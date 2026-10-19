@@ -47,28 +47,30 @@ async function req(path, { method = 'GET', body = null, token = OP } = {}) {
    1. THE SCREEN'S OWN SHAPE
    ========================================================================== */
 
-console.log('\n== urgent, then what needs me, then the day, then what changed (OCP1) ==');
+console.log('\n== urgent, then the paths; the day and what changed on the plan page; the rest one per page (operator-redesign-1) ==');
 {
-  /* 5.0H.58 put the day above the list because the list was a wall of forty red buttons. The
-     owner's order since OCP1 is urgent → needs me → is the day ready → routine and what changed;
-     the wall is gone (one card per kind of routine work, one card leads). */
+  /* 5.0H.58 put the day above the list because the list was a wall of forty red buttons; OCP1 made it urgent → needs me
+     → is the day ready → what changed. operator-redesign-1 (owner 2026-10-18, Claude Design O1-O7) makes TODAY the
+     urgent banner and a few paths: the day (its stage card and what changed) is the plan page, and every other card is
+     Other things, one per page. Every renderer is the same; only the page each box sits on moved. */
   const js = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const urgent = js.indexOf("'<div id=\"urgentBody\"></div>' +");
-  const needs = js.indexOf("'<div id=\"needsBody\">");
+  const blocks = js.indexOf("'<div id=\"todayBlocks\" class=\"paths\">");
+  const plan = js.indexOf("'<div class=\"today-pg\" data-pg=\"plan\" id=\"todayPlanPg\" hidden>' +");
   const order = js.indexOf("'<div id=\"stageBody\"></div>' +");
-  const changed = js.indexOf("'<div id=\"activityBody\"></div>'");
-  ok('urgent, then the needs list, then the stage card, then what changed',
-     urgent > 0 && urgent < needs && needs < order && order < changed,
-     { urgentAt: urgent, needsAt: needs, stageAt: order, changedAt: changed });
+  const changed = js.indexOf("'<div id=\"activityBody\"></div>' +");
+  const more = js.indexOf("'<div class=\"today-pg\" data-pg=\"more\" id=\"todayMorePg\" hidden>' +");
+  const needs = js.indexOf("'<div id=\"needsBody\">");
+  ok('urgent, then the paths; the plan page holds the stage card and what changed; Other things holds the needs list',
+     urgent > 0 && urgent < blocks && blocks < plan && plan < order && order < changed && changed < more && more < needs,
+     { urgentAt: urgent, blocksAt: blocks, planAt: plan, stageAt: order, changedAt: changed, moreAt: more, needsAt: needs });
 
-  /* ONE ITEM ON THE SCREEN, THE REST ON ITS OWN PAGE (owner-review-train-3; was: up to three on sight and the
-     rest behind an in-place "N more"). Every card is still drawn, in the same boxes; applyTodayPage() puts the
-     first on TODAY and the others on a page of their own behind one line, "N more things". */
   ok('every obligation is drawn, with no in-place fold in the list',
      /var first = cardList\.join\(''\);/.test(js) && !/details class="morework"/.test(js) && !/details class="cycle-more"/.test(js), null);
-  ok('only the first item takes TODAY and the rest are one line that opens a separate page (data-act="today-more")',
-     /function applyTodayPage\(\)/.test(js) && /data-act="today-more"/.test(js) && /act === 'today-more'/.test(js) &&
-     /function setTodayPage\(/.test(js), null);
+  ok('TODAY is paths, each one whole block that opens its own page; Other things keeps the old today-more action',
+     /function applyTodayPage\(\)/.test(js) && /function pathBlockHtml\(/.test(js) && /p\.id === 'more' \? 'today-more' : 'path-open'/.test(js) &&
+     /act === 'today-more'/.test(js) && /function setTodayPage\(/.test(js), null);
+  ok('  Other things is one card per page', /function applyMorePager\(\)/.test(js) && /data-act="more-next"/.test(js), null);
   ok('  with a back button in the header where the screen is not TODAY',
      /function backTarget\(\)/.test(js) && /id="backBtn"/.test(readFileSync(join(ROOT, 'operator/index.html'), 'utf8')), null);
 

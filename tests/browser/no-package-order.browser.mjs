@@ -104,6 +104,16 @@ try {
 
   console.log('\n== TODAY: one card with the ready text ==');
   ok('the card appears', await waitFor(`${myCard}.length === 1`, 40000));
+  /* operator-redesign-1: it is one of Other things, one card per page; open that page at this card. */
+  await js(`(function(){ var b = document.querySelector('#main [data-act="today-more"]'); if (b) b.click(); return 1; })()`);
+  await wait(400);
+  for (let i = 0; i < 30; i++) {
+    const here = await js(`(function(){ var c = ${myCard}[0]; return !!c && !c.classList.contains('today-off') && !c.closest('[hidden]'); })()`);
+    if (here) break;
+    await js(`(function(){ var n = document.querySelector('#todayMore [data-act="more-next"]'); if (n && !n.disabled) n.click(); return 1; })()`);
+    await wait(400);
+  }
+  ok('  it is shown on its own page of Other things', await js(`(function(){ var c = ${myCard}[0]; return !!c && !c.classList.contains('today-off') && !c.closest('[hidden]'); })()`));
   const view = await js(`(function(){ var c = ${myCard}[0]; if (!c) return null;
     var q = c.querySelector('[data-no-package-text]'); var btns = [].slice.call(c.querySelectorAll('button'));
     return { text: c.textContent.replace(/\\s+/g, ' '), quote: q ? q.textContent : null,
@@ -163,7 +173,10 @@ try {
   await wait(1800);
   await unlock();
   ok('TODAY no longer carries the card', await waitFor(`document.querySelector('#needsBody') && ${myCard}.length === 0 && document.querySelector('#needsBody').textContent.length >= 0`, 40000));
-  ok('  and the normal acknowledgment is now owed', await waitFor(`!!document.querySelector('[data-act="msg-open"][data-id=${JSON.stringify(OID)}]')`, 40000));
+  /* operator-redesign-1: the confirmation is a page of Orders to answer. */
+  ok('  and the normal acknowledgment is now owed (on Orders to answer)', await waitFor(`!!document.querySelector('#todayBlocks [data-path="answer"]')`, 40000) &&
+    await js(`window.__hsfOpenPath('answer', ${JSON.stringify(OID)})`) &&
+    await waitFor(`(document.querySelector('#todayRunPg .run[data-run="answer"]')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(OID)}`, 20000));
   await click('#tabs [data-screen="orders"]');
   ok('ORDERS shows it as a normal order', await waitFor(`(function(){ var b = document.querySelector('[data-act="order-edit"][data-id=${JSON.stringify(OID)}]'); var r = b && b.closest('.rowcard'); return !!r && !r.querySelector('[data-no-package]'); })()`, 30000));
   await chrome.screenshot('no-package-fixed-390');

@@ -112,6 +112,8 @@ try {
   await openToday();
   ok('TODAY has his card', await waitFor(`${CARD}`, 20000));
   const card = JSON.parse(await js(`JSON.stringify((function(){ var c = ${CARD}; if (!c) return null;
+    /* operator-redesign-1: Other things is one card per page; the card is read on its own page. */
+    if (c.closest('.today-off') || c.closest('[hidden]')) { if (!c.id) c.id = '__thisCard'; window.__hsfShowCard('#' + c.id); }
     var main = c.querySelector('[data-main="1"]'); var mr = main ? main.getBoundingClientRect() : null;
     var det = c.querySelector('details[data-loc-details]');
     return { who: (c.querySelector('.exc-who') || {}).textContent || '', what: (c.querySelector('.exc-what') || {}).textContent || '',

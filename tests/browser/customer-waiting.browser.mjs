@@ -172,9 +172,16 @@ try {
     /* TODAY's "more" page carries the box too. */
     await js(`(function(){ location.hash = 'today'; var t = document.querySelector('#tabs [data-screen="today"]'); if (t) t.click(); return 1; })()`);
     await wait(800);
-    const more = await waitFor(async () => js(`(function(){ var b = document.querySelector('#main [data-act="today-more"]'); if (!b) return null; b.click(); return 'OK'; })()`), 40);
-    const onToday = await waitFor(async () => js(`(function(){ var c = document.getElementById('waitCard'); return c && !c.closest('.today-off') && c.getBoundingClientRect().height > 0 ? c.innerText.replace(/\\s+/g, ' ') : null; })()`), 40);
-    ok(tag + ' TODAY\'s "more" page shows "Waiting on customers" with the same rows', more === 'OK' && !!onToday && /waiting on customers/i.test(onToday), [onToday && onToday.slice(0, 300), lastDump]);
+    /* operator-redesign-1: the box is on Other things, under its cards. That path is drawn only when it holds something
+       (a card, or a follow-up that is due); with neither, the box is in Customer messages (above) and nowhere else. */
+    await wait(1500);
+    const more = await js(`(function(){ var b = document.querySelector('#main [data-act="today-more"]'); if (!b) return null; b.click(); return 'OK'; })()`);
+    if (more === 'OK') {
+      const onToday = await waitFor(async () => js(`(function(){ var c = document.getElementById('waitCard'); return c && !c.closest('.today-off') && !c.closest('[hidden]') && c.getBoundingClientRect().height > 0 ? c.innerText.replace(/\\s+/g, ' ') : null; })()`), 40);
+      ok(tag + ' TODAY\'s Other things page shows "Waiting on customers" with the same rows', !!onToday && /waiting on customers/i.test(onToday), [onToday && onToday.slice(0, 300), lastDump]);
+    } else {
+      ok(tag + ' TODAY has no Other things path (nothing in it is due), so the box is not repeated there', !(await js(`!!document.querySelector('#todayBlocks [data-path="more"]')`)));
+    }
     await chrome.screenshot('cwait-today-' + tag);
     await js(`(function(){ var b = document.querySelector('#main [data-act="today-back"], #todayBack'); if (b) b.click(); return 1; })()`);
   }

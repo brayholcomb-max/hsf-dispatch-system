@@ -32,7 +32,9 @@ export const onRequestGet = handler(async (context) => {
     `SELECT e.*,
             s.stop_sequence, s.status AS stop_status,
             o.customer_name, o.phone, o.address, o.package, o.service,
-            r.route_date, d.display_name AS driver_name
+            r.route_date, d.display_name AS driver_name,
+            /* NOW's road-problem banner calls the driver (operator-redesign-1, O8). Operator-only endpoint. */
+            d.id AS driver_id, d.phone AS driver_phone
        FROM exceptions e
        LEFT JOIN route_stops s ON s.id = e.route_stop_id
        LEFT JOIN routes r ON r.id = s.route_id

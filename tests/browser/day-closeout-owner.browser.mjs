@@ -126,7 +126,8 @@ ok('  and Lyle does not carry the day review card (it is Bray’s now); his day 
   /Waiting on Bray/.test(await js(`(document.querySelector('.card--cycle')||{textContent:''}).textContent`)), null);
 /* TODAY SHOWS ONE ITEM AT A TIME (owner-review-train-3): on a busy database Lyle's card may be on the "N more things" page, one tap away. */
 const visible = (sel) => js(`(function(){var b=document.querySelector(${JSON.stringify(sel)});var r=b&&b.getBoundingClientRect();return !!(r&&r.height>0);})()`);
-if (!(await visible(cardSel))) { await js(`(function(){var m=document.querySelector('[data-act="today-more"]');if(m)m.click();})()`); await wait(500); }
+/* operator-redesign-1: Other things is one card per page; open it at this card. */
+if (!(await visible(cardSel))) { await js(`window.__hsfShowCard(${JSON.stringify(cardSel)})`); await wait(500); }
 for (const w of [320, 390]) {
   await chrome.setViewport(w, 844); await wait(300);
   const L = await js(`(function(){var b=document.querySelector(${JSON.stringify(cardSel)});var r=b.getBoundingClientRect();return {sw:document.documentElement.scrollWidth,vw:document.documentElement.clientWidth,right:r.right,h:r.height};})()`);

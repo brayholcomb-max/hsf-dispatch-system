@@ -175,20 +175,23 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   /* followups-card-1 (owner 2026-10-17): TODAY's top card is "Yesterday's deliveries: N follow-up texts", one row per
      customer; its "One at a time" opens this sheet. (It replaced the one-line DAY-AFTER TEXTS: N card.) */
   console.log('\n== TODAY: the top card, yesterday\'s deliveries, and One at a time ==');
-  ok('Bray\'s TODAY carries the follow-ups card', await waitFor(`document.querySelector('#fuCard [data-act="dayafter-open"]')`, 40000));
+  /* operator-redesign-1: ONE block, Follow-up texts, with the count and "N from yesterday"; one customer per page. */
+  ok('Bray\'s TODAY carries the Follow-up texts path', await waitFor(`document.querySelector('#todayBlocks [data-path="follow"]')`, 40000));
   {
-    const words = await js(`(document.getElementById('fuCard')||{}).innerText||''`);
-    const title = await js(`((document.querySelector('#fuCard .fu-title')||{}).textContent||'').trim()`);
-    eq('  it says Yesterday\'s deliveries: 4 follow-up texts', title, 'Yesterday\'s deliveries: 4 follow-up texts');
-    ok('  with Nancy (two days ago) as the one older line, and that HSF sends nothing', /1 older follow-up/.test(words) && /sends nothing/i.test(words), words.slice(0, 400));
-    ok('  never a machine word, and ONE card', !/CUSTOMER_FOLLOW_UP|undefined/.test(words) && (await js(`document.querySelectorAll('#fuCard').length`)) === 1);
+    const words = await js(`(document.querySelector('#todayBlocks [data-path="follow"]')||{}).innerText||''`);
+    eq('  it counts five owed', await js(`((document.querySelector('#todayBlocks [data-path="follow"] .path-count')||{}).textContent||'').trim()`), '5');
+    eq('  and says four are yesterday\'s', await js(`((document.querySelector('#todayBlocks [data-path="follow"] .path-hint')||{}).textContent||'').trim()`), '4 from yesterday');
+    ok('  never a machine word, and ONE block', !/CUSTOMER_FOLLOW_UP|undefined/.test(words) && (await js(`document.querySelectorAll('#todayBlocks [data-path="follow"]').length`)) === 1);
     ok('  and the old follow-up controls are gone from the app', (await js(`document.querySelectorAll('[data-act="followup-queue"],[data-act="followup-copy"],[data-act="followup-text"],[data-act="review-step"]').length`)) === 0);
   }
-  ok('  and it can actually be seen and tapped, without opening anything', await js(`(function(){ var b=document.querySelector('#fuCard [data-act="dayafter-open"]'); if(!b || b.closest('.today-off')) return false; var r=b.getBoundingClientRect(); return r.width>0 && r.height>0; })()`));
+  ok('  and it can actually be seen and tapped, without opening anything', await js(`(function(){ var b=document.querySelector('#todayBlocks [data-path="follow"]'); if(!b || b.closest('[hidden]')) return false; var r=b.getBoundingClientRect(); return r.width>0 && r.height>0; })()`));
   await bray.screenshot('da-today-390');
 
   console.log('\n== the sheet: Nancy, the overdue check-in ==');
-  await js(`document.querySelector('#fuCard [data-act="dayafter-open"]').click()`);
+  /* The one-at-a-time sheet, from Customer messages (each Follow-up texts page also opens it, at its customer: More choices). */
+  await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','more-open'); b.setAttribute('data-id','messages'); b.hidden = true; document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  await waitFor(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]')`, 20000);
+  await js(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]').click()`);
   ok('one tap opens the day-after sheet on the first customer', await waitFor(`document.querySelector('#daBody[data-da-step="FOLLOW_UP"]')`, 20000));
   let m = JSON.parse(await js(MEASURE));
   eq('the header: customer, driver, day', m.head.replace(/\s+/g, ' ').replace(/\s*1 DAY OVERDUE/, ''), 'Customer: Nancy · Delivered by Silas · ' + WEEKDAY2);
@@ -405,7 +408,7 @@ console.log('\n== Lyle: the same card on his TODAY (followups-card-1), and he ca
     const { js, waitFor } = tools(lyle);
     await enroll(lyle, 'OPERATOR', 'DA Lyle');
     ok('the Operator app opens as Lyle', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
-    ok('his TODAY carries the same follow-ups card, and no old DAY-AFTER TEXTS line', await waitFor(`!!document.querySelector('#fuTodayBody #fuCard')`, 30000) &&
+    ok('his TODAY carries the same Follow-up texts path, and no old DAY-AFTER TEXTS line', await waitFor(`!!document.querySelector('#todayBlocks [data-path="follow"]')`, 30000) &&
       (await js(`document.querySelectorAll('.exc [data-act="dayafter-open"]').length`)) === 0);
     await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','more-open'); b.setAttribute('data-id','messages'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     ok('he can open Customer messages, where LONG is owed a check-in', await waitFor(`document.querySelector('.msgq-head') && document.querySelector('[data-followup]')`, 20000));

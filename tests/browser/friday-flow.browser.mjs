@@ -9,8 +9,8 @@
  *   2. The fee states with Colin ($20, Suwanee, 51 min): FEE TO TEXT, WAITING FOR ANSWER, DECLINED FEE,
  *      DECLINED TOTAL, NO RESPONSE; ACCEPTED is simply gone from the card.
  *   3. Quieter as it completes: SATURDAY READY is one calm line with no button.
- *   4. The delivery morning: who comes first, who reloads, who leaves when, who returns when, on TODAY and
- *      on NOW, from the plan, with no new screen.
+ *   4. The delivery morning: who comes first, who reloads, who leaves when, who returns when, on TODAY (the plan
+ *      path since operator-redesign-1), from the plan, with no new screen; NOW does not repeat it.
  *   Every state: no sideways scroll at 320 and at 390, one primary action, a main action a headline tap can reach.
  *
  *     node tests/browser/friday-flow.browser.mjs
@@ -148,20 +148,16 @@ try {
     /Lowell barn 7:30 AM · out 7:50 AM · reloads 10:40 AM, out 11:05 AM · back 1:20 PM/.test(m.plan[1]) && /Wren barn 8:15 AM · out 8:35 AM · back 12:05 PM/.test(m.plan[2]), m.plan);
   ok('  no sideways scroll', m.sw <= m.vw + 1);
   await chrome.screenshot('friday-flow-morning-390');
-  /* NOW draws the same plan from where-trucks' day_plan (the server side is proven in the backend suite). */
+  /* operator-redesign-1 (Claude Design O8): NOW is trucks and road problems only; the morning is TODAY's (the plan
+     path), so NOW does not draw it a second time, even when where-trucks sends the sent plan's lines. */
   await js(`(function(){ window.__now = ${JSON.stringify({ day_plan: PLAN })}; return 1; })()`);
   await js(`(function(){ var t = document.querySelector('.tab[data-screen="now"]'); if (t) t.click(); return 1; })()`);
-  for (let i = 0; i < 40; i++) { if (await js(`!!document.querySelector('[data-now-plan]')`)) break; await sleep(250); }
-  const np = await js(`(function(){ var c = document.querySelector('[data-now-plan]'); return c ? JSON.stringify({ text: c.innerText, items: c.querySelectorAll('li').length,
-    sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth }) : 'null'; })()`).then((t) => JSON.parse(String(t)));
-  ok('NOW: "Today\u2019s plan" above the trucks: first at the barn, leaves, reloads, returns, in the plan\'s words', !!np && /First at the barn: Lowell 7:30 AM/.test(np.text) && np.items === 2 &&
-    /Lowell barn 7:30 AM . leaves 7:50 AM . reloads 10:40 AM, leaves 11:05 AM . back 1:20 PM/.test(np.text), np);
-  ok('  no sideways scroll', np.sw <= np.vw + 1);
+  for (let i = 0; i < 20; i++) { if (await js(`!!document.getElementById('nowList') && !/Finding the trucks/.test(document.getElementById('nowList').innerText)`)) break; await sleep(250); }
+  ok('NOW does not repeat the morning\'s plan (it is on TODAY)', !(await js(`!!document.querySelector('[data-now-plan], #nowPlan')`)));
+  const nw = JSON.parse(await js(`JSON.stringify({ sw: document.documentElement.scrollWidth, vw: document.documentElement.clientWidth })`));
+  ok('  no sideways scroll', nw.sw <= nw.vw + 1);
   await chrome.screenshot('friday-flow-now-390');
   await js(`(function(){ window.__now = null; return 1; })()`);
-  await js(`(function(){ var t = document.querySelector('.tab[data-screen="now"]'); if (t) t.click(); return 1; })()`);
-  await sleep(800);
-  ok('and with no sent plan the card is not drawn (it never invents a plan)', !(await js(`!!document.querySelector('[data-now-plan]')`)));
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

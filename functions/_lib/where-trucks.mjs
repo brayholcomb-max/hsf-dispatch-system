@@ -61,6 +61,17 @@ function minutesClock(min) {
   return ((h + 11) % 12 + 1) + ':' + String(mm).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM');
 }
 
+/* The town of an address, "9 Invented Ridge Rd, Ball Ground, GA 30107" -> "Ball Ground": the part after the street,
+   without the state and ZIP. Null when the address has no comma to tell the street from the town. */
+export function townOf(address) {
+  const parts = String(address || '').split(',').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  let t = parts[1];
+  if (/^(GA|Georgia)?\s*\d{5}(-\d{4})?$/i.test(t) || /^(GA|Georgia)$/i.test(t)) return null;
+  t = t.replace(/\s+(GA|Georgia)\b.*$/i, '').replace(/\s+\d{5}(-\d{4})?$/, '').trim();
+  return t || null;
+}
+
 /** The driver's route for the day, its stops, and every event that says what happened. */
 export async function loadActivityModel(db, driverId, date) {
   const route = await db.prepare(
@@ -71,7 +82,7 @@ export async function loadActivityModel(db, driverId, date) {
 
   const { results: stops = [] } = await db.prepare(
     `SELECT s.id AS stop_id, s.order_id, s.stop_sequence, s.status, s.load_index,
-            s.planned_arrival_min, o.customer_name, o.geocode_lat AS lat, o.geocode_lng AS lng
+            s.planned_arrival_min, o.customer_name, o.address, o.geocode_lat AS lat, o.geocode_lng AS lng
        FROM route_stops s JOIN orders o ON o.id = s.order_id
       WHERE s.route_id = ? ORDER BY s.stop_sequence`).bind(route.id).all()
     .catch(() => ({ results: [] }));
@@ -320,6 +331,8 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       activity,
       next: next ? {
         stop_number: next.number, order_id: next.order_id, customer_name: next.customer_label || null,
+        /* "Stop 2 of 3 · Cassius Vance, Ball Ground" on NOW (operator-redesign-1, O8): the town only, never the street. */
+        town: townOf(next.address),
         planned: minutesClock(next.planned_arrival_min),
         eta: eta && eta.arrives ? eta.arrives : null,
         eta_basis: eta ? eta.basis : null

@@ -4,11 +4,13 @@
  * customer the fee (so there is one text and one card, not two); for an address nobody could measure it asks the customer to
  * confirm the address. This opens the real Operator app and holds, at 390 and 320 wide:
  *
- *   1. LYLE'S TODAY      one card for the far order (the confirmation, saying it carries the $20 fee) and NO separate "Text X the fee"
- *                        card; one card for the unmeasured address (asks them to confirm it); a plain card for the local one
+ *   1. LYLE'S TODAY      Orders to answer (operator-redesign-1, O3): the far order's page is its confirmation, saying it carries the
+ *                        $20 fee, and there is NO separate "Text X the fee" card; the unmeasured address's page asks them to confirm
+ *                        it; the local one is a plain confirmation
  *   2. THE SHEET         the finished text with the fee sentence and the total in the box, a note above it saying what sending it
  *                        records, I SENT THIS TEXT as the primary action; nothing sideways, the box and the button on screen
- *   3. SENDING IT        records the confirmation AND the fee as texted: the card becomes "Waiting on <name> about the $20 fee"
+ *   3. SENDING IT        from its page (Text, "Did you send it?", I sent it) records the confirmation AND the fee as texted: the
+ *                        card becomes "Waiting on <name> about the $20 fee"
  *   4. BRAY'S TODAY      none of these customers' confirmation or fee cards (the confirmation is Lyle's)
  *   5. RENAME            Drivers & trucks has EDIT NAME on a driver row; the sheet saves a new name under the same id; a name another
  *                        active driver has is refused in the sheet
@@ -102,10 +104,26 @@ const openTab = (s) => js(`(function(){ var t = document.querySelector('#tabs [d
 /* The TODAY cards that mention a customer, as text. */
 const cardsAbout = (name) => js(`(function(){
   document.querySelectorAll('#main details').forEach(function (x) { x.open = true; });
-  return JSON.stringify(Array.prototype.filter.call(document.querySelectorAll('.exc'), function (e) { return e.innerText.indexOf(${JSON.stringify(name)}) !== -1; })
-    .map(function (e) { return e.innerText; }));
+  return JSON.stringify(Array.prototype.filter.call(document.querySelectorAll('.exc'), function (e) { return e.textContent.indexOf(${JSON.stringify(name)}) !== -1; })
+    .map(function (e) { return e.textContent.replace(/\\s+/g, ' '); }));
 })()`).then(JSON.parse);
 const todayHas = (name) => waitFor(async () => (await cardsAbout(name)).length ? true : null, 40);
+/* operator-redesign-1 (owner 2026-10-18, O3): the confirmations are TODAY's "Orders to answer" path, one order per page. */
+const answerPage = async (orderId) => {
+  await waitFor(() => js(`!!document.querySelector('#todayBlocks [data-path="answer"]')`), 60);
+  await js(`window.__hsfOpenPath('answer', ${JSON.stringify(orderId)}); 1`);
+  const v = await waitFor(() => js(`(function(){ var p = document.querySelector('#todayRunPg .run[data-run="answer"][data-phase="item"]');
+    if (!p || p.getAttribute('data-order') !== ${JSON.stringify(orderId)}) return null;
+    var fee = p.querySelector('[data-ack-fee]'); var r = p.getBoundingClientRect();
+    return JSON.stringify({ name: (p.querySelector('.run-name')||{}).textContent, fee: fee ? fee.getAttribute('data-ack-fee') : null, feeText: fee ? fee.textContent : '',
+      text: (document.getElementById('runText')||{}).textContent || '', main: (p.querySelector('.btn-main')||{}).textContent || '',
+      docW: document.documentElement.scrollWidth, W: window.innerWidth }); })()`), 40);
+  return v ? JSON.parse(v) : null;
+};
+/* The confirmation's send sheet, as an alert (open=ack) or the day card opens it: through the app's own handler. */
+const openAckSheet = (orderId) => js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'msg-open');
+  b.setAttribute('data-id', ${JSON.stringify(orderId)}); b.setAttribute('data-mtype', 'ACK_SENT'); b.hidden = true;
+  document.getElementById('main').appendChild(b); b.click(); b.remove(); return 'OK'; })()`);
 const sheetInfo = () => js(`(function(){
   var s = document.getElementById('msgSheet'); if (!s) return null;
   var ta = document.getElementById('msgText'), sent = document.getElementById('msgSent');
@@ -129,23 +147,26 @@ try {
     await openTab('today');
     await wait(500);
 
-    /* ------------------------------------------------------------ LYLE'S TODAY */
-    ok(tag + ' TODAY lists the far customer', !!(await todayHas('Thaddeus')));
-    const far = await cardsAbout('Thaddeus');
-    ok(tag + ' ONE card for the far order, and it is the confirmation (no separate "Text Thaddeus the long-distance fee" card)',
-      far.length === 1 && /ACKNOWLEDGE ORDER/.test(far[0]) && !/Text Thaddeus/.test(far[0]), far);
-    ok(tag + '   it says it carries the fee', far.length === 1 && /WITH THE \$20 LONG-DISTANCE FEE/.test(far[0]), far);
-    const addr = await cardsAbout('Rosalind');
-    ok(tag + ' the unmeasured address: its confirmation asks them to confirm the address', addr.some((c) => /ASKS THEM TO CONFIRM THE ADDRESS/.test(c)), addr);
-    const near = await cardsAbout('Barnaby');
-    ok(tag + ' the local order: a plain confirmation card, no fee, no address question', near.length === 1 && /ACKNOWLEDGE ORDER/.test(near[0]) && !/LONG-DISTANCE|CONFIRM THE ADDRESS/.test(near[0]), near);
+    /* ------------------------------------------------------------ LYLE'S TODAY: Orders to answer, one per page */
+    ok(tag + ' TODAY has the Orders to answer path', !!(await waitFor(() => js(`!!document.querySelector('#todayBlocks [data-path="answer"]')`), 60)));
+    const farPg = await answerPage(FAR.id);
+    ok(tag + ' the far order\u2019s page is its confirmation, and it says the text also tells them the $20 fee',
+      !!farPg && farPg.fee === 'FEE' && /\$20 long-distance fee/.test(farPg.feeText) && /records the fee as texted/.test(farPg.feeText), farPg);
+    ok(tag + '   the words on the page carry the fee sentence and the total', !!farPg && /\$20 long-distance delivery fee, so your total would be \$315/.test(farPg.text) && !/—/.test(farPg.text), farPg && farPg.text);
+    ok(tag + '   ONE main button, Text Thaddeus', !!farPg && farPg.main === 'Text Thaddeus', farPg && farPg.main);
+    ok(tag + '   inside the screen', !!farPg && farPg.docW <= farPg.W + 1, farPg);
     await chrome.screenshot('cwf-today-' + tag);
+    const far = await cardsAbout('Thaddeus');
+    ok(tag + ' no separate "Text Thaddeus the long-distance fee" card in Other things', !far.some((c) => /Text Thaddeus/i.test(c)), far);
+    const addrPg = await answerPage(ADDR.id);
+    ok(tag + ' the unmeasured address: its confirmation asks them to confirm the address', !!addrPg && addrPg.fee === 'ADDRESS', addrPg);
+    const nearPg = await answerPage(NEAR.id);
+    ok(tag + ' the local order: a plain confirmation, no fee, no address question', !!nearPg && nearPg.fee === null && !/long-distance/i.test(nearPg.text), nearPg);
+    await js(`(function(){ var b = document.getElementById('backBtn'); if (b && !b.hidden) b.click(); return 1; })()`);
 
     /* ------------------------------------------------------------ THE SHEET */
-    const opened = await js(`(function(){
-      var cards = Array.prototype.filter.call(document.querySelectorAll('.exc'), function (e) { return e.innerText.indexOf('Thaddeus') !== -1; });
-      var b = cards[0] && cards[0].querySelector('[data-act="msg-open"]'); if (!b) return 'NO_BUTTON'; b.scrollIntoView({ block: 'center' }); b.click(); return 'OK'; })()`);
-    ok(tag + ' the card’s button opens the confirmation sheet', opened === 'OK', opened);
+    const opened = await openAckSheet(FAR.id);
+    ok(tag + ' the confirmation\u2019s send sheet opens (as an alert or the day card opens it)', opened === 'OK', opened);
     const sh = await waitFor(sheetInfo, 40);
     ok(tag + ' the box holds the finished text with the owner’s fee sentence and the total',
       !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\./.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
@@ -158,9 +179,7 @@ try {
     /* The plain confirmation's sheet, as the yardstick: the fee note and the longer text must add no overflow of their own. */
     await js(`document.getElementById('msgClose').click()`);
     await wait(300);
-    await js(`(function(){
-      var cards = Array.prototype.filter.call(document.querySelectorAll('.exc'), function (e) { return e.innerText.indexOf('Barnaby') !== -1; });
-      var b = cards[0] && cards[0].querySelector('[data-act="msg-open"]'); if (b) { b.scrollIntoView({ block: 'center' }); b.click(); } return 1; })()`);
+    await openAckSheet(NEAR.id);
     const plain = await waitFor(sheetInfo, 40);
     ok(tag + '   (the plain confirmation\u2019s sheet opens too, as the yardstick)', !!plain && plain.note === null, plain && plain.note);
     ok(tag + '   the fee sheet is no wider than the plain one, and the page itself never scrolls sideways',
@@ -197,25 +216,32 @@ try {
   await openTab('today');
   await wait(800);
   {
-    await todayHas('Thaddeus');
-    const opened = await js(`(function(){
-      var cards = Array.prototype.filter.call(document.querySelectorAll('.exc'), function (e) { return e.innerText.indexOf('Thaddeus') !== -1; });
-      var b = cards[0] && cards[0].querySelector('[data-act="msg-open"]'); if (!b) return 'NO_BUTTON'; b.scrollIntoView({ block: 'center' }); b.click(); return 'OK'; })()`);
-    ok('the confirmation sheet opens again for the send', opened === 'OK', opened);
-    await waitFor(sheetInfo, 40);
-    await js(`document.getElementById('msgSent').click()`);
+    /* From Orders to answer (O3, O4): Text Thaddeus opens the texting app; back, "Did you send it?"; I sent it. */
+    const pg = await answerPage(FAR.id);
+    ok('the far order\u2019s page opens again for the send', !!pg && pg.main === 'Text Thaddeus', pg);
+    await js(`(function(){ window.__hsfGvNoNav = true; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {} return 1; })()`);
+    await js(`document.querySelector('#todayRunPg [data-act="run-text"]').click(); 1`);
+    await waitFor(() => js(`!!document.getElementById('gvNext')`), 20);
+    await js(`document.getElementById('gvNext').click(); 1`);
+    await waitFor(() => js(`!!document.getElementById('gvCopyOpen')`), 20);
+    await js(`document.getElementById('gvCopyOpen').click(); 1`);
+    await waitFor(() => js(`!!document.getElementById('gvDone')`), 20);
+    await js(`document.getElementById('gvDone').click(); 1`);
+    ok('  "Did you send it?"', !!(await waitFor(() => js(`!!document.querySelector('#todayRunPg .run[data-phase="ask"]')`), 20)));
+    await js(`document.querySelector('#todayRunPg [data-act="run-sent"]').click(); 1`);
     const rec = await waitFor(async () => {
       const row = ((await api('/api/operator/distance')).data.orders || []).find((o) => o.order_id === FAR.id);
       return row && row.phase === 'WAITING' ? row : null;
     }, 40);
-    ok('I SENT THIS TEXT records the fee as texted: the order now waits on their answer, at $20', !!rec && rec.fee_quote && rec.fee_quote.quoted_fee_cents === 2000, rec && rec.fee_quote);
+    ok('I sent it records the fee as texted: the order now waits on their answer, at $20', !!rec && rec.fee_quote && rec.fee_quote.quoted_fee_cents === 2000, rec && rec.fee_quote);
     const ackSent = (await api('/api/operator/orders/' + FAR.id + '/acknowledge', { body: { preview: true } })).data;
     ok('  and the order is confirmed (the confirmation is recorded as sent)', ackSent.already_acknowledged === true, ackSent && ackSent.already_acknowledged);
     await wait(1500);
     await openTab('today');
     await wait(800);
     const after = await waitFor(async () => { const c = await cardsAbout('Thaddeus'); return c.some((t) => /Waiting on Thaddeus about the \$20 fee/.test(t)) ? c : null; }, 40);
-    ok('  TODAY now says "Waiting on Thaddeus about the $20 fee", and there is still ONE card for him', !!after && after.length === 1, after);
+    ok('  TODAY now says "Waiting on Thaddeus about the $20 fee", and there is still ONE card for him', !!after && after.length === 1,
+      { after, screen: await cardsAbout('Thaddeus'), server: (((await api('/api/operator/today')).data || {}).needs_you || []).filter((n) => /Thaddeus/.test(n.title || '')).map((n) => [n.type, n.title, n.folded_under || null]) });
     await chrome.screenshot('cwf-waiting-390');
   }
 

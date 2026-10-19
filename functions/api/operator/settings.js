@@ -49,6 +49,12 @@ const DEFAULTS = {
      behind SHOW THE REST. A whole number from 1 to 200. Nothing is ever sent by HSF. */
   reorder: {
     daily_batch: 25
+  },
+  /* THE OWNERS' OWN NUMBERS (operator-redesign-1, Help "Call Bray", O9). Saved once from Help, for both phones; null
+     until somebody types it. 555-123-4567, or empty to clear. */
+  owners: {
+    bray_phone: null,
+    lyle_phone: null
   }
 };
 
@@ -123,6 +129,12 @@ export const onRequestPost = handler(async (context) => {
       const n = validBatchSize(v);
       if (n === null) return badRequest('daily_batch must be a whole number from 1 to 200');
       merged[k] = n;
+    } else if (k === 'bray_phone' || k === 'lyle_phone') {
+      if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }
+      let d = String(v).replace(/\D/g, '');
+      if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+      if (d.length !== 10) return badRequest(k + ' must be a 10-digit phone number (or empty)');
+      merged[k] = d.slice(0, 3) + '-' + d.slice(3, 6) + '-' + d.slice(6);
     } else if (k === 'start_basis') {
       if (v === null || v === '' || v === undefined) { merged[k] = null; continue; }
       const b = String(v).trim().toUpperCase();
