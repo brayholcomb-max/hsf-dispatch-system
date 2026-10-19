@@ -908,6 +908,8 @@ export const onRequestGet = handler(async (context) => {
     add(severity,
       'STOP_LEFT_UNFINISHED', words.headline, words.detail, {
         order_id: u.order_id, driver_id: u.driver_id, stop_id: u.stop_id,
+        /* The day the stop is on: the viewed day's are never cut off TODAY (see THE DAY'S OWN UNFINISHED CUSTOMERS). */
+        route_date: u.route_date || null,
         recommended_action: words.action,
         unfinished_state: u.state,
         /* What is known about the wood and the money, separately, and never
@@ -1483,9 +1485,18 @@ export const onRequestGet = handler(async (context) => {
   ]);
   const RESCUE_LIMIT = 8;
   const actionableShown = actionable.slice(0, LIMIT);
+  /* THE DAY'S OWN UNFINISHED CUSTOMERS ARE NEVER CUT (release-c-1 gate, 40bb5632 round 1). A driver who parked at
+     the next customer with the last one still open is exactly what Lyle must see on that day, and the HARD card
+     sat at the forty-card margin of the gate's crowded database: one morning's extra cards pushed it off. Only the
+     VIEWED day's stops (the read looks back three weeks, which is unbounded in the same sense as the derived
+     reminders), so the set is bounded by that day's stops, under its own ceiling; anything past it is counted in
+     needs_more like everything else. */
+  const DAY_UNFINISHED_LIMIT = 12;
+  const dayUnfinished = (n) => n.type === 'STOP_LEFT_UNFINISHED' && n.route_date === date;
   const rescuedPhones = actionable.slice(LIMIT)
     .filter((n) => NEVER_CUT.has(n.type))
-    .slice(0, RESCUE_LIMIT);
+    .slice(0, RESCUE_LIMIT)
+    .concat(actionable.slice(LIMIT).filter(dayUnfinished).slice(0, DAY_UNFINISHED_LIMIT));
 
   const PROMISE_LIMIT = 25;
   const shown = promises.slice(0, PROMISE_LIMIT)
