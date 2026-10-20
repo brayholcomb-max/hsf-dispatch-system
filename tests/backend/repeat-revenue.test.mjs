@@ -213,7 +213,11 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
 
 const stamp = String(Date.now()).slice(-6);
 const AS_OF = '2033-10-20';
-const area = '9' + stamp.slice(-2);
+/* 7xx, not 9xx: legacy-links-endpoint (earlier in gate order, same database) also draws its area code as
+   '9' + two clock digits with 555-01NN lines, so one run in a hundred the two suites shared phones and this one
+   read the other's ledger links (release-f gate, 8a1b9d3: "order form and paid ledger agree", UNIQUE
+   idempotency_key). A different first digit keeps the two suites apart for good. */
+const area = '7' + stamp.slice(-2);
 const phone = (n) => '(' + area + ') 555-01' + String(n).padStart(2, '0');
 const pk = (n) => phone(n).replace(/\D/g, '');
 async function paidCustomer(n, name, pkg, ordered, delivered, amount) {
