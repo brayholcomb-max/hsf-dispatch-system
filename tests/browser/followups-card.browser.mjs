@@ -272,9 +272,15 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
     /* Whatever the first page is (a check-in, or the review request that follows Lyle's check-in), it is signed and recorded as Bray. */
     if (/^FOLLOW_UP:/.test(p.key || '')) ok('  Bray\'s Text is the same sheet, signed by Bray', b.step1 && /this is Bray with High School Firewood/.test(b.words), b.words);
     else ok('  Bray\'s Text is the same sheet, with the next step\'s words', b.step1 && b.step2 && b.words.length > 20, b.words);
-    ok('  I sent it moves on', await waitFor(`!document.querySelector('#todayRunPg .run[data-key="${p.key}"]')`, 15000));
+    /* MOVED ON MEANS PAST "Did you send it?" TOO (gate a17baa5e): the ask page carries no data-key, so the old check passed
+       the moment it appeared, before I sent it was recorded, and the record was read too early on a loaded machine. */
+    ok('  I sent it moves on', await waitFor(`(function(){ var r = document.querySelector('#todayRunPg .run'); return !r || (r.getAttribute('data-phase') !== 'ask' && r.getAttribute('data-key') !== ${JSON.stringify(p.key)}); })()`, 20000));
     const want = /^REVIEW_REQUEST:/.test(p.key || '') ? 'REVIEW_REQUEST_SENT' : (/^THANK_YOU:/.test(p.key || '') ? 'THANK_YOU_SENT' : 'FOLLOW_UP_SENT');
-    const bSent = (await events(p.order)).find((e) => e.type === want && e.actor_id === 'BRAY');
+    let bSent = null;
+    for (let i = 0; i < 40 && !bSent; i++) {
+      bSent = (await events(p.order)).find((e) => e.type === want && e.actor_id === 'BRAY') || null;
+      if (!bSent) await wait(250);
+    }
     ok('  recorded as Bray', !!bSent, (await events(p.order)).map((e) => [e.type, e.actor_id]));
     BRAY_KEY = p.key;
     bray.close();

@@ -82,12 +82,15 @@ async function waitFor(cond, ms = 20000) {
 async function openDay(date) {
   await chrome.eval(`(function(){var s=document.querySelector('[data-act="close-review"]');if(s)s.click();return 1;})()`);
   await wait(300);
-  await chrome.eval(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
-    var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
-  await wait(2200);
-  await chrome.eval(`(function(){if(document.getElementById('routeDate'))return 0;
-    var s=document.querySelector('[data-act="stage-go"]')||document.querySelector('[data-act="go-routes"]');if(s)s.click();return 1;})()`);
-  await waitFor(`document.getElementById('routeDate')`, 10000);
+  /* STRAIGHT TO THE DAY (gate 3acf793c, a17baa5e): TODAY is paths now (operator-redesign-1), and in a crowded database
+     the first "stage-go" on the page can be another day's MONEY close (stage CLOSE_MONEY), which opens MONEY, not the
+     day. A day-naming "go-routes" (the plan page's "Open the day") opens ROUTES on this day, whatever TODAY shows. */
+  const goDay = () => chrome.eval(`(function(){var b=document.createElement('button');b.type='button';b.hidden=true;
+    b.setAttribute('data-act','go-routes');b.setAttribute('data-date',${JSON.stringify(date)});
+    document.getElementById('main').appendChild(b);b.click();return 1;})()`);
+  await goDay();
+  /* TODAY's own first paint can land after the tap on a slow server and put TODAY back: tap again once if so. */
+  if (!(await waitFor(`document.getElementById('routeDate')`, 15000))) { await goDay(); await waitFor(`document.getElementById('routeDate')`, 15000); }
   await chrome.eval(`(function(){var d=document.getElementById('routeDate');if(!d)return 0;d.value=${JSON.stringify(date)};d.dispatchEvent(new Event('change'));return 1;})()`);
   /* THIS DAY'S OWN ANSWER: the previous day's plan stays on screen for a moment after the
      date changes, so waiting for "a plan" can act on the wrong day (screenshot loop 1). */
@@ -104,14 +107,20 @@ await chrome.send('Network.setBlockedURLs', { urls: ['*maps.googleapis.com/maps/
 
 await chrome.setViewport(390, 1200);
 await chrome.goto(API + '/operator/');
-await wait(1800);
+/* THE ENROLMENT CARD IS UP before it is filled in (gate 3acf793c, a17baa5e): a fixed 1.8 s was the whole wait, and on a
+   loaded gate the page was not there yet, so nothing was enrolled and every later screen said "This device is locked". */
+await waitFor(`(document.getElementById('enrollCard') && !document.getElementById('enrollCard').hidden) || (document.getElementById('tabs') && !document.getElementById('tabs').hidden)`, 60000);
+await wait(300);
 await chrome.eval(`(function(){var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
   document.getElementById('deviceLabel').value='MapFail '+Date.now();
   document.getElementById('newPin').value='3131';
   document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
   document.getElementById('enrollBtn').click();}})()`);
-await wait(3200);
+/* THE APP IS OPEN (its tabs are up) before anything is tapped: a fixed 3.2 s was the whole wait, and on a loaded gate the
+   enrolment had not finished, so the taps landed on the enrolment card (gate 3acf793c, a17baa5e). */
+await waitFor(`document.getElementById('tabs') && !document.getElementById('tabs').hidden`, 60000);
+await wait(800);
 const dayOpened = await openDay(day);
 /* 5.0H.81D: the map is no longer on the planning screen; it is REVIEW → MAP ([data-act="review-map"]). */
 const reviewOpened = dayOpened && await openReview();
