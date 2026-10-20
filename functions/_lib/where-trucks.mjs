@@ -329,6 +329,14 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
         : null,
       motion,
       activity,
+      /* THE DAY'S STOPS, for the live map (operator-map-1): each in order, where it is, and whether it is done.
+         A stop with no geocoded point has no pin (lat/lng null); nothing is guessed. */
+      stops_map: ordered.map((s) => ({
+        n: s.number, order_id: s.order_id, name: s.customer_label || null,
+        lat: Number.isFinite(Number(s.lat)) && s.lat !== null ? Number(s.lat) : null,
+        lng: Number.isFinite(Number(s.lng)) && s.lng !== null ? Number(s.lng) : null,
+        done: settled(s), planned: minutesClock(s.planned_arrival_min)
+      })),
       next: next ? {
         stop_number: next.number, order_id: next.order_id, customer_name: next.customer_label || null,
         /* "Stop 2 of 3 · Cassius Vance, Ball Ground" on NOW (operator-redesign-1, O8): the town only, never the street. */

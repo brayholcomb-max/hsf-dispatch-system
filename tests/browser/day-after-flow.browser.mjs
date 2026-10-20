@@ -9,6 +9,10 @@
  *
  * Measured at 390, 320 and 200% text, with a hit-test on every button (nothing may sit on one, and nothing
  * may sit under the bottom tab bar).
+ * THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the same day-after as two steps on one customer's card, with
+ * the phone and Copy number: Step 1 of 2 (check in) -> Copy text -> Did you send it? -> I sent it; Step 2 of 2 asks
+ * How did they answer? first; Happy brings up the review request (Google link), Problem opens a case, No answer yet
+ * holds it until tomorrow. Measured at 390, 320 and 200% text.
  *
  *   node tests/browser/day-after-flow.browser.mjs
  */
@@ -88,6 +92,7 @@ const IVY = fixture('C', { name: 'Ivy Issue', day: D1 });
 const UNA = fixture('D', { name: 'Una Unknown', day: D1, driver: 'other', complete: false });
 const WALT = fixture('E', { name: 'Walt Whitson', day: D1 });
 const MINE = [NANCY, PAT, IVY, UNA, WALT];
+const CARD_FIX = [];
 const comm = async (id) => (await call('/api/operator/comms?order_id=' + id)).data.events || [];
 const typesOf = async (id) => (await comm(id)).map((e) => e.type);
 
@@ -395,6 +400,101 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
     const ev = (await comm(LINK)).find((e) => e.type === 'REVIEW_NOT_NOW');
     ok('NOT NOW holds it until tomorrow and never records a send', !!ev && !(await typesOf(LINK)).includes('REVIEW_REQUEST_SENT'), ev);
   }
+
+  /* ---- THE CUSTOMER CARD (follow-up-card-1): the two steps on one customer's card ---- */
+  console.log('\n== the customer card: Step 1 of 2, then How did they answer?, Happy -> the review ask ==');
+  const HANK = fixture('H', { name: 'Hank Cardfield', day: D1 });
+  const JUNE = fixture('J', { name: 'June Noanswer', day: D1 });
+  const KIT = fixture('K', { name: 'Kit Problemson', day: D1 });
+  CARD_FIX.push(HANK, JUNE, KIT);
+  for (const id of [JUNE, KIT]) {
+    sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+         VALUES (${lit('ce_da_fu_' + id)}, ${lit(id)}, 'FOLLOW_UP_SENT', 'SMS', 'x', 'OPERATOR', 'BRAY', 'SENT', datetime('now'), datetime('now'));`);
+  }
+  const CARD = `(function(){ var c = document.getElementById('ccCard'); if (!c) return JSON.stringify({ none: true });
+    var sh = document.querySelector('#opSheet .sheet'), box = sh.getBoundingClientRect();
+    var els = [].slice.call(c.querySelectorAll('button, a'));
+    var bs = els.map(function (b) { var r = b.getBoundingClientRect(); return { act: b.getAttribute('data-act') || b.id || b.className, text: b.textContent.trim(),
+      l: r.left, r: r.right, t: r.top, b: r.bottom, h: r.height, clipped: b.scrollWidth > b.clientWidth + 1 }; });
+    var over = [];
+    for (var i = 0; i < bs.length; i++) for (var j = i + 1; j < bs.length; j++) { var a = bs[i], d = bs[j];
+      if (a.l < d.r - 1 && d.l < a.r - 1 && a.t < d.b - 1 && d.t < a.b - 1) over.push([a.act, d.act]); }
+    return JSON.stringify({ kind: c.getAttribute('data-kind'), step: c.getAttribute('data-step'), phase: c.getAttribute('data-phase'),
+      title: (sh.querySelector('h2')||{}).textContent || '', tel: (document.getElementById('ccTel')||{}).textContent || null,
+      label: (document.getElementById('ccStep')||{}).textContent || '', q: !!document.getElementById('ccQuestion'),
+      text: (document.getElementById('ccText')||{}).textContent || '', reviewed: !!document.getElementById('ccReviewed'),
+      buttons: bs, overlap: over, vw: innerWidth, sheet: { l: box.left, r: box.right }, sideways: document.documentElement.scrollWidth > innerWidth + 1,
+      root: parseFloat(getComputedStyle(document.documentElement).fontSize) }); })()`;
+  const openCard = async (id) => {
+    await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); window.__hsfOpenCustomer(${JSON.stringify(id)}); return 1; })()`);
+    return waitFor(`(document.getElementById('ccCard')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(id)}`, 20000);
+  };
+  const tapCard = (act) => js(`document.querySelector('#ccCard [data-act="${act}"]').click(); 1`);
+  await instrument();
+  ok('Hank’s card opens', await openCard(HANK));
+  let cc = JSON.parse(await js(CARD));
+  eq('  the sheet is titled with the full name', cc.title, 'Hank Cardfield');
+  eq('  the phone, big', cc.tel, '555-036-1072');
+  eq('  Step 1 of 2: check in', [cc.step, cc.label], ['FOLLOW_UP', 'Step 1 of 2: check in']);
+  ok('  the suggested text is the check-in, signed by Bray', /^Hi (Mr\. Cardfield|Hank), this is Bray with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(cc.text), cc.text);
+  ok('  Copy number, Copy text and Text Hank are there', ['Copy number', 'Copy text', 'Text Hank'].every((w) => cc.buttons.some((b) => b.text === w)), cc.buttons.map((b) => b.text));
+  await tapCard('cc-copy-num');
+  ok('  Copy number copies the number', await waitFor(`window.__copied.indexOf('555-036-1072') !== -1`, 5000));
+  await bray.screenshot('cc-step1-390');
+  await tapCard('cc-copy-text');
+  ok('Copy text copies the words and asks Did you send it?', await waitFor(`window.__copied.indexOf(${JSON.stringify(cc.text)}) !== -1 && document.getElementById('ccCard').getAttribute('data-phase') === 'ask'`, 5000));
+  eq('  nothing was recorded by copying', (await typesOf(HANK)).filter((x) => /_SENT$/.test(x)).length, 0);
+  await tapCard('cc-sent');
+  ok('I sent it records the check-in and the card moves to Step 2 of 2, asking how they answered first',
+    await waitFor(`(function(){ var c=document.getElementById('ccCard'); return c && c.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' && !!document.getElementById('ccQuestion'); })()`, 20000),
+    JSON.parse(await js(CARD)));
+  {
+    const sent = (await comm(HANK)).filter((e) => e.type === 'FOLLOW_UP_SENT');
+    eq('  recorded once, as Bray, with the words', [sent.length, sent[0] && sent[0].actor_id, sent[0] && sent[0].body_text], [1, 'BRAY', cc.text]);
+  }
+  cc = JSON.parse(await js(CARD));
+  ok('  no review words and no Text until they answer', !cc.text && !cc.buttons.some((b) => /^Text /.test(b.text)), cc.buttons.map((b) => b.text));
+  eq('  Happy, Problem, No answer yet', cc.buttons.filter((b) => /^cc-(happy|problem|noanswer)$/.test(b.act)).map((b) => b.text), ['Happy', 'Problem', 'No answer yet']);
+  ok('  They left a review and Check Google reviews are there', cc.buttons.some((b) => b.text === 'They left a review') && cc.buttons.some((b) => b.text === 'Check Google reviews'));
+  await bray.screenshot('cc-step2-390');
+  await tapCard('cc-happy');
+  ok('Happy brings up the review request with the Google link', await waitFor(`((document.getElementById('ccText')||{}).textContent||'').indexOf('https://g.page/r/CfjM3MezTkQxEBM/review') !== -1 && document.getElementById('ccCard').getAttribute('data-kind') === 'send'`, 20000),
+    JSON.parse(await js(CARD)));
+  ok('  what they said is recorded (ALL_GOOD), nothing sent', (await typesOf(HANK)).includes('FOLLOW_UP_ALL_GOOD') && !(await typesOf(HANK)).includes('REVIEW_REQUEST_SENT'), await typesOf(HANK));
+  eq('  still Step 2 of 2', await js(`(document.getElementById('ccStep')||{}).textContent`), 'Step 2 of 2: ask for a review');
+  await bray.screenshot('cc-review-ask-390');
+  await tapCard('cc-copy-text');
+  await waitFor(`document.getElementById('ccCard').getAttribute('data-phase') === 'ask'`, 5000);
+  await tapCard('cc-sent');
+  ok('I sent it records the review request', await waitFor(`!!document.getElementById('ccHold')`, 20000) && (await typesOf(HANK)).includes('REVIEW_REQUEST_SENT'), await typesOf(HANK));
+  eq('  and the card says so', await js(`document.getElementById('ccHold').textContent`), 'Review request sent.');
+
+  console.log('\n== Problem and No answer yet ==');
+  ok('Kit’s card opens at step 2', await openCard(KIT) && await waitFor(`!!document.getElementById('ccQuestion')`, 15000));
+  await tapCard('cc-problem');
+  ok('Problem records it and opens a case; the ask waits', await waitFor(`!!document.getElementById('ccHold') && /reported a problem/.test(document.getElementById('ccHold').textContent)`, 20000) &&
+    (await typesOf(KIT)).includes('FOLLOW_UP_PROBLEM'), await typesOf(KIT));
+  eq('  one OPEN case', JSON.parse(sql(`SELECT json_group_array(status) FROM service_recovery WHERE original_order_id = ${lit(KIT)};`) || '[]'), ['OPEN']);
+  ok('June’s card opens at step 2', await openCard(JUNE) && await waitFor(`!!document.getElementById('ccQuestion')`, 15000));
+  await tapCard('cc-noanswer');
+  ok('No answer yet holds the ask until tomorrow, nothing sent', await waitFor(`!!document.getElementById('ccHold') && /Back on the list tomorrow/.test(document.getElementById('ccHold').textContent)`, 20000) &&
+    (await comm(JUNE)).some((e) => e.type === 'REVIEW_NOT_NOW' && e.body_text === addDays(BUSINESS_TODAY, 1)) && !(await typesOf(JUNE)).includes('REVIEW_REQUEST_SENT'), await typesOf(JUNE));
+
+  console.log('\n== the card at 320 and 200% text ==');
+  for (const [w, px, label] of [[390, 16, '390px'], [320, 16, '320px'], [390, 32, '390px at 200% text'], [320, 32, '320px at 200% text']]) {
+    await bray.setViewport(w, 844);
+    await js(`document.documentElement.style.fontSize='${px}px'; window.dispatchEvent(new Event('resize')); 1`);
+    await wait(400);
+    ok(label + ': the card opens', await openCard(HANK));
+    const m2 = JSON.parse(await js(CARD));
+    ok(label + ': inside the screen, no sideways scroll, nothing clipped, no two controls overlap',
+      m2.sheet.l >= -0.5 && m2.sheet.r <= m2.vw + 0.5 && !m2.sideways && m2.overlap.length === 0 && m2.buttons.every((b) => !b.clipped && b.r <= m2.vw + 0.5),
+      { sheet: m2.sheet, vw: m2.vw, overlap: m2.overlap, clipped: m2.buttons.filter((b) => b.clipped || b.r > m2.vw + 0.5).map((b) => b.act) });
+    ok(label + ': every control is thumb-sized', m2.buttons.every((b) => b.h >= 43.5), m2.buttons.map((b) => [b.act, Math.round(b.h)]));
+    if (px === 32) await bray.screenshot('cc-' + w + '-200');
+  }
+  await js(`document.documentElement.style.fontSize=''; 1`);
+  await bray.setViewport(390, 844);
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 }
 bray.close();
@@ -430,7 +530,7 @@ console.log('\n== Lyle: the same card on his TODAY (followups-card-1), and he ca
 }
 
 /* leave the database as it was found: this suite's deliveries are finished or held */
-for (const id of [...MINE, 'ord_da_F' + stamp, 'ord_da_G' + stamp]) {
+for (const id of [...MINE, 'ord_da_F' + stamp, 'ord_da_G' + stamp, ...CARD_FIX]) {
   sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
        VALUES (${lit('ce_post_' + id)}, ${lit(id)}, 'FOLLOW_UP_SKIPPED', 'NONE', 'fixture cleanup', 'OPERATOR', 'test', 'SKIPPED', datetime('now'), datetime('now'));`);
 }

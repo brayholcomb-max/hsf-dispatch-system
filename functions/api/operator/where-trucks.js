@@ -23,6 +23,7 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import { liveEta, etaClock } from '../../_lib/live-eta.mjs';
 import { mapsMode } from '../../_lib/geo-adapter.mjs';
 import { basemapFor } from './route-map.js';
+import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { committedPlan } from '../../_lib/committed-plan.mjs';
 import { dayPlanLines } from '../../_lib/day-cycle.mjs';
 
@@ -66,6 +67,8 @@ export const onRequestGet = handler(async (context) => {
     generated_at: new Date().toISOString(),
     refresh_seconds: REFRESH_SECONDS,
     basemap: basemapFor(context.env),
+    /* The barn's point for the live map's B (operator-map-1); null when the home base has none on file. */
+    barn: await homeBasePoint(db).then((h) => (h && typeof h.latitude === 'number' ? { lat: h.latitude, lng: h.longitude } : null)).catch(() => null),
     drivers,
     day_plan: dayPlan,
     counts: {

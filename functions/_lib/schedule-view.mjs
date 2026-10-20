@@ -29,6 +29,7 @@ import { windowOfRow } from './availability-state.mjs';
 import { windowWords } from './availability-words.mjs';
 import { loadActivityModel } from './where-trucks.mjs';
 import { activityAt } from './location-activity.mjs';
+import { homeBasePoint } from './home-base.mjs';
 
 export const SCHEDULE_DEFAULT_DAYS = 7;
 export const SCHEDULE_MAX_DAYS = 21;
@@ -157,7 +158,7 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
       ORDER BY r.route_date, d.display_name`).bind(start, end).all();
   const { results: stopRows = [] } = await db.prepare(
     `SELECT s.id AS stop_id, s.route_id, s.stop_sequence, s.status, s.finalized_amount_cents,
-            s.operational_snapshot_json, s.planned_arrival_min, ${ORDER_COLS}
+            s.operational_snapshot_json, s.planned_arrival_min, o.geocode_lat AS lat, o.geocode_lng AS lng, ${ORDER_COLS}
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -277,6 +278,9 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
           fee_words: !noPay && fee ? 'includes ' + moneyWords(fee) + ' long-distance fee' : null,
           promise: promiseWords(s.time_commitment, s.time_window),
           planned_arrival: minuteClock(s.planned_arrival_min),
+          /* WHERE IT IS, for the day's route map (operator-map-1): the order's geocoded point, or null (never a guess). */
+          lat: Number.isFinite(Number(s.lat)) && s.lat !== null ? Number(s.lat) : null,
+          lng: Number.isFinite(Number(s.lng)) && s.lng !== null ? Number(s.lng) : null,
           status,
           status_words: STOP_WORDS[status]
         };
@@ -327,7 +331,10 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
       money_words: moneyWords(cents)
     });
   }
-  return { from: start, days: n, today, refresh_seconds: SCHEDULE_REFRESH_SECONDS, schedule: out };
+  /* THE BARN, for the route maps (operator-map-1): the home base's point when it has one on file. */
+  const home = await homeBasePoint(db).catch(() => null);
+  const barn = home && typeof home.latitude === 'number' ? { lat: home.latitude, lng: home.longitude } : null;
+  return { from: start, days: n, today, refresh_seconds: SCHEDULE_REFRESH_SECONDS, barn, schedule: out };
 }
 
 /* The barn time he gave, when the route froze none: the start of his hours. */
