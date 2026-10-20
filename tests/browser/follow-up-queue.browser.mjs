@@ -208,7 +208,15 @@ ok('  and no per-customer follow-up card survives anywhere on it',
 {
   const words = await js(`(document.querySelector('#todayBlocks [data-path="follow"]')||{}).innerText||''`);
   ok('  the block counts every one owed', Number(await js(`document.querySelector('#todayBlocks [data-path="follow"]').getAttribute('data-count')`)) === TOTAL, words.slice(0, 300));
-  ok('  and says how many are yesterday\'s', /^\d+ from yesterday$/.test(await js(`(document.querySelector('#todayBlocks [data-path="follow"] .path-hint')||{}).textContent||''`)), words.slice(0, 300));
+  /* A SUITE THAT CROSSES MIDNIGHT (gate 1acba1d9 ran this at 23:59:58 ET and read the card at 00:00:2x): the fixture's
+     "yesterday" is the day the suite started on. If Georgia's day has turned since, that day is now named. */
+  {
+    const nowToday = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
+    const hint = await js(`(document.querySelector('#todayBlocks [data-path="follow"] .path-hint')||{}).textContent||''`);
+    const want = nowToday === BUSINESS_TODAY ? /^\d+ from yesterday$/
+      : new RegExp('^\\d+ from ' + ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date(daysBefore(1) + 'T12:00:00Z').getUTCDay()] + '$');
+    ok('  and says how many are yesterday\'s', want.test(hint), { hint, BUSINESS_TODAY, nowToday });
+  }
   /* The customer HSF fixed something for is one of the pages (opened at that customer, the way a tap names it). */
   await js(`window.__hsfOpenPath('follow', ${JSON.stringify(HURT)}); 1`);
   ok('  and the customer HSF fixed something for is one of its pages', await waitFor(`(document.querySelector('#todayRunPg .run[data-run="follow"]')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(HURT)}`, 20000));
