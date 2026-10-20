@@ -114,7 +114,7 @@ try {
     const rooms = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('.sch-day'), function (c) {
       var r = c.querySelector('.sch-room'); return r ? r.textContent : null; }))`));
     ok('every day card says its room in one line (Room for N more / No drivers yet / Full / Over by about N / why not)',
-      rooms.length === 7 && rooms.every((t) => /^(Room for .+ more( Junior| Juniors)?|No drivers yet|Full|Over by about .+|Room unknown: .+)( · \d+ could move)?$/.test(t || '')), rooms);
+      rooms.length === 7 && rooms.every((t) => /^(Room for .+ more( Junior| Juniors)?|Routes sent( · room for .+ more Juniors?)?|No drivers yet|Full|Over by about .+|Room unknown: .+)( · \d+ could move)?$/.test(t || '')), rooms);
   }
   await chrome.screenshot('schedule-390');
 

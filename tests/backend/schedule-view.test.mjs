@@ -248,6 +248,60 @@ console.log('\n== room for N more, and what could move (schedule-capacity-1) =='
   ok('at most three per day', SV.every((x) => (x.could_move || []).length <= 3));
 }
 
+console.log('\n== the live false alarm of 10/20 (schedule-capacity-2) ==');
+{
+  /* Today's shape on a day ahead (so the clock does not shorten anybody's hours): Conrad from 4 PM with no end given,
+     Gunnar 4:30 to 8:45 PM hard, both 2.45-Junior trucks; Bollingham (Junior) on Gunnar's route, Bensworth (Sophomore) then
+     Evan (Junior) on Conrad's, approved by hand. The same three drivers' hours on a second day with nothing sent. */
+  const w = freshDb();
+  const TS2 = '2026-09-01T12:00:00.000Z';
+  ins(w.raw, 'standards_revisions', { id: 'std_live', rev: 1, active: 1, created_at: TS2, created_by: 't', note: 'f',
+    packages_json: JSON.stringify({ FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } }),
+    dump_discount_bp: 250, driver_hourly_cents: 1600 });
+  const drv = (id, name) => {
+    ins(w.raw, 'drivers', { id, display_name: name, active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER', created_at: TS2, updated_at: TS2 });
+    ins(w.raw, 'trucks', { id: 'trk_' + id, driver_id: id, name: 'Truck', active: 1, capacity_evidence: 'MODEL_ESTIMATE', capacity_juniors: 0,
+      model_planning_je: 2.45, make: 'Chevrolet', model: 'Colorado', created_at: TS2, updated_at: TS2 });
+  };
+  drv('drv_conrad', 'Conrad Live'); drv('drv_gunnar', 'Gunnar Live');
+  const SENT_DAY = addDays(TODAY, 2), OPEN_DAY = addDays(TODAY, 3);
+  for (const day of [SENT_DAY, OPEN_DAY]) {
+    ins(w.raw, 'driver_availability', { id: 'av_c' + day, driver_id: 'drv_conrad', delivery_date: day, response: 'YES',
+      requested_start: '16:00', estimated_end: null, end_is_hard: 0, created_at: TS2, updated_at: TS2 });
+    ins(w.raw, 'driver_availability', { id: 'av_g' + day, driver_id: 'drv_gunnar', delivery_date: day, response: 'YES',
+      requested_start: '16:30', estimated_end: '20:45', end_is_hard: 1, end_basis: 'STATED', created_at: TS2, updated_at: TS2 });
+  }
+  let n = 0;
+  const ord = (day, name, pkg) => { const id = 'ord_live' + (++n);
+    ins(w.raw, 'orders', { id, canonical_key: 'kl' + id, customer_name: name, address: n + ' Pine St, Cumming, GA', package: pkg,
+      service: 'STACKED', order_status: 'ASSIGNED', requested_date: day, planned_date: day, amount_due_cents: 29500,
+      created_at: TS2, updated_at: TS2, data_mode: 'PRODUCTION', revision: 1, pre_cutover: 0 });
+    ins(w.raw, 'order_items', { id: 'oi_live' + n, order_id: id, seq: 1, package: pkg, quantity: 1, created_at: TS2, updated_at: TS2 });
+    return id; };
+  const bollingham = ord(SENT_DAY, 'ZZ Bollingham', 'JUNIOR'), bensworth = ord(SENT_DAY, 'ZZ Bensworth', 'SOPHOMORE'), evan = ord(SENT_DAY, 'ZZ Evan', 'JUNIOR');
+  const rte = (id, driver) => ins(w.raw, 'routes', { id, route_date: SENT_DAY, driver_id: driver, status: 'APPROVED', data_mode: 'PRODUCTION',
+    version: 1, approved_at: TS2, created_at: TS2, updated_at: TS2 });
+  const stp = (id, route, order, seq) => ins(w.raw, 'route_stops', { id, route_id: route, order_id: order, stop_sequence: seq, status: 'PENDING',
+    standards_rev: 1, load_index: 1, version: 1, created_at: TS2, updated_at: TS2 });
+  rte('rte_g', 'drv_gunnar'); rte('rte_c', 'drv_conrad');
+  stp('stp_g1', 'rte_g', bollingham, 1); stp('stp_c1', 'rte_c', bensworth, 1); stp('stp_c2', 'rte_c', evan, 2);
+  ord(OPEN_DAY, 'ZZ Open Junior', 'JUNIOR');
+  const res = await scheduleGet({ request: new Request('https://hsf.test/api/operator/schedule', { headers: { Authorization: 'Bearer ' + ADMIN } }),
+    env: { HSF_DB: w.db, HSF_OPERATOR_TOKEN: ADMIN }, params: {}, waitUntil: () => {} });
+  const J2 = await res.json();
+  const SV2 = (J2.data || J2).schedule || [];
+  const sent = SV2.find((x) => x.date === SENT_DAY) || {}, open = SV2.find((x) => x.date === OPEN_DAY) || {};
+  eq('the sent day is sent, every order on a route', [sent.state, (sent.not_on_route || []).length], ['SENT', 0]);
+  eq('  so it is planned, never Over, and not said loudly', [sent.room && sent.room.state, sent.room && sent.room.attention], ['SENT', false]);
+  ok('  it says the routes are sent (and any room beside it)', /^Routes sent( · room for .+ more Juniors?)?$/.test((sent.room || {}).line || ''), sent.room);
+  ok('  and offers nothing to move for not fitting', !(sent.could_move || []).some((m) => /^Doesn’t fit/.test(m.reason)), sent.could_move);
+  const conrad = ((open.room || {}).drivers || []).find((d) => d.driver_id === 'drv_conrad') || {};
+  ok('Conrad, from 4 PM with no end given, has the evening to the latest return: at least one trip', conrad.trips >= 1 && conrad.je >= 1, open.room);
+  const gunnar = ((open.room || {}).drivers || []).find((d) => d.driver_id === 'drv_gunnar') || {};
+  ok('  Gunnar, 4:30 to 8:45 PM (back by the latest return), one part-load trip', gunnar.trips >= 1 && gunnar.je >= 1, open.room);
+  ok('  so the open day has room for its one Junior', open.room && ['ROOM', 'FULL'].includes(open.room.state) && open.room.state !== 'OVER', open.room);
+}
+
 console.log('\n== words ==');
 eq('the town is the part after the first comma', [townOf('1 A St, Cumming, GA 30040'), townOf('2 B Rd, Ball Ground GA 30107'), townOf('no comma')],
   ['Cumming', 'Ball Ground', null]);

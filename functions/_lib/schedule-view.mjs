@@ -241,6 +241,17 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
   const rooms = await Promise.all(dates.map((date) => dayRoom(db, date, {
     nowMin: date === today ? businessMinutes(now) : null, sentOrderIds }).catch(() => null)));
   const roomByDate = new Map(dates.map((d, i) => [d, rooms[i]]));
+  /* A SENT DAY THAT CARRIES EVERY ORDER IS PLANNED, NEVER "OVER" (schedule-capacity-2, live 10/20): the approved routes
+     are the proof the day fits, and they beat an estimate. Its room is said quietly beside "Routes sent"; the orders that
+     "do not fit" are not offered for moving. A sent day with an order on no route keeps the estimate. */
+  const sentDays = new Set(routes.filter((r) => stopRows.some((s) => s.route_id === r.id)).map((r) => r.route_date));
+  for (const date of dates) {
+    const r = roomByDate.get(date);
+    if (!r || !sentDays.has(date) || (bookedByDayOf(booked, date)).length) continue;
+    const roomJe = Number(r.room_je) || 0;
+    roomByDate.set(date, { ...r, state: 'SENT', attention: false, not_fit: [], over_je: 0,
+      line: roomJe >= 0.5 ? 'Routes sent · room for ' + jeWords(roomJe) + ' more' + (roomJe <= 1 ? ' Junior' : ' Juniors') : 'Routes sent' });
+  }
   const couldMove = couldMoveByDay({ dates, today, roomByDate, booked });
 
   const out = [];
@@ -435,3 +446,5 @@ function couldMoveByDay({ dates, today, roomByDate, booked }) {
   }
   return out;
 }
+
+function bookedByDayOf(booked, date) { return booked.filter((o) => o.day === date); }

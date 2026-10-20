@@ -26,6 +26,7 @@
  * shows a number it does not have. */
 import { loadInputs } from './day-inputs.mjs';
 import { buildOptInput, defaultAssumptions } from './optimizer/adapter.mjs';
+import { effectiveWindow } from './effective-window.mjs';
 
 export const TYPICAL_ONE_WAY_MIN = 25;
 const HALF = (x) => Math.floor(x * 2 + 1e-9) / 2;
@@ -70,7 +71,11 @@ export function roomOf({ stops = [], drivers = [], unplanned = [], meta = new Ma
     const cap = Number(d.capacityJuniors) || 0;
     let start = Math.max(Number(d.availableStart) || 0, A.dayEarliestStartMin);
     if (nowMin !== null && nowMin > start) start = nowMin;
-    const end = Math.min(Number(d.availableEnd) || 0, A.dayLatestReturnMin);
+    /* NO END GIVEN IS NOT A 5 PM END (schedule-capacity-2, live 10/20): the planner's assumed ordinary day ends at 5 PM,
+       which left a driver starting at 4 PM with an hour and no trips. With no end of his own, the day's latest return
+       is his end; an end he gave (hard, or his own estimate) is kept, and nothing runs past the latest return. */
+    const ownEnd = d.endGiven === false ? A.dayLatestReturnMin : (Number(d.availableEnd) || 0);
+    const end = Math.min(ownEnd, A.dayLatestReturnMin);
     const usable = end - start - startup - shutdown;
     let je = 0, trips = 0;
     if (cap > 0 && usable > 0) {
@@ -136,6 +141,13 @@ export async function dayRoom(db, date, { nowMin = null, sentOrderIds = new Set(
       capacity_je: null, room_je: null, not_fit: [], drivers: [], error: String((err && err.message) || err).slice(0, 160) };
   }
   const planned = new Set(opt.drivers.map((d) => d.driverId));
+  /* Which drivers gave an end time of their own (the planner fills a missing one with its assumed 5 PM). */
+  const rowOf = new Map((availability || []).map((a) => [a.driver_id, a]));
+  const optDrivers = opt.drivers.map((d) => {
+    let w = null;
+    try { w = effectiveWindow(rowOf.get(d.driverId) || null); } catch { w = null; }
+    return { ...d, endGiven: !!(w && w.end_min !== null && w.end_min !== undefined) };
+  });
   const unplanned = planDrivers.filter((d) => !planned.has(d.id));
   const meta = new Map(orders.map((o) => [o.id, { created_at: o.created_at, customer_name: o.customer_name,
     promised: !!String(o.time_commitment || '').trim(), sent: sentOrderIds.has(o.id),
@@ -144,7 +156,7 @@ export async function dayRoom(db, date, { nowMin = null, sentOrderIds = new Set(
   /* TODAY: what is already delivered took its time out of the hours that are gone; only what is still to go is booked. */
   const stops = nowMin === null ? opt.stops
     : opt.stops.filter((s) => (meta.get(s.parentOrderId || s.orderId) || {}).status !== 'COMPLETED');
-  const room = roomOf({ stops, drivers: opt.drivers, unplanned, meta, assumptions, nowMin });
+  const room = roomOf({ stops, drivers: optDrivers, unplanned, meta, assumptions, nowMin });
   const jeByOrder = {};
   for (const s of stops) { const id = s.parentOrderId || s.orderId; jeByOrder[id] = round1((jeByOrder[id] || 0) + (Number(s.juniorEquivalent) || 0)); }
   return { ...room, je_by_order: jeByOrder };
