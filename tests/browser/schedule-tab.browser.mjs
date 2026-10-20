@@ -6,7 +6,10 @@
  * SCHEDULE is a tab; it opens on seven day cards, today first and open, the rest closed; tomorrow says
  * "Not sent yet" with the order in it; a tap opens and closes a day and changes nothing; tapping the order
  * opens the order sheet; it says "Updated h:mm"; 390 and 320 wide never scroll sideways and every tab label
- * stays whole. */
+ * stays whole.
+ * ROOM AND COULD MOVE (schedule-capacity-1, owner 2026-10-20): every day card says its room in one line ("Room for N more",
+ * "No drivers yet", "Over by about N"); a could-move row opens the existing move-to-a-day sheet with the suggested day
+ * picked; 390, 320 and 200% text stay whole. The numbers themselves are held by backend/schedule-view. */
 
 import { mkdirSync, readFileSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
@@ -107,6 +110,12 @@ try {
      is the one booked for that day and on no route. Either way the order is on tomorrow's card. */
   ok('  tomorrow is booked', cards[1].date === TOMORROW && ['NOT_SENT', 'SENT'].includes(cards[1].state), cards[1]);
   ok('  and says how on its face', cards[1].state === 'SENT' ? /Sent to drivers/.test(cards[1].head) : /Not sent yet/.test(cards[1].head), cards[1].head);
+  {
+    const rooms = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('.sch-day'), function (c) {
+      var r = c.querySelector('.sch-room'); return r ? r.textContent : null; }))`));
+    ok('every day card says its room in one line (Room for N more / No drivers yet / Full / Over by about N / why not)',
+      rooms.length === 7 && rooms.every((t) => /^(Room for .+ more( Junior| Juniors)?|No drivers yet|Full|Over by about .+|Room unknown: .+)( · \d+ could move)?$/.test(t || '')), rooms);
+  }
   await chrome.screenshot('schedule-390');
 
   console.log('\n== a tap opens a day and changes nothing ==');
@@ -115,7 +124,8 @@ try {
   const body = await js(`document.querySelector('.sch-day[data-date="${TOMORROW}"] .sch-body').innerText`);
   ok('  with the order in it, its town and its amount', body.includes(NAME) && /Cumming/.test(body) && /\$\d/.test(body), body.slice(0, 400));
   ok('  and no button that changes anything', await js(`[].every.call(document.querySelectorAll('#main [data-act]'), function (b) {
-    return ['sch-toggle', 'order-edit'].indexOf(b.getAttribute('data-act')) !== -1; })`));
+    /* sch-move (schedule-capacity-1) opens the move-to-a-day sheet; nothing changes until I SENT IT there. */
+    return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop'].indexOf(b.getAttribute('data-act')) !== -1; })`));
   await chrome.screenshot('schedule-tomorrow-390');
   {
     const m = JSON.parse(await js(LAYOUT));
@@ -186,6 +196,77 @@ try {
     ok('320 wide: nothing scrolls sideways', !m2.sideways && !m2.wide.length, m2);
     await chrome.screenshot('schedule-sent-320');
     await chrome.setViewport(390, 844);
+  }
+
+  console.log('\n== room and could move, as drawn (the answer stubbed in the page; nothing written) ==');
+  {
+    const real = (await api('/api/operator/schedule?days=7')).data;
+    const R = (real && (real.data || real)) || {};
+    const D = (R.schedule || []).map((x) => x.date);
+    const dow = (d) => new Date(d + 'T12:00:00Z').getUTCDay();
+    const WEEKEND = D.slice(1).find((d) => dow(d) === 6) || D.slice(1).find((d) => dow(d) === 0) || D[6];
+    const ORDER_ID = (o.data && (o.data.order_id || (o.data.data || {}).order_id)) || null;
+    const day = (i, extra) => ({ date: D[i], day_words: (R.schedule[i] || {}).day_words, is_today: i === 0, state: 'NOTHING', state_words: 'Nothing booked',
+      deliveries: 0, money_cents: 0, money_words: '$0', drivers: [], orders: [], not_on_route: [], said_yes: [], free: [],
+      room: { state: 'NO_DRIVERS', line: 'No drivers yet', attention: false }, could_move: [], ...extra });
+    const fixture = { ok: true, from: D[0], days: 7, today: D[0], refresh_seconds: 60, barn: null, schedule: [
+      day(0),
+      day(1, { state: 'NOT_SENT', state_words: 'Not sent yet', deliveries: 1, money_cents: 29500, money_words: '$295',
+        orders: [{ order_id: ORDER_ID, customer_name: NAME, town: 'Cumming', package_words: 'Junior, stacked', amount_words: '$295' }],
+        said_yes: [{ driver_id: 'drv_s', driver_name: 'Sam Stub', hours: '8:00 AM to 5:00 PM' }],
+        room: { state: 'ROOM', line: 'Room for 3½ more Juniors', attention: false, room_je: 3.5 },
+        could_move: [{ order_id: ORDER_ID, customer_name: NAME, je: 1, reason: 'Weekday delivery: ' + ((R.schedule.find((x) => x.date === WEEKEND) || {}).day_words || WEEKEND) + ' has room.', to_date: WEEKEND }] }),
+      day(2, { state: 'NOT_SENT', state_words: 'Not sent yet', deliveries: 4, money_cents: 118000, money_words: '$1,180',
+        orders: [1, 2, 3, 4].map((k) => ({ order_id: 'ord_over' + k, customer_name: 'ZZ Over Stub ' + k, town: 'Cumming', package_words: 'Junior, stacked', amount_words: '$295' })),
+        room: { state: 'OVER', line: 'Over by about 2 Juniors', attention: true, over_je: 2 },
+        could_move: [4, 3].map((k) => ({ order_id: 'ord_over' + k, customer_name: 'ZZ Over Stub ' + k, je: 1,
+          reason: 'Doesn’t fit: the day is over by about 2 Juniors.', to_date: null })) }),
+      day(3, { room: { state: 'ROOM', line: 'Room for 9 more Juniors', attention: false, room_je: 9 },
+        said_yes: [{ driver_id: 'drv_t', driver_name: 'Tia Stub With A Very Long Name', hours: '8:00 AM to 5:00 PM' }] }),
+      day(4), day(5), day(6)] };
+    await js(`(function(){ var real = window.__hsfRealFetch || window.fetch; window.__hsfRealFetch = real; var body = ${J(J(fixture))};
+      window.fetch = function (u, o) { if (String(u).indexOf('/api/operator/schedule') !== -1)
+        return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+        return real.apply(this, arguments); }; return 1; })()`);
+    const before = Number(await js(`document.body.getAttribute('data-hsf-schedule')`));
+    await js(`document.querySelector('#tabs [data-screen="today"]').click(); 1`);
+    await wait(400);
+    await js(`document.querySelector('#tabs [data-screen="schedule"]').click(); 1`);
+    ok('it reads the week again', await waitFor(`Number(document.body.getAttribute('data-hsf-schedule')) > ${before} && document.querySelectorAll('.sch-day').length === 7`, 15000));
+    const faces = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('.sch-day'), function (c) {
+      var r = c.querySelector('.sch-room'); return { room: r ? r.textContent : null, attn: !!(r && r.classList.contains('sch-room--attn')) }; }))`));
+    eq('each day says its room on its face', faces.map((f) => f.room), ['No drivers yet', 'Room for 3½ more Juniors · 1 could move',
+      'Over by about 2 Juniors · 2 could move', 'Room for 9 more Juniors', 'No drivers yet', 'No drivers yet', 'No drivers yet']);
+    eq('  louder only when something needs attention (the day over capacity)', faces.map((f) => f.attn), [false, false, true, false, false, false, false]);
+    await chrome.screenshot('schedule-capacity-390');
+    await js(`(function(){ [1, 2].forEach(function (i) { var c = document.querySelectorAll('.sch-day')[i]; if (c.querySelector('.sch-body').hidden) c.querySelector('.sch-toggle').click(); }); return 1; })()`);
+    const moves = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('.sch-day')[2].querySelectorAll('.sch-move-row'), function (b) { return b.innerText.replace(/\\s+/g, ' ').trim(); }))`));
+    ok('the over-full day lists the orders that do not fit, each with why', moves.length === 2 && /ZZ Over Stub 4/.test(moves[0]) && /Doesn’t fit/.test(moves[0]), moves);
+    const mv = await js(`(document.querySelectorAll('.sch-day')[1].querySelector('.sch-move-row')||{}).innerText||''`);
+    ok('the weekday order says it could go to the weekend day, and why', mv.indexOf(NAME) !== -1 && /Weekday delivery: .* has room\./.test(mv), mv);
+    await chrome.screenshot('schedule-could-move-390');
+    for (const [w, px] of [[320, 16], [390, 32], [320, 32]]) {
+      await chrome.setViewport(w, 844);
+      await js(`document.documentElement.style.fontSize='${px}px'; window.dispatchEvent(new Event('resize')); 1`);
+      await wait(400);
+      const m = JSON.parse(await js(LAYOUT));
+      ok(w + ' wide at ' + (px === 16 ? '100' : '200') + '% text: nothing scrolls sideways', !m.sideways && !m.wide.length, m);
+      const clip = await js(`[].filter.call(document.querySelectorAll('.sch-room, .sch-move-row'), function (e) { return e.scrollWidth > e.clientWidth + 1; }).length`);
+      eq('  the room lines and could-move rows are whole', clip, 0);
+      if (px === 32) await chrome.screenshot('schedule-capacity-' + w + '-200');
+    }
+    await js(`document.documentElement.style.fontSize=''; 1`);
+    await chrome.setViewport(390, 844);
+    if (ORDER_ID) {
+      await js(`document.querySelectorAll('.sch-day')[1].querySelector('.sch-move-row').click(); 1`);
+      ok('a could-move row opens the existing move-to-a-day sheet', await waitFor(`/Move to a day/.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 10000));
+      eq('  with the suggested day picked', await js(`(document.getElementById('nd_date')||{}).value||''`), WEEKEND);
+      const moved = (await api('/api/operator/orders/' + ORDER_ID)).data;
+      const od = (moved && (moved.data || moved).order) || {};
+      eq('  and nothing moved', od.planned_date || od.requested_date, TOMORROW);
+      await chrome.screenshot('schedule-move-sheet-390');
+      await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+    }
   }
 } catch (err) {
   failures++;

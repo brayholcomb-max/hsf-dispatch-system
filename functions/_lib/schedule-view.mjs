@@ -16,12 +16,18 @@
  * Also per day: drivers who said YES and have no stops ("Free, not used"), and on a sent day any order booked
  * for that day that is on no sent route (the one thing here that is wrong rather than normal).
  *
+ * ROOM AND COULD MOVE (schedule-capacity-1, owner 2026-10-20): each day also says how much more it can take
+ * ("Room for N more", in junior-equivalents, from the planner's own inputs: day-room.mjs) or why it cannot say
+ * ("No drivers yet"), and the few deliveries it would make sense to move, each with one line why. Suggestions
+ * only: nothing here moves an order or sends a text.
+ *
  * MONEY IS THE CUSTOMER AMOUNT. A sent stop carries the figure frozen on it (route_stops.finalized_amount_cents,
  * which already includes an accepted long-distance fee: price-truth.mjs); an order not yet sent is the same
  * rule computed from the order (customerAmountFor). A trip that collects nothing adds nothing.
  *
  * Never: a CANCELED or archived order, a CANCELED stop, a route with no stops left, a practice or test row. */
-import { businessToday, addDays, dayOfWeek } from './business-date.mjs';
+import { businessToday, addDays, dayOfWeek, businessMinutes } from './business-date.mjs';
+import { dayRoom, jeWords } from './day-room.mjs';
 import { customerAmountFor, acceptedSurchargeCents } from './price-truth.mjs';
 import { itemsSummary, isFillMySpace } from './order-items.mjs';
 import { NO_PAYMENT_DUE } from './payment-obligation.mjs';
@@ -169,6 +175,7 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
   /* 2. ORDERS BOOKED IN THE RANGE THAT ARE ON NO SENT ROUTE FOR THEIR DAY. */
   const { results: booked = [] } = await db.prepare(
     `SELECT ${ORDER_COLS}, COALESCE(o.planned_date, o.requested_date) AS day,
+            o.requested_date, o.planned_date, o.created_at,
             (SELECT p.display_name FROM drivers p WHERE p.id = o.preferred_driver_id) AS preferred_driver_name
        FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) BETWEEN ? AND ?
@@ -227,6 +234,14 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
     const w = windowOfRow(a);
     return w ? windowWords(w) : null;
   };
+
+  /* ROOM FOR N MORE (schedule-capacity-1): each day from the planner's own inputs (day-room.mjs), all at once. */
+  const sentOrderIds = new Set(stopRows.map((s) => s.order_id));
+  const dates = Array.from({ length: n }, (_, i) => addDays(start, i));
+  const rooms = await Promise.all(dates.map((date) => dayRoom(db, date, {
+    nowMin: date === today ? businessMinutes(now) : null, sentOrderIds }).catch(() => null)));
+  const roomByDate = new Map(dates.map((d, i) => [d, rooms[i]]));
+  const couldMove = couldMoveByDay({ dates, today, roomByDate, booked });
 
   const out = [];
   for (let i = 0; i < n; i++) {
@@ -328,7 +343,9 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
       free,
       deliveries,
       money_cents: cents,
-      money_words: moneyWords(cents)
+      money_words: moneyWords(cents),
+      room: roomWords(roomByDate.get(date)),
+      could_move: couldMove.get(date) || []
     });
   }
   /* THE BARN, for the route maps (operator-map-1): the home base's point when it has one on file. */
@@ -341,4 +358,80 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
 function hoursStart(a) {
   const w = windowOfRow(a);
   return w && w.start ? hhmmClock(w.start) : null;
+}
+
+/* THE ROOM LINE A DAY CARD SHOWS: the number, or why there is none. Never a number the server does not have. */
+function roomWords(r) {
+  if (!r) return { state: 'UNKNOWN', line: 'Room unknown: the day could not be read.', attention: true };
+  return { state: r.state, line: r.line, attention: !!r.attention, room_je: r.room_je, capacity_je: r.capacity_je,
+    booked_je: r.booked_je, over_je: r.over_je || 0,
+    drivers: (r.drivers || []).map((d) => ({ driver_id: d.driver_id, trips: d.trips, je: d.je })) };
+}
+
+/* COULD MOVE: the few deliveries it would make sense to move, each with one line why (schedule-capacity-1, owner
+ * 2026-10-20). A suggestion list only: nothing here moves an order or texts anyone. The owner's planning rules:
+ *   1. A day over capacity: the orders that do not fit (day-room.mjs picks them: last booked, never promised, never sent).
+ *   2. An order planned on a different day from the one the customer asked for.
+ *   3. A weekday delivery, when a weekend day this week has room (Saturday first) and nobody promised it a time.
+ * Moves are offered to days with room, weekends first and Saturday first, and each suggestion spends that room so two
+ * suggestions never count on the same space. Today is never asked to move. At most three per day. */
+export const COULD_MOVE_MAX = 3;
+function couldMoveByDay({ dates, today, roomByDate, booked }) {
+  const left = new Map(dates.map((d) => [d, Number((roomByDate.get(d) || {}).room_je) || 0]));
+  const dow = (d) => dayOfWeek(d);
+  const isWeekend = (d) => dow(d) === 6 || dow(d) === 0;
+  const future = dates.filter((d) => d > today);
+  /* Saturday first, then Sunday, each soonest first; then the other days, soonest first. */
+  const rank = (d) => (dow(d) === 6 ? 0 : (dow(d) === 0 ? 1 : 2));
+  const targets = future.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  const bookedById = new Map(booked.map((o) => [o.order_id, o]));
+  const take = (from, je, { weekendOnly = false } = {}) => {
+    for (const d of targets) {
+      if (d === from || (weekendOnly && !isWeekend(d))) continue;
+      if ((left.get(d) || 0) + 1e-9 >= je) { left.set(d, left.get(d) - je); return d; }
+    }
+    return null;
+  };
+  const out = new Map();
+  for (const date of dates) {
+    if (date <= today) continue;
+    const r = roomByDate.get(date);
+    if (!r) continue;
+    const je = r.je_by_order || {};
+    const list = [], seen = new Set();
+    const push = (id, reason, to) => {
+      if (seen.has(id) || list.length >= COULD_MOVE_MAX) return;
+      const o = bookedById.get(id) || {};
+      seen.add(id);
+      list.push({ order_id: id, customer_name: o.customer_name || 'Customer',
+        je: je[id] || null, reason, to_date: to, to_words: to ? dayWords(to) : null });
+    };
+    /* 1. Over capacity. */
+    for (const x of (r.not_fit || [])) {
+      const to = take(date, x.je);
+      push(x.order_id, 'Doesn’t fit: the day is over by about ' + jeWords(r.over_je) + (r.over_je <= 1 ? ' Junior' : ' Juniors') +
+        (to ? '. ' + dayWords(to) + ' has room.' : '.'), to);
+    }
+    /* Only orders not yet on a sent route are offered for the rest. */
+    const here = booked.filter((o) => o.day === date && !String(o.time_commitment || '').trim());
+    /* 2. Asked for another day. */
+    for (const o of here) {
+      if (!o.requested_date || !o.planned_date || o.requested_date === o.planned_date) continue;
+      const asked = o.requested_date;
+      const roomThere = asked > today && left.has(asked) && (left.get(asked) || 0) + 1e-9 >= (je[o.order_id] || 1);
+      if (roomThere) left.set(asked, left.get(asked) - (je[o.order_id] || 1));
+      push(o.order_id, 'Asked for ' + dayWords(asked) + (roomThere ? ', which has room.' : '.'), roomThere ? asked : null);
+    }
+    /* 3. A weekday delivery, with a weekend day that has room. */
+    /* A day already over capacity has said what to move; it does not also offer the ones that fit. */
+    if (!isWeekend(date) && !(r.not_fit || []).length) {
+      for (const o of here) {
+        if (seen.has(o.order_id)) continue;
+        const to = take(date, je[o.order_id] || 1, { weekendOnly: true });
+        if (to) push(o.order_id, 'Weekday delivery: ' + dayWords(to) + ' has room.', to);
+      }
+    }
+    if (list.length) out.set(date, list);
+  }
+  return out;
 }

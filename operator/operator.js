@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.124.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.125.0';
 
   var state = {
     screen: 'today',
@@ -3375,15 +3375,40 @@
         ? '<div class="sch-free"><p class="sch-sec">Said YES</p><ul class="sch-people">' + schedPeopleHtml(day.said_yes) + '</ul></div>'
         : '<p class="empty">No orders and no driver has said YES.</p>';
     }
-    return '<section class="card sch-day sch-day--' + esc(String(day.state).toLowerCase()) + '" data-date="' + esc(day.date) + '" data-state="' + esc(day.state) + '">' +
+    /* COULD MOVE (schedule-capacity-1): the few it would make sense to move, each with why. A tap opens the existing
+       move-to-a-day sheet with the suggested day picked; nothing moves and nothing is texted from here. */
+    var moves = day.could_move || [];
+    if (moves.length) {
+      body += '<div class="sch-move"><p class="sch-sec">Could move</p><ul class="sch-moves">' + moves.map(function (m) {
+        return '<li><button type="button" class="sch-move-row" data-act="sch-move" data-id="' + esc(m.order_id) + '"' +
+            (m.to_date ? ' data-date="' + esc(m.to_date) + '"' : '') + '>' +
+          '<span class="sch-who"><strong>' + esc(m.customer_name) + '</strong>' +
+            (m.je ? ' <span class="sub">' + esc(schedJeWords(m.je)) + '</span>' : '') + '</span>' +
+          '<span class="sch-what">' + esc(m.reason) + '</span>' +
+        '</button></li>';
+      }).join('') + '</ul></div>';
+    }
+    var room = day.room || null;
+    return '<section class="card sch-day sch-day--' + esc(String(day.state).toLowerCase()) + '" data-date="' + esc(day.date) + '" data-state="' + esc(day.state) + '"' +
+        (room ? ' data-room="' + esc(room.state) + '"' : '') + '>' +
       '<button type="button" class="sch-toggle" data-act="sch-toggle" data-date="' + esc(day.date) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
         '<span class="sch-when"><strong>' + esc(day.is_today ? 'Today' : day.day_words.split(',')[0]) + '</strong> ' +
           '<span class="sub">' + esc(day.is_today ? day.day_words : day.day_words.split(', ').slice(1).join(', ')) + '</span></span>' +
         '<span class="sch-sum' + (day.state === 'NOT_SENT' ? ' sch-sum--notsent' : '') + '">' + esc(sum) + '</span>' +
+        /* ROOM FOR N MORE, or why not, in one line; said louder only when something needs attention. */
+        (room ? '<span class="sch-room' + (room.attention ? ' sch-room--attn' : '') + '" data-room="' + esc(room.state) + '">' + esc(room.line) +
+          (moves.length ? ' · ' + moves.length + ' could move' : '') + '</span>' : '') +
         '<span class="sch-chev" aria-hidden="true">' + (open ? '▾' : '▸') + '</span>' +
       '</button>' +
       '<div class="sch-body"' + (open ? '' : ' hidden') + '>' + body + '</div>' +
     '</section>';
+  }
+  /* "1 Junior", "2½ Juniors": a delivery's size in junior-equivalents. */
+  function schedJeWords(je) {
+    var v = Math.floor(Number(je) * 2 + 1e-9) / 2;
+    if (!(v > 0)) return '';
+    var w = v === 0.5 ? '½' : String(v).replace('.5', '½');
+    return w + (v <= 1 ? ' Junior' : ' Juniors');
   }
   function schedDaysHtml(d) {
     var days = (d && d.schedule) || [];
@@ -11184,7 +11209,7 @@
        looks. I SENT IT and SKIP (run-sent, run-skip) record something and keep the guard. */
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
-    'map-stop': 1, 'map-driver': 1,
+    'map-stop': 1, 'map-driver': 1, 'sch-move': 1,
     /* follow-up-card-1: opening the customer card, copying the number or the words, and opening the texting app only
        look. Happy / Problem / No answer yet / They left a review / I sent it record something and keep the guard. */
     'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
@@ -11491,6 +11516,8 @@
     if (act === 'now-back') { state.nowDriver = null; render(); window.scrollTo(0, 0); return; }
     if (act === 'now-refresh') { loadNow(); return; }
     if (act === 'sch-toggle') { schedToggle(t); return; }
+    /* COULD MOVE: the existing move-to-a-day sheet, with the suggested day already picked (schedule-capacity-1). */
+    if (act === 'sch-move') { openMoveDaySheet(id, t.getAttribute('data-date') || ''); return; }
     /* REORDER TEXTS DUE: TODAY's card opens the reorder rows of the shared customer-message queue
        (owner bug 2026-10-06: never ORDERS, which shows active orders only). */
     if (act === 'go-reorders') { openMessages('REORDER'); return; }

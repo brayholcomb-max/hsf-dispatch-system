@@ -178,6 +178,76 @@ console.log('\n== the question ==');
   ok('and it is not open to the world', [401, 403].includes((await get('/api/operator/schedule', null)).status));
 }
 
+console.log('\n== room for N more, and what could move (schedule-capacity-1) ==');
+{
+  /* A WORLD OF ITS OWN: two drivers with known trucks and hours on the weekend day, an over-full weekday, a weekday order
+     that could go to the weekend, a day with orders and nobody, and a day with nothing. */
+  const w = freshDb();
+  const TS2 = '2026-09-01T12:00:00.000Z';
+  ins(w.raw, 'standards_revisions', { id: 'std_cap', rev: 1, active: 1, created_at: TS2, created_by: 't', note: 'f',
+    packages_json: JSON.stringify({ FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } }),
+    dump_discount_bp: 250, driver_hourly_cents: 1600 });
+  let seq = 0;
+  const drv = (name, cap) => { const id = 'drv_cap' + (++seq);
+    ins(w.raw, 'drivers', { id, display_name: name, active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER', created_at: TS2, updated_at: TS2 });
+    ins(w.raw, 'trucks', { id: 'trk_cap' + seq, driver_id: id, name: 'Truck', active: 1, capacity_evidence: 'MODEL_ESTIMATE', capacity_juniors: 0,
+      model_planning_je: cap, make: 'Ford', model: 'F-150', created_at: TS2, updated_at: TS2 });
+    return id; };
+  const yes = (d, date, start, end) => ins(w.raw, 'driver_availability', { id: 'av_' + d + date, driver_id: d, delivery_date: date, response: 'YES',
+    requested_start: start, estimated_end: end, end_is_hard: 1, end_basis: 'STATED', created_at: TS2, updated_at: TS2 });
+  const ord = (date, name, extra = {}) => { const id = 'ord_cap' + (++seq);
+    ins(w.raw, 'orders', { id, canonical_key: 'kc' + id, customer_name: name, address: seq + ' Oak St, Cumming, GA', package: 'JUNIOR',
+      service: 'STACKED', order_status: 'ACKNOWLEDGED', requested_date: date, planned_date: date, amount_due_cents: 29500,
+      created_at: '2026-10-0' + Math.min(9, 1 + (seq % 9)) + 'T12:00:00.000Z', updated_at: TS2, data_mode: 'PRODUCTION', revision: 1, pre_cutover: 0, ...extra });
+    ins(w.raw, 'order_items', { id: 'oi_cap' + seq, order_id: id, seq: 1, package: extra.package || 'JUNIOR', quantity: 1, created_at: TS2, updated_at: TS2 });
+    return id; };
+  const days = Array.from({ length: 7 }, (_, i) => addDays(TODAY, i));
+  const dowOf = (d) => new Date(d + 'T12:00:00Z').getUTCDay();
+  const ahead = days.slice(1);
+  const WEEKEND = ahead.find((d) => dowOf(d) === 6) || ahead.find((d) => dowOf(d) === 0);
+  const weekdays = ahead.filter((d) => dowOf(d) >= 1 && dowOf(d) <= 5);
+  const WK = weekdays[0], OVER = weekdays[1], NOBODY = weekdays[2];
+  const a = drv('Ann Cap', 3), b = drv('Bo Cap', 3), c = drv('Cy Cap', 3), d = drv('Di Cap', 3);
+  yes(a, WEEKEND, '08:00', '17:00'); yes(b, WEEKEND, '08:00', '17:00');
+  ord(WEEKEND, 'ZZ Weekend One'); ord(WEEKEND, 'ZZ Weekend Two');
+  yes(c, WK, '08:00', '17:00');
+  const movable = ord(WK, 'ZZ Weekday Mover');
+  const promised = ord(WK, 'ZZ Weekday Promised', { time_commitment: '9:00am-11:00am', time_window: '9:00am-11:00am' });
+  yes(d, OVER, '08:00', '12:00');
+  const overIds = ['ZZ Over First', 'ZZ Over Second', 'ZZ Over Third', 'ZZ Over Fourth'].map((n, i) =>
+    ord(OVER, n, { created_at: '2026-10-1' + i + 'T12:00:00.000Z' }));
+  ord(NOBODY, 'ZZ Nobody Yet');
+  const res = await scheduleGet({ request: new Request('https://hsf.test/api/operator/schedule', { headers: { Authorization: 'Bearer ' + ADMIN } }),
+    env: { HSF_DB: w.db, HSF_OPERATOR_TOKEN: ADMIN }, params: {}, waitUntil: () => {} });
+  const J = await res.json();
+  const SV = (J.data || J).schedule || [];
+  const at = (date) => SV.find((x) => x.date === date) || {};
+  eq('always seven days: today and the next six', SV.map((x) => x.date), days);
+  ok('every day says its room, or why not', SV.every((x) => x.room && typeof x.room.line === 'string' && x.room.line.length > 0), SV.map((x) => x.room));
+  const W = at(WEEKEND).room || {};
+  eq('the weekend day: two drivers 8 to 5 with 3-Junior trucks, two Juniors booked', [W.state, W.booked_je], ['ROOM', 2]);
+  eq('  room is capacity minus booked', W.room_je, Math.floor((W.capacity_je - W.booked_je) * 2) / 2);
+  ok('  capacity comes from each driver\'s trips in his hours (more than one load each, less than a truck an hour)',
+    W.capacity_je > 6 && W.capacity_je < 2 * 9 * 3 && (W.drivers || []).every((x) => x.trips >= 2), W);
+  eq('  and says so in words', W.line, 'Room for ' + String(W.room_je).replace('.5', '½') + ' more Juniors');
+  eq('a day with orders and nobody who said yes: No drivers yet', [at(NOBODY).room.state, at(NOBODY).room.line], ['NO_DRIVERS', 'No drivers yet']);
+  const empty = SV.find((x) => x.state === 'NOTHING' && !(x.said_yes || []).length);
+  ok('a day with nothing booked still shows, with No drivers yet', !!empty && empty.room.line === 'No drivers yet', empty && empty.room);
+  const O = at(OVER);
+  eq('the over-full day: one driver for the morning, four Juniors booked', [O.room.state, O.room.booked_je], ['OVER', 4]);
+  ok('  says by how much', /^Over by about \d/.test(O.room.line), O.room.line);
+  const overNames = (O.could_move || []).filter((m) => /^Doesn’t fit/.test(m.reason)).map((m) => m.customer_name);
+  ok('  and names the ones that do not fit, the last booked first', overNames.length >= 1 && overNames[0] === 'ZZ Over Fourth' &&
+    !overNames.includes('ZZ Over First'), O.could_move);
+  const K = at(WK);
+  const mv = (K.could_move || []).find((m) => m.order_id === movable);
+  ok('a weekday order with a weekend day that has room is under could move', !!mv && mv.to_date === WEEKEND &&
+    /^Weekday delivery: /.test(mv.reason), K.could_move);
+  ok('  a customer promised a time is not', !(K.could_move || []).some((m) => m.order_id === promised), K.could_move);
+  ok('today is never asked to move', !(at(TODAY).could_move || []).length);
+  ok('at most three per day', SV.every((x) => (x.could_move || []).length <= 3));
+}
+
 console.log('\n== words ==');
 eq('the town is the part after the first comma', [townOf('1 A St, Cumming, GA 30040'), townOf('2 B Rd, Ball Ground GA 30107'), townOf('no comma')],
   ['Cumming', 'Ball Ground', null]);

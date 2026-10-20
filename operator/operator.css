@@ -3684,6 +3684,14 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .sch-wrong { margin-top: 0.5rem; }
 .sch-wrong-head { margin: 0.75rem 0 0.25rem; }
 .sch-wrong-head .pill { white-space: normal; }
+.sch-room { grid-column: 1 / 2; font-size: 0.9375rem; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
+.sch-room--attn { color: #92400e; font-weight: 800; }
+.sch-moves { list-style: none; margin: 0; padding: 0; }
+.sch-moves li + li { border-top: 0.0625rem solid var(--line); }
+.sch-move-row {
+  display: flex; flex-direction: column; gap: 0.125rem; width: 100%; min-height: 2.75rem; padding: 0.625rem 0;
+  margin: 0; border: 0; background: none; font: inherit; color: var(--ink); text-align: left; cursor: pointer;
+}
 
 /* =====================================================================================================================
    OPERATOR REDESIGN (operator-redesign-1, owner 2026-10-18; Claude Design "HSF Simplified Flows", Operator O1-O9 and its
