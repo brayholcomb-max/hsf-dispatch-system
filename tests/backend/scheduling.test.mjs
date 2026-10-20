@@ -91,6 +91,9 @@ async function makeDriver(name, opts = {}) {
   return { id: made.data.driver_id, token: made.data.device_token, name };
 }
 
+/* Every create that came back without an id, carried INTO the FAIL line below: the gate keeps only FAIL lines and
+   a short tail, so a NOTE printed mid-run was lost in 12a57b55 and a17baa5e round 1. */
+const refusedOrders = [];
 async function makeOrder(date, label, items, extra = {}) {
   const res = await call('/api/operator/orders', { body: {
     source_type: 'MANUAL', source_key: 'sch-' + stamp + '-' + label,
@@ -102,7 +105,9 @@ async function makeOrder(date, label, items, extra = {}) {
      without an id once, in gate order only, and the suite printed nothing about the response, so the cause could
      not be read afterwards. The count is still asserted exactly; this line only records what the server said. */
   if (!(res.data && res.data.order_id)) {
-    console.log('NOTE order ' + label + ' was not created: HTTP ' + res.status + ' ' + JSON.stringify(res.data).slice(0, 600));
+    const why = { label, status: res.status, body: JSON.stringify(res.data).slice(0, 400) };
+    refusedOrders.push(why);
+    console.log('NOTE order ' + label + ' was not created: HTTP ' + res.status + ' ' + why.body);
   }
   return res.data && res.data.order_id;
 }
@@ -491,7 +496,10 @@ console.log('\n== a busiest-Saturday shape is placed in one call ==');
     made.push(await makeOrder(date, 'Scale' + i,
       [{ package: i % 3 === 0 ? 'JUNIOR' : 'SOPHOMORE', quantity: 1 }]));
   }
-  eq('22 orders exist', made.filter(Boolean).length, 22);
+  {
+    const n = made.filter(Boolean).length;
+    ok('22 orders exist  got=' + n, n === 22, { expected: 22, refused: refusedOrders });
+  }
 
   const t0 = Date.now();
   const res = await suggest(date);
