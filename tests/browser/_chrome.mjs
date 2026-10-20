@@ -129,6 +129,14 @@ export class Chrome {
     });
     await c.send('Page.enable');
     await c.send('Runtime.enable');
+    /* A SLOW SERVER, ON PURPOSE (gate a17baa5e). HSF_TEST_LATENCY_MS adds that much latency to every request this browser
+       makes, the way a loaded gate machine answers. Off unless set; a suite that passes with it set does not depend on
+       how fast the server is. */
+    const latency = Number(process.env.HSF_TEST_LATENCY_MS || 0);
+    if (latency > 0) {
+      await c.send('Network.enable');
+      await c.send('Network.emulateNetworkConditions', { offline: false, latency, downloadThroughput: -1, uploadThroughput: -1 });
+    }
     return c;
   }
 
@@ -150,6 +158,47 @@ export class Chrome {
   async goto(url) {
     await this.send('Page.navigate', { url });
     await new Promise((r) => setTimeout(r, 1200));
+    /* THE OPERATOR IS UP BEFORE A SUITE TOUCHES IT (gate 3acf793c, a17baa5e). Suites waited a fixed 1.5-2.5 s and then
+       filled in the enrolment card in one shot; on a loaded machine the page was not there yet, nothing was enrolled and
+       every later screen said "This device is locked". After a navigation to the Operator this waits (up to 45 s) for
+       one of the three things the app shows first: the enrolment card, the PIN card, or its tabs. */
+    if (/\/operator\/?(?:[?#]|$|index\.html)/.test(String(url))) await this.waitForOperator('entry', 45000);
+  }
+
+  /* 'entry': the enrolment card, the PIN card or the tabs are showing. 'open': the tabs are showing (enrolled and
+     unlocked). Returns whether it happened; never throws, so a suite that means to test a failure still runs. */
+  async waitForOperator(what = 'open', ms = 60000) {
+    const cond = what === 'entry'
+      ? `['enrollCard','pinCard','tabs'].some(function (id) { var e = document.getElementById(id); return e && !e.hidden; })`
+      : `(function () { var e = document.getElementById('tabs'); return !!e && !e.hidden; })()`;
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) {
+      try { if (await this.eval(`(function(){ try { return !!(${cond}); } catch (e) { return false; } })()`)) return true; } catch { /* navigating */ }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return false;
+  }
+
+  /* OPEN ONE DAY'S WORKSPACE BY ITS DATE: the plan page's "Open the day" (a day-naming go-routes), not whichever
+     stage-go TODAY shows first, which since operator-redesign-1 can be another day's step (a MONEY close). Waits for
+     the day's date field; taps once more if TODAY's own first paint put TODAY back. */
+  async openOperatorDay(date, ms = 20000) {
+    const tap = () => this.eval(`(function(){ var b = document.createElement('button'); b.type = 'button'; b.hidden = true;
+      b.setAttribute('data-act', 'go-routes'); b.setAttribute('data-date', ${JSON.stringify(date)});
+      (document.getElementById('main') || document.body).appendChild(b); b.click(); return 1; })()`);
+    const has = async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms) {
+        if (await this.eval(`!!document.getElementById('routeDate')`).catch(() => false)) return true;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return false;
+    };
+    await tap();
+    if (!(await has())) { await tap(); if (!(await has())) return false; }
+    await this.eval(`(function(){ var d = document.getElementById('routeDate'); if (d && d.value !== ${JSON.stringify(date)}) {
+      d.value = ${JSON.stringify(date)}; d.dispatchEvent(new Event('change', { bubbles: true })); } return 1; })()`);
+    return true;
   }
 
   async eval(expression) {
