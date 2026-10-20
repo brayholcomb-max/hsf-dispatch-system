@@ -27,6 +27,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
+import { recordRouteActuals } from '../operator/plan-actuals.js';
 import { deriveWorkFromDayClose, releasePayForRoute, recordDerivedWork } from '../../_lib/back-office.mjs';
 import { writeInstant, refusedReturnAt, refusedClosedAt, quarantineDriverWrite, etClock,
   TIME_REFUSED_TYPE } from '../../_lib/driver-day-guard.mjs';
@@ -251,6 +252,9 @@ export const onRequestPost = handler(async (context) => {
        permanent sentinel that immutability then made uncorrectable. */
     await deriveRoute(db, routeId);
   } catch (e) { /* the day is closed; evidence can be derived again later */ }
+  /* AND PLANNED AGAINST ACTUAL, FOR THIS ROUTE (driver-stats-1). The same moment, the same rule: only finished stops, measured
+     loads, and the day once every stop is done. Best-effort, after the close, and never a reason to refuse it. */
+  try { await recordRouteActuals(db, routeId); } catch (e) { /* re-recordable from the raw events */ }
 
   /* A CLOSED DAY'S STATE CONVERGES WITH ITS EVIDENCE (5.0H.81E, P0). Any stop
      whose COMPLETE reached the server while its derived state did not advance is

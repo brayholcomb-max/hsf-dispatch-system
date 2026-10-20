@@ -610,7 +610,8 @@ export function closeoutFrom({ date, open, drivers = [], toDepositCents = 0, owi
 /* ------------------------------------------------------------------ SHARED READS (OS1)
    The money screen and the day card read the same rows through the same statements, so the
    pay line and the closeout can never be computed from two different queries. */
-function payRowsQuery(db, date, dataMode) {
+/* `to` (driver-stats-1): the same rows for every day from `date` through `to`, so a season is one statement. */
+function payRowsQuery(db, date, dataMode, to = null) {
   return db.prepare(
     `SELECT r.id AS route_id, r.driver_id, d.display_name AS driver_name, r.route_date,
             dep.departed_at,
@@ -639,10 +640,10 @@ function payRowsQuery(db, date, dataMode) {
        LEFT JOIN employee_work w ON w.driver_id = r.driver_id AND w.work_date = r.route_date
                                 AND w.status = 'RECORDED' AND w.data_mode = ?
        LEFT JOIN employee_compensation c ON c.work_id = w.id AND c.status = 'RECORDED'
-      WHERE r.route_date = ? AND r.status = 'APPROVED'
+      WHERE ${to ? 'r.route_date BETWEEN ? AND ?' : 'r.route_date = ?'} AND r.status = 'APPROVED'
         AND COALESCE(r.data_mode, 'PRODUCTION') = ?
       ORDER BY d.display_name, r.id`
-  ).bind(GO_INFERRED_LOAD_NOTE, dataMode, date, dataMode).all();
+  ).bind(GO_INFERRED_LOAD_NOTE, dataMode, ...(to ? [date, to] : [date]), dataMode).all();
 }
 function earnedBonusesQuery(db) {
   return db.prepare(
@@ -686,6 +687,27 @@ function payLines(payRows, { rate, bonusRows, referralRows = [], policy = null }
       money_handoff: r.money_handoff || null,
       ...driverPayLine(r, { rate, bonuses: bonusRows.filter((b) => b.driver_id === r.driver_id), referrals: referralRows, policy }) });
   }
+  return out;
+}
+
+/* EACH DRIVER'S PAID HOURS AND DELIVERY LABOR, DAY BY DAY, FOR A RANGE (driver-stats-1).
+ *
+ * The same pay rows, told barn times and driverPayLine as the day close-out, so the statistics and the pay screen can never
+ * disagree about how long somebody worked or what his time cost. LABOR ONLY: review and referral bonuses are passed as
+ * empty lists here, because driverPayLine hands every unstamped bonus to EACH unpaid day it is asked about (right for one
+ * day's pay screen, a double count across a season). The statistics read those from their own ledgers, by delivery day.
+ * Returns a Map date -> [pay line]. Reads only. */
+export async function payLinesBetween(db, from, to, { dataMode = 'PRODUCTION' } = {}) {
+  const [pay, rate, policy] = await Promise.all([payRowsQuery(db, from, dataMode, to), driverHourlyCents(db), payStartBasis(db)]);
+  const rows = (pay && pay.results) || [];
+  await withToldBarnTimes(db, rows);
+  const byDate = new Map();
+  for (const r of rows) {
+    if (!byDate.has(r.route_date)) byDate.set(r.route_date, []);
+    byDate.get(r.route_date).push(r);
+  }
+  const out = new Map();
+  for (const [date, list] of byDate) out.set(date, payLines(list, { rate, bonusRows: [], referralRows: [], policy }));
   return out;
 }
 

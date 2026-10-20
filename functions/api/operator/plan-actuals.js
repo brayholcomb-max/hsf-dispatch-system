@@ -302,6 +302,64 @@ async function compare(db, date) {
   };
 }
 
+/* RECORD A COMPARISON AS EVIDENCE. `keep(row)` chooses which rows to write (all of them for the Operator's POST). Returns how
+   many rows were considered. The write key is the identity of the measurement, not of the request, so recording a day twice
+   records it once. */
+async function recordView(db, date, view, keep = () => true) {
+  const ts = nowIso();
+  const statements = [];
+  let queued = 0;
+
+  const push = (row, key, extra = {}) => {
+    if (row.planned === null && row.actual === null) return;   // records nothing
+    if (!keep(row)) return;
+    queued += 1;
+    statements.push(db.prepare(
+      `INSERT OR IGNORE INTO plan_actuals
+         (id, delivery_date, route_id, driver_id, scope, route_stop_id, order_id,
+          load_index, metric, planned, actual, planned_basis, actual_basis,
+          standards_rev, capacity_je, note, write_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(newId('pa'), date, row.route_id || null, row.driver_id || null, row.scope,
+      row.route_stop_id || null, row.order_id || null,
+      row.load_index === undefined ? null : row.load_index,
+      row.metric, row.planned, row.actual, row.planned_basis, row.actual_basis,
+      row.standards_rev === undefined ? view.standards_rev : row.standards_rev,
+      extra.capacity_je === undefined ? (row.capacity_je ?? null) : extra.capacity_je,
+      extra.note || null, key, ts));
+  };
+
+  for (const r of view.stops) push(r, 'pa_' + date + '_STOP_' + r.route_stop_id + '_' + r.metric);
+  for (const r of view.loads) push(r, 'pa_' + date + '_LOAD_' + r.route_id + '_' + r.load_index + '_' + r.metric);
+  for (const r of view.days) push(r, 'pa_' + date + '_DAY_' + r.driver_id + '_' + r.metric);
+
+  if (statements.length) await db.batch(statements);
+  return queued;
+}
+
+/* PLANNED AGAINST ACTUAL IS RECORDED WHEN A DAY CLOSES (driver-stats-1, owner 2026-10-20: the app records its statistics by
+   itself). `plan_actuals` was only ever written when somebody POSTed a date here, so production held none. FINISH DAY now
+   records the closing driver's own route, from the events his phone already sent: nothing new is asked of him.
+
+   ONLY WHAT IS FINISHED. The table is append-only and its write key makes the first row final, so a row written too early
+   could never get its actual (the 5.0H.71 sentinel). A stop is written only when it is COMPLETE or CANCELED; a load only when
+   it was measured; the day row only when every stop on the route is finished. Another driver still on the road is not touched. */
+export async function recordRouteActuals(db, routeId) {
+  const route = await db.prepare(`SELECT id, route_date, driver_id FROM routes WHERE id = ?`).bind(String(routeId)).first();
+  if (!route) return { recorded: 0 };
+  const view = await compare(db, route.route_date);
+  const mine = view.stops.filter((r) => r.route_id === route.id);
+  const finished = (st) => ['COMPLETE', 'CANCELED'].includes(String(st || '').toUpperCase());
+  const allDone = mine.length > 0 && mine.every((r) => finished(r.status));
+  const keep = (row) => {
+    if (row.scope === 'STOP') return row.route_id === route.id && finished(row.status);
+    if (row.scope === 'LOAD') return row.route_id === route.id && row.actual !== null;
+    if (row.scope === 'DAY') return row.driver_id === route.driver_id && row.route_id === route.id && allDone;
+    return false;
+  };
+  return { recorded: await recordView(db, route.route_date, view, keep) };
+}
+
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
@@ -341,35 +399,7 @@ export const onRequestPost = handler(async (context) => {
   if (!DATE_RE.test(date)) return badRequest('date must be YYYY-MM-DD');
 
   const view = await compare(db, date);
-  const ts = nowIso();
-  const statements = [];
-  let queued = 0;
-
-  const push = (row, key, extra = {}) => {
-    if (row.planned === null && row.actual === null) return;   // records nothing
-    queued += 1;
-    statements.push(db.prepare(
-      `INSERT OR IGNORE INTO plan_actuals
-         (id, delivery_date, route_id, driver_id, scope, route_stop_id, order_id,
-          load_index, metric, planned, actual, planned_basis, actual_basis,
-          standards_rev, capacity_je, note, write_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(newId('pa'), date, row.route_id || null, row.driver_id || null, row.scope,
-      row.route_stop_id || null, row.order_id || null,
-      row.load_index === undefined ? null : row.load_index,
-      row.metric, row.planned, row.actual, row.planned_basis, row.actual_basis,
-      row.standards_rev === undefined ? view.standards_rev : row.standards_rev,
-      extra.capacity_je === undefined ? (row.capacity_je ?? null) : extra.capacity_je,
-      extra.note || null, key, ts));
-  };
-
-  /* The write key is the identity of the measurement, not of the request, so
-     recording a day twice records it once. */
-  for (const r of view.stops) push(r, 'pa_' + date + '_STOP_' + r.route_stop_id + '_' + r.metric);
-  for (const r of view.loads) push(r, 'pa_' + date + '_LOAD_' + r.route_id + '_' + r.load_index + '_' + r.metric);
-  for (const r of view.days) push(r, 'pa_' + date + '_DAY_' + r.driver_id + '_' + r.metric);
-
-  if (statements.length) await db.batch(statements);
+  const queued = await recordView(db, date, view);
 
   const after = await db.prepare(
     `SELECT COUNT(*) AS n FROM plan_actuals WHERE delivery_date = ?`
