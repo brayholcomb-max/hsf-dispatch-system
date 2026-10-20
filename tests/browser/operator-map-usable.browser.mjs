@@ -180,14 +180,10 @@ await chrome.eval(`(function(){
   if (p && !p.hidden) { document.getElementById('pinInput').value='5151';
     document.getElementById('pinBtn').click(); return 'PIN'; }
   return 'OPEN'; })()`);
-await wait(3200);
-await chrome.eval(`(function(){
-  var s=document.querySelector('[data-act="stage-go"]'); if(s){s.click(); return 'STAGE';}
-  var r=document.querySelector('[data-act="go-routes"]'); if(r){r.click(); return 'ROUTES';}
-  return 'NONE'; })()`);
-await wait(900);
-await chrome.eval(`(function(){ var i=document.getElementById('routeDate'); if(!i) return 0;
-  i.value=${JSON.stringify(DAY)}; i.dispatchEvent(new Event('change',{bubbles:true})); return 1; })()`);
+/* Enrolled and open (tabs up) before anything else (gate a17baa5e): a fixed wait alone was the whole wait. */
+await chrome.waitForOperator('open', 60000); await wait(3200);
+/* THE FIXTURE DAY BY ITS DATE (gate a17baa5e): not whichever stage-go TODAY shows first (tests/browser/_chrome.mjs openOperatorDay). */
+await chrome.openOperatorDay(DAY);
 async function waitFor(cond, ms = 20000) {
   const t0 = Date.now();
   while (Date.now() - t0 < ms) {
