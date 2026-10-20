@@ -337,8 +337,12 @@ console.log('\n== the measured cost of one ordinary stop ==');
   ];
   for (const sel of seq) await tap(sel);
 
-  /* The count (design D9): the counter starts at the package's count; he checks it against what he stacked and
-     confirms. One tap when it is right. */
+  /* The count (design D9; owner 2026-10-20: the counter starts at 0 and counts up). He types or adds what he stacked,
+     then confirms. Typed here as one honest number, then one tap to confirm. */
+  await chrome.eval(`(function(){
+    var i = document.querySelector('#main .rd-counter input');
+    if (i) { i.value = '70'; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; } return 0; })()`);
+  await sleep(300);
   const countingTaps = 1;
   await tap('#actionbar [data-act="rd-count-done"]');
 

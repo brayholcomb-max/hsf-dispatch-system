@@ -161,12 +161,13 @@ ok('and states it holds no customer information',
 
 /* ===================== PAYMENT BEFORE REVIEW ===================== */
 console.log('\n== payment comes before review, in every branch ==');
-const seqBlock = appJs.slice(appJs.indexOf('function stepSequence'), appJs.indexOf('function stepSequence') + 2400);
-/* driver-redesign-1: both branches (present: agenda, moisture, placement, count; absent: absent, count, video) are
-   followed by the SAME tail: payment (or the no-payment page), then the review, then complete. */
+const seqBlock = appJs.slice(appJs.indexOf('function stepSequence'), appJs.indexOf('function stepSequence') + 4000);
+/* driver-parity-1: both branches (present: door, agenda, moisture, placement, count, the photo match, the after photo,
+   showing the result; absent: absent, count, the photo match, the after photo, video) are followed by the SAME tail:
+   payment (or the no-payment page), then the review, then the thank-you page. */
 ok('customer-present and customer-absent branches both come before the payment',
-  /seq = seq\.concat\(\['agenda', 'moisture', 'placement', 'count'\]\)/.test(seqBlock) &&
-  /seq = seq\.concat\(\['absent', 'count', 'video'\]\)/.test(seqBlock));
+  /seq = seq\.concat\(\['door', 'agenda', 'moisture', 'placement', 'count'\], match, \['photo', 'final'\]\)/.test(seqBlock) &&
+  /seq = seq\.concat\(\['absent', 'count'\], match, \['photo', 'video'\]\)/.test(seqBlock));
 ok('then payment, then review, in every branch',
   seqBlock.indexOf("seq.push(paymentDue(s) ? 'payment' : 'nopay')") > -1 &&
   seqBlock.indexOf("seq.push(paymentDue(s) ? 'payment' : 'nopay')") < seqBlock.indexOf("seq.push('review')"));

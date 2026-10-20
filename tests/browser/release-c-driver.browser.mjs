@@ -166,11 +166,14 @@ try {
 
   console.log('\n== 3. the agenda at the door ==');
   await setToday(DAY);
-  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.parked = true; s.flow.startedDriving = true; s.flow.present = null; s.flow.enoughWood = true;
+  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.parked = true; s.flow.startedDriving = true; s.flow.etaTextSent = true; s.flow.present = null; s.flow.enoughWood = true;
     s.flow.cardReviewed = true; s.flow.step = 'navigate'; s.flow.far = 'navigate'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(sid)}; HSFApp.render(); return 1; })()`);
   await wait(400);
   await click('#actionbar [data-act="rd-parked"]'); await wait(500);
-  eq('"I\'m parked" lands on the agenda (said at the door, before anything else)', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'agenda');
+  /* driver-parity-1 (owner 2026-10-20): first the door (knock, say who you are), then the agenda. */
+  eq('"I\'m parked" lands on the door: knock and say who you are', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'door');
+  await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
+  eq('  they answered: the agenda (said at the door, before anything else)', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'agenda');
   const ag = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-say="agenda"]'); if (!b) return null;
     var imp = b.querySelector('.rd-tick--standout'); var flag = imp && imp.querySelector('.rd-tick-flag');
     return { head: (document.querySelector('#main h1') || {}).textContent, rows: b.querySelectorAll('.rd-tick').length,
@@ -203,9 +206,12 @@ try {
       (document.querySelector('#main .rd-step') || {}).textContent || '']); })()`).then((x) => JSON.parse(x));
   await render('#/stop/' + sid); await wait(300);
   let pays = await stepsOf(false);
-  ok('the last trip (or an ordinary stop): payment is not the last page, the review follows', pays[0][0] === 'step-next' && /of 7$/.test(pays[1]), pays);
+  /* driver-parity-1: the thank-you page is the last page of every stop, so the review is the page counted in or out. */
+  ok('the last trip (or an ordinary stop): the review follows payment (12 pages)', pays[0][0] === 'step-next' && /of 12$/.test(pays[1]) &&
+    (await js(`JSON.stringify(HSFApp.stepSequenceForTest(HSFApp.stopById(${J(sid)})))`)).indexOf('"review"') !== -1, pays);
   pays = await stepsOf(true);
-  ok('a trip after which another trip follows: payment IS the last page (no review step)', pays[0][0] === 'rd-finish' && /of 6$/.test(pays[1]), pays);
+  ok('a trip after which another trip follows: no review step (11 pages)', pays[0][0] === 'step-next' && /of 11$/.test(pays[1]) &&
+    (await js(`JSON.stringify(HSFApp.stepSequenceForTest(HSFApp.stopById(${J(sid)})))`)).indexOf('"review"') === -1, pays);
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = false; s.flow.step = 'review'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(300);
   ok('  the review page asks in the SOP\'s words, with the review code one tap away', /Would you be willing to leave a review today\?/.test(await mainText()) &&
     await js(`!!document.querySelector('[data-act="qt-qrshow"][data-v="review"]')`));

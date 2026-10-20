@@ -194,15 +194,17 @@ try {
   ok('  and to bring 2 Juniors this trip', /2× Junior|2 Juniors/.test(card1), card1.slice(0, 500));
   ok('  and that the $885 is collected on the last trip', /No payment this trip/.test(card1) && /\$885\.00\) is on the last trip/.test(card1), card1.slice(0, 600));
   ok('  and never asks how they paid', !/How did .* pay/i.test(card1));
-  eq('  six pages on trip 1: no payment choice and no review (the review is on the last trip)', await js(`(document.querySelector('[data-step-label]') || {}).getAttribute ? document.querySelector('[data-step-label]').getAttribute('data-step-label') : null`), '1/6');
+  /* driver-parity-1: drive (with the arrival-time text), door, agenda, moisture, placement, count, photo match, after
+     photo, show the result, "No payment this trip.", the thank-you page: eleven, and still no payment or review. */
+  eq('  eleven pages on trip 1: no payment choice and no review (the review is on the last trip)', await js(`(document.querySelector('[data-step-label]') || {}).getAttribute ? document.querySelector('[data-step-label]').getAttribute('data-step-label') : null`), '1/11');
   await chrome.screenshot('split-2-driver-trip1-390');
-  eq('trip 1: from the last delivery step (the count)', stops[0] ? await standAt(stops[0].id, 'count') : 'NO_STOP', 'OK');
+  eq('trip 1: from the last delivery step (showing the result)', stops[0] ? await standAt(stops[0].id, 'final') : 'NO_STOP', 'OK');
   await sleep(600);
-  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
+  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   /* release-c-1 (owner 2026-10-16): the review is asked on the LAST trip only, so trip 1 has no review step either. */
   eq('  and the next page is "No payment this trip.", the last one: no payment and no review on trip 1',
-    [stops[0] ? await stepOf(stops[0].id) : null, await js(`(document.querySelector('#actionbar .btn--primary') || {}).getAttribute('data-act')`)].join('/'), 'nopay/rd-finish');
+    [stops[0] ? await stepOf(stops[0].id) : null, await js(`(document.querySelector('#actionbar .btn--primary') || {}).getAttribute('data-act')`)].join('/'), 'nopay/step-next');
 
   console.log('\n== trip 2: the payment is here ==');
   eq('he can stand at trip 2', stops[1] ? await standAt(stops[1].id, 'navigate') : 'NO_STOP', 'OK');
@@ -210,9 +212,9 @@ try {
   const card2 = await screenText();
   ok('the stop says TRIP 2 OF 2', /TRIP 2 OF 2/i.test(card2), card2.slice(0, 500));
   await chrome.screenshot('split-3-driver-trip2-390');
-  eq('trip 2: from the last delivery step (the count)', stops[1] ? await standAt(stops[1].id, 'count') : 'NO_STOP', 'OK');
+  eq('trip 2: from the last delivery step (showing the result)', stops[1] ? await standAt(stops[1].id, 'final') : 'NO_STOP', 'OK');
   await sleep(600);
-  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
+  eq('  he can move on', await js(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   eq('  and the next step is payment', stops[1] ? await stepOf(stops[1].id) : null, 'payment');
   const pay2 = await screenText();

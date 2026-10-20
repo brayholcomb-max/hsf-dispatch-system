@@ -9,14 +9,15 @@
  *   D3   Prepare for tomorrow: barn time, the stops, ONLY the wheelbarrow and the strap (no leaf blower), a grey
  *        "Tick both to finish" until both, then "I'm ready" -> Home "You're set for tomorrow."
  *   D4   Home on the route day: the next stop and one red "Go to <name>" (after START TODAY's gear check)
- *   D5   "Step 1 of N", Drive to <name>, the address, Google Maps / Waze, "I'm parked" (PARKED and STARTED_DRIVING)
+ *   D5   "Step 1 of N": first "Text <name> your arrival time" (driver-parity-1: ETA_SENT, then STARTED_DRIVING), then
+ *        Drive to <name>, the address, Google Maps / Waze, "I'm parked" (PARKED); then Walk to the door
  *   D6   the agenda as five tick rows in the SOP's own words, the payment one standing out; "Tick all 5 to go on"
  *   D7   the moisture words (the app's own), "They tested a piece"
  *   D8   placement with the customer's note
- *   D9   stack and count: the counter starts at the expected count, the button repeats it; DELIVERED is recorded
+ *   D9   stack and count: the counter starts at 0 (owner 2026-10-20), the button repeats it; DELIVERED is recorded
  *   D10  trip 1 of 2: "No payment this trip." and no payment step
  *   D11  last trip: what they owe, Cash / Check / Venmo / Zelle / Didn't pay, "Pick one" then "Paid by Venmo"
- *   D12  the review ask in the SOP's words, "I asked" finishes the stop (COMPLETE recorded)
+ *   D12  the review ask in the SOP's words; "I asked" asks what happened, then the thank-you page finishes the stop
  *   D13  Stop done, and what is next
  *   D14  a changed route is one banner that takes the main button
  *   D15  Help: Call the owner first, the stop tools, learning, settings ("Texting with" names the app only here)
@@ -185,27 +186,42 @@ try {
   noDash('D4', s);
   await chrome.screenshot('redesign-D4-home-route-day');
 
-  console.log('\n== D5. drive there, park ==');
+  console.log('\n== D5. drive there: the arrival-time text first (driver-parity-1), then park ==');
   const sid = await js(`HSFApp.getShift().stops[0].id`);
   await click('#actionbar [data-act="rd-go"]'); await wait(800);
   s = await screen();
   eq('  Go opens the stop', s.hash, '#/stop/' + sid);
-  ok('  "Step 1 of 7" (drive, agenda, moisture, placement, count, payment, review)', /^Step 1 of 7$/.test(s.step), s.step);
-  eq('  Drive to <name>', s.h1, 'Drive to ' + NAME);
+  ok('  "Step 1 of 12" (drive, door, agenda, moisture, placement, count, photo match, after photo, show, payment, review, thank-you)', /^Step 1 of 12$/.test(s.step), s.step);
+  eq('  it starts with Text <name> your arrival time', s.h1, 'Text Harold your arrival time');
+  ok('  Google Maps / Waze to read the arrival time', /Google Maps/.test(s.text) && /Waze/.test(s.text), s.text.slice(0, 300));
+  let st = await stopNow(sid);
+  ok('  nothing said before the text: not driving yet', !st.flow.startedDriving);
+  await chrome.screenshot('redesign-D5a-arrival-text');
+  await js(`(function(){ window.__clipOk = true; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {}
+    var loc = window.location, hs = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
+    try { Object.defineProperty(loc, 'href', { configurable: true, get: function () { return hs.get.call(loc); }, set: function (v) { if (String(v).indexOf('sms:') === 0) return; hs.set.call(loc, v); } }); } catch (e) {}
+    var i = document.querySelector('input[data-bind="stop.${sid}.flow.mapsArrival"]'); i.value = '10:30'; i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await wait(600);
+  await click('#actionbar [data-act="rd-eta-text"]'); await wait(800);
+  await click('#actionbar [data-act="start-driving"]'); await wait(900);
+  s = await screen();
+  eq('  then Drive to <name>', s.h1, 'Drive to ' + NAME);
   ok('  the address on two lines, and Google Maps / Waze', /77 Invented Sawmill Rd\s*\n?\s*Dawsonville/.test(s.text) && /Google Maps/.test(s.text) && /Waze/.test(s.text), s.text.slice(0, 300));
-  ok('  no ETA text to send first', !/ETA|arrival time/i.test(s.text), s.text.slice(0, 400));
   eq('  one red button: I\'m parked', s.main.map((m) => m.label), ['I’m parked']);
   ok('  Back in the header, not HSF', s.back && !s.mark);
-  let st = await stopNow(sid);
-  ok('  STARTED_DRIVING was said when he set off', st.flow.startedDriving === true);
+  st = await stopNow(sid);
+  ok('  ETA_SENT, then STARTED_DRIVING when he set off', st.flow.etaTextSent === true && st.flow.startedDriving === true);
   await chrome.screenshot('redesign-D5-arrive');
   await click('#actionbar [data-act="rd-parked"]'); await wait(700);
   st = await stopNow(sid);
-  ok('  I\'m parked: parked, the service clock started, on to the agenda', st.flow.parked === true && !!st.flow.serviceStartedAt && st.flow.step === 'agenda', st.flow);
+  ok('  I\'m parked: parked, the service clock started, on to the door', st.flow.parked === true && !!st.flow.serviceStartedAt && st.flow.step === 'door', st.flow);
+  s = await screen();
+  eq('  Step 2 of 12, Walk to the door', [s.step, s.h1], ['Step 2 of 12', 'Walk to the door']);
+  await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
 
   console.log('\n== D6. say this ==');
   s = await screen();
-  eq('  Step 2 of 7', s.step, 'Step 2 of 7');
+  eq('  Step 3 of 12', s.step, 'Step 3 of 12');
   eq('  Say this to <first name>', s.h1, 'Say this to Harold');
   const rows = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-say="agenda"] .rd-tick'), function (b) {
     return { key: b.getAttribute('data-key'), txt: b.innerText.replace(/\\s+/g, ' ').trim(), standout: b.classList.contains('rd-tick--standout') }; }))`));
@@ -215,7 +231,6 @@ try {
     /100% satisfied, we.ll collect payment/.test(rows[3].txt) && /Does that work for you\?/.test(rows[4].txt), rows);
   ok('  the payment one stands out, labelled', rows[3] && rows[3].standout && /WHEN THEY PAY/.test(rows[3].txt), rows[3]);
   ok('  grey "Tick all 5 to go on"', mainLabel(s) === 'Tick all 5 to go on' && s.main[s.main.length - 1].off, s.main);
-  ok('  "Harold isn\'t here" is the way to the not-home pages', /Harold isn.t here/.test(s.text));
   await click('[data-key="agenda_time"]'); await wait(300); await click('[data-key="agenda_truck"]'); await wait(300);
   await chrome.screenshot('redesign-D6-say-this');
   for (const k of ['agenda_where', 'agenda_payment', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(300); }
@@ -228,7 +243,7 @@ try {
 
   console.log('\n== D7. moisture ==');
   s = await screen();
-  eq('  Step 3 of 7, Let them test the wood', [s.step, s.h1], ['Step 3 of 7', 'Let them test the wood']);
+  eq('  Step 4 of 12, Let them test the wood', [s.step, s.h1], ['Step 4 of 12', 'Let them test the wood']);
   ok('  the app\'s own moisture words, ending as they always did', /We try to differentiate ourselves/.test(s.text) && /so you can see the reading/.test(s.text));
   ok('  on a light card (reads in sun)', await js(`getComputedStyle(document.querySelector('.rd-say')).backgroundColor !== 'rgb(22, 24, 29)'`));
   ok('  "They didn\'t want to" and "They tested a piece"', /They didn.t want to/.test(s.text) && mainLabel(s) === 'They tested a piece', s.main);
@@ -237,19 +252,22 @@ try {
 
   console.log('\n== D8. placement ==');
   s = await screen();
-  eq('  Step 4 of 7', s.step, 'Step 4 of 7');
+  eq('  Step 5 of 12', s.step, 'Step 5 of 12');
   eq('  Put the wood where Harold showed you', s.h1, 'Put the wood where Harold showed you');
   ok('  Harold\'s note on the order', /Harold.s note on the order/.test(s.text) && /By the back porch, left of the steps\./.test(s.text), s.text.slice(0, 300));
   eq('  It\'s in the right spot', mainLabel(s), 'It’s in the right spot');
   await chrome.screenshot('redesign-D8-placement');
   await click('#actionbar [data-act="rd-placement"]'); await wait(500);
 
-  console.log('\n== D9. stack and count ==');
+  console.log('\n== D9. stack and count (from 0, owner 2026-10-20) ==');
   s = await screen();
-  eq('  Step 5 of 7, Stack and count', [s.step, s.h1], ['Step 5 of 7', 'Stack and count']);
-  const target = await js(`Number(document.querySelector('.rd-counter input').value)`);
-  ok('  the counter starts at the expected number (' + target + ')', target > 0 && /about \d+ pieces/.test(s.text), s.text.slice(0, 200));
-  eq('  the button repeats it', mainLabel(s), target + ' stacked');
+  eq('  Step 6 of 12, Stack and count', [s.step, s.h1], ['Step 6 of 12', 'Stack and count']);
+  const target = Number(await js(`(document.querySelector('[data-of="0"]') || {}).textContent.split(' of ')[1]`));
+  ok('  the counter starts at 0, "0 of ' + target + '"', target > 0 && /about \d+ pieces/.test(s.text) &&
+    await js(`Number(document.querySelector('.rd-counter input').value) === 0`), s.text.slice(0, 200));
+  await js(`(function(){ var i = document.querySelector('.rd-counter input'); i.value = '${target}'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`); await wait(500);
+  s = await screen();
+  eq('  typed: the button repeats it', mainLabel(s), target + ' stacked');
   await click('[data-act="rd-count-adj"][data-n="1"]'); await wait(400);
   s = await screen();
   eq('  plus one: the number and the button agree', [await js(`Number(document.querySelector('.rd-counter input').value)`), mainLabel(s)], [target + 1, (target + 1) + ' stacked']);
@@ -259,12 +277,12 @@ try {
   st = await stopNow(sid);
   ok('  "N stacked": the count recorded as the loads the server prices, delivered and neat, DELIVERED sent',
     JSON.stringify(st.flow.loads[0]) === J([target]) && st.flow.checks.delivered && st.flow.checks.neat && !!st.flow.deliveredRecordedAt, st.flow);
-  eq('  on to payment', st.flow.step, 'payment');
+  eq('  on to the photo match', st.flow.step, 'photomatch');
 
   console.log('\n== D10. trip 1 of 2: no payment this trip ==');
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 1, final: false, orderAmountDueCents: 88500 }; s.paymentObligation = 'NO_PAYMENT_DUE'; s.flow.step = 'nopay'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
-  eq('  Step 6 of 6 · Trip 1 of 2 (no review step on an earlier trip)', s.step, 'Step 6 of 6 · Trip 1 of 2');
+  eq('  Step 10 of 11 · Trip 1 of 2 (no review step on an earlier trip)', s.step, 'Step 10 of 11 · Trip 1 of 2');
   eq('  No payment this trip.', s.h1, 'No payment this trip.');
   ok('  Payment is on the last trip.', /Payment is on the last trip\./.test(s.text));
   ok('  no payment choices anywhere on it', !(await js(`!!document.querySelector('[data-act="pay-method"]')`)));
@@ -275,7 +293,7 @@ try {
   console.log('\n== D11. the last trip: payment ==');
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 2, final: true, orderAmountDueCents: 88500 }; s.paymentObligation = 'PAYMENT_DUE'; s.flow.step = 'payment'; s.result.payMethod = ''; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
-  eq('  Step 6 of 7 · Trip 2 of 2', s.step, 'Step 6 of 7 · Trip 2 of 2');
+  eq('  Step 10 of 12 · Trip 2 of 2', s.step, 'Step 10 of 12 · Trip 2 of 2');
   ok('  Harold owes $', /Harold owes/.test(s.text) && /\$\d+\.\d\d/.test(s.text), s.text.slice(0, 200));
   eq('  the five choices', JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('.rd-choice[data-act="pay-method"]'), function (b) { return b.textContent.trim(); }))`)),
     ['Cash', 'Check', 'Venmo', 'Zelle', 'Didn’t pay']);
@@ -292,13 +310,18 @@ try {
 
   console.log('\n== D12. review, last trip only ==');
   s = await screen();
-  eq('  Step 7 of 7, Ask for a review', [s.step, s.h1], ['Step 7 of 7', 'Ask for a review']);
+  eq('  Step 11 of 12, Ask for a review', [s.step, s.h1], ['Step 11 of 12', 'Ask for a review']);
   ok('  the SOP\'s own ask', /Would you be willing to leave a review today\?/.test(s.text), s.text.slice(0, 300));
-  ok('  Show the review code, Not a good moment, I asked', /Show the review code/.test(s.text) && /Not a good moment/.test(s.text) && mainLabel(s) === 'I asked', s.main);
+  ok('  Show the review code, I didn\'t ask, I asked', /Show the review code/.test(s.text) && /I didn.t ask/.test(s.text) && mainLabel(s) === 'I asked', s.main);
   await chrome.screenshot('redesign-D12-review');
-  await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(1500);
+  await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(600);
+  await click('.rd-choice[data-act="review-agreed"][data-v="scanned"]'); await wait(600);
   st = await stopNow(sid);
-  ok('  I asked: ASKED recorded and the stop is finished (COMPLETE, completion time)', st.result.reviewOutcome === 'ASKED' && st.status === 'COMPLETE' && !!st.result.completedAt, { r: st.result, status: st.status });
+  ok('  I asked, then what happened: ASKED + SCANNED, on to the last page', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'SCANNED' && st.flow.step === 'complete', st.result);
+  await click('#actionbar [data-act="flow-pulledaway"]'); await wait(500);
+  await click('#actionbar [data-act="finish-stop"]'); await wait(1500);
+  st = await stopNow(sid);
+  ok('  Finish the stop: COMPLETE, completion time', st.status === 'COMPLETE' && !!st.result.completedAt, { r: st.result, status: st.status });
 
   console.log('\n== D13. stop done ==');
   s = await screen();

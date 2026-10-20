@@ -193,9 +193,11 @@ console.log('\n== it copies first, then opens Messages to the fake number ==');
   ok('the message was copied before anything opened', (s2.clip || []).length > 0, s2.clip);
   ok('Messages was opened', smsOpened.length > 0, s2.sms);
   if (smsOpened.length) {
-    eq('  addressed to the reserved fictitious number', smsOpened[0], 'sms:7705550134');
-    ok('  and the URL carries no message body',
-       smsOpened[0].indexOf('body=') === -1 && smsOpened[0].indexOf('?') === -1, smsOpened[0]);
+    /* driver-parity-1 (coordinator 2026-10-20: "sms: with the body, plus copy"): the words are filled in too, after
+       the copy, the way the Operator opens Messages. */
+    ok('  addressed to the reserved fictitious number', /^sms:7705550134[?&]body=/.test(smsOpened[0]), smsOpened[0]);
+    ok('  and the words are filled in (and were copied first)',
+       decodeURIComponent(smsOpened[0].split('body=')[1] || '') === (s2.clip || [])[(s2.clip || []).length - 1], smsOpened[0]);
   }
 }
 
@@ -303,6 +305,44 @@ console.log('\n== the tutorial survives large text ==');
   ok('  and the TUTORIAL banner is still there', overflow.bannerVisible, overflow);
   await chrome.eval(`(function(){ document.documentElement.style.fontSize = ''; return 1; })()`);
   await chrome.setViewport(390, 844);
+}
+
+console.log('\n== the tutorial walks the real stop: the arrival-time text first, then scored (driver-parity-1) ==');
+{
+  await chrome.eval(`(function(){ var a = window.HSFApp; if (a && a.clearSmsForTest) a.clearSmsForTest(); window.__sms = []; window.__clip = [];
+    window.location.hash = '#/practice'; a.render(); return 1; })()`);
+  await sleep(700);
+  await tap('[data-act="practice-start"][data-scenario="tutorialText"]');
+  await sleep(500);
+  const h1 = String(await chrome.eval(`((document.querySelector('#main h1') || {}).textContent || '').trim()`));
+  eq('the tutorial stop opens on the arrival-time text', h1, 'Text Tutorial your arrival time');
+  await chrome.eval(`(function(){ var a = window.HSFApp; var st = a.getShift().stops[0];
+    var i = document.querySelector('input[data-bind="stop.' + st.id + '.flow.mapsArrival"]'); i.value = '09:10'; i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await sleep(600);
+  await tap('#actionbar [data-act="rd-eta-text"]');
+  await sleep(700);
+  const t = await state();
+  const opened = (t.sms || []).filter((u) => u.indexOf('sms:') === 0);
+  ok('Text opens Messages to the fake number with the ETA words (9:15 AM, five minutes to spare)',
+     opened.length === 1 && /^sms:7705550134[?&]body=/.test(opened[0]) && /9%3A15%20AM/.test(opened[0]), opened);
+  await tap('#actionbar [data-act="start-driving"]');
+  const after = JSON.parse(String(await chrome.eval(`JSON.stringify((function(){ var st = HSFApp.getShift().stops[0];
+    return { eta: !!st.flow.etaTextSent, driving: !!st.flow.startedDriving, h1: ((document.querySelector('#main h1') || {}).textContent || '').trim() }; })())`)));
+  ok('"I sent it. Start driving" records the ETA and the drive, and shows Drive to', after.eta && after.driving && /^Drive to Tutorial Customer$/.test(after.h1), after);
+  /* Finish at once: the score must say what was skipped. */
+  await chrome.eval(`(function(){ var a = window.HSFApp; var st = a.getShift().stops[0]; st.flow.step = 'complete'; st.flow.pulledAway = true;
+    st.result.payMethod = 'CASH'; st.result.reviewOutcome = 'ALREADY REVIEWED'; a.saveShift(); a.render(); return 1; })()`);
+  await sleep(400);
+  await tap('#actionbar [data-act="finish-stop"]');
+  await sleep(800);
+  const res = JSON.parse(String(await chrome.eval(`JSON.stringify({ hash: location.hash, h1: ((document.querySelector('#main h1') || {}).textContent || '').trim(),
+    missed: Array.prototype.map.call(document.querySelectorAll('[data-result="miss"]'), function (r) { return r.textContent.trim(); }),
+    passed: Array.prototype.map.call(document.querySelectorAll('[data-result="pass"]'), function (r) { return r.textContent.trim(); }) })`)));
+  eq('finishing the tutorial shows its score', res.hash, '#/presult');
+  ok('  scored like the old practice: the ETA steps passed', res.passed.some((x) => /Opened the arrival-time text in Messages/.test(x)) &&
+     res.passed.some((x) => /ETA text was sent BEFORE driving/.test(x)), res.passed);
+  ok('  and what was skipped is listed as missed', res.missed.some((x) => /Explained the agenda/.test(x)) && res.missed.some((x) => /After photo taken/.test(x)), res.missed);
+  await tap('#actionbar [data-act="practice-exit"]');
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

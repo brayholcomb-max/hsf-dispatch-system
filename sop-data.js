@@ -516,8 +516,9 @@ HSF.MESSAGES = {
     'Does that work for you? Let me know if you have any questions.',
 
   /* Driver SOP, moisture demonstration: the SOP's own example wording, shown on the moisture step to say out
-     loud (livefix-3-store-4). The same words as the reference card's quote. */
-  moistureExample: 'We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.',
+     loud (livefix-3-store-4). The same words as the reference card's quote. Owner 2026-10-20 (driver-parity-1): it says
+     that other companies sell unseasoned wood and that we test so we can guarantee ours is seasoned. */
+  moistureExample: 'We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. A lot of firewood companies sell wood that is not seasoned. We burn-test our batches and we check the moisture, so we can guarantee our wood is seasoned. Properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.',
 
   /* NOT SPECIFIED BY EITHER SOP. Driver SOP section 12 requires a
      thank-you message but gives no wording. Editable draft. */
@@ -764,7 +765,7 @@ HSF.REFERENCE = [
         'If a piece reads high, consider recent rain/surface moisture, remove that piece from the delivery, and let them test another piece. This should be rare.',
         'If it is raining, keep the customer comfortable and explain that rain can temporarily affect surface readings.'
       ] },
-      { t: 'quote', v: 'EXAMPLE WORDING — NOT A MEMORIZED SCRIPT: “We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. We burn-test our batches, and we also check the moisture because properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.”' }
+      { t: 'quote', v: 'EXAMPLE WORDING — NOT A MEMORIZED SCRIPT: “We try to differentiate ourselves by showing you how we verify the firewood instead of just asking you to trust us. A lot of firewood companies sell wood that is not seasoned. We burn-test our batches and we check the moisture, so we can guarantee our wood is seasoned. Properly seasoned firewood should be around 20% moisture or less. Pick any piece you want. I’ll show you where to test it, and I want you to use the moisture meter yourself so you can see the reading.”' }
     ]
   },
   {

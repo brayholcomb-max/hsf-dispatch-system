@@ -172,6 +172,18 @@ const finishDelivery = (orderId) => chrome.eval(`(function(){
   s.flow.step = 'final';
   a.saveShift(); a.render(); return 'OK'; })()`);
 
+/* driver-parity-1: after the count come the after photo (cleanup first) and showing the customer the result, then
+   payment. A custom order has no photo match. */
+const walkToPayment = (orderId) => chrome.eval(`(function(){
+  var a = window.HSFApp; var sh = a.getShift();
+  var s = (sh.stops || []).find(function (x) { return x.sharedOrderId === ${JSON.stringify(orderId)}; });
+  if (!s) return 'NO_STOP';
+  if (s.flow.step !== 'photo') return 'AT_' + s.flow.step;
+  s.flow.checks.cleanup = true; s.flow.checks.photo = true; s.flow.photoSent = true; s.flow.step = 'final';
+  a.saveShift(); a.render();
+  var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO_SHOWN'; b.click();
+  return 'OK'; })()`);
+
 const click = (sel) => chrome.eval(`(function(){
   var b = document.querySelector(${JSON.stringify(sel)});
   if (!b) return 'MISSING'; if (b.disabled) return 'DISABLED'; b.click(); return 'OK'; })()`);
@@ -212,6 +224,8 @@ try {
     /* driver-redesign-1 (owner-approved design D9): the counter shows what is stacked; "Customer said stop: N
        stacked" makes it final and moves straight on to payment, where the counted price is what he says. */
     eq('he taps CUSTOMER SAID STOP', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
+    await sleep(600);
+    eq('  then the after photo and showing the result, on to payment', await walkToPayment(run.order), 'OK');
     await sleep(600);
     const countScreen = await screenText() + await chrome.eval(`(document.getElementById('actionbar') || {}).innerText || ''`);
     ok('the count screen shows the counted total $' + dollars(run.countedCents),
