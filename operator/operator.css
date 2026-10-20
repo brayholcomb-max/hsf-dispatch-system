@@ -3867,10 +3867,11 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
   text-decoration: none; min-height: 3rem; display: inline-flex; align-items: center; overflow-wrap: anywhere; }
 .cc-phone .cc-copynum { width: auto; min-height: 3rem; padding: 0.5rem 1rem; flex: 0 0 auto; }
 .cc-facts { margin: 0.25rem 0.25rem 0.75rem; }
-.cc-fact { display: flex; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 0.0625rem solid var(--ds-line); font-size: 1.0625rem; }
+/* Label beside the value; on a narrow screen or large text the value drops under its label instead of squeezing. */
+.cc-fact { display: flex; flex-wrap: wrap; gap: 0 0.75rem; padding: 0.5rem 0; border-bottom: 0.0625rem solid var(--ds-line); font-size: 1.0625rem; }
 .cc-fact:last-child { border-bottom: 0; }
 .cc-fact dt { flex: 0 0 5.5rem; color: var(--ds-muted); }
-.cc-fact dd { margin: 0; flex: 1 1 auto; min-width: 0; color: var(--ds-ink); overflow-wrap: anywhere; }
+.cc-fact dd { margin: 0; flex: 1 1 10rem; min-width: 0; color: var(--ds-ink); overflow-wrap: anywhere; }
 .cc-step { margin: 1rem 0.25rem 0.25rem; font-family: var(--ds-head); font-weight: 800; font-size: 1.1875rem; color: var(--ds-ink); }
 .cc-mark { display: inline-block; margin: 0.75rem 0.25rem 0.25rem; padding: 0.375rem 0.875rem; border-radius: 99rem;
   background: #dcfce7; color: var(--ds-ok); font-weight: 800; font-size: 1.0625rem; }

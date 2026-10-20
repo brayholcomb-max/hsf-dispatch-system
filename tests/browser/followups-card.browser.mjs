@@ -264,7 +264,7 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
         await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' && !!document.getElementById('ccQuestion') && !document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000),
         await js(`document.querySelector('#todayRunPg .run').outerHTML.slice(0, 900)`));
       await js(`document.querySelector('#todayRunPg [data-act="cc-happy"]').click(); 1`);
-      ok('  Happy brings up the review request, with the Google link', await waitFor(`/g\.page\/r\//.test((document.getElementById('runText')||{}).textContent||'') && !!document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000));
+      ok('  Happy brings up the review request, with the Google link', await waitFor(`((document.getElementById('runText')||{}).textContent||'').indexOf('https://g.page/r/') !== -1 && !!document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000));
       ok('  and records what they said (ALL_GOOD), nothing sent', (await events(p.order)).some((e) => /ALL_GOOD/.test(e.type)) && !(await events(p.order)).some((e) => e.type === 'REVIEW_REQUEST_SENT'),
         (await events(p.order)).map((e) => e.type));
     }

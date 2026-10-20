@@ -4193,7 +4193,9 @@
   /* Test hook: a TODAY path opened at one order, the way a tap on that path would, with that order first. */
   window.__hsfOpenPath = function (kind, orderId) {
     if (state.screen !== 'today') { state.screen = 'today'; render(); }
-    if (kind === 'answer' || kind === 'follow') startRun(kind, orderId || null);
+    /* Follow-up texts are read fresh first, so the page opens at the delivery's step as it is now. */
+    if (kind === 'follow') { loadTodayFollowups().then(function () { startRun('follow', orderId || null); }); return true; }
+    if (kind === 'answer') startRun(kind, orderId || null);
     return true;
   };
   /* Newest first: the card's day, then every older one (the server already sorts those newest first). */
@@ -4642,7 +4644,8 @@
       else kind = 'send';
     } else kind = fu && fu.hold && fu.hold !== 'NOT_DELIVERED_YET' && fu.hold !== 'ARCHIVED' ? 'hold' : 'none';
     var dayIso = (fu && fu.delivered_date) || row.delivery_date || null;
-    var what = (d && d.items_summary) || row.package_words || null;
+    /* An order with no item rows (an older or hand-made one) still names its package. */
+    var what = (d && d.items_summary) || (o.package ? humanPackage(o.package) : null) || row.package_words || null;
     var by = d && d.delivered_by_words;
     var driver = by && by.value && by.value !== 'Not recorded'
       ? by.value + (by.label === 'Assigned to' ? ' (on the route)' : '')

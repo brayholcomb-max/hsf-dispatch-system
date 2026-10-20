@@ -458,7 +458,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('  They left a review and Check Google reviews are there', cc.buttons.some((b) => b.text === 'They left a review') && cc.buttons.some((b) => b.text === 'Check Google reviews'));
   await bray.screenshot('cc-step2-390');
   await tapCard('cc-happy');
-  ok('Happy brings up the review request with the Google link', await waitFor(`/https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review/.test((document.getElementById('ccText')||{}).textContent||'') && document.getElementById('ccCard').getAttribute('data-kind') === 'send'`, 20000),
+  ok('Happy brings up the review request with the Google link', await waitFor(`((document.getElementById('ccText')||{}).textContent||'').indexOf('https://g.page/r/CfjM3MezTkQxEBM/review') !== -1 && document.getElementById('ccCard').getAttribute('data-kind') === 'send'`, 20000),
     JSON.parse(await js(CARD)));
   ok('  what they said is recorded (ALL_GOOD), nothing sent', (await typesOf(HANK)).includes('FOLLOW_UP_ALL_GOOD') && !(await typesOf(HANK)).includes('REVIEW_REQUEST_SENT'), await typesOf(HANK));
   eq('  still Step 2 of 2', await js(`(document.getElementById('ccStep')||{}).textContent`), 'Step 2 of 2: ask for a review');

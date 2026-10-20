@@ -164,7 +164,8 @@ try {
   /* A tapped stop says its name and time (plain drawing). */
   if (await js(`!!document.querySelector('#nowMap .rmap-stop')`)) {
     await js(`document.querySelector('#nowMap .rmap-stop').dispatchEvent(new MouseEvent('click', { bubbles: true })); 1`);
-    ok('tapping a stop says which customer it is', await waitFor(`/^\\d+\\. ZZ Stop/.test((document.querySelector('#nowMap .rmap-cap')||{}).textContent||'')`, 3000),
+    /* NOW names a stop the way its rows do: the surname (where-trucks customerLabel). */
+    ok('tapping a stop says which customer it is', await waitFor(`/^\\d+\\. Lmap\\d+ · /.test((document.querySelector('#nowMap .rmap-cap')||{}).textContent||'')`, 3000),
       await js(`(document.querySelector('#nowMap .rmap-cap')||{}).textContent`));
   }
 

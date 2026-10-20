@@ -312,15 +312,18 @@ ok('the order sheet offers the three answers',
 
   /* Two more deliveries from yesterday, recorded the way the driver app records them. */
   const plain = (tag, name) => {
-    const oid = 'ord_cfr_' + tag + stamp, rid = 'rte_cfr_' + tag + stamp, sid = 'stp_cfr_' + tag + stamp;
+    /* One route for both, on a driver of their own: a route is one per driver per day. */
+    const oid = 'ord_cfr_' + tag + stamp, rid = 'rte_cfr_' + stamp, sid = 'stp_cfr_' + tag + stamp, did = 'drv_cfr_' + stamp;
+    sql(`INSERT OR IGNORE INTO drivers (id, display_name, active, training_status, driver_tier, role, created_at, updated_at)
+         VALUES (${lit(did)}, ${lit('Revzz Carddriver')}, 1, 'READY', 1, 'DRIVER', datetime('now'), datetime('now'));`);
     sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service, order_status, requested_date, planned_date,
           amount_due_cents, created_at, updated_at, data_mode)
          VALUES (${lit(oid)}, ${lit('cfr' + tag + stamp)}, ${lit(name)}, ${lit('(555) 034-' + String(4000 + tag.charCodeAt(0)))}, ${lit(tag + ' Review Rd, Cumming')},
                  'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(YESTERDAY)}, ${lit(YESTERDAY)}, 10900, datetime('now'), datetime('now'), 'PRODUCTION');`);
-    sql(`INSERT INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
-         VALUES (${lit(rid)}, ${lit(YESTERDAY)}, ${lit(drv.data.driver_id)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
+    sql(`INSERT OR IGNORE INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
+         VALUES (${lit(rid)}, ${lit(YESTERDAY)}, ${lit(did)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
     sql(`INSERT INTO route_stops (id, route_id, order_id, stop_sequence, status, created_at, updated_at)
-         VALUES (${lit(sid)}, ${lit(rid)}, ${lit(oid)}, 1, 'COMPLETE', datetime('now'), datetime('now'));`);
+         VALUES (${lit(sid)}, ${lit(rid)}, ${lit(oid)}, ${tag === 'R' ? 1 : 2}, 'COMPLETE', datetime('now'), datetime('now'));`);
     sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json, client_created_at, server_received_at)
          VALUES (${lit('ev_cfr_' + tag + stamp)}, ${lit(sid)}, 'COMPLETE', '{"service":"STACKED"}', ${lit(YESTERDAY + 'T18:00:00.000Z')}, ${lit(YESTERDAY + 'T18:00:00.000Z')});`);
     return oid;
@@ -365,6 +368,7 @@ for (const id of REVIEW_FIX) {
   }
 }
 sql(`UPDATE review_matches SET status = 'REJECTED' WHERE id LIKE ${lit('rm_cfr_%' + stamp)};`);
+sql(`UPDATE drivers SET active = 0 WHERE id = ${lit('drv_cfr_' + stamp)};`);
 
 await chrome.close();
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
