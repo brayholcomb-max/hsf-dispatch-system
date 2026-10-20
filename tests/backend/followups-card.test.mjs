@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { freshDb, ins } from './_memory-db.mjs';
 import { followUpsCard, dayAfterCard, SKIP_OLDER_THAN_DAYS } from '../../functions/_lib/day-after-card.mjs';
-import { addDays } from '../../functions/_lib/business-date.mjs';
+import { addDays, businessToday } from '../../functions/_lib/business-date.mjs';
 const messagesApi = await import('../../functions/api/operator/messages.js');
 const commsApi = await import('../../functions/api/operator/comms.js');
 const TOKENS = { OPERATOR: 'hsfo_test_fcjohn', BRAY: 'hsfo_test_fcbray' };
@@ -199,6 +199,28 @@ console.log('\n== only older ones owed: the card is the older line alone ==');
   eq('  both can be skipped', c.older.skippable.length, 2);
   const one = dayAfterCard([items[1], { ...items[0], key: 'THANK_YOU:o3', type: 'THANK_YOU', order_id: 'o3' }], { today: '2026-10-18' });
   ok('  a thank-you is never skipped in bulk: a review just arrived for it', one.older.skippable.every((s) => s.order_id !== 'o3'), one.older.skippable);
+}
+
+console.log('\n== at 11:55 PM Eastern (gate 1acba1d9): "yesterday" is Georgia\'s yesterday, not UTC\'s ==');
+{
+  /* Sunday 10/18 at 11:55 PM EDT is already Monday 10/19 in UTC. The card asked with no as_of, the way the phone asks,
+     must count from the Georgia day: Saturday's deliveries are yesterday's. */
+  const w = saturdayWorld();
+  for (const [identity, token] of Object.entries(TOKENS)) {
+    ins(w.raw, 'operator_devices', { id: 'dev_fcn_' + identity, identity, device_token_hash: sha(token), active: 1, created_at: ts });
+  }
+  const LATE = Date.parse('2026-10-19T03:55:00.000Z');
+  eq('the instant is Monday in UTC', new Date(LATE).toISOString().slice(0, 10), '2026-10-19');
+  eq('  and still Sunday in Georgia', businessToday(LATE), '2026-10-18');
+  const realNow = Date.now;
+  let c;
+  try {
+    Date.now = () => LATE;
+    c = (await call(messagesApi, 'Get', w.db, { path: '/messages', who: 'OPERATOR', qs: '?view=followups' })).data;
+  } finally { Date.now = realNow; }
+  eq('the card is for Georgia\'s Sunday', c.today, '2026-10-18');
+  eq('  so Saturday\'s deliveries are yesterday\'s', [c.latest_date, c.latest_words, c.title], ['2026-10-17', 'Yesterday\'s', 'Yesterday\'s deliveries: 3 follow-up texts']);
+  eq('  and a UTC day would have said Saturday\'s (what this guards against)', dayAfterCard(c.rows, { today: '2026-10-19' }).latest_words, 'Saturday\'s');
 }
 
 console.log('\n== TODAY no longer carries the old day-after line (delete-first) ==');

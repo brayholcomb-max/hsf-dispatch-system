@@ -39,7 +39,7 @@
  * delivery stays due and is shown as N DAYS OVERDUE, the text says when it really was ("on
  * October 3"), and only past WINDOW_DAYS does it stop being offered. Those are counted
  * (`expired_count`) and the sheet says so, never dropped silently. */
-import { businessDate, addDays, daysBetween, dayOfWeek, businessDayRange } from './business-date.mjs';
+import { businessDate, addDays, daysBetween, dayOfWeek, businessDayRange, businessDayOf } from './business-date.mjs';
 import { deliveredByMany, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 import { salutationOrNull } from './customer-name.mjs';
@@ -275,9 +275,10 @@ function stateFor(order, f, { today, actor }) {
   const issueOpen = f.recov.some((r) => r.order_id === id && OPEN_NOT.indexOf(String(r.status || '').toUpperCase()) === -1);
   const hadIssue = f.recov.some((r) => r.order_id === id);
   /* A REVIEW OLDER THAN THE DELIVERY IS NOT ABOUT IT (follow-up-card-1, owner 2026-10-19): this season's matches include
-     8/29 imports matched by name. A match counts only when its review is dated on or after the delivery (or undated). */
+     8/29 imports matched by name. A match counts only when its review is dated on or after the delivery (or undated), the
+     review's day read in Georgia (an instant's UTC date is tomorrow from 8 PM Eastern). */
   const match = f.matches.find((m) => m.order_id === id &&
-    !(m.review_date && deliveredDate && String(m.review_date).slice(0, 10) < deliveredDate)) || null;
+    !(m.review_date && deliveredDate && (businessDayOf(m.review_date) || '') < deliveredDate)) || null;
   const matchedReview = match ? { review_event_id: match.review_event_id, rating: match.rating } : null;
   const reviewedMark = !!lastOf(REVIEW_ALREADY_REVIEWED);
   const thanked = !!sentOf(THANK_YOU_SENT) || !!(match && Number(match.thanked) > 0);
