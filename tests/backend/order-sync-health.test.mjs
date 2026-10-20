@@ -131,12 +131,15 @@ const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' 
 const jwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
 const b64u = (b) => Buffer.from(b).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const ENV = { HSF_VAPID_PRIVATE_KEY: jwk.d, HSF_VAPID_PUBLIC_KEY: b64u(new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey))) };
-async function world(at) {
+/* `now` is the moment the block pretends it is: the review feed was heard from then. It used to be the real
+   clock, so block 7's 10:45 AM was hours AFTER the review feed's last poll whenever the suite ran between
+   midnight and about 10 AM ET, and a second (review) stall card was raised (gate 4104c1fd, 01:2x ET). */
+async function world(at, now = Date.now()) {
   const { raw, db } = freshDb();
   ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'https://push.test/bray', p256dh: 'x', auth: 'y', active: 1, created_at: iso(Date.now()), categories_json: null });
   await writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
   raw.prepare(`UPDATE order_sources SET last_poll_at = ?, last_success_at = ?, last_error = NULL WHERE id IN ('SOURCE_A', 'SOURCE_B')`).run(iso(at), iso(at));
-  raw.prepare(`UPDATE order_sources SET last_poll_at = ?, last_success_at = ? WHERE id = 'REVIEW_SOURCE'`).run(iso(Date.now()), iso(Date.now()));
+  raw.prepare(`UPDATE order_sources SET last_poll_at = ?, last_success_at = ? WHERE id = 'REVIEW_SOURCE'`).run(iso(now), iso(now));
   return { raw, db };
 }
 const openSync = (raw) => raw.prepare(`SELECT id, summary, detail FROM operator_obligations
@@ -145,7 +148,7 @@ const openSync = (raw) => raw.prepare(`SELECT id, summary, detail FROM operator_
 console.log('\n== 7. the heartbeat check: raises, stays put, closes ==');
 {
   const now = eastern(today, 10, 45);
-  const { raw, db } = await world(now - 40 * MIN);
+  const { raw, db } = await world(now - 40 * MIN, now);
   const r1 = await syncOrderSyncHealth(db, { now });
   eq('40 minutes of silence at 10:45 AM: raised', [r1.off, r1.created, openSync(raw).length], [true, 1, 1]);
   const changesBefore = raw.prepare(`SELECT total_changes() AS n`).get().n;

@@ -238,6 +238,12 @@ console.log('\n== leaving the barn fails closed on a same-day checklist ==');
         item_key: item.key, state: 'CONFIRMED', date, route_id: routeId,
         write_key: 'wk-' + item.key + '-' + stamp } });
     }
+    /* THE SHIRT IS OPTIONAL SINCE driver-redesign-1 (START TODAY is the wheelbarrow, strap and meter), so it is
+       only out when he says he took it. He does here. This check used to pass only because an earlier suite in
+       gate order had left somebody else's shirt out; run alone, or in a gate where that row was returned
+       (4104c1fd shard 1), it failed. The still-out checks below are about THIS driver. */
+    await call('/api/driver/readiness', { token: driverToken, body: {
+      item_key: 'HSF_SHIRT', state: 'CONFIRMED', date, route_id: routeId, write_key: 'wk-HSF_SHIRT-' + stamp } });
     const now = await call('/api/driver/readiness?date=' + date, { token: driverToken });
     eq('with every required item confirmed, the driver is ready', now.data.ready, true);
 
@@ -253,9 +259,9 @@ console.log('\n== leaving the barn fails closed on a same-day checklist ==');
     ok('  with the detail available underneath', Array.isArray(card && card.checklist) &&
       card.checklist.length > 5, card && card.checklist && card.checklist.length);
     ok('  and the shirt and meter are recorded as out',
-      board.data.still_out.some((c) => c.item_key === 'HSF_SHIRT') &&
-      board.data.still_out.some((c) => c.item_key === 'MOISTURE_METER'),
-      board.data.still_out.map((c) => c.item_key));
+      board.data.still_out.some((c) => c.item_key === 'HSF_SHIRT' && c.driver_id === driverId) &&
+      board.data.still_out.some((c) => c.item_key === 'MOISTURE_METER' && c.driver_id === driverId),
+      board.data.still_out.filter((c) => c.driver_id === driverId).map((c) => c.item_key));
     ok('  each naming who has it',
       board.data.still_out.every((c) => !!c.driver_name), board.data.still_out);
 
