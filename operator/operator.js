@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.126.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.127.0';
 
   var state = {
     screen: 'today',
@@ -835,7 +835,7 @@
       }
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
-    else if (['today', 'orders', 'money', 'activity', 'schedule'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    else if (['today', 'orders', 'money', 'activity', 'schedule', 'driverstats'].indexOf(h) !== -1) { state.screen = h; took = true; }
     /* REORDER OPPORTUNITIES: the evening reminder opens the reorder rows of the customer-message
        queue (owner bug 2026-10-06), and #messages opens the whole queue. #reorders stays an ALIAS
        (customer-messaging-2): 5.0H.106.1 gave it its own screen, and every notification and link
@@ -1244,7 +1244,7 @@
     /* Help lights the tab it was opened from: it is a page over that tab, not a place of its own (O9). */
     var litOf = function (sc) {
       return (sc === 'routes' || sc === 'saturday' || sc === 'activity' || sc === 'messages')
-        ? 'today' : (sc === 'paid' ? 'money' : sc);
+        ? 'today' : ((sc === 'paid' || sc === 'driverstats') ? 'money' : sc);
     };
     var lit = state.screen === 'help' ? litOf(state.helpFrom || 'today') : litOf(state.screen);
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
@@ -1269,6 +1269,7 @@
     if (state.screen === 'activity') return renderActivity();
     if (state.screen === 'now') return renderNow();
     if (state.screen === 'schedule') return renderSchedule();
+    if (state.screen === 'driverstats') return renderDriverStats();
     if (state.screen === 'paid') return renderPaid();
     if (state.screen === 'messages') return renderMessages();
     if (state.screen === 'help') return renderHelp();
@@ -3255,6 +3256,118 @@
      NOW, and says "Updated h:mm" quietly.
      ========================================================================= */
   var schedTick = null, schedSeq = 0, schedLastAsk = 0;
+  /* ---------- DRIVERS: STATISTICS AND PROFIT BY DAY (driver-stats-1, owner 2026-10-20) ----------
+     "Record statistics automatically, so I can rank which drivers are better and make sound profit calls." Read only: every
+     number comes from /api/operator/driver-stats, which derives it from what drivers already tap and what the close-out holds.
+     A figure the records cannot give says UNKNOWN and why; it is never shown as $0. Reached from Help and from MONEY. */
+  var dstSeq = 0;
+  function dstFig(f) {
+    if (!f) return '<span class="dst-unk">Unknown</span>';
+    return f.unknown ? '<span class="dst-unk">Unknown</span>' : esc(String(f.display));
+  }
+  var DST_LABELS = [
+    ['profit_per_hour', 'Profit per hour (est.)'], ['gross_profit', 'Gross profit (est.)'], ['revenue', 'Revenue'],
+    ['revenue_per_hour', 'Revenue per hour'], ['labor', 'Labor'], ['labor_pct', 'Labor % of revenue'],
+    ['incentives', 'Review + referral bonuses'], ['wood_estimate', 'Wood (est.)'], ['fees_kept', 'Long-distance fees'],
+    ['deliveries', 'Deliveries'], ['je_delivered', 'Juniors delivered'], ['days_worked', 'Days worked'], ['paid_hours', 'Paid hours'],
+    ['on_time_pct', 'On time'], ['minutes_per_stop', 'Minutes per stop'], ['drive_minutes', 'Drive minutes'],
+    ['loading_minutes_per_je', 'Loading per Junior'], ['reviews_per_delivery', 'Reviews per delivery'],
+    ['customer_issues', 'Customer issues'], ['unfinished', 'Unfinished stops'], ['undocumented', 'Undocumented stops'],
+    ['payment_problems', 'Payment problems'], ['count_variance', 'Count variance'], ['reliability', 'Kept his word'],
+    ['problems_per_delivery', 'Problems per delivery']
+  ];
+  function dstDriverHtml(d, open) {
+    var f = d.figures || {};
+    var head = [['Profit/h', 'profit_per_hour'], ['On time', 'on_time_pct'], ['Reviews', 'reviews_per_delivery'], ['Deliveries', 'deliveries']];
+    var detail = DST_LABELS.map(function (x) {
+      var g = f[x[0]]; if (!g) return '';
+      var more = g.unknown ? g.why : (g.note || '');
+      return '<div class="dst-fig"><dt>' + esc(x[1]) + '</dt><dd>' + dstFig(g) +
+        (more ? '<span class="dst-why">' + esc(String(more)) + '</span>' : '') + '</dd></div>';
+    }).join('');
+    return '<li class="dst-row" data-driver="' + esc(d.driver_id) + '">' +
+      '<button type="button" class="dst-toggle" data-act="dstats-driver" data-id="' + esc(d.driver_id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="dst-rank">' + (d.rank ? esc(String(d.rank)) : '–') + '</span>' +
+        '<span class="dst-name">' + esc(d.driver_name || '') + '</span>' +
+        '<span class="dst-heads">' + head.map(function (h) {
+          return '<span class="dst-head"><span class="dst-k">' + esc(h[0]) + '</span><span class="dst-v">' + dstFig(f[h[1]]) + '</span></span>';
+        }).join('') + '</span></button>' +
+      '<div class="dst-detail"' + (open ? '' : ' hidden') + '>' +
+        '<p class="dst-rankwords">' + esc(d.rank_words || '') + '</p><dl class="dst-figs">' + detail + '</dl></div></li>';
+  }
+  function dstDayHtml(r, open) {
+    var line = r.profit && !r.profit.unknown
+      ? 'Profit ' + esc(r.profit.display) + (r.margin && !r.margin.unknown ? ' (' + esc(r.margin.display) + ')' : '')
+      : 'Profit <span class="dst-unk">unknown</span>';
+    var parts = [['Revenue', r.revenue], ['Wood (est.)', r.wood_estimate], ['Labor', r.labor], ['Bonuses', r.incentives],
+      ['Long-distance fees', r.fees_kept], ['Profit (est.)', r.profit], ['Margin', r.margin]];
+    return '<li class="dst-day" data-date="' + esc(r.date) + '">' +
+      '<button type="button" class="dst-toggle dst-daybtn" data-act="dstats-day" data-id="' + esc(r.date) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        '<span class="dst-name">' + esc(shortDay(r.date)) + '</span>' +
+        '<span class="dst-dayline">' + esc((r.revenue && r.revenue.display) || '') + ' revenue · ' + line + '</span>' +
+        '<span class="dst-k">' + esc(String(r.deliveries)) + ' deliveries · ' + esc((r.drivers || []).join(', ')) + '</span></button>' +
+      '<div class="dst-detail"' + (open ? '' : ' hidden') + '><dl class="dst-figs">' + parts.map(function (x) {
+        var g = x[1]; if (!g) return '';
+        return '<div class="dst-fig"><dt>' + esc(x[0]) + '</dt><dd>' + dstFig(g) + (g.unknown ? '<span class="dst-why">' + esc(g.why || '') + '</span>' : '') + '</dd></div>';
+      }).join('') + '</dl></div></li>';
+  }
+  function dstBodyHtml(d) {
+    var wins = d.windows || [];
+    var key = state.dstWindow && wins.some(function (w) { return w.key === state.dstWindow; }) ? state.dstWindow : (wins[0] && wins[0].key);
+    var w = wins.filter(function (x) { return x.key === key; })[0] || { drivers: [] };
+    var openD = state.dstOpen || {};
+    return (wins.length > 1 ? '<div class="dst-seg" role="group" aria-label="Which days">' + wins.map(function (x) {
+        return '<button type="button" class="dst-segbtn' + (x.key === key ? ' dst-segbtn--on' : '') + '" data-act="dstats-window" data-id="' + esc(x.key) + '"' +
+          ' aria-pressed="' + (x.key === key ? 'true' : 'false') + '">' + esc(x.key === 'SEASON' ? 'This season' : 'Last 30 days') + '</button>';
+      }).join('') + '</div>' : '') +
+      '<section class="card" id="dstDrivers"><h2>Drivers, best first</h2>' +
+        (w.drivers.length ? '<ul class="dst-list">' + w.drivers.map(function (x) { return dstDriverHtml(x, !!openD['d:' + x.driver_id]); }).join('') + '</ul>'
+          : '<p class="empty">No driver worked in these days.</p>') +
+        '<details class="dst-how"><summary>How the ranking works</summary><p>' + esc(d.rank_formula || '') + '</p>' +
+          '<p>' + esc((d.assumptions && d.assumptions.wood_basis) || '') + '</p></details>' +
+      '</section>' +
+      '<section class="card" id="dstDays"><h2>Profit by day</h2>' +
+        ((d.days || []).length ? '<ul class="dst-list">' + d.days.map(function (r) { return dstDayHtml(r, !!openD['day:' + r.date]); }).join('') + '</ul>'
+          : '<p class="empty">No delivery days yet.</p>') +
+        '<p class="sub">Profit is an estimate: wood is not in the books, so it is $88 a Junior. Tips are never in any figure.</p>' +
+      '</section>';
+  }
+  function renderDriverStats() {
+    el('main').innerHTML =
+      '<h1 class="pg-title" id="dstTitle">Drivers</h1>' +
+      '<p class="pg-sub">Kept by the app from what drivers already tap. Nobody enters anything.</p>' +
+      '<div id="dstBody">' + (state.dstData ? dstBodyHtml(state.dstData) : '<section class="card"><p class="empty">Loading…</p></section>') + '</div>';
+    var seq = ++dstSeq;
+    return api('/operator/driver-stats').then(function (d) {
+      if (seq !== dstSeq || state.screen !== 'driverstats' || !el('dstBody')) return;
+      state.dstData = d;
+      el('dstBody').innerHTML = dstBodyHtml(d);
+      document.body.setAttribute('data-hsf-driverstats', String(Date.now()));
+    }).catch(function (e) {
+      if (seq !== dstSeq || !el('dstBody')) return;
+      el('dstBody').innerHTML = '<section class="card"><p class="empty">Could not load the driver stats: ' + esc((e && e.message) || 'no answer') + '</p></section>';
+    });
+  }
+  function driverStatsAction(act, t) {
+    var id = t.getAttribute('data-id') || '';
+    if (act === 'dstats-open') { state.screen = 'driverstats'; render(); return true; }
+    if (act === 'dstats-window') {
+      state.dstWindow = id;
+      if (state.dstData && el('dstBody')) el('dstBody').innerHTML = dstBodyHtml(state.dstData);
+      return true;
+    }
+    if (act === 'dstats-driver' || act === 'dstats-day') {
+      var k = (act === 'dstats-driver' ? 'd:' : 'day:') + id;
+      state.dstOpen = state.dstOpen || {};
+      state.dstOpen[k] = !state.dstOpen[k];
+      var box = t.parentNode && t.parentNode.querySelector('.dst-detail');
+      if (box) box.hidden = !state.dstOpen[k];
+      t.setAttribute('aria-expanded', state.dstOpen[k] ? 'true' : 'false');
+      return true;
+    }
+    return false;
+  }
+
   function renderSchedule() {
     el('main').innerHTML =
       '<div class="dayhead sch-head-bar">' +
@@ -5077,6 +5190,7 @@
         row('help-add-order', 'Add an order by hand', '') +
         row('help-call', 'Call ' + callWho, '', ' id="helpCall"') +
         row('help-learn', 'How the app works', '') +
+        row('help-driver-stats', 'Driver stats', '', ' id="helpDriverStats"') +
       '</div>' +
       '<div class="card lrows" id="helpMore">' +
         (ab && !ab.hidden ? row('help-alerts', 'Notifications on this phone', ab.getAttribute('data-on') === '1' ? 'On' : 'Off') : '') +
@@ -5131,6 +5245,7 @@
     }
     if (act === 'help-add-order') { openNewOrderSheet(); return true; }
     if (act === 'help-learn') { state.screen = 'more:learn'; render(); window.scrollTo(0, 0); return true; }
+    if (act === 'help-driver-stats') { state.screen = 'driverstats'; render(); return true; }
     if (act === 'help-alerts') { el('alertsBtn').click(); return true; }
     if (act === 'help-more') { el('moreBtn').click(); return true; }
     if (act === 'help-lock') { el('lockBtn').click(); return true; }
@@ -11357,6 +11472,8 @@
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
     'map-stop': 1, 'map-driver': 1, 'sch-move': 1,
+    /* driver-stats-1: the Drivers page only reads. */
+    'dstats-open': 1, 'dstats-window': 1, 'dstats-driver': 1, 'dstats-day': 1,
     /* follow-up-card-1: opening the customer card, copying the number or the words, and opening the texting app only
        look. Happy / Problem / No answer yet / They left a review / I sent it record something and keep the guard. */
     'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
@@ -11483,6 +11600,7 @@
     /* THE CUSTOMER CARD (follow-up-card-1). */
     if (act.indexOf('cc-') === 0 && ccAction(act, t)) return;
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
+    if (act.indexOf('dstats-') === 0 && driverStatsAction(act, t)) return;
     /* THE MAPS (operator-map-1): a stop says its name and time; a driver brings his row up. Nothing is recorded. */
     if ((act === 'map-stop' || act === 'map-driver') && mapAction(act, t)) return;
     if ((act.indexOf('wait-') === 0 || act.indexOf('newday-') === 0) && waitAction(act, t)) return;
@@ -14080,6 +14198,9 @@
       /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
+      /* DRIVERS (driver-stats-1): the ranked drivers and profit by day, one tap from MONEY. */
+      '<div class="card lrows dst-link"><button type="button" class="lrow lrow--tap" data-act="dstats-open" id="moneyDriverStats">' +
+        '<span class="lrow-l lrow-l--ink">Drivers and profit by day</span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
       '<details class="money-details" id="moneyDetails"><summary>Details: drivers, pay, expenses and the season</summary>' +
       '<div id="moneyHead"><section class="card"><p class="empty">Loading…</p></section></div>' +
       /* THE DAY'S MONEY, IN THE ORDER THE OWNER ASKS IT (MB1): is it all accounted for, what is
