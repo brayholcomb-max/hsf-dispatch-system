@@ -183,7 +183,8 @@ try {
   ok('Home offers Start today', await js(`!!document.querySelector('#actionbar [data-act="goto-start"].btn--primary')`), (await mainText()).slice(0, 300));
   ok('  and no night-before Home', !(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
   await render('#/stop/' + sid); await wait(400);
-  ok('  and the stop is a real stop (drive there, the map buttons, I\'m parked)', !(await js(`!!document.querySelector('[data-stop-preview]')`)) && /Google Maps/.test(await mainText()) && /I.m parked/.test(await mainText()));
+  /* driver-parity-1: a real stop starts with its arrival-time text (the map buttons are there to read the time). */
+  ok('  and the stop is a real stop (drive there: the arrival-time text, the map buttons)', !(await js(`!!document.querySelector('[data-stop-preview]')`)) && /Google Maps/.test(await mainText()) && /your arrival time/.test(await mainText()));
   await setToday(null);
 
   console.log('\n== 3b. a route dated more than 14 days out keeps the old behaviour (the gate\'s fixture days) ==');

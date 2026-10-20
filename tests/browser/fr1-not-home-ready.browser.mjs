@@ -183,8 +183,9 @@ try {
   eq('he stands at "Is the customer here?"', await standAt(A, 'presentQ', null), 'OK');
   await sleep(500);
   const q = await screen();
-  ok('the question is his, not pre-answered by the expectation: the agenda page with "isn\'t here" as the other answer',
-     /Say this to/.test(q) && /may not be home/.test(q) &&
+  /* driver-parity-1: the door page asks it (knock and say who you are, or "<name> isn't here"). */
+  ok('the question is his, not pre-answered by the expectation: the door page with "isn\'t here" as the other answer',
+     /Walk to the door/.test(q) && /may not be home/.test(q) &&
      (await chrome.eval(`!!document.querySelector('#actionbar [data-act="flow-present"][data-v="no"]')`)) === true, q.slice(0, 300));
   eq('  and presence is still undecided', (await stopFor(A)).present, null);
   await chrome.screenshot('fr1-nothome-1-presentq-390');
@@ -265,12 +266,12 @@ try {
   ok('  and the absent record was kept (planned absence, placement ok)',
      s2.expectedAbsence === true && s2.infoSufficient === true, s2);
   ok('  and the door panel is gone', !(await door()).shown);
-  /* The customer-present steps are really there: BACK from payment is now
-     "show the customer the result", and doing it brings him straight back. */
+  /* The customer-present steps are really there: BACK from payment is
+     "show the customer the result" (driver-parity-1), and doing it brings him straight back. */
   eq('BACK from payment', await tap('#backBtn'), 'OK');
   await sleep(300);
-  eq('  is the customer-present count page', (await stopFor(A)).step, 'count');
-  eq('  he confirms the count', await tap('#actionbar [data-act="rd-count-done"]'), 'OK');
+  eq('  is the customer-present "show them the result" page', (await stopFor(A)).step, 'final');
+  eq('  he shows them', await tap('#actionbar [data-act="rd-shown"]'), 'OK');
   await sleep(300);
   eq('  and is back at payment', (await stopFor(A)).step, 'payment');
   eq('he records cash in hand', await tap('[data-act="pay-method"][data-v="CASH"]'), 'OK');
@@ -281,8 +282,14 @@ try {
   const rv = await screen();
   ok('the review ask is the in-person one', /leave a review today\?/.test(rv), rv.slice(0, 600));
   await chrome.screenshot('fr1-nothome-4-present-review-390');
-  const fin = await tap('#actionbar .btn--primary[data-act="rd-review"]');
-  eq('"I asked" finishes it as a normal delivery', fin, 'OK');
+  eq('"I asked"', await tap('#actionbar .btn--primary[data-act="rd-review"]'), 'OK');
+  await sleep(400);
+  eq('  what happened: they scanned the code', await tap('.rd-choice[data-act="review-agreed"][data-v="scanned"]'), 'OK');
+  await sleep(400);
+  eq('  pull away', await tap('#actionbar [data-act="flow-pulledaway"]'), 'OK');
+  await sleep(300);
+  const fin = await tap('#actionbar [data-act="finish-stop"]');
+  eq('Finish the stop finishes it as a normal delivery', fin, 'OK');
   await sleep(900);
   const s3 = await stopFor(A);
   eq('  the stop is COMPLETE', s3.status, 'COMPLETE');
@@ -330,7 +337,8 @@ try {
   await chrome.screenshot('fr1-nothome-6-movedon-back-390');
 
   console.log('\n== back and forth at the door loses nothing ==');
-  eq('he goes back to the question', await standAt(B, 'presentQ', true), 'OK');
+  /* driver-parity-1: the question is the door page ("<name> answered" or "<name> isn't here"). */
+  eq('he goes back to the question', await standAt(B, 'door', true), 'OK');
   await sleep(300);
   eq('the customer went back inside: NO', await tap('[data-act="flow-present"][data-v="no"]'), 'OK');
   await sleep(300);

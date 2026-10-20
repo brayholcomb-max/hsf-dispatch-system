@@ -21,6 +21,9 @@
  * no longer pages, so they are not asked; the count at the door, the payment method and the amount still are,
  * and the facts the server reads (PARKED, DELIVERED with the count, PAYMENT, REVIEW_STATUS, COMPLETE) are recorded.
  * The morning asks the wheelbarrow and the strap, fresh, and nothing twice; GO records the departure.
+ * driver-parity-1 (Driver 4.24.0, owner 2026-10-20): the arrival-time text, knocking at the door, the photo match, the
+ * cleanup and after photo, showing the result, what happened after the review ask and pull away are on the path again,
+ * so a normal delivery is at most 26 taps and 3 typed fields (the old app measured 30 and 3).
  *
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/dp1-driver-taps.browser.mjs */
@@ -179,16 +182,43 @@ try {
   for (let guard = 0; guard < 40 && (await chrome.eval(`HSFApp.stopById(${J(id)}).status`)) !== 'COMPLETE'; guard++) {
     const st = await stepOf();
     if (!seen[st] && (st === 'navigate' || st === 'count' || st === 'payment')) { seen[st] = 1; const t0 = taps; await layout('stop page ' + st); taps = t0; }
-    if (st === 'navigate') await tap('[data-act="rd-parked"]', 'I\'m parked');
+    if (st === 'navigate') {
+      /* driver-parity-1: Drive there starts with the arrival-time text (the map's time typed, Text, I sent it). */
+      if (await q('[data-act="rd-eta-text"]') || await chrome.eval(`!!document.querySelector('[data-eta-page]')`)) {
+        await chrome.eval(`(function(){ try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {}
+          var loc = window.location, hs = Object.getOwnPropertyDescriptor(Location.prototype, 'href');
+          try { Object.defineProperty(loc, 'href', { configurable: true, get: function () { return hs.get.call(loc); }, set: function (v) { if (String(v).indexOf('sms:') === 0) return; hs.set.call(loc, v); } }); } catch (e) {}
+          return 1; })()`);
+        await setBind('stop.' + id + '.flow.mapsArrival', '10:30');
+        seen.eta = true;
+        await tap('#actionbar [data-act="rd-eta-text"]', 'Text the customer');
+        await tap('#actionbar [data-act="start-driving"]', 'I sent it. Start driving');
+      } else await tap('[data-act="rd-parked"]', 'I\'m parked');
+    } else if (st === 'door') await tap('#actionbar [data-act="flow-present"][data-v="yes"]', 'they answered');
     else if (st === 'agenda') {
       for (let k = 0; k < 6 && await q('[data-say="agenda"] [aria-pressed="false"]'); k++) await tap('[data-say="agenda"] [aria-pressed="false"]', 'agenda point');
       await tap('#actionbar [data-act="step-next"]', 'Done, next');
     } else if (st === 'moisture') await tap('#actionbar .btn--primary[data-act="rd-moisture"]', 'they tested a piece');
     else if (st === 'placement') await tap('#actionbar [data-act="rd-placement"]', 'right spot');
     else if (st === 'count') {
-      /* THE COUNT AT THE DOOR: still asked. The counter starts at the expected number; he confirms what he saw. */
-      seen.countAsked = Number(await chrome.eval(`Number((document.querySelector('.rd-counter input') || {}).value || 0)`)) > 0;
+      /* THE COUNT AT THE DOOR: still asked. The counter starts at 0 (owner 2026-10-20); he types what he stacked. */
+      seen.countAsked = Number(await chrome.eval(`Number((document.querySelector('.rd-counter input') || {}).value || 0)`)) === 0;
+      const tgt = Number(await chrome.eval(`((document.querySelector('[data-of="0"]') || {}).textContent || '0 of 0').split(' of ')[1]`));
+      await setBind('stop.' + id + '.flow.countDraft.0', tgt);
       await tap('#actionbar [data-act="rd-count-done"]', 'N stacked');
+    } else if (st === 'photomatch') { seen.match = true; await tap('#actionbar [data-act="visual-set"][data-v="MATCHES"]', 'it matches the photo'); }
+    else if (st === 'photo') {
+      seen.photo = true;
+      await tap('[data-key="cleanup"]', 'cleaned up');
+      await chrome.eval(`(function(){ var inp = document.querySelector('.rd-cam-input'); var c = document.createElement('canvas'); c.width = 4; c.height = 4;
+        return new Promise(function (res) { c.toBlob(function (b) { var dt = new DataTransfer(); dt.items.add(new File([b], 'a.jpg', { type: 'image/jpeg' }));
+          inp.files = dt.files; inp.dispatchEvent(new Event('change', { bubbles: true })); res(1); }, 'image/jpeg'); }); })()`);
+      taps++; await wait(600);
+      await tap('#actionbar [data-act="step-next"]', 'Next');
+    } else if (st === 'final') await tap('#actionbar [data-act="rd-shown"]', 'they are happy with it');
+    else if (st === 'complete') {
+      if (await q('#actionbar [data-act="flow-pulledaway"]')) await tap('#actionbar [data-act="flow-pulledaway"]', 'pulled away');
+      await tap('#actionbar [data-act="finish-stop"]', 'Finish the stop');
     } else if (st === 'payment') {
       seen.payment = true;
       await tap('[data-act="pay-method"][data-v="CASH"]', 'cash');
@@ -197,6 +227,7 @@ try {
       await tap('#actionbar .btn--primary', 'paid in cash');
     } else if (st === 'review') {
       await tap('#actionbar .btn--primary[data-act="rd-review"]', 'I asked');
+      await tap('.rd-choice[data-act="review-agreed"][data-v="scanned"]', 'they scanned the code');
       await wait(600);
     } else throw new Error('unknown step ' + st);
   }
@@ -207,14 +238,17 @@ try {
   eq('the delivery is complete', s.status, 'COMPLETE');
   eq('  and the Done page says what is next', await chrome.eval('location.hash').then((h) => h.indexOf('#/done/') === 0), true);
   console.log('   taps per delivery: ' + taps + ', typed fields: ' + fields);
-  /* driver-redesign-1: open the stop, I'm parked, five agenda points and Done, moisture, placement, the count,
-     cash and Paid in cash, I asked: 14. */
-  ok('a normal delivery is at most 15 taps (was 23 with the step tabs and the in-between ticks)', taps <= 15, taps);
-  ok('  and at most 1 typed field (the amount, optional; the count is confirmed, not typed)', fields <= 1, fields);
-  ok('the count at the door was still asked', !!seen.countAsked && s.counted > 0, s);
+  /* driver-parity-1 (owner 2026-10-20: the old app's concepts back on the path): open the stop; Text and I sent it;
+     I'm parked; they answered; five agenda points and Done; moisture; placement; the count; the photo match; cleanup,
+     the camera and Next; they are happy; cash and Paid in cash; I asked and what happened; pulled away; Finish: 25.
+     The old app measured 30 taps and 3 typed fields (fbdbb52). */
+  ok('a normal delivery is at most 26 taps (30 measured on the old app, fbdbb52)', taps <= 26, taps);
+  ok('  and at most 3 typed fields (the map\'s arrival time, the count, the amount)', fields <= 3, fields);
+  ok('the arrival-time text, the photo match and the after photo were on the way', !!seen.eta && !!seen.match && !!seen.photo, seen);
+  ok('the count at the door was still asked (from 0)', !!seen.countAsked && s.counted > 0, s);
   ok('the payment method and the amount were still asked', !!seen.payment && s.pay === 'CASH' && String(s.amt) === String(due), s);
   ok('every fact the server reads is still recorded (parked, delivered with the count, payment, the review)', s.parked && s.card && s.wood &&
-     s.delivered && s.paid && s.review === 'ASKED' && ['placement', 'agenda', 'moisture', 'delivered', 'neat'].every((k) => s.checks[k]), s);
+     s.delivered && s.paid && s.review === 'ASKED' && ['placement', 'agenda', 'moisture', 'delivered', 'neat', 'cleanup', 'photo', 'shown'].every((k) => s.checks[k]), s);
 
   console.log('\n== the blocked FINISH card ==');
   await chrome.eval(`(function(){ var sh = HSFApp.getShift(); sh.stops.forEach(function (x) { if (x.status !== 'COMPLETE') { x.status = 'COMPLETE'; x.result.completedAt = Date.now(); } });

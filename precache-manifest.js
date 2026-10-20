@@ -76,8 +76,12 @@
    Back on the left and Help on the right; Home is the next thing and one red button; Prepare for tomorrow is the
    barn time, the stops, the wheelbarrow and the strap; a delivery is "Step 2 of 6" pages; a Done page; problem
    banners only when something is wrong; Help holds everything else. Archivo and Public Sans fonts (precached).
+   v84: 4.24.0 - driver-parity-1 (owner 2026-10-20: the old app's concepts must still be there): the arrival-time
+   text starts Drive there again; knock and say who you are; the photo match, cleanup and after photo, showing the
+   result, the review follow-up, pull away and the thank-you text are pages again; Show customer on every stop
+   page; the count starts at 0; practice is scored again and shows its result.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v83';
+self.HSF_CACHE = 'hsf-driver-v84';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

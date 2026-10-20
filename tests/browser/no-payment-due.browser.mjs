@@ -180,9 +180,10 @@ try {
   await chrome.screenshot('npd-1-makegood-card-390');
 
   console.log('\n== the payment step does not exist for him ==');
-  eq('he can stand at the last delivery step (the count)', await standAt(FREE_ORDER, 'count'), 'OK');
+  /* driver-parity-1: the last delivery page is showing the customer the result; the payment page comes after it. */
+  eq('he can stand at the last delivery step (showing the result)', await standAt(FREE_ORDER, 'final'), 'OK');
   await sleep(600);
-  eq('he confirms the count', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
+  eq('they are happy with it', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   ok('  the next page says so, once: no payment due', /No payment due\./.test(await screenText()) && !(await chrome.eval(`!!document.querySelector('[data-act="pay-method"]')`)));
   eq('he can move on', await tapNext(), 'OK');
@@ -218,9 +219,9 @@ try {
   ok('  and never UNPAID', !/UNPAID/.test(String(msg)), msg);
 
   console.log('\n== the paid Junior is exactly as it was ==');
-  eq('he can stand at the Junior’s last delivery step (the count)', await standAt(PAID_ORDER, 'count'), 'OK');
+  eq('he can stand at the Junior’s last delivery step (showing the result)', await standAt(PAID_ORDER, 'final'), 'OK');
   await sleep(600);
-  eq('he can move on', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-count-done"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
+  eq('he can move on', await chrome.eval(`(function(){ var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO'; b.click(); return 'OK'; })()`), 'OK');
   await sleep(700);
   const paidAfter = await stopFor(PAID_ORDER);
   /* The removal is conditional. A paid delivery still collects. */

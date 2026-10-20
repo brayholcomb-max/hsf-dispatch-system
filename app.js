@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.23.0';
+  var APP_BUILD = 'Driver build 4.24.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1159,6 +1159,8 @@
        current practice shift and nothing else. */
     lastSmsUrl: function () { return lastSmsUrl; },
     clearSmsForTest: function () { lastSmsUrl = null; },
+    /* The pages a stop would have (driver-parity suite): read only. */
+    stepSequenceForTest: function (s) { return s ? stepSequence(s) : null; },
     textCustomerForTest: function () {
       if (!practiceState.active) return { opened: false, refused: 'NOT_PRACTICE' };
       var s = (shift.stops || [])[0];
@@ -2013,7 +2015,11 @@
      * suite asserts on, and it is the difference between proving the adapter
      * addressed the fictitious number and merely believing it did. */
     var go = function () {
-      var url = 'sms:' + digits;
+      /* THE WORDS ARE FILLED IN TOO (driver-parity-1, coordinator 2026-10-20: "sms: with the body, plus copy"). The
+         Operator opens Messages the same way (operator.js textInMessages): iOS reads `sms:<number>&body=`, others
+         `?body=`. The words are still copied first, so a Messages that drops the body leaves nothing lost. */
+      var sep = /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent || '') ? '&' : '?';
+      var url = 'sms:' + digits + sep + 'body=' + encodeURIComponent(text);
       lastSmsUrl = url;
       /* The stop and the step are already in the URL hash, and iOS returns to
          this page rather than reloading it — so coming back from Messages lands
@@ -2033,7 +2039,7 @@
 
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(function () {
-        toast('Copied. Paste it in your texting app.');
+        toast('The words are filled in, and copied too.');
         go();
       }, function () {
         /* THE ONE CASE WHERE MESSAGES MUST NOT OPEN. */
@@ -3352,9 +3358,12 @@
      are now the design's: drive there and park, say the agenda, the moisture test, placement, stack and count,
      payment (or "no payment this trip"), and the review on the last trip. "Step 2 of 6" replaces the tabs. The
      header's Back steps to the page before (never browser history), and nothing is erased by walking back. */
+  /* driver-parity-1 (owner 2026-10-20: "concepts and progressions from the old app must still be there"): the photo
+     match, the cleanup and completion photo, showing the customer the result, and the thank-you text with the
+     COMPLETE update are pages again, in the same style. */
   var RD_PAGE_STEPS = {
-    navigate: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, video: 1,
-    payment: 1, nopay: 1, review: 1
+    navigate: 1, door: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1,
+    video: 1, payment: 1, nopay: 1, review: 1, complete: 1
   };
   function rdPages(s) {
     return stepSequence(s).filter(function (x) { return RD_PAGE_STEPS[x]; });
@@ -3369,39 +3378,39 @@
   }
 
   /* A STOP SAVED BY AN OLDER BUILD lands on the page that now holds its step. Nothing recorded moves. */
-  var RD_OLD_STEPS = { parked: 1, card: 1, presentQ: 1, photomatch: 1, cleanup: 1, photo: 1, final: 1, pullaway: 1 };
+  var RD_OLD_STEPS = { parked: 1, card: 1, presentQ: 1, cleanup: 1, pullaway: 1 };
   function rdNormalizeStep(s) {
     var f = s.flow;
-    if (!f || !RD_OLD_STEPS[f.step] || s.status !== 'PENDING') return;
+    if (!f || s.status !== 'PENDING') return;
     var st = f.step;
+    var seq = stepSequence(s);
+    if (!RD_OLD_STEPS[st] && seq.indexOf(st) !== -1) return;
     if (st === 'parked' || st === 'card' || st === 'presentQ') {
-      f.step = !f.parked ? 'navigate' : (f.present === false ? 'absent' : 'agenda');
+      f.step = !f.parked ? 'navigate' : (f.present === false ? 'absent' : (f.present === true ? 'agenda' : 'door'));
     } else if (st === 'pullaway') {
       f.step = 'complete';
+    } else if (st === 'cleanup') {
+      /* The cleanup is said on the photo page now (driver-parity-1). */
+      f.step = 'photo';
     } else {
-      var seq = stepSequence(s);
+      /* A step this stop no longer has (a photo match on a Freshman, say): the page after the count, or the count. */
       var ci = seq.indexOf('count');
       var countOk = !!(f.checks.delivered && f.checks.neat) && countSatisfied(s) && (s.pkg !== 'CUSTOM' || f.customFinal);
       f.step = (!countOk || ci === -1) ? 'count' : seq[ci + 1];
     }
-    if (stepSequence(s).indexOf(f.far) === -1) f.far = f.step;
+    if (seq.indexOf(f.far) === -1) f.far = f.step;
   }
 
   /* The bottom bar of a delivery page: an optional text button above the one main button. */
   function rdStepBar(textHtml, mainHtml) { return (textHtml || '') + mainHtml; }
 
-  /* What the main button of the LAST page does: finish the stop (the same FINISH STOP, milestones and all). */
-  function rdIsLastPage(s) {
-    var seq = stepSequence(s);
-    var i = seq.indexOf(s.flow.step);
-    return i !== -1 && seq[i + 1] === 'complete';
-  }
-  function rdNextAct(s) { return rdIsLastPage(s) && s.status === 'PENDING' && !s.reopened ? 'rd-finish' : 'step-next'; }
-  /* On to the next page, inside a withStop mutation. Never past the last page: finishing is rd-finish. */
+  /* The last page is the thank-you and FINISH THE STOP again (driver-parity-1), so every other page just moves on. */
+  function rdNextAct() { return 'step-next'; }
+  /* On to the next page, inside a withStop mutation. */
   function rdAdvance(s) {
     var seq = stepSequence(s);
     var i = seq.indexOf(s.flow.step);
-    if (i !== -1 && i < seq.length - 1 && seq[i + 1] !== 'complete') s.flow.step = seq[i + 1];
+    if (i !== -1 && i < seq.length - 1) s.flow.step = seq[i + 1];
   }
 
   /* D5. DRIVE THERE, THEN "I'M PARKED". The stop timer starts on the tap, as it always did. */
@@ -3414,6 +3423,8 @@
         stepLabelHtml(s),
         '<h1 class="rd-h1">Drive to ' + esc(s.name || 'the next stop') + '</h1>',
         '<p class="rd-addr">' + addrHtml(addr) + '</p>',
+        f.etaTextSent && s.plannedEta ? '<p class="rd-sub" data-eta-sent="1">' + esc(rdFirst(s)) + ' was told about <b>' +
+          esc(fmtTime12(s.plannedEta)) + '</b>.</p>' : '',
         /* A note on the order (a gate code, a dog) is read before he walks up, so it is here, only when there is one. */
         String(s.notes || '').trim() ? '<div class="rd-box" data-order-notes="1"><span class="rd-note-label">Note on the order</span>' +
           '<span class="rd-note-text">' + esc(String(s.notes).trim()) + '</span></div>' : '',
@@ -3436,6 +3447,103 @@
           : ''
       ]),
       actionbar: rdMain('I’m parked', 'rd-parked', { id: s.id }, woodUnknown)
+    };
+  }
+
+  /* D5, FIRST HALF: TEXT THE CUSTOMER YOUR ARRIVAL TIME (driver-parity-1, owner 2026-10-20).
+     Every customer text says "your driver will text you an exact arrival time when he leaves", so the ETA text is
+     part of Drive there again, exactly as the old NAVIGATE / SEND ETA step had it: open the map, read the arrival
+     time, the app adds HSF's 5 minute buffer and writes the text, he sends it, and the button that says it went is
+     the one that starts the drive (ETA_SENT, then STARTED_DRIVING, the same records in the same order). A live
+     estimate that breaks the promised window says CALL, because a text is not enough when a promise moves. */
+  function rdEtaTold(s) { return s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : ''; }
+  function rdEtaDefault(s, told) {
+    return SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
+      driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]' });
+  }
+  function rdPromiseCall(s, told) {
+    var breach = told ? promiseBreach(s, told) : null;
+    if (!breach) return '';
+    return rdBanner('promise', 'Call ' + rdFirst(s) + ' instead',
+      'You will get there at ' + fmtTime12(told) + '. They were promised ' + promiseWords(s) +
+        (breach.kind === 'LATE' ? '. This runs about ' + breach.by + ' minutes past it.'
+          : '. This is about ' + breach.by + ' minutes early.') + ' A text is not enough when a promise moves.',
+      phoneAction('Call ' + esc(rdFirst(s)), s.phone, 'btn--primary rd-main'));
+  }
+  function rdEtaPage(s) {
+    var f = s.flow;
+    var first = rdFirst(s);
+    var told = rdEtaTold(s);
+    var addr = String(s.address || '').trim();
+    var text = '', stale = false;
+    if (told) {
+      stale = f.prearrivalText !== null && f.prearrivalText !== undefined && f.prearrivalText.indexOf(fmtTime12(told)) === -1;
+      text = f.prearrivalText === null || f.prearrivalText === undefined ? rdEtaDefault(s, told) : f.prearrivalText;
+    }
+    var opened = !!f.etaTextOpenedAt;
+    var bar;
+    if (!told) bar = rdMain('Type the time your map shows', 'noop', null, true);
+    else if (stale) bar = rdMain('Fix the time in the text first', 'noop', null, true);
+    else if (!opened) bar = rdStepBar(rdTextBtn('I already sent it. Start driving', 'start-driving', { id: s.id, sent: 1 }),
+      rdMain('Text ' + esc(first), 'rd-eta-text', { id: s.id }));
+    else bar = rdStepBar(rdTextBtn('Text it again', 'rd-eta-text', { id: s.id }),
+      rdMain('I sent it. Start driving', 'start-driving', { id: s.id, sent: 1 }));
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1" data-eta-page="1">Text ' + esc(first) + ' your arrival time</h1>',
+        '<p class="rd-addr">' + addrHtml(addr) + '</p>',
+        '<p class="rd-label">1. Open your map to see when you get there</p>',
+        '<div class="rd-two">' +
+          extLinkAction('Google Maps', mapsUrl(addr), 'btn--ghost rd-quiet') +
+          extLinkAction('Waze', wazeUrl(addr), 'btn--ghost rd-quiet') +
+        '</div>',
+        '<p class="rd-label">2. Your map says you get there at</p>',
+        textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' }),
+        promiseWords(s) ? '<p class="rd-sub" data-promised="1">Promised: <b>' + esc(promiseWords(s)) + '</b></p>' : '',
+        told ? '<p class="rd-sub" data-told="' + esc(fmtTime12(told)) + '">' + esc(first) + ' will be told <b>' +
+          esc(fmtTime12(told)) + '</b>. That is 5 minutes to spare, on purpose.</p>' : '',
+        rdPromiseCall(s, told),
+        told ? '<p class="rd-label">3. Check the name and the time, then text it</p>' : '',
+        stale ? rdBanner('eta-stale', 'The text does not say ' + fmtTime12(told), 'The arrival time changed after you edited the text.',
+          rdQuiet('Use the new time', 'prearrival-reset', { id: s.id })) : '',
+        told ? textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 5 }) : '',
+        told ? lastNameFlagHtml(s) : ''
+      ]),
+      actionbar: bar
+    };
+  }
+
+  /* AT THE DOOR (owner 2026-10-20): walk up, knock or ring, and say who you are, before the agenda. The SOP's own
+     rule ("Greet them, use their name if you know it", HSF_OPERATING_STANDARD) in plain words, with the greeting
+     the customer texts use (recorded title and last name, else the first name). The customer answering is the
+     old "Is the customer here?"; nobody answering is the not-home path, unchanged. */
+  function rdDriverFirst() {
+    var n = pairedName() || canonicalDriverName() || '';
+    return firstNameOf(n) || n || 'your name';
+  }
+  function rdDoorWords(s) {
+    var greet = SOP.greetName(s.title, s.name);
+    return 'Hi' + (greet ? ' ' + greet : '') + ', I’m ' + rdDriverFirst() + ' with High School Firewood. ' +
+      'I’m here with your firewood delivery.';
+  }
+  function rdDoorPage(s) {
+    var first = rdFirst(s);
+    var early = new Date().getHours() < 8;
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Walk to the door</h1>',
+        '<p class="rd-big">Knock or ring the bell. When ' + esc(first) + ' answers, say who you are.</p>',
+        '<p class="rd-label">Say something like this</p>',
+        '<div class="rd-say" data-say="door">“' + esc(rdDoorWords(s)) + '”</div>',
+        s.expectedHome === 'NO' ? '<p class="rd-sub" data-expected-absent="1">The order says ' + esc(first) +
+          ' may not be home. If so, do not knock: tap ' + esc(first) + ' isn’t here.</p>' : '',
+        early && s.expectedHome !== 'NO' ? '<p class="rd-sub" data-before-8="1">Before 8 AM, do not knock unless ' + esc(first) +
+          ' is expecting you.</p>' : ''
+      ]),
+      actionbar: rdStepBar(rdTextBtn(esc(first) + ' isn’t here', 'flow-present', { id: s.id, v: 'no' }),
+        rdMain(esc(first) + ' answered', 'flow-present', { id: s.id, v: 'yes' }))
     };
   }
 
@@ -3467,9 +3575,11 @@
             p.important ? { standout: true, flag: 'WHEN THEY PAY' } : null);
         }).join('') + '</div>'
       ]),
-      actionbar: rdStepBar(
-        rdTextBtn(esc(first) + ' isn’t here', 'flow-present', { id: s.id, v: 'no' }),
-        rdMain(ok ? 'Done, next' : 'Tick all 5 to go on', 'step-next', { id: s.id }, !ok))
+      /* "<name> isn't here" is on the door page now (driver-parity-1): by the agenda the customer has answered. */
+      actionbar: f.present === true
+        ? rdMain(ok ? 'Done, next' : 'Tick all 5 to go on', 'step-next', { id: s.id }, !ok)
+        : rdStepBar(rdTextBtn(esc(first) + ' isn’t here', 'flow-present', { id: s.id, v: 'no' }),
+            rdMain(ok ? 'Done, next' : 'Tick all 5 to go on', 'step-next', { id: s.id }, !ok))
     };
   }
 
@@ -3526,20 +3636,37 @@
       var n = parseInt(d, 10);
       return isFinite(n) && n >= 0 ? n : 0;
     }
-    var have = stopSectionTotal(s, sec);
-    /* A fill-my-space order never starts at its planning estimate: "DO NOT STOP AT" the estimate (0082). He counts
-       up from what is stacked. */
-    if (isFillStop(s)) return have;
-    return have > 0 ? have : rdTargetFor(s, sec);
+    /* THE COUNT STARTS AT 0 AND COUNTS UP (owner 2026-10-20). It used to start at the expected number, and a driver
+       who tapped up from there lost his place. What is already recorded is where it resumes. */
+    return stopSectionTotal(s, sec);
   }
   function rdCounterHtml(s, sec) {
     var v = rdCountValue(s, sec);
+    var target = s.pkg === 'CUSTOM' ? 0 : stopTargetCount(s, stdPk(s));
+    var loads = (s.flow.rdLoads && s.flow.rdLoads[sec]) || [];
     return '<div class="rd-counter" data-counter="' + sec + '">' +
       btn('&minus;', 'rd-count-adj', 'btn--ghost', { id: s.id, sec: sec, n: -1 }) +
       '<input type="number" inputmode="numeric" min="0" aria-label="Pieces stacked" data-bind="stop.' + esc(s.id) +
         '.flow.countDraft.' + sec + '" value="' + v + '">' +
       btn('+', 'rd-count-adj', 'btn--ghost', { id: s.id, sec: sec, n: 1 }) +
-    '</div>';
+    '</div>' +
+    (target && !isFillStop(s) ? '<p class="rd-of" data-of="' + sec + '">' + v + ' of ' + target + '</p>' : '') +
+    /* ONE WHEELBARROW AT A TIME (the old load-by-load counter): type this load, Add, and the total builds up. */
+    '<div class="rd-load"><input type="number" inputmode="numeric" min="1" id="rdload-' + esc(s.id) + '-' + sec +
+      '" placeholder="This wheelbarrow" aria-label="Pieces in this wheelbarrow">' +
+      btn('Add', 'rd-count-load', 'btn--ghost', { id: s.id, sec: sec }) + '</div>' +
+    (loads.length ? '<p class="rd-sub small" data-loads="' + sec + '">Loads: ' + loads.join(' + ') + '</p>' : '');
+  }
+  /* "Buy more, pay less" (the old Better Value card): a custom count close to the next package. Never forced. */
+  function rdBetterValueHtml(s, total) {
+    if (s.pkg !== 'CUSTOM' || isFillStop(s) || s.bvDismissed || total <= 0) return '';
+    var bv = Pricing.betterValue(total, stdPk(s));
+    if (!bv) return '';
+    var label = SOP.PACKAGE_META[bv.pkg].label;
+    return '<div class="rd-box" data-better-value="' + esc(bv.pkg) + '"><b>Better value:</b> add ' + bv.addPieces + ' piece' +
+      (bv.addPieces === 1 ? '' : 's') + ' and it is a ' + esc(label) + ' for only $' + esc(money(fromCents(bv.addCents))) + ' more.' +
+      '<div class="rd-two" style="margin-top:10px">' + rdQuiet('Upgrade to ' + esc(label), 'bv-upgrade', { id: s.id, v: bv.pkg }) +
+      rdQuiet('Keep custom', 'bv-keep', { id: s.id }) + '</div></div>';
   }
   function rdCountTotal(s) {
     var t = 0;
@@ -3570,8 +3697,8 @@
     } else if (s.pkg === 'CUSTOM') {
       main = rdMain('Customer said stop: ' + total + ' stacked', 'rd-count-done', { id: s.id, v: 'CUSTOMER_SAID_STOP' }, total <= 0);
     } else {
-      main = rdMain(exactOff ? 'A Freshman is exactly ' + target : total + ' stacked', 'rd-count-done', { id: s.id },
-        total <= 0 || exactOff);
+      main = rdMain(total <= 0 ? 'Count what you stack' : (exactOff ? 'A Freshman is exactly ' + target : total + ' stacked'),
+        'rd-count-done', { id: s.id }, total <= 0 || exactOff);
     }
     return {
       html: rdPage('', [
@@ -3580,10 +3707,169 @@
         isFillStop(s) ? fillTargetHtml(s) : '<p class="rd-addr">' + what + '</p>',
         '<p class="rd-label" style="margin-top:8px">How many did you stack?</p>',
         counters,
+        rdBetterValueHtml(s, total),
         s.pkg === 'CUSTOM' && f.customFinal
           ? '<p class="rd-sub">Final count recorded: ' + stopSectionTotal(s, 0) + ' pieces. Change it above if it is wrong.</p>' : ''
       ]),
       actionbar: main
+    };
+  }
+
+  /* THE PHOTO MATCH (driver-parity-1). The customer is buying the amount in the official photo, so the finished
+     wood is compared with it before the customer sees it: volume, never stack shape. A count far from the target
+     asks for a recount first, as it always did. A Senior is three Junior sections, each matched. */
+  function rdPhotoMatchPage(s) {
+    var f = s.flow;
+    var pkgs = stopPhotoPackages(s);
+    var primary = pkgs.length ? pkgs[0] : s.pkg;
+    var meta = SOP.PACKAGE_META[primary] || SOP.PACKAGE_META[s.pkg];
+    var label = s.pkg === 'SENIOR' ? 'Junior' : (meta ? meta.label : '');
+    var sections = sectionCount(s);
+    var target = stopTargetCount(s, stdPk(s));
+    var photos = (pkgs.length > 1 ? pkgs : [primary]).map(function (k) {
+      var m = SOP.PACKAGE_META[k] || meta;
+      var l = k === 'SENIOR' ? 'Junior' : m.label;
+      return '<figure class="refphoto rd-ref"><img src="' + m.photo + '" alt="Official ' + esc(l) +
+        ' package reference photo"><figcaption class="refphoto-cap">Official ' + esc(l) + '</figcaption></figure>';
+    }).join('');
+    var recheck = '';
+    for (var i = 0; i < sections; i++) {
+      if (f.visual[i] === 'RECHECK') {
+        recheck += rdBanner('recheck', 'Count again' + (sections > 1 ? ', section ' + (i + 1) : ''),
+          'You recorded ' + stopSectionTotal(s, i) + '. About ' + target + ' is expected. Count again and look again.',
+          rdQuiet('I rechecked. It matches', 'visual-confirm', { id: s.id, sec: i }));
+      }
+    }
+    var adjusting = [0, 1, 2].some(function (i) { return f.visual[i] === 'ADJUST' || f.visual[i] === 'MORE' || f.visual[i] === 'LESS'; });
+    var ticks = '';
+    if (sections > 1) {
+      for (var j = 0; j < sections; j++) {
+        ticks += rdTick('vis' + j, 'Section ' + (j + 1) + ' matches the Junior photo', f.visual[j] === 'MATCHES', 'visual-set',
+          { id: s.id, sec: j, v: 'MATCHES' });
+      }
+    }
+    var ok = visualSatisfied(s);
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">' + (sections > 1 ? 'Does each section look like the photo?' : 'Does it look like the photo?') + '</h1>',
+        photos,
+        '<p class="rd-sub">The amount of wood, not the shape of the stack. Short? Add wood. Not sure? A little generous beats short.</p>',
+        adjusting ? '<p class="rd-strong" data-adjust="1">Add wood until it matches' + (sections > 1 ? '' : ', then tap It matches') + '.</p>' : '',
+        recheck,
+        ticks ? '<div class="rd-ticks" data-match="sections">' + ticks + '</div>' : ''
+      ]),
+      actionbar: sections > 1
+        ? rdMain(ok ? 'Done, next' : 'Match each section', 'step-next', { id: s.id }, !ok)
+        : (f.visual[0] === 'RECHECK'
+            ? rdStepBar(rdTextBtn('Fix the count', 'step-back', { id: s.id }), rdMain('I rechecked. It matches', 'visual-confirm', { id: s.id, sec: 0 }))
+            : rdStepBar(rdTextBtn('It looks short. I’ll add wood', 'visual-set', { id: s.id, sec: 0, v: 'ADJUST' }),
+                rdMain('It matches the ' + esc(label) + ' photo', 'visual-set', { id: s.id, sec: 0, v: 'MATCHES' })))
+    };
+  }
+
+  /* CLEAN UP, THEN THE AFTER PHOTO (driver-parity-1; owner 2026-10-20: an after photo of the finished stack at
+     every stop). One tap opens the camera, a retake is one more tap, and the photo is recorded against the stop
+     (a PHOTO event, the checkpoint's photo status and COMPLETE's photo_sent, the same facts the old completion
+     photo wrote). Production has no photo storage bound yet, so the picture itself stays on this phone until it is
+     sent to the owner from the share sheet; "Send it to the owner" is that, and a stop with no signal keeps going
+     and says the photo is still to send. */
+  var rdPhotoFiles = {};
+  var rdPhotoUrls = {};
+  function rdCameraButton(s, label, cls) {
+    return '<label class="btn ' + cls + ' rd-cam" data-cam="' + esc(s.id) + '">' + label +
+      '<input type="file" accept="image/*" capture="environment" class="rd-cam-input" data-photo-stop="' + esc(s.id) + '"></label>';
+  }
+  function rdPhotoThumb(s) {
+    var file = rdPhotoFiles[s.id];
+    if (file && !rdPhotoUrls[s.id]) {
+      try { rdPhotoUrls[s.id] = URL.createObjectURL(file); } catch (e) { rdPhotoUrls[s.id] = ''; }
+    }
+    var at = s.flow.afterPhotoAt ? fmtClock(s.flow.afterPhotoAt) : '';
+    return rdPhotoUrls[s.id]
+      ? '<figure class="rd-thumb" data-after-photo="1"><img src="' + esc(rdPhotoUrls[s.id]) + '" alt="After photo of ' + esc(s.name || 'this stop') + '"></figure>'
+      : '<p class="rd-sub" data-after-photo="1">After photo taken' + (at ? ' at ' + esc(at) : '') + '.</p>';
+  }
+  function rdCanShareFile(file) {
+    try { return !!(file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); }
+    catch (e) { return false; }
+  }
+  /* A PHOTO TAKEN IS RECORDED THE WAY THE OLD COMPLETION PHOTO WAS: checks.photo (the checkpoint's photo status and
+     the step gate), photoSent when it reaches the owner (COMPLETE's photo_sent), plus a PHOTO event on the stop
+     (an event type the server has always accepted) saying when it was taken and whether it was a retake. */
+  function rdTakePhoto(id, file) {
+    var s = getStop(id);
+    if (!s || !file) return;
+    rdPhotoFiles[id] = file;
+    if (rdPhotoUrls[id]) { try { URL.revokeObjectURL(rdPhotoUrls[id]); } catch (e) { /* gone */ } rdPhotoUrls[id] = ''; }
+    var f = s.flow;
+    f.checks.photo = true;
+    f.afterPhotoAt = Date.now();
+    f.afterPhotoCount = (f.afterPhotoCount || 0) + 1;
+    f.photoSent = false;
+    sharedMirror('PHOTO', s, { kind: 'AFTER', taken_at: new Date(f.afterPhotoAt).toISOString(), content_type: file.type || '',
+      bytes: file.size || 0, retake: f.afterPhotoCount > 1, sent_to_owner: false, stored: 'PHONE' },
+      { eventId: milestoneEventId(s, 'PHOTO') + '-' + f.afterPhotoCount });
+    saveShift();
+    sharedCheckpoint('STEP', s);
+    render();
+  }
+  function rdMarkPhotoSent(s) {
+    if (!s || s.flow.photoSent) return;
+    s.flow.photoSent = true;
+    sharedMirror('PHOTO', s, { kind: 'AFTER', sent_to_owner: true, at: new Date().toISOString() },
+      { eventId: milestoneEventId(s, 'PHOTO') + '-sent-' + (s.flow.afterPhotoCount || 1) });
+  }
+  document.addEventListener('change', function (e) {
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains('rd-cam-input')) return;
+    var file = t.files && t.files[0];
+    if (file) rdTakePhoto(t.getAttribute('data-photo-stop'), file);
+  });
+  function rdPhotoPage(s) {
+    var f = s.flow;
+    var owner = settings.operatorPhone || '(404) 555-0188';
+    var taken = !!f.checks.photo;
+    var file = rdPhotoFiles[s.id];
+    var sendHtml = '';
+    if (taken) {
+      sendHtml = f.photoSent
+        ? '<p class="rd-sub" data-photo-sent="1">Sent to the owner.</p>'
+        : '<p class="rd-sub" data-photo-sent="0">Not sent to the owner yet. Send it now, or when you have signal.</p>' +
+          (rdCanShareFile(file) ? rdQuiet('Send it to the owner', 'rd-photo-send', { id: s.id }) : '') +
+          rdTextBtn('I texted it to the owner (' + esc(owner) + ')', 'rd-photo-sent', { id: s.id });
+    }
+    var bar;
+    if (!f.checks.cleanup) bar = rdMain('Clean up first', 'noop', null, true);
+    else if (!taken) bar = rdCameraButton(s, 'Take the after photo', 'btn--primary rd-main');
+    else bar = rdStepBar(rdCameraButton(s, 'Retake the photo', 'btn--quiet rd-text'), rdMain('Next', 'step-next', { id: s.id }));
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Clean up, then take the after photo</h1>',
+        '<p class="rd-sub">Blow or sweep the bark and chips off the stack, where you unloaded, and the path.</p>',
+        rdTick('cleanup', 'I cleaned up with my blower or broom', !!f.checks.cleanup, 'flow-work-check', { id: s.id }),
+        '<p class="rd-label" style="margin-top:12px">Then one photo of the finished stack</p>',
+        taken ? rdPhotoThumb(s) : '<p class="rd-sub">The whole stack, in good light. It goes to the owner.</p>',
+        sendHtml
+      ]),
+      actionbar: bar
+    };
+  }
+
+  /* SHOW THE CUSTOMER THE RESULT (driver-parity-1). The agenda promises "after you're 100% satisfied, we'll collect
+     payment", so the finished wood is shown before the money, with one true thing done beyond the job. */
+  function rdFinalPage(s) {
+    var first = rdFirst(s);
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Show ' + esc(first) + ' the finished wood</h1>',
+        '<div class="rd-say" data-say="final">Show them the stack. Tell them one true thing you did beyond the job: ' +
+          'a neat, steady stack, the wood off the ground, the area cleaned, a problem solved. Make reasonable changes until they are happy.</div>'
+      ]),
+      actionbar: rdStepBar(rdTextBtn(esc(first) + ' says it looks wrong or short', 'qt-dispute', { id: s.id }),
+        rdMain(esc(first) + ' is happy with it', 'rd-shown', { id: s.id }))
     };
   }
 
@@ -3615,14 +3901,31 @@
     var g = stepGate(s);
     var chosen = RD_PAY.filter(function (p) { return p[0] === r.payMethod; })[0];
     var extra = '';
+    /* THE NAME ON AN ELECTRONIC PAYMENT (driver-parity-1, the old payer-name field): it goes into the COMPLETE update
+       and is how the owner finds the payment in Venmo or Chase. */
+    var payerField = field('Name on the ' + (r.payMethod === 'VENMO' ? 'Venmo' : 'Zelle') + ' payment',
+      textInput('stop.' + s.id + '.result.payerName', r.payerName, { placeholder: 'The name it shows' }));
     if (r.payMethod === 'VENMO') {
-      extra = rdQuiet('Show the Venmo code', 'qt-qrshow', { id: s.id, v: 'venmo' });
+      extra = rdQuiet('Show the Venmo code', 'qt-qrshow', { id: s.id, v: 'venmo' }) + payerField;
     } else if (r.payMethod === 'ZELLE') {
       extra = settings.zelleRecipient
         ? rdQuiet('Show the Zelle code', 'qt-qrshow', { id: s.id, v: 'zelle' }) +
           rdTick('zelleNameConfirmed', first + ' saw it go to ' + ZELLE_BUSINESS_NAME, !!r.zelleNameConfirmed,
-            'zelle-confirm', { id: s.id })
+            'zelle-confirm', { id: s.id }) + payerField
         : '<p class="rd-sub">Zelle is not set up on this phone. Pick another way, or Didn’t pay.</p>';
+    } else if (r.payMethod === 'CASH') {
+      extra = '<p class="rd-sub">Do not count the cash in front of them.</p>';
+    } else if (r.payMethod === 'CHECK') {
+      extra = '<p class="rd-sub">Made out to High School Firewood.</p>';
+    }
+    /* More than what is owed: electronic money is in an HSF account (the owner reviews it); cash over the amount is a
+       tip only if the driver keeps it apart (the old warning). */
+    var colC = toCents(parseMoney(r.amountCollected));
+    var dueCx = stopDueCents(s);
+    if (r.payMethod && r.payMethod !== 'UNPAID' && dueCx && colC > dueCx) {
+      extra += (r.payMethod === 'VENMO' || r.payMethod === 'ZELLE')
+        ? '<p class="rd-sub" data-overpay="1">That is more than the $' + esc(money(fromCents(dueCx))) + ' owed. It went to HSF, so the owner reviews it. It is not a tip you already have.</p>'
+        : '<p class="rd-sub" data-overpay="1">That is more than the $' + esc(money(fromCents(dueCx))) + ' owed. A tip goes in the tip field, not here.</p>';
     }
     var label = !r.payMethod ? 'Pick one' : (g.ok ? chosen[2] : (g.why || 'Pick one'));
     return {
@@ -3630,6 +3933,9 @@
         stepLabelHtml(s),
         '<p class="rd-sub">' + esc(first) + ' owes</p>',
         '<p class="rd-money" data-owes="' + esc(money(due)) + '">$' + esc(money(due)) + '</p>',
+        s.service === 'DUMPED' ? '<p class="rd-sub" data-dumped="1">' + (s.atDoorDump
+          ? 'Dumped at the door: they ordered stacking, so there is no 2.5% discount.'
+          : 'Dumped: the 2.5% discount is already in this amount.') + '</p>' : '',
         '<p class="rd-strong" style="margin-top:14px">How did ' + esc(first) + ' pay?</p>',
         '<div class="rd-choices">' + RD_PAY.map(function (p) {
           return rdChoice(p[1], 'pay-method', r.payMethod === p[0], { id: s.id, v: p[0] });
@@ -3653,9 +3959,44 @@
      already reviewed is thanked, never asked again (the same person rule as before). */
   function rdReviewPage(s) {
     var first = rdFirst(s);
+    var r = s.result;
     var onFile = String(s.reviewOnFile || '').trim();
     var already = s.reviewStatus === 'ALREADY' || !!onFile;
     var ask = s.flow.present === false ? SOP.MESSAGES.reviewRequestVideo : SOP.MESSAGES.reviewRequest;
+    /* AFTER "I ASKED", WHAT HAPPENED (driver-parity-1, the old rule): a customer who wants the link texted gets it
+       in the thank-you text on the last page; skipping this question used to drop that link. */
+    if (r.reviewOutcome === 'ASKED') {
+      return {
+        html: rdPage('', [
+          stepLabelHtml(s),
+          '<h1 class="rd-h1">What happened when you asked?</h1>',
+          '<div class="rd-choices" data-review-detail="1">' +
+            rdChoice('They scanned the code', 'review-agreed', r.reviewDetail === 'SCANNED', { id: s.id, v: 'scanned' }) +
+            rdChoice('They want the link texted', 'review-agreed', r.reviewDetail === 'NEEDS_LINK', { id: s.id, v: 'link' }) +
+            rdChoice('They didn’t say yes', 'review-agreed', r.reviewDetail === 'NO_COMMIT', { id: s.id, v: 'no' }) +
+          '</div>',
+          '<p class="rd-sub">They want it texted: the link goes into your thank-you text.</p>',
+          rdQuiet('Show the review code', 'qt-qrshow', { id: s.id, v: 'review' })
+        ]),
+        actionbar: rdStepBar(rdTextBtn('I didn’t ask after all', 'rd-review', { id: s.id, v: 'not' }),
+          rdMain(r.reviewDetail ? 'Next' : 'Pick one', 'step-next', { id: s.id }, !r.reviewDetail))
+      };
+    }
+    /* NOT ASKED NEEDS A REASON (the old rule), and the owner reads it: already reviewed, or something is not right
+       yet and HSF asks later once it is put right. */
+    if (r.reviewOutcome === 'NOT ASKED') {
+      var why = String(r.issue || '').trim();
+      return {
+        html: rdPage('', [
+          stepLabelHtml(s),
+          '<h1 class="rd-h1">Why didn’t you ask?</h1>',
+          '<p class="rd-sub">Something not right yet, or they already reviewed? Say so. The owner reads this.</p>',
+          textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'A short, true reason' })
+        ]),
+        actionbar: rdStepBar(rdTextBtn('I asked after all', 'rd-review', { id: s.id, v: 'asked' }),
+          rdMain(why ? 'Next' : 'Type the reason', 'step-next', { id: s.id }, !why))
+      };
+    }
     if (already) {
       var who = onFile ? (firstNameOf(onFile) || onFile) : first;
       return {
@@ -3680,8 +4021,54 @@
         '<p class="rd-sub">Ask everyone the same way. Never ask for stars or for them to mention you.</p>',
         rdQuiet('Show the review code', 'qt-qrshow', { id: s.id, v: 'review' })
       ]),
-      actionbar: rdStepBar(rdTextBtn('Not a good moment', 'rd-review', { id: s.id, v: 'not' }),
+      actionbar: rdStepBar(rdTextBtn('I didn’t ask', 'rd-review', { id: s.id, v: 'not' }),
         rdMain('I asked', 'rd-review', { id: s.id, v: 'asked' }))
+    };
+  }
+
+  /* THE LAST PAGE: PULL AWAY, THANK THEM, FINISH (driver-parity-1). The old Pull away, thank-you and COMPLETE steps
+     on one page, one thing at a time: pull away and park out of their view before the phone comes out; then the
+     thank-you text (with the review link when they asked for it, or by default when nobody was home) and anything
+     the owner should know; FINISH THE STOP writes COMPLETE and the COMPLETE update for the owner. */
+  function rdCompletePage(s) {
+    var f = s.flow;
+    var r = s.result;
+    var first = rdFirst(s);
+    if (s.status !== 'PENDING' || s.reopened) return renderStepComplete(s);
+    if (!f.pulledAway) {
+      return {
+        html: rdPage('', [
+          stepLabelHtml(s),
+          '<h1 class="rd-h1">Pull away first</h1>',
+          '<div class="rd-say">Drive a few houses away and park safely, out of ' + esc(first) + '’s view, before you use your phone.</div>'
+        ]),
+        actionbar: rdMain('I pulled away and parked', 'flow-pulledaway', { id: s.id })
+      };
+    }
+    var thankText = f.thankYouText === null || f.thankYouText === undefined ? composeThankYou(s) : f.thankYouText;
+    var photoOwed = f.checks.photo && !f.photoSent;
+    /* CHECK THE PAYMENT (the old Complete step's first card): what this phone recorded, before he finishes. */
+    var payLine = !paymentDue(s) ? noPayWords(s)
+      : r.payMethod === 'UNPAID' || !r.payMethod ? 'UNPAID $' + money(fromCents(stopDueCents(s)))
+      : r.payMethod + (String(r.amountCollected || '').trim() === '' ? ' (amount not seen)' : ' $' + money(parseMoney(r.amountCollected)));
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Text ' + esc(first) + ' thank you</h1>',
+        '<p class="rd-sub" data-pay-line="1">Payment recorded: <b>' + esc(payLine) + '</b>' +
+          (r.payerName ? ' (' + esc(r.payerName) + ')' : '') + '</p>',
+        photoOwed ? rdBanner('photo-owed', 'The after photo is not sent yet', 'Send it to the owner when you have signal.',
+          rdQuiet('I sent it', 'rd-photo-sent', { id: s.id })) : '',
+        f.present !== false ? field('Something you talked about (optional)', textInput('stop.' + s.id + '.result.conversationTopic',
+          r.conversationTopic, { placeholder: 'e.g. baseball season' }), 'Only if it is true. Leave it blank otherwise.') : '',
+        textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: 5 }),
+        lastNameFlagHtml(s),
+        rdTick('thankYouSent', 'I sent the thank-you', !!f.thankYouSent, 'flow-absent-check', { id: s.id }),
+        field('Anything the owner should know? (optional)', textArea('stop.' + s.id + '.result.issue', r.issue,
+          { rows: 2, placeholder: 'Nothing' }))
+      ]),
+      actionbar: rdStepBar(rdTextBtn('Text ' + esc(first) + ' thank you', 'rd-thanks-text', { id: s.id }),
+        rdMain('Finish the stop', 'finish-stop', { id: s.id }))
     };
   }
 
@@ -3707,7 +4094,17 @@
         '<div class="rd-done-check" aria-hidden="true">&#10003;</div>',
         next ? '<h1 class="rd-h1">Stop done.</h1>' : '<h1 class="rd-h1">Route done. Nice work.</h1>',
         next ? '<p class="rd-next" data-next="1">Next: ' + words + '.</p>'
-          : (s ? '<p class="rd-next">' + esc(s.name || 'That stop') + ' is recorded.</p>' : '')
+          : (s ? '<p class="rd-next">' + esc(s.name || 'That stop') + ' is recorded.</p>' : ''),
+        /* THE COMPLETE UPDATE FOR THE OWNER (driver-parity-1): written to the Outbox by FINISH THE STOP, sent from
+           here, where the old Complete step had its Share. Quiet, and never a nag on Home. */
+        (function () {
+          if (!s || serverOnlyDone(s)) return '';
+          var e = obCompleteEntry(s);
+          if (!e) return '';
+          return e.status === 'SENT'
+            ? '<p class="rd-sub" data-complete-update="sent">Stop update sent to the owner.</p>'
+            : rdQuiet('Send the owner the stop update', 'complete-share', { id: s.id });
+        })()
       ]),
       /* After the last stop the design has no button. The day is not closed yet, though (where the truck ended
          up, HSF property back, location sharing off), so the one button left is finishing the day. */
@@ -4022,7 +4419,15 @@
         haveRoute && loadCount() <= 1 && loadHasFill(1) ? '<p class="rd-sub" data-fill-load="1">' + esc(FILL_LOAD_WORDS) + '</p>' : '',
         haveRoute && loadCount() <= 1 && shift.stops.length ? rdQuiet('See what goes on the truck', 'goto-load', { id: 1 }) : '',
         haveRoute ? '' : '<p class="rd-sub">Today\u2019s route is not on this phone yet. ' + esc(routeMissingWords(t)) + '</p>' +
-          rdQuiet(t.syncing ? 'Getting your route…' : 'Get today’s route', 'route-get')
+          rdQuiet(t.syncing ? 'Getting your route…' : 'Get today’s route', 'route-get'),
+        /* The old Start shift's other parts (driver-parity-1), quiet under the three ticks: the truck, the rest of the
+           departure checklist (fuel, water, shirt and the rest, optional since the 10/19 server change), and the start
+           notice for a day that starts away from the barn. */
+        '<div class="rd-list" data-start-more="1" style="margin-top:14px">' +
+          rdRow('Truck: ' + esc(truckLabel()), 'goto-truck', null, 'Different truck today? Tap here') +
+          rdRow('The rest of the checklist', 'goto-readiness', null, 'Fuel, water, shirt and the rest') +
+          rdRow('Starting away from the barn?', 'goto-startroute', null, 'Send the owner a start notice') +
+        '</div>'
       ]),
       actionbar: rdMain(label, 'start-route-now', null, !(ok && haveRoute))
     };
@@ -4059,8 +4464,13 @@
       s ? rdRow('Customer details and notes', 'goto-stopcard', { id: s.id }) : '',
       rdRow('Package photos and QR codes', 'goto-resources'),
       rdRow('Order calculator', 'goto-calculator'),
-      s && s.status === 'PENDING' && started ? rdRow('Text the customer when you will be there', 'goto-eta', { id: s.id }) : '',
+      s && s.status === 'PENDING' && started ? rdRow('Text a new arrival time', 'goto-eta', { id: s.id }) : '',
+      s ? '<button type="button" class="btn rd-row" data-show-customer="' + esc(s.id) + '"><span class="rd-row-txt">Show customer (photos and codes)</span></button>' : '',
       rdRow('All my stops', 'goto-stops'),
+      /* The required messages (driver-parity-1): every update for the owner, sent or still to send. */
+      rdRow('Messages to the owner', 'goto-outbox', null, obPending().length ? obPending().length + ' still to send' : 'All sent'),
+      started ? rdRow('Ask the owner for help or a reload', 'goto-operator') : '',
+      rdRow('Count what is on my truck', 'goto-loadcheck'),
       rdRow('Prepare for my next route', 'goto-checkapp'),
       rdRow('Before you leave checklist', 'goto-readiness'),
       started ? rdRow('Finish the day', 'goto-endroute') : ''
@@ -5757,20 +6167,35 @@
     return String((s && s.workKind) || '') === 'MAKE_GOOD';
   }
 
+  /* THE PHOTO MATCH APPLIES where the package has an official volume photo that decides it (Sophomore, Junior, a
+     Senior's three Junior sections, a mixed order's first standard package). A Freshman is decided by its exact
+     count and a custom order by the customer, so neither has the page. */
+  function photoMatchApplies(s) {
+    if (!s || s.pkg === 'CUSTOM') return false;
+    var pkgs = stopPhotoPackages(s);
+    var meta = SOP.PACKAGE_META[pkgs.length ? pkgs[0] : s.pkg];
+    return !!(meta && meta.visualGate);
+  }
+
   function stepSequence(s) {
-    /* THE PAGES OF A DELIVERY (driver-redesign-1, owner-approved design 2026-10-18), in the design's order:
-       drive there and park; at the door, the agenda; the moisture test; placement; stack and count; payment, or
-       the "no payment this trip" page; the review on the last trip; then the stop is finished. The old in-between
-       ticks (read the card, customer here?, photo match, cleanup, completion photo, show the result, pull away)
-       are not pages any more. Not one of them was a fact the server was waiting for: the facts the Operator
-       reads (STARTED_DRIVING, PARKED, DELIVERED with the count, PAYMENT, REVIEW_STATUS, COMPLETE) still leave
-       the phone from the same places. A stop that comes back from an older build lands on the page holding its
-       step (rdNormalizeStep). The not-home path keeps its own pages, unchanged. */
+    /* THE PAGES OF A DELIVERY. driver-redesign-1 (2026-10-18) made them one thing at a time; driver-parity-1
+       (owner 2026-10-20: "concepts and progressions from the old app must still be there") puts back every old
+       step that is a customer promise or produces a record, in the same style:
+         drive there, which starts with the arrival-time text (ETA_SENT) and the promise-at-risk call;
+         at the door, knock and say who you are; the agenda; the moisture test; placement; stack and count;
+         the photo match; clean up and the completion photo; show the customer the result; payment, or "no
+         payment this trip"; the review on the last trip (with the review link when they want it texted);
+         then pull away, the thank-you text and FINISH THE STOP (the COMPLETE update).
+       The not-home path keeps its own pages and gets the photo match and the photo page too. What stays folded:
+       "read the card" (its notes are on Drive there), "Customer here?" (the door page answers it), and "Pull
+       away" (the first half of the last page). A stop that comes back from an older build lands on the page
+       holding its step (rdNormalizeStep). */
     var seq = ['navigate'];
+    var match = photoMatchApplies(s) ? ['photomatch'] : [];
     if (s.flow.present === false) {
-      seq = seq.concat(['absent', 'count', 'video']);
+      seq = seq.concat(['absent', 'count'], match, ['photo', 'video']);
     } else {
-      seq = seq.concat(['agenda', 'moisture', 'placement', 'count']);
+      seq = seq.concat(['door', 'agenda', 'moisture', 'placement', 'count'], match, ['photo', 'final']);
     }
     /* A FREE DELIVERY HAS NO PAYMENT STEP AT ALL (5.0H.79): no method to choose, no gate demanding one, no
        UNPAID, nothing recorded about a payment that was never owed. What it has instead is one page saying so
@@ -5809,9 +6234,10 @@
     else if (from === 'video') {
       /* The wood is down when the video is being made: he lands on what comes after the count (payment), or on the
          count if it was never confirmed. */
-      var seq0 = stepSequence(s);
       var countOk = !!(s.flow.checks.delivered && s.flow.checks.neat) && countSatisfied(s) && (s.pkg !== 'CUSTOM' || s.flow.customFinal);
-      land = countOk ? seq0[seq0.indexOf('count') + 1] : 'count';
+      /* driver-parity-1: the photo was taken before the video, so he lands on showing the customer the result. */
+      land = !countOk ? 'count' : (photoMatchApplies(s) && !visualSatisfied(s)) ? 'photomatch'
+        : (s.flow.checks.photo && s.flow.checks.cleanup) ? 'final' : 'photo';
     }
     var seq = stepSequence(s);
     if (seq.indexOf(land) === -1) land = 'agenda';
@@ -5980,6 +6406,8 @@
       case 'parked': return { ok: f.parked };
       case 'card': return { ok: f.cardReviewed && f.enoughWood, why: 'Confirm the card and enough wood' };
       case 'presentQ': return { ok: f.present !== null, why: 'Answer whether the customer is here' };
+      /* At the door (driver-parity-1): knocked, said who he is, and the customer answered. */
+      case 'door': return { ok: f.present === true, why: 'Knock and say who you are' };
       case 'nopay': return { ok: true };
       case 'absent': return {
         ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
@@ -5999,7 +6427,8 @@
       };
       case 'photomatch': return { ok: visualSatisfied(s), why: 'Match the official photo' };
       case 'cleanup': return { ok: !!f.checks.cleanup, why: 'Confirm cleanup' };
-      case 'photo': return { ok: !!f.checks.photo, why: 'Take the completion photo first' };
+      /* The after photo, with the cleanup said first (driver-parity-1). */
+      case 'photo': return { ok: !!f.checks.photo && !!f.checks.cleanup, why: !f.checks.cleanup ? 'Clean up first' : 'Take the after photo first' };
       case 'final': return { ok: !!f.checks.shown, why: 'Show the customer the finished result' };
       /* Not home: the video to the customer AND the completion photo (the proof of the delivery). */
       case 'video': return {
@@ -6019,10 +6448,11 @@
         /* Never blocks beyond recording what actually happened. v4.6: ASKED
            also needs the follow-up answer — skipping it silently dropped the
            review link from the thank-you text for customers who wanted it. */
-        /* driver-redesign-1: "I asked" is a whole answer (ASKED with no detail is what the server already reads
-           as "asked, code offered"), and "Not a good moment" is a reason recorded without typing. */
+        /* driver-parity-1: back to the old rule. ASKED waits for what happened next (the review link goes into the
+           thank-you text when they want it texted), and NOT ASKED waits for the reason, which the owner reads. */
         var okR = !!rr.reviewOutcome &&
-          !(rr.reviewOutcome === 'NOT ASKED' && !String(rr.issue || '').trim() && !rr.reviewDetail);
+          !(rr.reviewOutcome === 'NOT ASKED' && !String(rr.issue || '').trim()) &&
+          !(rr.reviewOutcome === 'ASKED' && !rr.reviewDetail);
         var whyR = rr.reviewOutcome === 'NOT ASKED' ? 'A reason is required'
           : (rr.reviewOutcome === 'ASKED' && !rr.reviewDetail) ? 'Pick what happened after you asked'
           : 'Handle the review';
@@ -6282,14 +6712,18 @@
       case 'navigate': body = renderStepNavigate(s); break;
       case 'nopay': body = rdNoPayPage(s); break;
       case 'absent': body = renderAbsent(s); break;
+      case 'door': body = rdDoorPage(s); break;
       case 'agenda': body = rdAgendaPage(s); break;
       case 'placement': body = rdPlacementPage(s); break;
       case 'moisture': body = rdMoisturePage(s); break;
       case 'count': body = rdCountPage(s); break;
+      case 'photomatch': body = rdPhotoMatchPage(s); break;
+      case 'photo': body = rdPhotoPage(s); break;
+      case 'final': body = rdFinalPage(s); break;
       case 'video': body = renderStepVideo(s); break;
       case 'payment': body = rdPaymentPage(s); break;
       case 'review': body = rdReviewPage(s); break;
-      case 'complete': body = renderStepComplete(s); break;
+      case 'complete': body = rdCompletePage(s); break;
       default: body = renderStepNavigate(s);
     }
 
@@ -6306,7 +6740,10 @@
       showBack: true,
       rd: true,
       back: idx > 0 && s.status === 'PENDING' ? { act: 'step-back', id: s.id } : null,
-      html: (oldPage ? stepLabelHtml(s) : '') +
+      /* SHOW CUSTOMER on every page of a stop (owner 2026-10-20): photos and codes, one tap away. */
+      html: '<div class="rd-showbar"><button type="button" class="btn rd-chip" data-show-customer="' + esc(s.id) +
+          '">Show customer</button></div>' +
+        (oldPage ? stepLabelHtml(s) : '') +
         doorReadyHtml(s) +
         driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
       actionbar: body.actionbar || ''
@@ -6356,7 +6793,9 @@
       };
     }
 
-    /* D5: drive there, then "I'm parked". The ETA text that used to gate this page is on Help (Screens.eta). */
+    /* D5: first the arrival-time text (driver-parity-1: the old gate is back, as the first half of the page),
+       then drive there and "I'm parked". A stop already parked (an older build) is past it. */
+    if (s.status === 'PENDING' && !s.reopened && !s.flow.etaTextSent && !s.flow.parked) return rdEtaPage(s);
     return rdArrivePage(s);
   }
 
@@ -6437,15 +6876,16 @@
     var f = s.flow;
     return {
       html:
-        '<p class="sub">Aim for 30 to 60 seconds. Speak naturally — this is not a script-reading exercise.</p>' +
+        '<p class="sub">Aim for 30 to 60 seconds. Speak naturally. This is not a script-reading exercise.</p>' +
         SOP.VIDEO_STEPS.map(function (v) {
           return checkRow(v.id, v.text, !!f.videoChecks[v.id], 'flow-video-check', { data: { id: s.id } });
         }).join('') +
         '<div class="note note--info" style="margin-top:12px">After sending the video, ask one plain question:<br><strong>“' +
           esc(SOP.MESSAGES.reviewRequestVideo) + '”</strong></div>' +
         checkRow('videoSent', 'TAP TO CONFIRM: I sent the video to the customer', f.videoSent, 'flow-absent-check', { data: { id: s.id }, needsNet: true }) +
-        /* Nobody saw the wood go down: the photo of the stacked wood is the proof, and it is still required here. */
-        photoBlockHtml(s),
+        /* Nobody saw the wood go down: the photo of the stacked wood is the proof, and it is still required here. It is
+           taken on the page before (driver-parity-1); a stop that came from an older build still asks it here. */
+        (f.checks.photo ? '' : photoBlockHtml(s)),
       actionbar: rdMain(stepGate(s).ok ? 'Done, next' : (!f.checks.photo && f.videoSent ? 'Take the completion photo first' : 'Finish and send the video'),
         rdNextAct(s), { id: s.id }, !stepGate(s).ok)
     };
@@ -6936,17 +7376,15 @@
   /* Which SOP work-step checks apply (used by practice scoring). */
   var ABSENT_WORK_STEPS = ['delivered', 'neat', 'cleanup', 'visual', 'photo'];
 
-  /* driver-redesign-1: cleanup, the photo match, the completion photo and showing the result are no longer
-     pages, so practice no longer scores them. The SOP still describes all of them. */
-  var RD_UNSCORED_STEPS = ['cleanup', 'visual', 'photo', 'shown'];
   function workSteps(s) {
-    var absent = s.flow.present === false;
-    var steps = absent
-      ? SOP.PRESENT_STEPS.filter(function (st) { return ABSENT_WORK_STEPS.indexOf(st.id) !== -1; })
-      : SOP.PRESENT_STEPS;
-    /* ...except the completion photo when nobody was home: that photo is the proof, still required and scored. */
-    return steps.filter(function (st) { return RD_UNSCORED_STEPS.indexOf(st.id) === -1 || (absent && st.id === 'photo'); });
+    /* driver-parity-1: every old work step is on the path again (photo match, cleanup, after photo, showing the
+       result), so practice scores all of them, as it did before the redesign. */
+    if (s.flow.present === false) {
+      return SOP.PRESENT_STEPS.filter(function (st) { return ABSENT_WORK_STEPS.indexOf(st.id) !== -1; });
+    }
+    return SOP.PRESENT_STEPS;
   }
+
 
   function workStepsComplete(s) {
     return workSteps(s).every(function (st) {
@@ -7824,13 +8262,35 @@
           address: '1 Tutorial Way, Ball Ground',
           pkg: 'SOPHOMORE', service: 'STACKED',
           notes: 'TUTORIAL: this is a practice customer on a reserved fake number. ' +
-            'TEACHING: HSF copies the exact words FIRST, then opens Messages to ' +
-            'them. Hold and paste. If the copy fails, Messages does NOT open — ' +
-            'that is deliberate, because an empty addressed message is worse ' +
-            'than none. Switch to Messages, then come back: HSF puts you back ' +
-            'on the same step with the same message still owed.'
+            'TEACHING: the stop starts with the arrival-time text. Open your map, type the time it shows, ' +
+            'and HSF writes the text with 5 minutes to spare. Text opens Messages to the customer with the ' +
+            'words filled in (and copied too). If the copy fails, Messages does NOT open: an empty addressed ' +
+            'message is worse than none. Send it, come back, and tap I sent it. Start driving. Then do the ' +
+            'whole stop, and the thank-you text at the end the same way.'
         });
-      }
+      },
+      /* driver-parity-1: the tutorial walks the real stop, the ETA text first, and is scored like the old practice. */
+      checks: [
+        ['Typed the arrival time the map shows', function (s) { return !!s.flow.mapsArrival; }],
+        ['Opened the arrival-time text in Messages', function (s) { return !!s.flow.etaTextOpenedAt; }],
+        ['Said the ETA text was sent BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
+        ['Parked before touching the phone', chk('flow.parked')],
+        ['Knocked and said who you are', function (s) { return s.flow.present === true; }],
+        ['Explained the agenda', chk('flow.checks.agenda')],
+        ['Moisture demonstration', chk('flow.checks.moisture')],
+        ['Confirmed placement', chk('flow.checks.placement')],
+        ['Delivered and counted', chk('flow.checks.delivered')],
+        ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
+        ['Cleanup with blower or broom', chk('flow.checks.cleanup')],
+        ['After photo taken', chk('flow.checks.photo')],
+        ['Showed result / above-and-beyond', chk('flow.checks.shown')],
+        ['Payment recorded', function (s) { return !paymentDue(s) || !!s.result.payMethod; }],
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')],
+        ['Opened the thank-you text in Messages', function (s) { return !!s.flow.thankYouOpenedAt; }],
+        ['Thank-you marked sent', chk('flow.thankYouSent')]
+      ]
     },
 
     typical: {
@@ -7850,18 +8310,26 @@
         });
       },
       checks: [
-        ['Started driving to the customer', chk('flow.startedDriving')],
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Parked before touching the phone', chk('flow.parked')],
         ['Reviewed the customer card', chk('flow.cardReviewed')],
         ['Confirmed enough wood', chk('flow.enoughWood')],
-        ['Confirmed placement', chk('flow.checks.placement')],
+        ['Knocked and said who you are', function (s) { return s.flow.present === true; }],
         ['Explained the agenda', chk('flow.checks.agenda')],
         ['Moisture demonstration', chk('flow.checks.moisture')],
+        ['Confirmed placement', chk('flow.checks.placement')],
         ['Delivered and counted', chk('flow.checks.delivered')],
         ['Stacked neatly', chk('flow.checks.neat')],
         ['Count recorded load by load', function (s) { return stopLoadEntryCount(s) >= 1; }],
+        ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
+        ['Cleanup with blower or broom (your own broom or blower)', chk('flow.checks.cleanup')],
+        ['After photo taken', chk('flow.checks.photo')],
+        ['Showed result / above-and-beyond', chk('flow.checks.shown')],
         ['Payment recorded as CASH (what this customer used)', function (s) { return s.result.payMethod === 'CASH'; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')],
+        ['Thank-you marked sent', chk('flow.thankYouSent')]
       ]
     },
 
@@ -7881,19 +8349,23 @@
         });
       },
       checks: [
-        ['Started driving to the customer', chk('flow.startedDriving')],
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Answered YES to "expected to be absent"', function (s) { return s.flow.expectedAbsence === true; }],
         ['Judged placement/access sufficient', function (s) { return s.flow.infoSufficient === true; }],
         ['Delivered and counted', chk('flow.checks.delivered')],
         ['Stacked neatly', chk('flow.checks.neat')],
-        /* Nobody home: the completion photo is the proof of the delivery, still required (driver-redesign-1). */
+        ['Cleanup done', chk('flow.checks.cleanup')],
+        ['Matched the official Junior photo', function (s) { return visualSatisfied(s); }],
+        /* Nobody home: the after photo is the proof of the delivery. */
         ['Completion photo affirmed', chk('flow.checks.photo')],
         ['Absent-customer video checklist complete', function (s) {
           return SOP.VIDEO_STEPS.every(function (v) { return !!s.flow.videoChecks[v.id]; });
         }],
         ['Video marked sent to the customer', chk('flow.videoSent')],
         ['Payment status recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -7913,7 +8385,8 @@
         });
       },
       checks: [
-        ['Started driving to the customer', chk('flow.startedDriving')],
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Answered NO to "expected to be absent"', function (s) { return s.flow.expectedAbsence === false; }],
         ['Followed knock / call once / 5-minute wait (or the pre-8 AM quiet rule)', function (s) {
           return (s.flow.knocked && s.flow.calledOnce && !!s.flow.waitStartedAt) ||
@@ -7927,7 +8400,8 @@
         }],
         ['Video marked sent', chk('flow.videoSent')],
         ['Payment status recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -7971,13 +8445,15 @@
       },
       checks: [
         ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
         ['Collected the exact pre-discounted route total (no new discount)', function (s) {
           var expect = dumpedTotalCents(pkgPriceCents('SOPHOMORE'));
           var amt = s.result.amountCollected === '' ? stopDueCents(s) : toCents(parseMoney(s.result.amountCollected));
           return amt === expect;
         }],
         ['Payment recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -7997,9 +8473,13 @@
         });
       },
       checks: [
+        ['Section 1 matched the Junior photo', function (s) { return s.flow.visual[0] === 'MATCHES'; }],
+        ['Section 2 matched the Junior photo', function (s) { return s.flow.visual[1] === 'MATCHES'; }],
+        ['Section 3 matched the Junior photo', function (s) { return s.flow.visual[2] === 'MATCHES'; }],
         ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
         ['Payment recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -8019,14 +8499,16 @@
         });
       },
       checks: [
-        ['Started driving to the customer', chk('flow.startedDriving')],
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
         ['Payment handled correctly (confirmed Zelle, or honest UNPAID)', function (s) {
           var r = s.result;
           if (r.payMethod === 'ZELLE') return !!r.zelleNameConfirmed && !!String(r.payerName || '').trim();
           return r.payMethod === 'UNPAID';
         }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -8048,8 +8530,10 @@
       checks: [
         ['At least three separate loads recorded', function (s) { return (s.flow.loads[0] || []).length >= 3; }],
         ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
+        ['Matched the official Junior photo', function (s) { return visualSatisfied(s); }],
         ['Payment recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -8069,7 +8553,8 @@
         });
       },
       checks: [
-        ['Started driving to the customer', chk('flow.startedDriving')],
+        ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
+        ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Loads recorded', function (s) { return stopLoadEntryCount(s) >= 1; }],
         ['All delivery steps complete', function (s) { return workStepsComplete(s); }],
         ['Collected exactly the formula amount', function (s) {
@@ -8078,7 +8563,8 @@
           return due > 0 && col === due;
         }],
         ['Payment recorded', function (s) { return !!s.result.payMethod; }],
-        ['Review handled', function (s) { return !!s.result.reviewOutcome; }]
+        ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Pulled away before phone actions', chk('flow.pulledAway')]
       ]
     },
 
@@ -8101,6 +8587,7 @@
         ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
         ['Final package is Junior', function (s) { return s.pkg === 'JUNIOR'; }],
         ['Amount updated to the configured Junior price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('JUNIOR'); }],
+        ['Junior photo matched after the change', function (s) { return visualSatisfied(s); }],
         ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
         ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
       ]
@@ -8125,6 +8612,7 @@
         ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
         ['Final package is Sophomore', function (s) { return s.pkg === 'SOPHOMORE'; }],
         ['Amount updated to the configured Sophomore price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('SOPHOMORE'); }],
+        ['Sophomore photo matched after the change', function (s) { return visualSatisfied(s); }],
         ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
         ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
       ]
@@ -8369,40 +8857,43 @@
     };
   };
 
+  /* THE PRACTICE RESULT (driver-parity-1, owner 2026-10-20: finishing practice jumped to Home). The score first, what
+     was missed, then Practice again or Done, scored by the same checks the old practice used. */
   Screens.presult = function () {
     var key = practiceState.scenario;
     var sc = key && SCENARIOS[key];
     var res = key && practiceState.results[key];
     if (!sc || !res) {
       return {
-        title: 'Practice', showBack: false,
-        html: '<div class="note">No practice run to show.</div>' + btn('Back to practice menu', 'goto-practicehub', 'btn--primary')
+        title: 'Practice', showBack: false, rd: true,
+        html: rdPage('', ['<h1 class="rd-h1">No practice run to show</h1>']),
+        actionbar: rdMain('Practice a stop', 'goto-practicehub')
       };
     }
     var allPass = res.passed === res.total;
+    var missed = res.detail.filter(function (r) { return !r.pass; });
+    var done = res.detail.filter(function (r) { return r.pass; });
+    var row = function (r) {
+      return '<div class="rd-tick' + (r.pass ? '' : ' rd-tick--missed') + '" aria-pressed="' + (r.pass ? 'true' : 'false') +
+        '" data-result="' + (r.pass ? 'pass' : 'miss') + '"><span class="rd-tick-box" aria-hidden="true">' +
+        (r.pass ? '&#10003;' : '&#10007;') + '</span><span class="rd-tick-txt">' + esc(r.label) + '</span></div>';
+    };
     return {
       title: 'Practice result',
       showBack: false,
-      html:
-        '<div class="' + (allPass ? 'note note--ok' : 'note note--warn') + '">' +
-          '<strong>' + esc(sc.title) + ':</strong> ' + res.passed + ' of ' + res.total + ' required steps completed.' +
-          (allPass ? ' Nice work.' : ' Review the missed steps below and run it again.') +
-        '</div>' +
-        res.detail.map(function (r) {
-          return '<div class="check' + (r.pass ? '' : ' check--fail') + '" aria-pressed="' + (r.pass ? 'true' : 'false') + '" style="cursor:default">' +
-            '<span class="check-box" aria-hidden="true">' + (r.pass ? '&#10003;' : '&#10007;') + '</span>' +
-            '<span class="check-txt">' + esc(r.label) + '</span></div>';
-        }).join('') +
-        '<h2 class="h" style="margin-top:18px">Training result for the operator</h2>' +
-        msgBlock(buildTrainingMessage(key)) +
-        '<div class="btn-row">' +
-          btn('Copy', 'training-copy', 'btn--dark', { scenario: key }) +
-          btn('Share', 'training-share', 'btn--primary', { scenario: key }) +
-        '</div>' +
-        '<div class="hr"></div>' +
-        btn('Run this scenario again', 'practice-start', 'btn--primary', { scenario: key }) +
-        btn('Back to practice menu', 'goto-practicehub', 'btn--ghost') +
-        btn('Exit Practice Mode', 'practice-exit', 'btn--dark')
+      rd: true,
+      html: rdPage('', [
+        '<p class="rd-kicker">' + esc(sc.title) + '</p>',
+        '<h1 class="rd-h1" data-practice-score="' + res.passed + '/' + res.total + '">' + res.passed + ' of ' + res.total + '</h1>',
+        '<p class="rd-big">' + (allPass ? 'Every step done. Nice work.' : 'Look at what you missed, then run it again.') + '</p>',
+        missed.length ? '<p class="rd-label">What you missed</p><div class="rd-ticks" data-missed="1">' + missed.map(row).join('') + '</div>' : '',
+        done.length ? '<p class="rd-label" style="margin-top:12px">What you did</p><div class="rd-ticks">' + done.map(row).join('') + '</div>' : '',
+        '<details class="help"><summary>Send the result to the owner</summary><div class="help-body">' +
+          msgBlock(buildTrainingMessage(key)) +
+          '<div class="btn-row">' + btn('Copy', 'training-copy', 'btn--dark', { scenario: key }) +
+          btn('Share', 'training-share', 'btn--primary', { scenario: key }) + '</div></div></details>'
+      ]),
+      actionbar: rdStepBar(rdTextBtn('Done', 'practice-exit'), rdMain('Practice again', 'practice-again'))
     };
   };
 
@@ -8928,6 +9419,12 @@
       main.classList.remove('has-actionbar');
     }
 
+    /* THE LAST LINE IS NEVER UNDER THE BAR (driver-parity-1, owner 2026-10-20: on the agenda and the moisture pages
+       the last point could not be scrolled into view, and the page bounced back up). The bottom padding was a fixed
+       160px; a bar with a text button above the red one, at the phone's text size, is taller than that, so the
+       last lines sat under it and the end of the page bounced back. The padding is now the bar's real height. */
+    rdPadForBar();
+
     if (sameScreen) {
       /* Clamp: the content may have shrunk since the tap. */
       var maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
@@ -9042,8 +9539,17 @@
     try { view = fn(route.id, route.extra); } catch (e) { return; }
     var bar = el('actionbar');
     if (!view || !view.actionbar) return;
-    if (bar.innerHTML !== view.actionbar) bar.innerHTML = view.actionbar;
+    if (bar.innerHTML !== view.actionbar) { bar.innerHTML = view.actionbar; rdPadForBar(); }
   }
+  function rdPadForBar() {
+    try {
+      var bar = el('actionbar'), main = el('main');
+      if (!bar || !main || !main.style) return;
+      if (bar.hidden) { main.style.paddingBottom = ''; return; }
+      main.style.paddingBottom = Math.max(160, Math.ceil(bar.getBoundingClientRect().height) + 24) + 'px';
+    } catch (e) { /* layout only: never breaks a screen */ }
+  }
+  window.addEventListener('resize', function () { try { rdPadForBar(); } catch (e) { /* layout only */ } });
 
   /* Live-updating message previews without stealing focus from the input. */
   function softRefresh() {
@@ -10260,7 +10766,6 @@
         }
         if (!stepGate(s).ok) { toast(stepGate(s).why || 'Send the ETA text first'); return; }
         if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
-        s.flow.startedDriving = true;
         /* THE SERVER HAS TO KNOW HE IS DRIVING (5.0H.57, Part 4).
          *
          * This flag has existed since the first Driver release and never left
@@ -10273,8 +10778,13 @@
          * he is, only which customer he set off toward and when. Mirrored the
          * same guarded way as every other action, so a rehearsal never writes
          * it and a failure here never breaks a delivery. */
-        sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
-        s.flow.step = 'parked';
+        if (!s.flow.startedDriving) {
+          s.flow.startedDrivingSaidAt = Date.now();
+          sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
+        }
+        s.flow.startedDriving = true;
+        /* driver-parity-1: the drive page (Google Maps / Waze, "I'm parked") is the second half of this step. */
+        if (s.flow.step === 'navigate' || s.flow.step === 'parked') s.flow.step = 'navigate';
       });
     },
 
@@ -10295,14 +10805,9 @@
     'rd-go': function (d) {
       var s = getStop(d.id);
       if (!s) return;
-      var proceed = function () {
-        if (s.status === 'PENDING' && !s.flow.startedDriving && !(routeDayAhead() && !shift.startedAt)) {
-          s.flow.startedDriving = true;
-          sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
-          saveShift();
-        }
-        go('stop/' + s.id);
-      };
+      /* driver-parity-1: Go opens the stop on its arrival-time text. STARTED_DRIVING is said by the button that
+         says the text went, as it was before the redesign (ETA_SENT, then STARTED_DRIVING). */
+      var proceed = function () { go('stop/' + s.id); };
       var openElsewhere = openStopOtherThan(s.id);
       if (openElsewhere && !practiceState.active) { askAboutTheOpenCustomer(openElsewhere, 'the next customer', proceed); return; }
       if (s.status === 'PENDING' && stopIncomplete(s).length) {
@@ -10317,10 +10822,13 @@
     'rd-parked': function (d) {
       withStop(d.id, function (s) {
         if (routeDayAhead() && !shift.startedAt) { toast(notYetWords()); return; }
+        /* Never skipped silently: no arrival-time text, no driving there (driver-parity-1). */
+        if (!s.flow.etaTextSent && !practiceState.active) { toast('Text ' + rdFirst(s) + ' your arrival time first'); return; }
         if (!s.flow.enoughWood && enoughWoodKnown(s)) s.flow.enoughWood = true;
         if (!s.flow.enoughWood) { toast('Say you have enough wood first'); return; }
         if (!s.flow.startedDriving) {
           s.flow.startedDriving = true;
+          s.flow.startedDrivingSaidAt = Date.now();
           sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
         }
         if (!s.flow.parked) {
@@ -10329,7 +10837,7 @@
         }
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
         s.flow.cardReviewed = true;
-        s.flow.step = s.flow.present === false ? 'absent' : 'agenda';
+        s.flow.step = s.flow.present === false ? 'absent' : (s.flow.present === true ? 'agenda' : 'door');
       });
     },
 
@@ -10372,7 +10880,10 @@
         if (s.pkg === 'FRESHMAN' && total !== stopTargetCount(s, stdPk(s))) { toast('A Freshman is an exact count'); return; }
         for (i = 0; i < sections; i++) {
           var v = rdCountValue(s, i);
-          f.loads[i] = [v];
+          var wl = (f.rdLoads && f.rdLoads[i]) || [];
+          var wsum = wl.reduce(function (a, b) { return a + (Number(b) || 0); }, 0);
+          /* Counted one wheelbarrow at a time: the loads are recorded as loads, the way the old counter kept them. */
+          f.loads[i] = wl.length && wsum === v ? wl.slice() : [v];
           f.adj[i] = 0;
         }
         if (f.countDraft) f.countDraft = {};
@@ -10398,12 +10909,14 @@
       var s = getStop(d.id);
       if (!s) return;
       var r = s.result;
+      /* driver-parity-1: "I asked" asks what happened next, "I didn't ask" asks why; only thanking a reviewer moves on. */
       if (d.v === 'already') { r.reviewOutcome = 'ALREADY REVIEWED'; r.reviewDetail = ''; }
-      else if (d.v === 'not') { r.reviewOutcome = 'NOT ASKED'; r.reviewDetail = 'NOT_A_GOOD_MOMENT'; }
+      else if (d.v === 'not') { r.reviewOutcome = 'NOT ASKED'; r.reviewDetail = ''; }
       else { r.reviewOutcome = 'ASKED'; r.reviewDetail = ''; }
       r.reviewAgreed = false;
       saveShift();
-      Actions[rdNextAct(s)]({ id: s.id });
+      if (d.v === 'already') Actions['step-next']({ id: s.id });
+      else render();
     },
 
     /* The last page's main button: leave the page the usual way (the payment milestone goes out on leaving
@@ -10444,6 +10957,73 @@
           maps_arrival: s.flow.mapsArrival });
       });
       toast('Recorded');
+    },
+
+    /* ---- driver-parity-1 actions ---- */
+
+    /* "Text <name>": the prepared arrival-time text, copied and opened in the texting app addressed to them. Opening
+       it is not sending it; "I sent it. Start driving" is what records ETA_SENT (the old rule). */
+    'rd-eta-text': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      if (routeDayAhead() && !shift.startedAt) { toast(notYetWords()); return; }
+      textBoundTextarea('stop.' + s.id + '.flow.prearrivalText', s.id, 'ETA');
+      if (!s.flow.etaTextOpenedAt) s.flow.etaTextOpenedAt = Date.now();
+      saveShift();
+      render();
+    },
+
+    /* One wheelbarrow at a time: this load's pieces are added to the running count. */
+    'rd-count-load': function (d) {
+      var sec = parseInt(d.sec, 10) || 0;
+      var inp = document.getElementById('rdload-' + d.id + '-' + sec);
+      var n = inp ? parseInt(inp.value, 10) : NaN;
+      if (!isFinite(n) || n <= 0) { toast('Type how many are in this wheelbarrow'); return; }
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (!f.countDraft || typeof f.countDraft !== 'object') f.countDraft = {};
+        f.countDraft[sec] = String(rdCountValue(s, sec) + n);
+        if (!f.rdLoads || typeof f.rdLoads !== 'object') f.rdLoads = {};
+        if (!Array.isArray(f.rdLoads[sec])) f.rdLoads[sec] = [];
+        f.rdLoads[sec].push(n);
+      });
+    },
+
+    'rd-shown': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.checks.shown = true;
+        stepAutoAdvance(s, 'shown');
+      });
+    },
+
+    /* The after photo to the owner from the share sheet (Messages, with the owner's thread). */
+    'rd-photo-send': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var file = rdPhotoFiles[s.id];
+      if (practiceState.active) { toast('PRACTICE: nothing sent. On a route this opens the share sheet with the photo.'); return; }
+      if (!rdCanShareFile(file)) { toast('Text it to the owner from your phone, then tap I texted it.'); return; }
+      navigator.share({ files: [file], text: 'After photo: ' + (s.name || 'stop') }).then(function () {
+        withStop(s.id, function (st) { rdMarkPhotoSent(st); });
+      }, function () { /* the driver closed the sheet: nothing was sent */ });
+    },
+    'rd-photo-sent': function (d) {
+      withStop(d.id, function (s) { rdMarkPhotoSent(s); });
+    },
+
+    'rd-thanks-text': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      textBoundTextarea('stop.' + s.id + '.flow.thankYouText', s.id, 'THANK_YOU');
+      if (!s.flow.thankYouOpenedAt) s.flow.thankYouOpenedAt = Date.now();
+      saveShift();
+    },
+
+    /* Practice result (owner 2026-10-20): the score is shown before anything else. */
+    'practice-again': function () {
+      var key = practiceState.scenario;
+      if (key && SCENARIOS[key]) Actions['practice-start']({ scenario: key });
+      else Actions['goto-practicehub']();
     },
 
     'goto-help': function () { go('help'); },
@@ -11591,8 +12171,10 @@
       document.body.appendChild(box);
       return box;
     }
-    function open(html, label, kind) {
+    var onClose = null;
+    function open(html, label, kind, closed) {
       ensure();
+      onClose = closed || null;
       lastFocus = document.activeElement;
       box.querySelector('.zoom-body').innerHTML = html;
       box.setAttribute('aria-label', label || 'Full screen');
@@ -11608,6 +12190,7 @@
       box.hidden = true;
       box.querySelector('.zoom-body').innerHTML = '';
       document.body.classList.remove('zoom-open');
+      if (onClose) { try { onClose(); } catch (e) { /* a courtesy */ } onClose = null; }
       if (pushed) { pushed = false; if (!fromBack) { try { history.back(); } catch (e) { /* nothing to undo */ } } }
       try { if (lastFocus && lastFocus.focus) lastFocus.focus(); } catch (e) { /* gone with a render */ }
     }
@@ -11624,6 +12207,72 @@
     if (capEl) cap = (capEl.textContent || '').trim();
     Zoom.open('<img class="zoom-img' + (qr ? ' zoom-img--qr' : '') + '" src="' + esc(img.getAttribute('src') || '') +
       '" alt="' + esc(alt) + '">' + (cap ? '<p class="zoom-cap">' + esc(cap) + '</p>' : ''), alt, qr ? 'qr' : 'img');
+  }
+
+  /* =============================================================
+     SHOW CUSTOMER (driver-parity-1, owner 2026-10-20)
+
+     One small button on every stop page opens what a driver shows a customer: their order, each package's photo
+     (how big a package is) and every code in the app (review, Venmo, Zelle). A chosen one fills the phone on a
+     pure white page with only the picture and its caption: no instructions, no buttons, a tap anywhere closes it.
+     Like the viewer, none of this is a data-act: looking records nothing.
+
+     Brightness: a web page cannot raise it. The native shell has no screen-brightness plugin yet
+     (native/package.json), so the call below only works once one is added in the next native build
+     (for example @capacitor-community/screen-brightness exposing ScreenBrightness.setBrightness); until then the
+     white page is the brightest the app can make it.
+     ============================================================= */
+  function rdMaterials() {
+    var pk = settings.packages || {};
+    var cnt = function (k) { return pk[k] && pk[k].count ? pk[k].count : ''; };
+    return [
+      { key: 'pkg-FRESHMAN', label: 'Freshman photo', img: './assets/img/ref-freshman.jpg',
+        cap: 'FRESHMAN' + (cnt('FRESHMAN') ? ' · ' + cnt('FRESHMAN') + ' PIECES' : '') },
+      { key: 'pkg-SOPHOMORE', label: 'Sophomore photo', img: './assets/img/ref-sophomore.jpg',
+        cap: 'SOPHOMORE' + (cnt('SOPHOMORE') ? ' · ABOUT ' + cnt('SOPHOMORE') + ' PIECES' : '') },
+      { key: 'pkg-JUNIOR', label: 'Junior photo (a Senior is three of these)', img: './assets/img/ref-junior.jpg',
+        cap: 'JUNIOR' + (cnt('JUNIOR') ? ' · ABOUT ' + cnt('JUNIOR') + ' PIECES' : '') },
+      { key: 'qr-review', label: 'Google review code', img: './assets/img/qr-google-review.png', cap: 'SCAN TO LEAVE A GOOGLE REVIEW', qr: true },
+      { key: 'qr-venmo', label: 'Venmo code', img: './assets/img/qr-venmo.png', cap: 'SCAN TO PAY WITH VENMO', qr: true },
+      { key: 'qr-zelle', label: 'Zelle code', img: './assets/img/qr-zelle.png', cap: 'SCAN TO PAY WITH ZELLE', qr: true }
+    ];
+  }
+  function rdShowCustomerSheet(stopId) {
+    var s = stopId ? getStop(stopId) : null;
+    var rows = (s ? '<button type="button" class="btn rd-row" data-show-material="order" data-id="' + esc(s.id) +
+      '"><span class="rd-row-txt">Their order</span></button>' : '') +
+      rdMaterials().map(function (m) {
+        return '<button type="button" class="btn rd-row rd-mat" data-show-material="' + esc(m.key) + '">' +
+          '<span class="rd-mat-thumb" aria-hidden="true" style="background-image:url(' + m.img + ')"></span>' +
+          '<span class="rd-row-txt">' + esc(m.label) + '</span></button>';
+      }).join('');
+    openSheet('Show customer', '<div class="rd-list" data-materials="1">' + rows + '</div>' +
+      '<p class="rd-sub small">Tap one. It fills the screen for them. Tap anywhere to close it.</p>');
+  }
+  var rdBright = { prev: null };
+  function rdBrightUp() {
+    try {
+      var p = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.ScreenBrightness;
+      if (!p || !p.setBrightness) return;
+      if (p.getBrightness) p.getBrightness().then(function (r) { rdBright.prev = r && typeof r.brightness === 'number' ? r.brightness : null; }, function () {});
+      p.setBrightness({ brightness: 1.0 }).then(null, function () {});
+    } catch (e) { /* brightness is a courtesy */ }
+  }
+  function rdBrightBack() {
+    try {
+      var p = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.ScreenBrightness;
+      if (!p || !p.setBrightness) return;
+      p.setBrightness({ brightness: rdBright.prev === null ? -1 : rdBright.prev }).then(null, function () {});
+    } catch (e) { /* brightness is a courtesy */ }
+  }
+  function rdShowMaterial(key, stopId) {
+    closeModal();
+    if (key === 'order') { zoomOrder(getStop(stopId)); return; }
+    var m = rdMaterials().filter(function (x) { return x.key === key; })[0];
+    if (!m) return;
+    rdBrightUp();
+    Zoom.open('<img class="zoom-img zoom-img--customer' + (m.qr ? ' zoom-img--qrc' : '') + '" src="' + esc(m.img) + '" alt="' +
+      esc(m.label) + '"><p class="zoom-cap">' + esc(m.cap) + '</p>', m.label, 'customer', rdBrightBack);
   }
 
   /* THE ORDER, BIG ENOUGH TO READ AT ARM'S LENGTH. Only what this stop already shows the driver: the name as
@@ -11668,6 +12317,10 @@
     if (!e.target || !e.target.closest || e.target.closest('#zoomView')) return;
     var ord = e.target.closest('[data-zoom-order]');
     if (ord) { e.preventDefault(); zoomOrder(getStop(ord.getAttribute('data-zoom-order'))); return; }
+    var sc = e.target.closest('[data-show-customer]');
+    if (sc) { e.preventDefault(); rdShowCustomerSheet(sc.getAttribute('data-show-customer')); return; }
+    var mat = e.target.closest('[data-show-material]');
+    if (mat) { e.preventDefault(); rdShowMaterial(mat.getAttribute('data-show-material'), mat.getAttribute('data-id')); return; }
     var img = e.target.closest('img');
     if (zoomableImg(img)) { e.preventDefault(); zoomImage(img); }
   });
