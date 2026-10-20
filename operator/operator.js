@@ -4244,6 +4244,23 @@
     var hasPlan = m.some(function (p) { return p.id === 'plan'; });
     var home = hasPlan ? plan : lead;
     if (box.parentNode !== home) home.appendChild(box);
+    /* On TODAY itself it is a closed link, never open on the screen (today-focus 3: TODAY shows only what needs Lyle
+       now). One quiet "Recent changes" link opens it; on the plan page it stays as it was. */
+    var tog = el('recentToggle');
+    if (home === lead) {
+      if (!tog) {
+        tog = document.createElement('button');
+        tog.id = 'recentToggle'; tog.type = 'button'; tog.className = 'pg-quiet recent-toggle';
+        tog.textContent = 'Recent changes';
+        tog.addEventListener('click', function () { state.recentOnToday = !state.recentOnToday; placeRecentChanges(); });
+      }
+      if (tog.parentNode !== lead || tog.nextSibling !== box) lead.insertBefore(tog, box);
+      box.hidden = !state.recentOnToday;
+      tog.setAttribute('aria-expanded', state.recentOnToday ? 'true' : 'false');
+    } else {
+      if (tog && tog.parentNode) tog.parentNode.removeChild(tog);
+      box.hidden = false;
+    }
   }
   function setTodayPage(p) {
     state.todayPage = TODAY_PAGES[p] ? p : 'lead';

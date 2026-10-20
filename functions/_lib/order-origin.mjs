@@ -6,7 +6,7 @@
  * from; its submitted time (source_timestamp) is when, else when HSF imported it, else when the order was created.
  *
  * Words only; nothing here is inferred from the order's content. Read-only. */
-import { businessDayOf } from './business-date.mjs';
+import { businessDayOf, businessDate, businessClock, dayOfWeek } from './business-date.mjs';
 
 const WORDS = { WEBSITE: 'the website', SHEET: 'the website', PHONE: 'a phone call', TEXT: 'a text', MANUAL: 'entered by hand' };
 
@@ -18,14 +18,16 @@ export function originWords(sourceType, sourceKey) {
   return WORDS[String(sourceType || '').toUpperCase()] || null;
 }
 
-/* "Mon 10/19 11:18 AM", Georgia's clock. */
+/* "Mon 10/19 11:18 AM", Georgia's clock, through the one business-date policy (business-date.mjs). */
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function originWhen(iso) {
   const t = Date.parse(String(iso || ''));
   if (!Number.isFinite(t)) return null;
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'numeric', day: 'numeric',
-    hour: 'numeric', minute: '2-digit' }).formatToParts(new Date(t));
-  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
-  return p.weekday + ' ' + p.month + '/' + p.day + ' ' + p.hour + ':' + p.minute + ' ' + String(p.dayPeriod || '').toUpperCase();
+  const day = businessDate(t);
+  const clock = businessClock(t);
+  if (!day || !clock) return null;
+  const [, m, d] = day.split('-');
+  return DOW[dayOfWeek(day)] + ' ' + Number(m) + '/' + Number(d) + ' ' + clock;
 }
 
 /** Map order id -> { source, words, at, at_words, line } for the orders given. */
