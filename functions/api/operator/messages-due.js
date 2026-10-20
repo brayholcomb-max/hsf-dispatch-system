@@ -33,6 +33,7 @@ import { businessToday, businessDayRange } from '../../_lib/business-date.mjs';
 import { sentWindowToStore } from '../../_lib/sent-window.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { splitPartner } from '../../_lib/split-trips.mjs';
+import { orderOrigins } from '../../_lib/order-origin.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -65,6 +66,16 @@ export const onRequestGet = handler(async (context) => {
   /* THE DAY AFTER IS NOT HERE (day-after-1). The check-in, the review request and the thank-you are one
      queue keyed on the delivery (customer-follow-up.mjs, read by /api/operator/messages), recorded through
      /api/operator/comms. This list is the acknowledgments and day-before texts only. */
+
+  /* WHERE EACH ORDER TO ANSWER CAME FROM, AND WHEN (operator-parity-1): "Came in from the website · Mon 10/19 11:18 AM". */
+  const acks = due.filter((d) => d.kind === 'ACKNOWLEDGMENT' && d.order_id);
+  if (acks.length) {
+    const origins = await orderOrigins(db, acks.map((d) => d.order_id)).catch(() => new Map());
+    for (const d of acks) {
+      const o = origins.get(d.order_id);
+      if (o) d.came_from = { source: o.source, words: o.words, at: o.at, at_words: o.at_words, line: o.line };
+    }
+  }
 
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
   due.sort((a, b) => (rank[a.due_status] ?? 9) - (rank[b.due_status] ?? 9));

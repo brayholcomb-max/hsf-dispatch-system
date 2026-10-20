@@ -151,12 +151,18 @@ async function raiseMany(db, specs) {
 
   const types = [...new Set(specs.map((x) => x.type))];
   const { results: open = [] } = await db.prepare(
-    `SELECT id, type, entity_type, entity_id FROM operator_obligations
+    `SELECT id, type, entity_type, entity_id, urgency, summary, detail, due_at FROM operator_obligations
       WHERE completed_at IS NULL AND type IN (${types.map(() => '?').join(',')})`
   ).bind(...types).all();
 
   const key = (t, et, ei) => t + '\u0000' + et + '\u0000' + ei;
   const byKey = new Map(open.map((o) => [key(o.type, o.entity_type, o.entity_id), o.id]));
+  /* AN UNCHANGED CARD IS NOT REWRITTEN (operator-parity-1, owner 2026-10-20 "the Operator is slow to load"). Production
+     TODAY rewrote every open obligation on every load (164 reviewer cards and more: 911 D1 statements, ~4.5-6 s). The
+     row as it stands is read with the open set, and an UPDATE goes out only when urgency, summary, detail or due date
+     actually changed. The end state is the same row. */
+  const rowOf = new Map(open.map((o) => [o.id, o]));
+  const same = (a, b) => (a === undefined || a === null ? null : a) === (b === undefined || b === null ? null : b);
 
   const ts = nowIso();
   const statements = [];
@@ -172,6 +178,11 @@ async function raiseMany(db, specs) {
     const existingId = seen.get(k) || byKey.get(k);
 
     if (existingId) {
+      const was = rowOf.get(existingId);
+      if (was && same(was.urgency, urgency) && same(was.summary, summary || null) && same(was.detail, detail || null) && same(was.due_at, dueAt)) {
+        out.push({ id: existingId, created: false });
+        continue;
+      }
       statements.push(db.prepare(
         `UPDATE operator_obligations SET urgency = ?, summary = ?, detail = ?, due_at = ? WHERE id = ?`
       ).bind(urgency, summary || null, detail || null, dueAt, existingId));
@@ -209,8 +220,21 @@ async function discharge(db, { type, entityType, entityId, by = 'system', eviden
    depend on each other. */
 async function dischargeMany(db, specs) {
   if (!specs || !specs.length) return 0;
+  /* ONLY WHAT IS OPEN IS CLOSED (operator-parity-1): TODAY discharged one obligation per acknowledged order and handled
+     review on every load, almost all of them already closed. The open ones of these types are read first and only
+     those get the UPDATE; one that is already closed was a no-op before and is simply not sent now. */
+  const types = [...new Set(specs.map((x) => x.type))];
+  let openKeys = null;
+  try {
+    const { results: open = [] } = await db.prepare(
+      `SELECT type, entity_type, entity_id FROM operator_obligations
+        WHERE completed_at IS NULL AND type IN (${types.map(() => '?').join(',')})`).bind(...types).all();
+    openKeys = new Set(open.map((o) => o.type + '\u0000' + String(o.entity_type) + '\u0000' + String(o.entity_id)));
+  } catch { openKeys = null; }
+  const live = openKeys ? specs.filter((x) => openKeys.has(x.type + '\u0000' + String(x.entityType) + '\u0000' + String(x.entityId))) : specs;
+  if (!live.length) return 0;
   const ts = nowIso();
-  const statements = specs.map(({ type, entityType, entityId, by = 'system', evidence = null }) =>
+  const statements = live.map(({ type, entityType, entityId, by = 'system', evidence = null }) =>
     db.prepare(
       `UPDATE operator_obligations
           SET completed_at = ?, completed_by = ?, evidence_ref = ?

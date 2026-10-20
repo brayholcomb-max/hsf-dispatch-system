@@ -153,7 +153,10 @@ try {
     ok('TODAY: Recent changes sits with the plan when there is a plan path, else on the first page', await waitFor(`(function(){
       var paths = (document.getElementById('todayBlocks')||{getAttribute:function(){return null;}}).getAttribute('data-paths');
       var box = document.getElementById('recentBox'); if (paths === null || !box) return false;
-      return /\bplan\b/.test(paths) ? !!box.closest('#todayPlanPg') : !!box.closest('#todayLead'); })()`, 20000));
+      return (' ' + paths + ' ').indexOf(' plan ') !== -1 ? !!box.closest('#todayPlanPg') : !!box.closest('#todayLead'); })()`, 20000),
+      await js(`JSON.stringify({ paths: (document.getElementById('todayBlocks')||{getAttribute:function(){return null;}}).getAttribute('data-paths'),
+        inPlan: !!(document.getElementById('recentBox')||{closest:function(){return null;}}).closest('#todayPlanPg'),
+        inLead: !!(document.getElementById('recentBox')||{closest:function(){return null;}}).closest('#todayLead'), box: !!document.getElementById('recentBox') })`));
     await js(`document.querySelector('#tabs [data-screen="schedule"]').click(); 1`);
     await waitFor(`document.querySelector('.sch-day[data-date="${TOMORROW}"]')`, 15000);
     await js(`(function(){ var c = document.querySelector('.sch-day[data-date="${TOMORROW}"]'); if (c.querySelector('.sch-body').hidden) c.querySelector('.sch-toggle').click(); return 1; })()`);

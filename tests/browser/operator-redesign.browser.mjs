@@ -202,7 +202,7 @@ try {
   ok('  the paths arrive', await waitFor(`/answer/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'') && /follow/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'')`, 30000));
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); })`);
   const order3 = paths.filter((p) => p !== 'more');
-  eq('  in the owner\u2019s order: plan, orders to answer, follow-up texts', order3, ['plan', 'answer', 'follow']);
+  eq('  in the owner\u2019s order: orders to answer first, then the plan, then follow-up texts (owner 2026-10-20)', order3, ['answer', 'plan', 'follow']);
   ok('  Other things, when there is any, comes last', paths.indexOf('more') === -1 || paths.indexOf('more') === paths.length - 1, paths);
   eq('  Orders to answer counts the three', await text('#todayBlocks [data-path="answer"] .path-count'), '3');
   eq('  and says who is first', await text('#todayBlocks [data-path="answer"] .path-hint'), 'Start with Wade');
@@ -223,7 +223,28 @@ try {
   ok('  four rows: Day, Driver, Stops, At the barn', await waitFor(`document.querySelector('#planRows[data-state="SENT"]')`, 20000),
     await text('#planSummary'));
   const rows = await js(`[].map.call(document.querySelectorAll('#planRows .lrow'), function (r) { return [r.querySelector('.lrow-l').textContent, r.querySelector('.lrow-v').textContent]; })`);
-  eq('  Driver Owen, 2 stops, at the barn 3:00 PM', rows.filter((r) => r[0] !== 'Day'), [['Driver', 'Owen Redesign'], ['Stops', '2'], ['At the barn', '3:00 PM']]);
+  eq('  2 stops, and one row per driver: Owen, barn 3:00 PM, 2 stops', rows.filter((r) => r[0] !== 'Day'), [['Stops', '2'], ['Owen Redesign', 'Barn 3:00 PM \u00b7 2 stops']]);
+  /* THE ROWS NEVER RUN INTO EACH OTHER (operator-parity-1, owner 2026-10-20 "sloppy and overlap"): at 390, 320 and 200% text
+     no two rows of the plan page overlap and nothing in them is clipped. */
+  for (const [w, px] of [[390, 16], [320, 16], [390, 32], [320, 32]]) {
+    await chrome.setViewport(w, 844);
+    await js(`document.documentElement.style.fontSize='${px}px'; window.dispatchEvent(new Event('resize')); 1`);
+    await wait(400);
+    const geo = JSON.parse(await js(`(function(){ var rs = [].map.call(document.querySelectorAll('#planRows .lrow'), function (r) { var b = r.getBoundingClientRect();
+        var kids = [].map.call(r.children, function (k) { var c = k.getBoundingClientRect(); return { l: c.left, r: c.right, t: c.top, b: c.bottom }; });
+        return { t: b.top, b: b.bottom, l: b.left, r: b.right, kids: kids, clip: [].some.call(r.querySelectorAll('*'), function (e) { return e.scrollWidth > e.clientWidth + 1; }) }; });
+      var over = 0; for (var i = 1; i < rs.length; i++) if (rs[i].t < rs[i - 1].b - 1) over++;
+      var inner = 0; rs.forEach(function (r) { var k = r.kids; for (var i = 0; i < k.length; i++) for (var j = i + 1; j < k.length; j++)
+        if (k[i].l < k[j].r - 1 && k[j].l < k[i].r - 1 && k[i].t < k[j].b - 1 && k[j].t < k[i].b - 1) inner++; });
+      return JSON.stringify({ n: rs.length, over: over, inner: inner, clip: rs.filter(function (r) { return r.clip; }).length,
+        out: rs.filter(function (r) { return r.r > innerWidth + 1; }).length, sideways: document.documentElement.scrollWidth > innerWidth + 1 }); })()`));
+    ok('  ' + w + ' wide at ' + (px === 16 ? '100' : '200') + '% text: the plan rows do not overlap, run into each other, or clip',
+      geo.n >= 3 && geo.over === 0 && geo.inner === 0 && geo.clip === 0 && geo.out === 0 && !geo.sideways, geo);
+    if (w === 320 && px === 32) await shot('O2-plan-320-200');
+  }
+  await js(`document.documentElement.style.fontSize=''; 1`);
+  await chrome.setViewport(390, 844);
+  await wait(300);
   ok('  Open the daily plan (PDF) opens tomorrow\u2019s packet', await waitFor(`(document.querySelector('#dailyPlanBody [data-act="daily-plan-open"]')||{}).textContent === 'Open the daily plan (PDF)'`, 15000) &&
     (await js(`document.querySelector('#dailyPlanBody [data-act="daily-plan-open"]').getAttribute('data-date')`)) === TOMORROW);
   await shot('O2-plan');
@@ -237,6 +258,9 @@ try {
   eq('  the header counts it', await text('#barCount'), '1 of 3');
   eq('  the customer', await text('#todayRunPg .run-name'), 'Wade ' + LAST);
   ok('  what they ordered and for which day', /^1 Junior, stacked · \w+day, \w{3} \d+$/.test(await text('#todayRunPg .run-line') || ''), await text('#todayRunPg .run-line'));
+  /* WHERE IT CAME FROM, AND WHEN (owner 2026-10-20). */
+  ok('  says where the order came from and when', await waitFor(`/^(Came in from .+ · |Entered by hand · |Came in )[A-Z][a-z]{2} \\d{1,2}\\/\\d{1,2} \\d{1,2}:\\d{2} [AP]M$/.test((document.querySelector('#todayRunPg .run-from')||{}).textContent||'')`, 15000),
+    await text('#todayRunPg .run-from'));
   const draft = await text('#runText');
   ok('  "The text" is the app\u2019s real draft for Wade (no barn, no em dash)', /Wade|Mr\.|Ms\./.test(draft || '') && !/barn/i.test(draft || '') && !/\u2014/.test(draft || ''), draft);
   ok('  Already handled and Text Wade', (await text('#todayRunPg [data-act="run-handled"]')) === 'Already handled' && (await text('#todayRunPg [data-act="run-text"]')) === 'Text Wade');

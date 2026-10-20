@@ -198,8 +198,8 @@ async function checkIdentity(identity) {
   ok(identity + ': 1. every urgent card has a main button that is on the card and enabled', lead.filter((c) => !c.act || !c.shown || c.disabled).length === 0, lead);
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return { id: p.getAttribute('data-path'), count: Number(p.getAttribute('data-count') || 0), tag: p.tagName }; })`);
   const at = (id) => paths.findIndex((p) => p.id === id);
-  const ORDER = ['plan', 'answer', 'follow', 'more'];
-  ok(identity + ': 6. the paths are in the owner’s order (plan, orders to answer, follow-up texts, other things)',
+  const ORDER = ['answer', 'plan', 'follow', 'more'];   /* orders to answer first (owner 2026-10-20) */
+  ok(identity + ': 6. the paths are in the owner’s order (orders to answer, plan, follow-up texts, other things)',
     paths.every((p, i) => i === 0 || ORDER.indexOf(paths[i - 1].id) < ORDER.indexOf(p.id)), paths);
   ok(identity + ': 6. each path is one whole button', paths.every((p) => p.tag === 'BUTTON'), paths);
   /* Other things: one card per page, and the count is the number of things in it. */

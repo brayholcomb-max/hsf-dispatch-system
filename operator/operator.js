@@ -3285,6 +3285,7 @@
       state.schedData = d;
       state.schedAt = Date.now();
       el('schedList').innerHTML = schedDaysHtml(d);
+      schedGoogleToday(d);
       paintSchedUpdated();
       document.body.setAttribute('data-hsf-schedule', String(state.schedAt));
     }).catch(function (err) {
@@ -3420,6 +3421,14 @@
     var days = (d && d.schedule) || [];
     if (!days.length) return '<section class="card"><p class="empty">Nothing booked.</p></section>';
     return days.map(schedDayHtml).join('');
+  }
+  /* TODAY'S ROUTES ON A REAL STREET MAP (operator-parity-1): the other days stay plain drawings (seven street maps would
+     be slow to load); today's sent day is the one Lyle watches. */
+  function schedGoogleToday(d) {
+    var day = ((d && d.schedule) || []).filter(function (x) { return x.is_today && x.state === 'SENT'; })[0];
+    if (!day) return;
+    googleDayMap(document.querySelector('.sch-map[data-sch-map="' + day.date + '"]'), dayMapModel(day, d.barn),
+      { basemap: d.basemap, key: 'sched:' + day.date, date: day.date, sent: true });
   }
   function schedToggle(t) {
     var date = t.getAttribute('data-date');
@@ -3645,6 +3654,101 @@
      Nothing here asks the server on its own: each map is redrawn when its screen refreshes, never faster.
      ========================================================================= */
   function mapNum(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+
+  /* THE SENT ROUTES' ROAD LINES (operator-parity-1): the road geometry the day review already reads (route-map), once per
+     day per five minutes, as { driver_id: [encoded polyline, ...] }. Nothing when the day has no sent plan. */
+  var routeLinesCache = {};
+  function loadRouteLines(date) {
+    if (!date) return Promise.resolve({});
+    var c = routeLinesCache[date];
+    if (c && Date.now() - c.at < 300000) return c.p;
+    var p = api('/operator/route-map?date=' + encodeURIComponent(date)).then(function (m) {
+      var out = {};
+      ((m && m.drivers) || []).forEach(function (dv) {
+        if (dv.road && dv.road.available && (dv.road.polylines || []).length) out[dv.driver_id] = dv.road.polylines;
+      });
+      return out;
+    }).catch(function () { return {}; });
+    routeLinesCache[date] = { at: Date.now(), p: p };
+    return p;
+  }
+  function drawRouteLines(gm, map, model, lines, shapes) {
+    if (!gm || !gm.geometry || !gm.geometry.encoding || !lines) return 0;
+    var n = 0;
+    (model.drivers || []).forEach(function (dv) {
+      (lines[dv.id] || []).forEach(function (enc) {
+        var path = null;
+        try { path = gm.geometry.encoding.decodePath(enc); } catch (e) { path = null; }
+        if (path && path.length > 1) {
+          shapes.push(new gm.Polyline({ map: map, path: path, strokeColor: dv.colour, strokeOpacity: 0.8, strokeWeight: 4, zIndex: 0 }));
+          n++;
+        }
+      });
+    });
+    return n;
+  }
+  /* THE BARN AND THE NUMBERED STOPS on a Google map, fitted to them (shared by the plan page and SCHEDULE's today). */
+  function drawDayMarkers(gm, map, model, shapes) {
+    var bounds = new gm.LatLngBounds(), k = 0;
+    if (model.barn) {
+      shapes.push(new gm.Marker({ map: map, position: model.barn, title: 'The barn', zIndex: 5,
+        label: { text: 'B', color: '#ffffff', fontSize: '12px', fontWeight: '800' },
+        icon: { path: 'M -10,-10 L 10,-10 L 10,10 L -10,10 Z', fillColor: '#16181d', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2, scale: 1 } }));
+      bounds.extend(model.barn); k++;
+    }
+    (model.drivers || []).forEach(function (dv) {
+      dv.stops.forEach(function (st) {
+        shapes.push(new gm.Marker({ map: map, position: { lat: st.lat, lng: st.lng }, zIndex: st.done ? 1 : 3,
+          title: st.n + '. ' + st.name + (st.time ? ' \u00b7 about ' + st.time : '') + (st.done ? ' \u00b7 delivered' : ''),
+          label: { text: String(st.n), color: '#ffffff', fontSize: '11px', fontWeight: '700' },
+          icon: { path: gm.SymbolPath.CIRCLE, scale: 11, fillColor: st.done ? MAP_DONE : dv.colour, fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2 } }));
+        bounds.extend({ lat: st.lat, lng: st.lng }); k++;
+      });
+    });
+    if (k > 1) map.fitBounds(bounds, 40); else if (k === 1) { map.setCenter(bounds.getCenter()); map.setZoom(12); }
+  }
+  /* A DAY'S MAP ON A REAL STREET MAP (operator-parity-1, owner 2026-10-20 "highly visual"): the plain drawing in `slot`
+     is replaced by a Google map of the same day (barn, numbered stops in each driver's colour, and the sent routes' road
+     lines), with the browser key the server hands over. One map per slot key, kept and re-attached when the screen
+     repaints, so a refresh never rebuilds it. If Google cannot load, the plain drawing stays. */
+  var dayGmaps = {};
+  function googleDayMap(slot, model, opts) {
+    opts = opts || {};
+    var bm = opts.basemap;
+    if (!slot || !bm || bm.mode !== 'GOOGLE' || !bm.browser_key || state.nowMapRefused || !mapPlaced(model).any) return;
+    var key = opts.key || 'day';
+    var have = dayGmaps[key];
+    var attach = function (entry) {
+      if (!slot.isConnected) return;
+      slot.innerHTML = '';
+      slot.appendChild(entry.box);
+      slot.setAttribute('data-map', 'google');
+      entry.shapes.forEach(function (sh) { sh.setMap(null); });
+      entry.shapes = [];
+      drawDayMarkers(entry.gm, entry.map, model, entry.shapes);
+      if (opts.sent && opts.date) loadRouteLines(opts.date).then(function (lines) {
+        var n = drawRouteLines(entry.gm, entry.map, model, lines, entry.shapes);
+        slot.setAttribute('data-map', 'google;lines=' + n);
+      });
+    };
+    if (have) { attach(have); return; }
+    var stat = slot.innerHTML;
+    window.gm_authFailure = function () { state.nowMapRefused = true; if (slot.isConnected) { slot.innerHTML = stat; slot.setAttribute('data-map', 'static'); } };
+    loadGoogleMaps(bm.browser_key).then(function (gm) {
+      if (!slot.isConnected || state.nowMapRefused) return;
+      var box = document.createElement('div');
+      box.className = 'livemap-body livemap-body--google daymap-google';
+      slot.innerHTML = '';
+      slot.appendChild(box);
+      var entry = { gm: gm, box: box, shapes: [], map: new gm.Map(box, { zoom: 11, center: { lat: 34.2, lng: -84.14 },
+        mapTypeControl: false, streetViewControl: false, fullscreenControl: false, gestureHandling: 'greedy' }) };
+      dayGmaps[key] = entry;
+      attach(entry);
+      setTimeout(function () {
+        if (box.querySelector('.gm-err-container')) { state.nowMapRefused = true; delete dayGmaps[key]; if (slot.isConnected) { slot.innerHTML = stat; slot.setAttribute('data-map', 'static'); } }
+      }, 2500);
+    }).catch(function () { /* the plain drawing stays */ });
+  }
   /* "just now", "4 min ago", "1 h ago", or the clock: how old a phone's last position is. */
   function posAgeWords(iso) {
     var t = Date.parse(iso || '');
@@ -3813,6 +3917,12 @@
       if (!el('nowMap') || state.screen !== 'now' || state.nowMapRefused) return;
       if (host.className.indexOf('livemap-body--google') === -1) { host.className = 'livemap-body livemap-body--google trk-map'; host.innerHTML = ''; nowMap = null; }
       drawNowMap(gm, model, oneDriver);
+      /* THE DAY'S ROADS (operator-parity-1, owner 2026-10-20): the sent routes as lines in each driver's colour, from the
+         same road geometry the day review draws, so the morning map is the plan before anyone has left. */
+      loadRouteLines(d.delivery_date).then(function (lines) {
+        if (!nowMap || nowMap.host !== el('nowMap')) return;
+        drawRouteLines(gm, nowMap.map, model, lines, nowMap.shapes);
+      });
       say(noPos);
       document.body.setAttribute('data-hsf-livemap', 'google;drivers=' + placed.people + ';stops=' + placed.stops);
       setTimeout(function () {
@@ -3949,13 +4059,14 @@
   function todayPathsModel() {
     if (!state.todayData) return null;
     var out = [];
-    var pd = todayPlanDay();
-    if (pd) out.push({ id: 'plan', title: pd.title, hint: pd.hint, alert: !!(pd.action || pd.texts.length) });
+    /* ORDERS TO ANSWER COME FIRST (owner 2026-10-20): a customer waiting to hear back goes above the day's plan. */
     var acks = todayAckRows();
     if (acks.length) {
       var first = properFirst(acks[0].customer_first_name || acks[0].customer_name);
       out.push({ id: 'answer', title: 'Orders to answer', hint: first ? 'Start with ' + first : '', count: acks.length, tone: 'red' });
     }
+    var pd = todayPlanDay();
+    if (pd) out.push({ id: 'plan', title: pd.title, hint: pd.hint, alert: !!(pd.action || pd.texts.length) });
     var fu = state.fuCard;
     if (fu && fu.owed) out.push({ id: 'follow', title: 'Follow-up texts', hint: fuHint(fu), count: fu.owed, tone: 'ink' });
     var cards = todayOtherCards();
@@ -4109,7 +4220,7 @@
     state.planSchedAsk = date;
     api('/operator/schedule?from=' + encodeURIComponent(date) + '&days=1').then(function (r) {
       if (state.planSchedAsk !== date) return;
-      state.planSched = { date: date, day: ((r && r.schedule) || [])[0] || null, barn: (r && r.barn) || null };
+      state.planSched = { date: date, day: ((r && r.schedule) || [])[0] || null, barn: (r && r.barn) || null, basemap: (r && r.basemap) || null };
       if (state.screen === 'today' && state.todayPage === 'plan') paintPlanPage();
     }).catch(function () { if (state.planSchedAsk === date) state.planSchedAsk = null; /* the rows wait; the day card and the PDF stand */ });
   }
@@ -4152,19 +4263,25 @@
       else if (!sc) sum.innerHTML = '<section class="card lrows" id="planRows">' + planRowHtml('Day', longDayWords(pd.date)) + '</section>';
       else if (sc.state === 'SENT') {
         var drivers = sc.drivers || [];
-        var names = drivers.map(function (x) { return String(x.driver_name || '').replace(/^ZZ\s+/i, ''); }).join(', ');
-        var barn = drivers.filter(function (x) { return x.barn_time; });
-        var barnWords = barn.length === 1 && drivers.length === 1 ? barn[0].barn_time
-          : barn.map(function (x) { return properFirst(x.driver_name) + ' ' + x.barn_time; }).join(', ');
+        /* ONE ROW PER DRIVER (operator-parity-1, owner 2026-10-20 "the driver rows are sloppy and overlap"): his name, then
+           his barn time and his stops, wrapping under the name on a narrow screen or large text instead of running into
+           the next row. The comma lists of names and barn times are gone. */
         sum.innerHTML = '<section class="card lrows" id="planRows" data-state="SENT">' +
           planRowHtml('Day', longDayWords(sc.date)) +
-          planRowHtml(drivers.length === 1 ? 'Driver' : 'Drivers', names || 'None') +
           planRowHtml('Stops', String(sc.deliveries || 0)) +
-          (barnWords ? planRowHtml('At the barn', barnWords) : '') +
+          drivers.map(function (x, i) {
+            var stops = (x.stops || []).length;
+            var line = [x.barn_time ? 'Barn ' + x.barn_time : 'Barn time not set', stops + (stops === 1 ? ' stop' : ' stops')].join(' \u00b7 ');
+            return '<div class="lrow plan-drv" data-driver="' + esc(x.driver_id) + '">' +
+              '<span class="lrow-l lrow-l--ink plan-drv-name"><span class="plan-dot" style="background:' + esc(LANES[i % LANES.length]) + '" aria-hidden="true"></span>' +
+                esc(String(x.driver_name || '').replace(/^ZZ\s+/i, '')) + '</span>' +
+              '<b class="lrow-v plan-drv-line">' + esc(line) + '</b></div>';
+          }).join('') +
         '</section>' +
         /* The plan as a route map (operator-map-1): barn, then each driver's stops in order. */
         (function () { var m = routeMapSvg(dayMapModel(sc, state.planSched.barn), { label: 'The plan for ' + longDayWords(sc.date) });
           return m ? '<section class="card plan-map" id="planMap">' + m + '</section>' : ''; })();
+        googleDayMap(el('planMap'), dayMapModel(sc, state.planSched.barn), { basemap: state.planSched.basemap, key: 'plan:' + sc.date, date: sc.date, sent: true });
       } else {
         var yes = (sc.said_yes || []).map(function (x) { return String(x.driver_name || '').replace(/^ZZ\s+/i, ''); }).join(', ');
         sum.innerHTML = '<section class="card lrows" id="planRows" data-state="' + esc(sc.state) + '">' +
@@ -4317,7 +4434,11 @@
       var fee = it.ack_fee || null;
       html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
         (runOrderLine(it) ? '<p class="run-line">' + esc(runOrderLine(it)) + '</p>' : '') +
-        (runWaitWords(it) ? '<p class="run-wait' + (it.due_status === 'OVERDUE' ? ' run-wait--late' : '') + '">' + esc(runWaitWords(it)) + '</p>' : '') +
+        /* WHERE IT CAME FROM, AND WHEN (owner 2026-10-20): "Came in from the website · Mon 10/19 11:18 AM". */
+        (it.came_from && it.came_from.line ? '<p class="run-wait run-from" data-source="' + esc(it.came_from.source || '') + '">' + esc(it.came_from.line) + '</p>' : '') +
+        /* "Came in today" says nothing the line above has not; how long it has waited still does. */
+        (runWaitWords(it) && !(it.came_from && it.came_from.line && runWaitWords(it) === 'Came in today')
+          ? '<p class="run-wait' + (it.due_status === 'OVERDUE' ? ' run-wait--late' : '') + '">' + esc(runWaitWords(it)) + '</p>' : '') +
         /* A CONFIRMATION THAT ALSO DOES SOMETHING ABOUT THE DRIVE (owner 2026-10-12): said before the words. */
         (fee && fee.kind === 'FEE'
           ? '<p class="run-note" data-ack-fee="FEE">This text also tells them the ' + esc(feeWordsClient(fee.fee_cents)) +
@@ -5112,10 +5233,18 @@
     /* A repaint keeps the page Lyle is on: a path he is working through is drawn again from state. */
     if (!quiet) applyTodayPage();
 
-    paintDailyPlan('dailyPlanBody');
-    loadTodayFollowups();
-    loadTodayAnswers();
-    api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : '')).then(function (d) {
+    /* TODAY FIRST (operator-parity-1, owner 2026-10-20 "the Operator is slow to load"): TODAY's own answer is asked
+       alone, and the rest (the follow-up and orders-to-answer lists, the daily plan) only once it has been painted, so
+       nothing else holds the database while Lyle waits for the screen. */
+    var todayP = api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : ''));
+    var afterToday = function () { setTimeout(function () {
+      if (state.screen !== 'today') return;
+      paintDailyPlan('dailyPlanBody');
+      loadTodayFollowups();
+      loadTodayAnswers();
+    }, 0); };
+    todayP.then(afterToday, afterToday);
+    todayP.then(function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
       todayLoadedGen = Math.max(todayLoadedGen, gen);
       state.todayData = d;

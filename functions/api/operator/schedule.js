@@ -10,6 +10,8 @@
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { scheduleView, SCHEDULE_DEFAULT_DAYS, SCHEDULE_MAX_DAYS } from '../../_lib/schedule-view.mjs';
+import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
+import { basemapFor } from './route-map.js';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
@@ -24,5 +26,12 @@ export const onRequestGet = handler(async (context) => {
     if (!Number.isInteger(days) || days < 1) return badRequest('days should be a whole number from 1 to ' + SCHEDULE_MAX_DAYS);
     days = Math.min(days, SCHEDULE_MAX_DAYS);
   }
-  return ok(await scheduleView(db, { from: from || null, days }));
+  /* READS STARTED TOGETHER GO TOGETHER (operator-parity-1, the live SCHEDULE took ~1.8 s): the seven days' room reads
+     (day-room.mjs) run at once, and a coalescing binding sends reads started together as one batch (d1-coalesce.mjs). */
+  const startedMs = Date.now();
+  const cdb = coalescingDb(db);
+  const view = await scheduleView(cdb, { from: from || null, days });
+  /* THE STREET MAP (operator-parity-1): the same browser key the day review and NOW are handed, for the day's map. */
+  return ok({ ...view, basemap: basemapFor(context.env),
+    perf: { d1_round_trips: cdb.stats.trips, d1_statements: cdb.stats.statements, server_ms: Date.now() - startedMs } });
 });
