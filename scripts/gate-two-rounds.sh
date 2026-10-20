@@ -2,6 +2,8 @@
 # TWO FRESH-DATABASE GATE ROUNDS ON ONE EXACT COMMIT (5.0H.83).
 #
 #   bash scripts/gate-two-rounds.sh <short sha>
+#   bash scripts/gate-two-rounds.sh <short sha> --shards N     (N >= 2: each round runs as N shards
+#                                                               side by side; scripts/gate-round-sharded.sh)
 #
 # Round 2 runs only if round 1 is green. The last line is always
 # "=== GATE SCRIPT DONE ===", and "=== BOTH ROUNDS GREEN ON <sha> ===" is
@@ -18,11 +20,23 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 WANT="${1:?usage: gate-two-rounds.sh <short sha>}"
 done_() { echo "=== GATE SCRIPT DONE ==="; exit "$1"; }
+# SHARDED ROUNDS (gate-shards-1, 2026-10-19). Without --shards, or with 1, nothing in this script
+# changes. With N >= 2 only the command that RUNS a round changes: the sharded round writes its
+# merged log and record exactly where a serial round writes its own, and every check below is
+# applied to them unchanged — the same verdict line, the same record conditions.
+SHARDS=1
+if [ "${2:-}" = "--shards" ]; then SHARDS="${3:-}"; fi
+case "$SHARDS" in [1-8]) ;; *) echo "REFUSING: --shards must be 1..8, got '$SHARDS'"; done_ 1 ;; esac
 
 HEAD=$(git rev-parse --short HEAD)
 DIRTY=$(git status --porcelain | grep -v -E "^\?\?" | grep -v -E "tests/browser/artifacts/|release/" | wc -l | tr -d ' ')
 echo "HEAD $HEAD | dirty source files: $DIRTY | power: $(pmset -g batt 2>/dev/null | head -1 | sed "s/Now drawing from //")"
-[ "$HEAD" = "$WANT" ] || { echo "REFUSING: HEAD $HEAD is not $WANT"; done_ 1; }
+# THE SHA BY PREFIX, NOT BY git's ABBREVIATION (2026-10-20). `git rev-parse --short` grows to 8+
+# characters when 7 are ambiguous in this repository (a7cb2d6c, 7a8898d8, f54c8815), while
+# local-qualify.sh passes the 7-character short and the round records/verdict lines carry 7. The
+# comparison is now "HEAD starts with WANT", which is exact for any WANT of 7+ characters.
+case "$WANT" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) ;; *) echo "REFUSING: '$WANT' is not a 7+ character sha"; done_ 1 ;; esac
+[ "$(git rev-parse HEAD | cut -c1-${#WANT})" = "$WANT" ] || { echo "REFUSING: HEAD $HEAD is not $WANT"; done_ 1; }
 [ "$DIRTY" = "0" ] || { echo "REFUSING: $DIRTY dirty source files"; done_ 1; }
 
 # deploy/ is what the browser suites load; it must be this commit's source.
@@ -40,7 +54,11 @@ LABEL=$(grep -o "OPERATOR_BUILD = 'Operator [^']*'" operator/operator.js | sed "
 STAMP=$(mktemp)
 for ROUND in 1 2; do
   touch "$STAMP"; sleep 1
-  bash scripts/gate-round.sh "$ROUND"
+  if [ "$SHARDS" = "1" ]; then
+    bash scripts/gate-round.sh "$ROUND"
+  else
+    bash scripts/gate-round-sharded.sh "$ROUND" "$SHARDS"
+  fi
   CODE=$?
   LOG=/tmp/gate-round-$ROUND.log
   REC="release/RELEASE_RESULTS_${LABEL}_round$ROUND.json"

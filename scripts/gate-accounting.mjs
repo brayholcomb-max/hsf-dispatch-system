@@ -1,3 +1,6 @@
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+
 /* WHAT A GATE ROUND ACTUALLY PROVED (5.0H.83).
  *
  * Four outcomes, never fewer:
@@ -97,4 +100,42 @@ export function suitesLine(counts) {
   return 'suites: ' + counts.pass + ' PASS, ' + counts.fail + ' FAIL, ' +
     counts.not_run + ' NOT RUN, ' + counts.harness_failure + ' HARNESS FAILURE' +
     ' (planned ' + counts.planned + ', missing ' + counts.missing + ')';
+}
+
+/* ---- WHAT A ROUND RUNS, IN ONE PLACE (gate-shards-1, 2026-10-19) -------------------------------
+ *
+ * Moved here verbatim from release-gate.mjs so the shard planner (scripts/gate-shard-plan.mjs) and
+ * the shard merger discover EXACTLY the list a serial round runs, from the same code. A second copy
+ * of this discovery in the planner is how a suite would one day be planned by one and run by the
+ * other — or by neither, silently.
+ *
+ * Order matters and is the serial gate order: every backend suite (sorted), the migration suite,
+ * then every browser suite (sorted). Backend suites share one database through the phase, so this
+ * order is also the order of the state they hand each other. */
+export function discoverSuites(root) {
+  const BACKEND = readdirSync(join(root, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
+  const BROWSER = readdirSync(join(root, 'tests/browser'))
+    .filter((f) => f.endsWith('.browser.mjs')).sort();
+  return [
+    ...BACKEND.map((f) => ({ name: 'backend/' + f, file: 'tests/backend/' + f, category: 'product' })),
+    { name: 'migration/migration.test.mjs', file: 'tests/migration/migration.test.mjs', category: 'migration' },
+    ...BROWSER.map((f) => {
+      const isMobile = /mobile-measure/.test(f);
+      return { name: 'browser/' + f.replace(/\.browser\.mjs$/, ''), file: 'tests/browser/' + f,
+        category: isMobile ? 'mobile' : 'browser', timeout: isMobile ? 1500000 : 900000 };
+    })
+  ];
+}
+
+/* The gates that are not suites. They check the whole tree, not a server, so a sharded round runs
+   each of them exactly once (in the shard the plan names) — except the leak check, which is about
+   what THIS shard's suites left running and so runs in every shard. */
+export const TREE_GATES_BEFORE = ['syntax'];
+export const TREE_GATES_AFTER = ['worker-compile', 'source-deploy-parity', 'no-test-process-leak',
+  'secret-scan', 'customer-privacy-scan'];
+export const PER_SHARD_GATES = ['no-test-process-leak'];
+
+/* The planned list, in serial order. `owns(name)` limits the tree gates (a shard's own list). */
+export function plannedNames(suites, owns = () => true) {
+  return [...TREE_GATES_BEFORE.filter(owns), ...suites.map((s) => s.name), ...TREE_GATES_AFTER.filter(owns)];
 }

@@ -36,7 +36,7 @@
  */
 
 import { spawn, execSync } from 'node:child_process';
-import { openSync, mkdirSync, existsSync, statSync, renameSync, readdirSync, unlinkSync } from 'node:fs';
+import { openSync, mkdirSync, existsSync, statSync, renameSync, readdirSync, unlinkSync, appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, basename } from 'node:path';
 
@@ -177,6 +177,26 @@ export async function freePort(port = PORT, budgetMs = 20000) {
  * "server in another terminal" workflow working while still making the gate
  * deterministic — an adopted server that dies is replaced by one we own.
  */
+/* EVERY SERVER OF THE ROUND IS KEPT (release-e, 2026-10-20). Only the newest six used to be kept, so the log
+   of the server that served a failing suite early in a round (three official rounds lost the same POST to
+   "Network connection lost") had been deleted by the time anyone looked. Now nothing from the last
+   ROUND_LOG_HOURS is deleted (a round, even two, is well inside it), and a name that already exists gets a
+   suffix rather than being overwritten. Older logs are pruned so the folder stays bounded. */
+export const ROUND_LOG_HOURS = 12;
+export function setAsidePreviousLog(dir, logPath, base, { now = Date.now() } = {}) {
+  if (!(existsSync(logPath) && statSync(logPath).size > 0)) return null;
+  const stamp = new Date(statSync(logPath).mtimeMs).toISOString().replace(/[:.]/g, '-');
+  let target = logPath.replace(/\.log$/, '') + '.' + stamp + '.log';
+  for (let n = 2; existsSync(target) && n < 1000; n++) target = logPath.replace(/\.log$/, '') + '.' + stamp + '-' + n + '.log';
+  renameSync(logPath, target);
+  const cutoff = now - ROUND_LOG_HOURS * 3600000;
+  for (const f of readdirSync(dir)) {
+    if (!(f.startsWith(base + '.') && f.endsWith('.log')) || join(dir, f) === logPath) continue;
+    try { if (statSync(join(dir, f)).mtimeMs < cutoff) unlinkSync(join(dir, f)); } catch { /* already gone */ }
+  }
+  return target;
+}
+
 export async function ensureServer(state = { child: null, adopted: false, restarts: [], starts: 0 },
                                    port = PORT, reason = 'initial', opts = {}) {
   if (await isUp(port)) {
@@ -201,19 +221,9 @@ export async function ensureServer(state = { child: null, adopted: false, restar
      away the only record of why the previous server stopped: the 81E gate round 2
      lost three servers (NO_ANSWER, process gone) and each restart overwrote the
      log that could have said why. The previous file is set aside with its time,
-     and only the newest few are kept, so the one-server-one-log rule stands. */
+     and (since release-e) every one from the round is kept: see setAsidePreviousLog. */
   try {
-    if (existsSync(logPath) && statSync(logPath).size > 0) {
-      const stamp = new Date(statSync(logPath).mtimeMs).toISOString().replace(/[:.]/g, '-');
-      renameSync(logPath, logPath.replace(/\.log$/, '') + '.' + stamp + '.log');
-      const base = (opts.logName || 'test-server.log').replace(/\.log$/, '');
-      const old = readdirSync(join(ROOT, 'release'))
-        .filter((f) => f.startsWith(base + '.') && f.endsWith('.log') && f !== basename(logPath))
-        .sort();
-      for (const f of old.slice(0, Math.max(0, old.length - 6))) {
-        try { unlinkSync(join(ROOT, 'release', f)); } catch { /* already gone */ }
-      }
-    }
+    setAsidePreviousLog(join(ROOT, 'release'), logPath, (opts.logName || 'test-server.log').replace(/\.log$/, ''));
   } catch { /* keeping a log must never stop a server starting */ }
   const fd = openSync(logPath, 'w');
   /* A DISPOSABLE DATABASE, when the caller wants one (5.0H.49B, Part 2).
@@ -248,6 +258,14 @@ export async function ensureServer(state = { child: null, adopted: false, restar
   const child = spawn('npx', args,
     { cwd: ROOT, stdio: ['ignore', fd, fd], detached: true });
   child.unref();
+  /* WHO STARTED IT, ON RECORD (gate-fixture-reliability, 2026-09-30). The server is detached into
+     its own process group so a suite's death cannot take it down — which also means nothing
+     reaps it when the round that started it ends. When the round asks (gate-round.sh exports
+     HSF_ROUND_SERVER_PIDS), the group id is appended there, and the round's exit trap stops
+     exactly these groups and nothing else. Recording must never stop a server starting. */
+  if (process.env.HSF_ROUND_SERVER_PIDS && child.pid) {
+    try { appendFileSync(process.env.HSF_ROUND_SERVER_PIDS, child.pid + '\n'); } catch { /* evidence only */ }
+  }
   state.child = child;
   state.adopted = false;
   state.starts += 1;

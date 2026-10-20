@@ -8,12 +8,14 @@
  * then the server is stopped and the port is proven free before it returns.
  * This is for development only. The release gate stays scripts/gate-two-rounds.sh.
  */
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync, rmSync, cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { ensureServer, stopServer, isUp, freePort } from './test-server.mjs';
+import { serverLogPath, logSize, readLogSince, proxyDropsInLog } from '../tests/browser/_dev-proxy.mjs';
+import { sleepClock, describeSleep } from './machine-sleep.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 /* HSF_TEST_PORT lets parallel worktrees each run their own server and database (OS1). The
@@ -29,6 +31,17 @@ const TEMPLATE = join(tmpdir(), 'hsf-ux-audit-template-' + LATEST);
 const server = { child: null, adopted: false, restarts: [], starts: 0 };
 const results = [];
 let code = 0;
+
+/* AWAKE FOR THE WHOLE RUN, AS FAR AS THE MAC ALLOWS (gate-reliability-2). caffeinate holds the
+   idle/display/system-sleep assertions until this process exits (-w). It cannot stop a lid closed on
+   battery, so that case is said up front, and any suite that ran across a sleep says so after it. */
+if (process.platform === 'darwin') {
+  try { spawn('/usr/bin/caffeinate', ['-dims', '-w', String(process.pid)], { stdio: 'ignore' }).unref(); } catch { /* best effort */ }
+  const power = (run('/usr/bin/pmset', ['-g', 'batt']).stdout || '').split('\n')[0].replace(/.*from /, '').replace(/'/g, '');
+  const lid = /"AppleClamshellState" = Yes/.test(run('/usr/sbin/ioreg', ['-r', '-k', 'AppleClamshellState', '-d', '4']).stdout || '') ? 'CLOSED' : 'open';
+  console.log('machine: ' + power + ', lid ' + lid +
+    (/Battery/.test(power) ? '  WARNING: on battery a closed lid sleeps the Mac mid-run; keep it open or plug in' : ''));
+}
 
 try {
   /* A clean slate: nothing of ours still listening, a fresh database. */
@@ -63,9 +76,15 @@ try {
   for (const s of suites) {
     const [kind, name] = s.split('/');
     const file = kind === 'browser' ? join('tests/browser', name + '.browser.mjs') : join('tests', kind, name + '.test.mjs');
-    if (!existsSync(join(ROOT, file))) { results.push({ suite: s, status: 'MISSING' }); code = 1; continue; }
+    /* SAID, NOT JUST RECORDED (gate-reliability-2): a whole suite list passed as ONE argument (zsh does
+       not word-split "$LIST") used to end the run with nothing on screen but "server stopped". */
+    if (!existsSync(join(ROOT, file))) { results.push({ suite: s, status: 'MISSING' }); code = 1; console.log('MISSING  ' + s + '  (no ' + file + ')'); continue; }
     const t0 = Date.now();
+    const logAt = logSize(serverLogPath(ROOT));
+    const clock = sleepClock();
     const r = run('node', [file], { timeout: 900000 });
+    /* What wrangler's dev proxy dropped while this suite ran (tests/browser/_dev-proxy.mjs). */
+    const drops = proxyDropsInLog(readLogSince(serverLogPath(ROOT), logAt));
     const out = (r.stdout || '') + (r.stderr || '');
     /* Every summary format the suites print, read the way the release gate reads
        them: the last PASSED/FAILED line, then "ALL N ... ASSERTIONS PASS",
@@ -82,10 +101,19 @@ try {
     const status = r.status === 0 && failed === 0 && passed > 0 ? 'PASS' : (passed === 0 && failed === 0 ? 'NOT RUN' : 'FAIL');
     if (status !== 'PASS') code = 1;
     const fails = out.split('\n').filter((l) => /^FAIL /.test(l)).slice(0, 8);
-    results.push({ suite: s, status, passed, failed, exit: r.status, seconds: Math.round((Date.now() - t0) / 1000), fails });
+    const lost = drops.filter((d) => d.kind === 'FAILED');
+    /* Whether the Mac slept while it ran (scripts/machine-sleep.mjs): said, never excused. */
+    const slept = describeSleep(clock, Date.now(), { alsoAskPmset: status !== 'PASS' });
+    const harness = status === 'PASS' ? null : slept ? 'HARNESS_MACHINE_SLEPT' : lost.length ? 'HARNESS_DEV_PROXY_DROP' : null;
+    results.push({ suite: s, status, passed, failed, exit: r.status, seconds: Math.round((Date.now() - t0) / 1000), fails,
+      dev_proxy_drops: drops, ...(slept ? { machine_slept: slept } : {}), ...(harness ? { harness_classification: harness } : {}) });
     writeFileSync('/tmp/hsf-targeted-' + name + '.log', out);
     console.log(status.padEnd(8), s.padEnd(40), passed + '/' + failed, '(' + Math.round((Date.now() - t0) / 1000) + 's)');
     for (const f of fails) console.log('         ' + f.slice(0, 220));
+    if (slept) console.log('         ' + slept.words);
+    for (const d of drops) console.log('         ' + (d.kind === 'FAILED' ? (status !== 'PASS' ? 'HARNESS_DEV_PROXY_DROP: ' : 'dev proxy dropped: ') +
+      (d.method || '?') + ' ' + (d.path || '?') + ' failed inside wrangler\'s dev proxy (' + (d.message || '') + '), not an app reply'
+      : 'dev proxy retried ' + d.method + ' ' + d.path + ' (recovered on attempt ' + d.attempts + ')'));
   }
 } catch (e) {
   code = 1;

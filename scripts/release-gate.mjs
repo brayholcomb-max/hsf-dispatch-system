@@ -20,8 +20,13 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync, existsSync, statSy
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
+import { loadavg } from 'node:os';
 import { ensureServer, stopServer, isUp, confirmDown, freePort, PORT } from './test-server.mjs';
-import { runPlanned, roundVerdict, suitesLine, harnessFailureGate, HARNESS_FAILURE, NOT_RUN } from './gate-accounting.mjs';
+import { serverLogPath, logSize, readLogSince, proxyDropsInLog } from '../tests/browser/_dev-proxy.mjs';
+import { sleepClock, describeSleep } from './machine-sleep.mjs';
+import { runPlanned, roundVerdict, suitesLine, harnessFailureGate, HARNESS_FAILURE, NOT_RUN,
+  discoverSuites, plannedNames, PER_SHARD_GATES } from './gate-accounting.mjs';
+import { readShardAssignment, shardVerdictLine } from './gate-shard-plan.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const RELEASE_LABEL = process.argv.includes('--release')
@@ -33,6 +38,35 @@ const round = process.argv.includes('--round')
 const freshDb = process.argv.includes('--fresh-db');
 const startedAt = new Date().toISOString();
 const gates = [];
+
+/* ---- THE WHOLE ROUND, OR ONE SHARD OF A SHARDED ROUND (gate-shards-1, 2026-10-19) -------------
+ *
+ * Unset HSF_GATE_SHARD (every serial round, local or CI): nothing below changes anything — the
+ * suite list, the tree gates, the browser signature and the verdict line are exactly as before.
+ *
+ * Set (scripts/gate-round-sharded.sh or the sharded workflow): this process runs only the suites
+ * the plan gives shard K, on the plan's port, and only ever reaps or counts browsers carrying its
+ * own tag. A shard that cannot prove the plan fits this tree refuses before running anything, and
+ * writes no record — which the merge reads as a shard that never ran. See scripts/gate-shard-plan.mjs. */
+const ALL_SUITES = discoverSuites(ROOT);
+let SHARD = null;
+try {
+  SHARD = readShardAssignment(process.env, ALL_SUITES, PORT);
+  if (SHARD) {
+    const want = 'http://127.0.0.1:' + PORT;
+    if (process.env.API && process.env.API.replace(/\/$/, '') !== want) {
+      throw new Error('API is ' + process.env.API + ' but this shard\'s server is ' + want);
+    }
+    process.env.API = want;
+  }
+} catch (err) {
+  console.log('SHARD REFUSED: ' + String((err && err.message) || err));
+  process.exit(2);
+}
+/* Only this run's own browsers: every harness browser in a serial round, this shard's in a shard. */
+const CHROME_SIGNATURE = SHARD ? 'hsf-chrome-' + SHARD.tag + '-' : 'hsf-chrome-';
+/* The tree gates run once per sharded round, in the shard the plan names; the leak gate in every one. */
+const ownsGate = (name) => !SHARD || SHARD.tree_gates.includes(name) || PER_SHARD_GATES.includes(name);
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
 
@@ -82,6 +116,7 @@ function recordGate(gate) {
   if (gate.status !== 'PASS') {
     const why = [].concat(gate.failures || [], gate.error_lines || [], gate.error ? [gate.error] : []);
     for (const f of why.slice(0, 5)) console.log('    · ' + String(f).replace(/\s+/g, ' ').slice(0, 300));
+    sampleMachine(String(gate.status), name);
   }
   /* EVERY ATTEMPT IS KEPT ON DISK AS IT HAPPENS (5.0H.81D).
      The round record is written only at the end. Round 1 of 81D died on a
@@ -93,11 +128,162 @@ function recordGate(gate) {
   try {
     mkdirSync(join(ROOT, 'release'), { recursive: true });
     writeFileSync(join(ROOT, 'release', 'RELEASE_PROGRESS_' + RELEASE_LABEL.replace(/\./g, '_') +
-      '_round' + round + '.json'), JSON.stringify({ started_at: startedAt, attempts }, null, 2));
+      '_round' + round + '.json'), JSON.stringify({ started_at: startedAt, attempts, machine_samples: machineSamples }, null, 2));
   } catch { /* evidence only: never fails the gate */ }
   return gate;
 }
 const attempts = [];
+
+/* ---- MACHINE SAMPLES (gate-fixture-reliability, 2026-09-30) ---------------------------------
+ *
+ * DIAGNOSTIC ONLY. Nothing here is read by the verdict, the retry rule or any status: it is
+ * written into the round record (`machine_samples`) and the round log so a FAIL, NOT RUN or HARNESS
+ * FAILURE can be read next to what the machine was doing at that moment — AC or battery, load,
+ * memory free, swap, and the top CPU process when the machine is loaded. Taken at round start,
+ * immediately when a non-PASS result is recorded, and at round end.
+ *
+ * macOS: pmset, memory_pressure, sysctl vm.swapusage, ps. Linux CI: /sys/class/power_supply,
+ * /proc/meminfo (MemAvailable, SwapTotal/SwapFree), `free` as a fallback, ps. Every probe is
+ * guarded and bounded; a probe that fails leaves its field null. This function never throws. */
+const machineSamples = [];
+const TOP_PROCESS_LOAD = 8;
+const TOP_PROCESS_MEMFREE_PCT = 20;
+function probe(cmd, args) {
+  try {
+    return execFileSync(cmd, args, { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return null; }
+}
+function readText(path) { try { return readFileSync(path, 'utf8'); } catch { return null; } }
+function machinePower() {
+  if (process.platform === 'darwin') {
+    const out = probe('/usr/bin/pmset', ['-g', 'batt']);
+    if (!out) return { power: null, battery_pct: null, raw: null };
+    const first = out.split('\n')[0] || '';
+    const pct = out.match(/(\d+)%/);
+    return { power: (first.match(/drawing from '([^']+)'/) || [])[1] || null,
+      battery_pct: pct ? Number(pct[1]) : null, raw: out.trim().split('\n').slice(0, 2).join(' | ').slice(0, 200) };
+  }
+  if (process.platform === 'linux') {
+    let online = null;
+    try {
+      for (const d of readdirSync('/sys/class/power_supply')) {
+        const v = readText('/sys/class/power_supply/' + d + '/online');
+        if (v !== null) online = (online === true) || v.trim() === '1';
+      }
+    } catch { /* no power_supply class: a VM or a CI runner */ }
+    return { power: online === null ? 'AC Power (no battery reported)' : (online ? 'AC Power' : 'Battery Power'),
+      battery_pct: null, raw: null };
+  }
+  return { power: null, battery_pct: null, raw: null };
+}
+function machineMemory() {
+  if (process.platform === 'linux') {
+    const mi = readText('/proc/meminfo');
+    const kb = (k) => { const m = mi && mi.match(new RegExp('^' + k + ':\\s+(\\d+)\\s*kB', 'm')); return m ? Number(m[1]) : null; };
+    let total = kb('MemTotal'), avail = kb('MemAvailable');
+    let swapUsedMb = (kb('SwapTotal') !== null && kb('SwapFree') !== null) ? Math.round((kb('SwapTotal') - kb('SwapFree')) / 1024) : null;
+    if (total === null || avail === null) {
+      const f = probe('free', ['-k']);
+      const mem = f && f.match(/^Mem:\s+(\d+)\s+\d+\s+\d+\s+\d+\s+\d+\s+(\d+)/m);
+      if (mem) { total = Number(mem[1]); avail = Number(mem[2]); }
+      const sw = f && f.match(/^Swap:\s+\d+\s+(\d+)/m);
+      if (swapUsedMb === null && sw) swapUsedMb = Math.round(Number(sw[1]) / 1024);
+    }
+    return { memory_free_pct: total && avail !== null ? Math.round((avail * 100) / total) : null,
+      memory_free_mb: avail !== null ? Math.round(avail / 1024) : null, swap_used_mb: swapUsedMb };
+  }
+  if (process.platform === 'darwin') {
+    const mp = probe('/usr/bin/memory_pressure', []);
+    const pct = mp && mp.match(/free percentage:\s*(\d+)%/);
+    const sw = probe('/usr/sbin/sysctl', ['-n', 'vm.swapusage']);
+    const used = sw && sw.match(/used\s*=\s*([\d.]+)M/);
+    return { memory_free_pct: pct ? Number(pct[1]) : null, memory_free_mb: freeMemoryMb(),
+      swap_used_mb: used ? Math.round(Number(used[1])) : null };
+  }
+  return { memory_free_pct: null, memory_free_mb: null, swap_used_mb: null };
+}
+function topCpuProcess() {
+  const out = probe('/bin/ps', ['-A', '-o', 'pid=,pcpu=,rss=,comm=']) || probe('ps', ['-A', '-o', 'pid=,pcpu=,rss=,comm=']);
+  if (!out) return null;
+  const rows = out.split('\n').map((l) => l.trim().match(/^(\d+)\s+([\d.]+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
+    .map((m) => ({ pid: Number(m[1]), cpu_pct: Number(m[2]), rss_mb: Math.round(Number(m[3]) / 1024), command: m[4].slice(0, 120) }))
+    .filter((r) => r.pid !== process.pid);
+  rows.sort((a, b) => b.cpu_pct - a.cpu_pct);
+  return rows[0] || null;
+}
+function sampleMachine(why, gateName = null) {
+  try {
+    const load = (() => { try { return loadavg().map((x) => Math.round(x * 100) / 100); } catch { return null; } })();
+    const sample = { at: new Date().toISOString(), why, gate: gateName, platform: process.platform,
+      ...machinePower(), load_avg: load, ...machineMemory(), top_cpu_process: null };
+    const loaded = load && load[0] > TOP_PROCESS_LOAD;
+    const tight = sample.memory_free_pct !== null && sample.memory_free_pct < TOP_PROCESS_MEMFREE_PCT;
+    if (loaded || tight) sample.top_cpu_process = topCpuProcess();
+    machineSamples.push(sample);
+    console.log('   ⌁ machine (' + why + (gateName ? ': ' + gateName : '') + '): ' +
+      (sample.power || 'power ?') + (sample.battery_pct !== null ? ' ' + sample.battery_pct + '%' : '') +
+      ' | load ' + (load ? load.join(' ') : '?') +
+      ' | memory free ' + (sample.memory_free_pct !== null ? sample.memory_free_pct + '%' : '?') +
+      ' | swap used ' + (sample.swap_used_mb !== null ? sample.swap_used_mb + ' MB' : '?') +
+      (sample.top_cpu_process ? ' | top cpu ' + sample.top_cpu_process.command + ' ' + sample.top_cpu_process.cpu_pct + '%' : ''));
+    return sample;
+  } catch { return null; }
+}
+
+/* WHAT THE DEV PROXY DID WHILE THIS SUITE RAN (gate-reliability-2). wrangler's ProxyWorker sits
+   between every suite and the app in local dev only; it retries a dropped GET itself and FAILS any
+   other method ("Error inside ProxyWorker ... POST <url> (failed after 1 attempt): Network
+   connection lost."). A suite that fails in the same window is labelled HARNESS_DEV_PROXY_DROP in
+   the record and on the console so nobody hunts a product defect that is not there. It changes no
+   status and re-runs nothing: the verdict is exactly what the suite said. See tests/browser/_dev-proxy.mjs. */
+/* AND WHETHER THE MAC SLEPT WHILE IT RAN (gate-reliability-2, scripts/machine-sleep.mjs). A lid
+   closed on battery sleeps the machine whatever caffeinate says; the suites that ran across it
+   failed with timeouts and dropped requests that look like defects. The record says so. */
+/* The suite's window of the dev-server log, saved as release/proxy-drop-<suite>-<time>.log (all of it, up to
+   2 MB) with its last lines returned for the record. */
+function saveProxyDropLog(name, text) {
+  const clean = String(text || '').replace(/\x1b\[[0-9;]*m/g, '').replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+  const file = 'proxy-drop-' + String(name || 'suite').replace(/[^A-Za-z0-9._-]+/g, '_') + '-' +
+    new Date().toISOString().replace(/[:.]/g, '-') + (SHARD ? '-' + SHARD.tag : '') + '.log';
+  mkdirSync(join(ROOT, 'release'), { recursive: true });
+  writeFileSync(join(ROOT, 'release', file), clean.slice(-2 * 1024 * 1024));
+  const lines = clean.split('\n');
+  const around = lines.filter((l) => /error|exceed|lost|limit|reload|uncaught|crash|memory|✘/i.test(l)).slice(-40);
+  return { file: 'release/' + file, bytes: clean.length, error_lines: around, tail: lines.slice(-80) };
+}
+
+function withDevProxyDrops(run, name = null) {
+  const logPath = serverLogPath(ROOT);
+  const offset = logSize(logPath);
+  const clock = sleepClock();
+  const result = run();
+  try {
+    const slept = describeSleep(clock, Date.now(), { alsoAskPmset: result.status !== 'PASS' });
+    if (slept) {
+      result.machine_slept = slept;
+      if (result.status !== 'PASS') {
+        result.harness_classification = 'HARNESS_MACHINE_SLEPT';
+        result.error_lines = [slept.words].concat(result.error_lines || []);
+      }
+    }
+  } catch { /* evidence only */ }
+  try {
+    const drops = proxyDropsInLog(readLogSince(logPath, offset));
+    if (drops.length) result.dev_proxy_drops = drops.slice(0, 20);
+    const lost = drops.filter((d) => d.kind === 'FAILED');
+    if (result.status !== 'PASS' && lost.length) {
+      if (!result.harness_classification) result.harness_classification = 'HARNESS_DEV_PROXY_DROP';
+      /* THE DEV SERVER'S OWN WORDS GO INTO THE EVIDENCE (release-e, 2026-10-20). A drop is wrangler's proxy
+         losing the app mid-request; why (a workerd error, a limit, a reload) is only in the server log, and
+         that log used to be rotated away before anyone read it. The suite's window of the log is saved next
+         to the round record, and its tail travels in the record itself. Keys are redacted. */
+      try { result.dev_server_log = saveProxyDropLog(name, readLogSince(logPath, offset)); } catch { /* evidence only */ }
+      result.error_lines = [].concat(lost.slice(0, 3).map((d) => 'HARNESS_DEV_PROXY_DROP: wrangler\'s dev proxy failed ' +
+        (d.method || '?') + ' ' + (d.path || '?') + ' (' + (d.message || '') + '), not an app reply'), result.error_lines || []);
+    }
+  } catch { /* evidence only: reading the log must never change a result */ }
+  return result;
+}
 
 function nodeSuite(file, timeoutMs = 600000) {
   /* 64 MB, matching run-targeted.mjs (LC1.1). Node's default is 1 MiB, and a suite that printed
@@ -232,7 +418,7 @@ function orphanHarnessPids() {
   try { out = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' }); }
   catch { return []; }
   return out.split('\n')
-    .filter((l) => l.indexOf('hsf-chrome-') !== -1)
+    .filter((l) => l.indexOf(CHROME_SIGNATURE) !== -1)
     .map((l) => l.trim().split(/\s+/)[0])
     .filter((pid) => /^\d+$/.test(pid));
 }
@@ -422,7 +608,7 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
     await ensureServer(serverState, PORT, 'before ' + name);
   }
   suitesOnThisServer += 1;
-  const gate = runGate(name, () => nodeSuite(file, timeoutMs), category);
+  const gate = runGate(name, () => withDevProxyDrops(() => nodeSuite(file, timeoutMs), name), category);
   /* And again afterwards: a suite that was killed leaves its browser behind, and the next thing
      that happens is either a retry or another suite. */
   if (isBrowser) sweepOrphanBrowsers('after ' + name);
@@ -460,7 +646,7 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
     gates.pop();
     if (isBrowser) await restoreWorld('clean world for the re-run of ' + name);
     else await ensureServer(serverState, PORT, 'died during ' + name);
-    const retry = runGate(name, () => nodeSuite(file, timeoutMs), category);
+    const retry = runGate(name, () => withDevProxyDrops(() => nodeSuite(file, timeoutMs), name), category);
     retry.rerun_after_server_restart = true;
     retry.rerun_reason = serverGone ? 'SERVER_DIED' : 'SUITE_INTERRUPTED';
     retry.server_verdict = verdict;
@@ -472,25 +658,28 @@ async function runSuiteSupervised(name, file, category, timeoutMs) {
 /* ---- WHAT THIS ROUND MUST RUN, decided before anything runs (5.0H.83) -----
    The verdict compares the record against this list, so a suite that never got
    a record is counted, not forgotten. */
-const BACKEND = readdirSync(join(ROOT, 'tests/backend')).filter((f) => f.endsWith('.test.mjs')).sort();
-const BROWSER = readdirSync(join(ROOT, 'tests/browser'))
-  .filter((f) => f.endsWith('.browser.mjs')).sort();
+/* Discovered in gate-accounting.mjs (discoverSuites), the one definition the shard planner shares. */
 /* A PROOF RUN, NEVER A RELEASE ROUND (RI1-DECISION). HSF_GATE_ONLY names suites to run through this
    exact supervisor (clean browser worlds included) and nothing else; the record says
    `targeted_only` and the verdict line says so, so it can never be mistaken for a release round. */
 const ONLY = (process.env.HSF_GATE_ONLY || '').split(/\s+/).filter(Boolean);
-const PLANNED_SUITES = [
-  ...BACKEND.map((f) => ({ name: 'backend/' + f, file: 'tests/backend/' + f, category: 'product' })),
-  { name: 'migration/migration.test.mjs', file: 'tests/migration/migration.test.mjs', category: 'migration' },
-  ...BROWSER.map((f) => {
-    const isMobile = /mobile-measure/.test(f);
-    return { name: 'browser/' + f.replace(/\.browser\.mjs$/, ''), file: 'tests/browser/' + f,
-      category: isMobile ? 'mobile' : 'browser', timeout: isMobile ? 1500000 : 900000 };
-  })
-].filter((suite) => !ONLY.length || ONLY.includes(suite.name));
+const PLANNED_SUITES = ALL_SUITES
+  .filter((suite) => !ONLY.length || ONLY.includes(suite.name))
+  .filter((suite) => !SHARD || SHARD.suites.has(suite.name));
 if (ONLY.length) console.log('TARGETED PROOF RUN (not a release round): ' + PLANNED_SUITES.map((x) => x.name).join(' '));
-const PLANNED = ['syntax', ...PLANNED_SUITES.map((s) => s.name), 'worker-compile',
-  'source-deploy-parity', 'no-test-process-leak', 'secret-scan', 'customer-privacy-scan'];
+if (SHARD) {
+  console.log('SHARD ' + SHARD.index + '/' + SHARD.of + ' of a sharded round (not a whole round): plan ' +
+    SHARD.plan_sha256.slice(0, 12) + ', port ' + SHARD.port + ', browsers ' + CHROME_SIGNATURE + '*, ' +
+    PLANNED_SUITES.length + ' suites' + (SHARD.tree_gates.length ? ' + ' + SHARD.tree_gates.join(' ') : ''));
+  /* The plan was checked against this tree; this is the same fact from the other side. */
+  if (PLANNED_SUITES.length !== SHARD.suites.size) {
+    console.log('SHARD REFUSED: the plan gives this shard ' + SHARD.suites.size + ' suites, ' + PLANNED_SUITES.length + ' exist here');
+    process.exit(2);
+  }
+}
+/* Serial: syntax, every suite, worker-compile, source-deploy-parity, no-test-process-leak,
+   secret-scan, customer-privacy-scan — unchanged. A shard: its suites and the gates it owns. */
+const PLANNED = plannedNames(PLANNED_SUITES, ownsGate);
 const harnessState = { harness: null };
 
 /* THE GATE ITSELF DYING IS A RESULT TOO. Anything that escapes (a throw outside
@@ -508,9 +697,10 @@ process.on('unhandledRejection', onHarnessCrash);
 
 /* ========================================================================== */
 console.log('== release gate, round ' + round + ' ==\n');
+sampleMachine('round start');
 
 /* 1. syntax — from the generated list */
-runGate('syntax', () => {
+if (ownsGate('syntax')) runGate('syntax', () => {
   const files = listJsFiles();
   const failed = [];
   for (const f of files) {
@@ -554,7 +744,7 @@ await runPlanned(SERVER_SUITES,
 /* (the browser list is discovered with the backend list, in PLANNED_SUITES) */
 
 /* 4. worker compilation */
-runGate('worker-compile', () => {
+if (ownsGate('worker-compile')) runGate('worker-compile', () => {
   const r = spawnSync('npx', ['--yes', 'wrangler@4.121.0', 'pages', 'functions', 'build',
     '--outdir', '/tmp/hsf-fnbuild-' + Date.now()], { cwd: ROOT, encoding: 'utf8', timeout: 300000 });
   const out = (r.stdout || '') + (r.stderr || '');
@@ -567,7 +757,7 @@ runGate('worker-compile', () => {
 }, 'packaging');
 
 /* 5. source ↔ deploy parity */
-runGate('source-deploy-parity', () => {
+if (ownsGate('source-deploy-parity')) runGate('source-deploy-parity', () => {
   /* business-date-client.js joined this list in 5.0H.71. It shipped in the same
      pass that created it and was not checked, which is exactly how a file that
      decides what day Georgia thinks it is drifts between the tree that was
@@ -616,7 +806,7 @@ runGate('source-deploy-parity', () => {
  * `hsf-chrome-` temp profile that `_chrome.mjs` creates and nothing else does.
  * The owner runs their own Chrome on this machine with real windows open, and
  * a broad `pkill Chrome` would take their work with it. */
-runGate('no-test-process-leak', () => {
+if (ownsGate('no-test-process-leak')) runGate('no-test-process-leak', () => {
   let out = '';
   try {
     out = execFileSync('/bin/ps', ['ax', '-o', 'pid=,command='], { encoding: 'utf8' });
@@ -624,7 +814,7 @@ runGate('no-test-process-leak', () => {
     return { command: 'ps', status: 'PASS', note: 'process list unavailable on this platform' };
   }
   const scan = (text) => text.split('\n')
-    .filter((l) => l.indexOf('hsf-chrome-') !== -1)
+    .filter((l) => l.indexOf(CHROME_SIGNATURE) !== -1)
     .map((l) => l.trim().split(/\s+/)[0])
     .filter((pid) => /^\d+$/.test(pid));
 
@@ -659,7 +849,7 @@ runGate('no-test-process-leak', () => {
   };
 }, 'packaging');
 
-runGate('secret-scan', () => {
+if (ownsGate('secret-scan')) runGate('secret-scan', () => {
   const files = listJsFiles().concat(
     readdirSync(ROOT).filter((f) => /\.(md|toml|sql|sh|html)$/.test(f)));
   const patterns = [/hsfd_[A-Za-z0-9_-]{16,}/, /hsfo_[A-Za-z0-9_-]{16,}/];
@@ -687,7 +877,7 @@ runGate('secret-scan', () => {
  * would flag every driver, every Anthropic model and half the prose. Adding a
  * new customer here is a one-line change and is the point — HSF has a handful
  * of customers, not a database of them. */
-runGate('customer-privacy-scan', () => {
+if (ownsGate('customer-privacy-scan')) runGate('customer-privacy-scan', () => {
   /* THE NAMES ARE HASHED, AND THAT IS NOT DECORATION.
    *
    * The first version of this gate listed the seven real customers in plain
@@ -744,6 +934,7 @@ await finishRound();
 /* ---- the artifact --------------------------------------------------------- */
 async function finishRound() {
 finishing = true;
+sampleMachine('round end');
 const verdict = roundVerdict(PLANNED, gates);
 const byCategory = {};
 for (const g of gates) {
@@ -860,7 +1051,12 @@ const summary = {
     free_mb_at_end: freeMemoryMb()
   },
   browser_isolation: isolation,
+  /* Diagnostic only (see sampleMachine): never read by the verdict. */
+  machine_samples: machineSamples,
   targeted_only: ONLY.length ? ONLY : null,
+  /* Present only on a shard's record: which shard of which plan this was (gate-shards-1). */
+  ...(SHARD ? { shard: { index: SHARD.index, of: SHARD.of, tag: SHARD.tag, port: SHARD.port,
+    plan_sha256: SHARD.plan_sha256, planned: PLANNED, chrome_signature: CHROME_SIGNATURE } } : {}),
   totals_by_category: byCategory,
   raced_writer_classes: raceInventory ? raceInventory.raced_writer_classes : 'NOT RUN',
   non_invalidation_cases: raceInventory ? raceInventory.non_invalidation_cases : 'NOT RUN',
@@ -896,7 +1092,8 @@ if (serverState.restarts.length) {
   console.log('test server: started by the gate ' + serverState.starts + ' time(s)');
   for (const r of serverState.restarts) console.log('   ' + r.at + '  ' + r.reason + '  ready=' + r.ready);
 }
-console.log((ONLY.length ? 'TARGETED PROOF (not a release round) — ' : '') +
+if (SHARD) console.log(shardVerdictLine(SHARD.index, SHARD.of, verdict.verdict, summary.source.short || 'unknown'));
+else console.log((ONLY.length ? 'TARGETED PROOF (not a release round) — ' : '') +
   'ROUND VERDICT: ' + verdict.verdict + ' ON ' + (summary.source.short || 'unknown'));
 try { await stopServer(serverState); } catch { /* the verdict is already written */ }
 process.exit(verdict.green ? 0 : 1);

@@ -211,8 +211,13 @@ console.log('\n== and right now, nothing of ours is running ==');
        process and several helpers, and every one of them carries the same
        --user-data-dir on its command line. Counting lines counted one browser
        eight times and made a clean machine look like a leak. */
+    /* OURS MEANS THIS RUN'S (gate-shards-1). In a shard of a sharded round, other shards' suites
+       are legitimately driving their own tagged browsers right now; this shard's are tagged
+       HSF_CHROME_TAG. A serial round (no tag) still counts every harness browser on the machine,
+       and the sharded round itself checks the whole machine once every shard has ended. */
+    const tag = /^s[1-9]\d?$/.test(process.env.HSF_CHROME_TAG || '') ? process.env.HSF_CHROME_TAG : '';
     const profiles = new Set(
-      (out.match(/hsf-chrome-[A-Za-z0-9]+/g) || []));
+      (out.match(tag ? new RegExp('hsf-chrome-' + tag + '-[A-Za-z0-9]+', 'g') : /hsf-chrome-[A-Za-z0-9]+/g) || []));
     eq('no harness-owned browser is orphaned', profiles.size, 0, [...profiles]);
   } else {
     ok('(no process list on this platform — the gate check covers it)', true);

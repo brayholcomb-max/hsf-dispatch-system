@@ -8,8 +8,9 @@
    keeps its own screenshots. */
 
 import { spawn } from 'node:child_process';
-import { writeFileSync, existsSync, rmSync, mkdtempSync } from 'node:fs';
+import { writeFileSync, existsSync, rmSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { sleepClock, sleptMsSince } from '../../scripts/machine-sleep.mjs';
 import { join } from 'node:path';
 
 /* ---------------------------------------------------------------------------
@@ -28,12 +29,20 @@ export function findChrome() {
 }
 
 export class Chrome {
-  constructor(proc, ws, art) { this.proc = proc; this.ws = ws; this.art = art; this.id = 0; this.pending = new Map(); }
+  constructor(proc, ws, art) { this.proc = proc; this.ws = ws; this.art = art; this.id = 0; this.pending = new Map();
+    this.listeners = new Map(); this.history = []; this.diag = { events: [], exited: null, wsClosed: null }; }
+
+  /* CDP EVENTS, for a helper that needs to see what the page really did (gate-reliability-2:
+     tests/browser/_dev-proxy.mjs watches the Network domain). Returns the way to stop listening. */
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, new Set());
+    this.listeners.get(method).add(fn);
+    return () => { const s = this.listeners.get(method); if (s) s.delete(fn); };
+  }
 
   static async launch(art) {
     const bin = findChrome();
     if (!bin) return null;
-    const port = 9222 + Math.floor(Math.random() * 500);
 
     /* THE PROFILE GOES OUTSIDE THE REPO, AND IS DELETED ON CLOSE.
 
@@ -43,7 +52,14 @@ export class Chrome {
        nineteen of them and refused to write the bundle, which is the guard doing
        exactly its job. A browser profile is not an artifact worth keeping. */
     installReaper();
-    const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-'));
+    /* A SHARD'S BROWSERS CARRY ITS TAG (gate-shards-1). In a sharded round several gate processes
+       run side by side, and each one reaps and counts the harness browsers it finds. Untagged, shard
+       2's sweep would SIGKILL shard 1's Chrome mid-suite. `hsf-chrome-s2-…` still starts with the
+       harness signature, so a serial round's sweep (and every machine-wide check) still sees it;
+       only a shard narrows its own sweep to its tag. Unset (every serial round) the profile is named
+       exactly as before. */
+    const tag = /^s[1-9]\d?$/.test(process.env.HSF_CHROME_TAG || '') ? process.env.HSF_CHROME_TAG + '-' : '';
+    const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-' + tag));
     /* A CHEAPER BROWSER, NOT A WEAKER TEST (5.0H.66).
      *
      * Every flag here removes something a headless test browser has no use for.
@@ -79,22 +95,41 @@ export class Chrome {
          nothing any suite can observe. */
       '--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache',
       '--renderer-process-limit=2',
-      '--remote-debugging-port=' + port,
+      /* THE OS PICKS THE PORT, AND THIS BROWSER SAYS WHICH ONE IT GOT (gate-reliability-2).
+
+         This was `9222 + Math.floor(Math.random() * 500)`, never checked. When a second harness
+         Chrome drew a port another one already held (another suite, a worktree's run, or the
+         previous suite's browser still exiting), the new Chrome could not bind it and carried on
+         without a debugger, and /json/list on that port was answered by THE OTHER CHROME. The
+         suite then drove a stranger's page: sheets "did not open", the page scrolled to the top on
+         its own, and when the other browser closed, every call ended "Runtime.evaluate timed out".
+         Reproduced on purpose with two launches forced onto one port (GATE_RELIABILITY_2.md).
+
+         Port 0 lets the OS hand out a free port, and Chrome writes the one it bound into
+         DevToolsActivePort inside ITS OWN profile, so this can only ever connect to the browser
+         it just started. */
+      '--remote-debugging-port=0',
       '--user-data-dir=' + profile,
       'about:blank'
     ], { stdio: 'ignore' });
 
-    /* Wait for the debugger to come up. */
-    let target = null;
+    /* Wait for THIS browser's debugger to come up. */
+    let target = null, port = null;
     for (let i = 0; i < 60; i++) {
       await new Promise((r) => setTimeout(r, 250));
+      if (proc.exitCode !== null) break;
       try {
+        if (!port) {
+          const first = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0].trim();
+          if (/^\d+$/.test(first)) port = Number(first);
+        }
+        if (!port) continue;
         const list = await fetch('http://127.0.0.1:' + port + '/json/list').then((r) => r.json());
         target = (list || []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (target) break;
       } catch { /* not up yet */ }
     }
-    if (!target) { try { proc.kill(); } catch {} return null; }
+    if (!target) { try { proc.kill(); } catch {} try { rmSync(profile, { recursive: true, force: true }); } catch {} return null; }
 
     const ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((res, rej) => {
@@ -104,6 +139,7 @@ export class Chrome {
     });
     const c = new Chrome(proc, ws, art);
     c.profile = profile;
+    c.port = port;
     /* NO SUITE CAN LEAK A BROWSER, HOWEVER IT ENDS (5.0H.65).
 
        Four suites — csp-does-not-break-the-app, date-truth,
@@ -119,8 +155,21 @@ export class Chrome {
        next year. Registering the child here means the leak cannot be
        reintroduced by forgetting. */
     LIVE.add(c);
+    /* A BROWSER THAT IS GONE IS NOT A SLOW ONE (gate-reliability-2). Without these, a call to a
+       Chrome that had exited, or whose connection had closed, waited out its whole budget and
+       said "timed out", which reads as a slow page. Now it fails at once and says what happened. */
+    proc.on('exit', (code, sig) => { c.diag.exited = { code, sig, at: Date.now() }; c.failAll('this suite\'s Chrome exited (' + (sig || code) + ')'); });
+    ws.addEventListener('close', () => { c.diag.wsClosed = Date.now(); c.failAll('the DevTools connection to this suite\'s Chrome closed'); });
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(ev.data);
+      if (msg.method && DIAG_EVENTS.has(msg.method)) {
+        c.diag.events.push({ m: msg.method, at: Date.now(), p: JSON.stringify(msg.params || {}).slice(0, 200) });
+        if (c.diag.events.length > 20) c.diag.events.shift();
+      }
+      if (msg.id) { const h = c.history.find((x) => x.id === msg.id); if (h) { h.ms = Date.now() - h.at; h.done = msg.error ? 'error' : 'ok'; } }
+      if (msg.method && c.listeners.has(msg.method)) {
+        for (const fn of c.listeners.get(msg.method)) { try { fn(msg.params || {}); } catch { /* a listener never breaks the client */ } }
+      }
       if (msg.id && c.pending.has(msg.id)) {
         const { resolve, reject } = c.pending.get(msg.id);
         c.pending.delete(msg.id);
@@ -129,6 +178,8 @@ export class Chrome {
     });
     await c.send('Page.enable');
     await c.send('Runtime.enable');
+    /* Only so a renderer crash arrives as an event (Inspector.targetCrashed) for the diagnosis below. */
+    await c.send('Inspector.enable').catch(() => {});
     /* A SLOW SERVER, ON PURPOSE (gate a17baa5e). HSF_TEST_LATENCY_MS adds that much latency to every request this browser
        makes, the way a loaded gate machine answers. Off unless set; a suite that passes with it set does not depend on
        how fast the server is. */
@@ -147,12 +198,39 @@ export class Chrome {
   send(method, params = {}, budgetMs = 30000) {
     const id = ++this.id;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      if (this.diag.exited || this.diag.wsClosed || this.ws.readyState !== 1) {
+        reject(new Error(method + ' not sent: ' + (this.diag.exited ? 'this suite\'s Chrome exited' : 'the DevTools connection is closed')));
+        return;
+      }
+      this.pending.set(id, { resolve, reject, method });
+      const clock = sleepClock();
+      this.history.push({ id, method, at: Date.now(), ms: null, done: null,
+        what: method === 'Runtime.evaluate' ? String(params.expression || '').replace(/\s+/g, ' ').slice(0, 70) : '' });
+      if (this.history.length > 12) this.history.shift();
       this.ws.send(JSON.stringify({ id, method, params }));
       setTimeout(() => {
-        if (this.pending.has(id)) { this.pending.delete(id); reject(new Error(method + ' timed out')); }
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        /* WHY IT TIMED OUT, ON THE RECORD (gate-reliability-2). "Runtime.evaluate timed out" alone
+           could not say whether the page was busy, the renderer had crashed, or the browser was
+           someone else's. The line below says which process, whether it is alive, the crash and
+           navigation events, and the last calls with how long each took. The verdict is unchanged:
+           the call still fails, after exactly the budget it was given. */
+        const now = Date.now(), slept = sleptMsSince(clock);
+        console.log('CDP-DIAG ' + method + ' timed out after ' + budgetMs + ' ms' +
+          (slept > 2000 ? ' (HARNESS_MACHINE_SLEPT: the Mac was asleep ~' + Math.round(slept / 1000) + ' s of it)' : '') +
+          '; chrome pid ' + this.proc.pid +
+          ' port ' + this.port + (this.diag.exited ? ' EXITED ' + JSON.stringify(this.diag.exited) : ' alive') +
+          '; events ' + JSON.stringify(this.diag.events.slice(-4)) + '; last calls: ' +
+          this.history.slice(-6).map((h) => h.method + (h.what ? '[' + h.what + ']' : '') + ' ' + (h.done || 'PENDING') + ' ' +
+            (h.ms !== null ? h.ms : now - h.at) + 'ms').join(' | '));
+        reject(new Error(method + ' timed out'));
       }, budgetMs);
     });
+  }
+
+  failAll(why) {
+    for (const [id, p] of this.pending) { this.pending.delete(id); p.reject(new Error(p.method + ' failed: ' + why)); }
   }
 
   async goto(url) {
@@ -326,6 +404,9 @@ export class Chrome {
   }
 }
 
+/* Events worth keeping for a timeout's diagnosis (they are rare; nothing else is stored). */
+const DIAG_EVENTS = new Set(['Inspector.targetCrashed', 'Inspector.detached', 'Page.javascriptDialogOpening',
+  'Runtime.executionContextsCleared']);
 /* Every browser this process started and has not closed. */
 const LIVE = new Set();
 
