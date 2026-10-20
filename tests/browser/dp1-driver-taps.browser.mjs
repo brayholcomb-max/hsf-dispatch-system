@@ -52,6 +52,14 @@ const chrome = await Chrome.launch('tests/browser/artifacts');
 let taps = 0, fields = 0;
 const q = (sel) => chrome.eval(`(function(){ var b=document.querySelector(${J(sel)}); return !!(b && b.offsetParent!==null && !b.disabled); })()`);
 async function tap(sel, why) {
+  /* Wait for the control to be there and enabled before tapping (release-f gate: under load the next page had not
+     painted 400 ms after the previous tap). Waiting changes no verdict: the tap is still counted once, and a control
+     that never appears still fails with MISSING after 15 s. */
+  for (let t0 = Date.now(); Date.now() - t0 < 15000;) {
+    const there = await chrome.eval(`(function(){ var b=document.querySelector(${J(sel)}); return !!(b && !b.disabled); })()`);
+    if (there) break;
+    await wait(150);
+  }
   const r = await chrome.eval(`(function(){ var b=document.querySelector(${J(sel)}); if(!b) return 'MISSING'; if(b.disabled) return 'DISABLED'; b.click(); return 'OK'; })()`);
   if (r !== 'OK') throw new Error('tap ' + sel + ' ' + r + ' (' + why + ') at ' + await chrome.eval('location.hash'));
   taps++; await wait(400);
