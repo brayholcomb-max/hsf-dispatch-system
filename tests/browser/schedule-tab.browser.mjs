@@ -125,7 +125,7 @@ try {
   ok('  with the order in it, its town and its amount', body.includes(NAME) && /Cumming/.test(body) && /\$\d/.test(body), body.slice(0, 400));
   ok('  and no button that changes anything', await js(`[].every.call(document.querySelectorAll('#main [data-act]'), function (b) {
     /* sch-move (schedule-capacity-1) opens the move-to-a-day sheet; nothing changes until I SENT IT there. */
-    return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop'].indexOf(b.getAttribute('data-act')) !== -1; })`));
+    return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop', 'go-routes'].indexOf(b.getAttribute('data-act')) !== -1; })`));
   await chrome.screenshot('schedule-tomorrow-390');
   {
     const m = JSON.parse(await js(LAYOUT));
@@ -141,6 +141,23 @@ try {
     await chrome.screenshot('schedule-320');
   }
   await chrome.setViewport(390, 844);
+
+  console.log('\n== every day opens its workspace (operator-parity-1) ==');
+  {
+    const opens = await js(`[].map.call(document.querySelectorAll('.sch-day'), function (c) { var b = c.querySelector('.sch-open[data-act="go-routes"]'); return b ? b.getAttribute('data-date') : null; })`);
+    eq('each of the seven days has Open the day, for its own date', opens, cards.map((c) => c.date));
+    await js(`document.querySelector('.sch-day[data-date="${TOMORROW}"] .sch-open').click(); 1`);
+    ok('Open the day opens that day\'s workspace', await waitFor(`document.getElementById('routeDate') && document.getElementById('routeDate').value === ${J(TOMORROW)}`, 15000),
+      await js(`(document.getElementById('routeDate')||{}).value||null`));
+    await js(`document.querySelector('#tabs [data-screen="today"]').click(); 1`);
+    ok('TODAY: Recent changes sits with the plan when there is a plan path, else on the first page', await waitFor(`(function(){
+      var paths = (document.getElementById('todayBlocks')||{getAttribute:function(){return null;}}).getAttribute('data-paths');
+      var box = document.getElementById('recentBox'); if (paths === null || !box) return false;
+      return /\bplan\b/.test(paths) ? !!box.closest('#todayPlanPg') : !!box.closest('#todayLead'); })()`, 20000));
+    await js(`document.querySelector('#tabs [data-screen="schedule"]').click(); 1`);
+    await waitFor(`document.querySelector('.sch-day[data-date="${TOMORROW}"]')`, 15000);
+    await js(`(function(){ var c = document.querySelector('.sch-day[data-date="${TOMORROW}"]'); if (c.querySelector('.sch-body').hidden) c.querySelector('.sch-toggle').click(); return 1; })()`);
+  }
 
   console.log('\n== an order opens the order sheet ==');
   await js(`(function(){ var b = [].filter.call(document.querySelectorAll('.sch-stop'), function (x) { return x.innerText.indexOf(${J(NAME)}) !== -1; })[0];

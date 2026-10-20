@@ -3684,6 +3684,8 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .sch-wrong { margin-top: 0.5rem; }
 .sch-wrong-head { margin: 0.75rem 0 0.25rem; }
 .sch-wrong-head .pill { white-space: normal; }
+.sch-openday { margin-top: 0.5rem; border-top: 0.0625rem solid var(--line); }
+.sch-openday .lrow--tap { border-bottom: 0; }
 .sch-room { grid-column: 1 / 2; font-size: 0.9375rem; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .sch-room--attn { color: #92400e; font-weight: 800; }
 .sch-moves { list-style: none; margin: 0; padding: 0; }

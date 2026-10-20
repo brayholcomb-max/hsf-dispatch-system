@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.125.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.126.0';
 
   var state = {
     screen: 'today',
@@ -3388,6 +3388,12 @@
         '</button></li>';
       }).join('') + '</ul></div>';
     }
+    /* OPEN THE DAY (operator-parity-1): the day's workspace (who is driving, the plan, APPROVE & SEND, REVIEW with its
+       map, edit route, pins) from any day this week. Before the redesign TODAY's day line always opened it; TODAY now
+       shows a day only while it asks something, so the week's days are the way in. */
+    body += '<div class="sch-openday"><button type="button" class="lrow lrow--tap sch-open" data-act="go-routes" data-date="' + esc(day.date) + '">' +
+      '<span class="lrow-l lrow-l--ink">Open the day</span><span class="lrow-v lrow-v--muted">Drivers, plan, send</span>' +
+      '<span class="lrow-go" aria-hidden="true">\u203a</span></button></div>';
     var room = day.room || null;
     return '<section class="card sch-day sch-day--' + esc(String(day.state).toLowerCase()) + '" data-date="' + esc(day.date) + '" data-state="' + esc(day.state) + '"' +
         (room ? ' data-room="' + esc(room.state) + '"' : '') + '>' +
@@ -3996,12 +4002,24 @@
     state.todayPage = page;
     [].forEach.call(main.querySelectorAll('.today-pg'), function (pg) { pg.hidden = pg.getAttribute('data-pg') !== page; });
     paintTodayBlocks();
+    placeRecentChanges();
     applyMorePager();
     if (page === 'plan') paintPlanPage();
     /* The run and the sent list are drawn when entered (and again after a full repaint), never under Lyle's thumb. */
     if (page === 'run' && el('todayRunPg') && !el('todayRunPg').firstChild) paintRun();
     if (page === 'sent' && el('todaySentPg') && !el('todaySentPg').firstChild) paintSentPage();
     paintHeaderChrome();
+  }
+  /* RECENT CHANGES WHEREVER THE DAY IS SHOWN (operator-parity-1): what changed, the day's stage and the readiness notes
+     (with their own ways into the day) lived on TODAY before the redesign. They sit on the plan page while there is a
+     plan path, and on TODAY's first page, at the bottom, when there is none, so they are never out of reach. */
+  function placeRecentChanges() {
+    var box = el('recentBox'), lead = el('todayLead'), plan = el('todayPlanPg');
+    if (!box || !lead || !plan) return;
+    var m = todayPathsModel() || [];
+    var hasPlan = m.some(function (p) { return p.id === 'plan'; });
+    var home = hasPlan ? plan : lead;
+    if (box.parentNode !== home) home.appendChild(box);
   }
   function setTodayPage(p) {
     state.todayPage = TODAY_PAGES[p] ? p : 'lead';
