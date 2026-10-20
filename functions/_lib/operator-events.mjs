@@ -757,6 +757,40 @@ export async function syncOperatorEvents(db, env, { now = nowIso(), today = busi
     recoveries_closed: (recoveriesClosed && recoveriesClosed.closed) || 0 };
 }
 
+/* ONE SYNC AT A TIME FOR A BURST OF NEW ORDERS (release-e-1, 2026-10-20).
+ *
+ * An order whose drive needs a decision or could not be measured asks for a sync right away, so Lyle hears
+ * about a fee before the plan is sent, even inside quiet hours and not held back by the 15-second throttle
+ * (notify-deeplink-1, owner 2026-10-11; notify-fee-needed). That call was unthrottled, so a burst of creates
+ * (22 in the scheduling suite; a sheet intake pass in production) started one FULL sync per order, each
+ * deriving the whole feed and fanning out pushes, all overlapping in one isolate. Three official gate rounds
+ * lost the same 17th create of such a burst to the dev proxy ("Network connection lost"), consistent with a
+ * worker torn down mid-request. Not proven to be this; the overlap is worth stopping either way.
+ *
+ * SINGLE-FLIGHT, COALESCED, NEVER DROPPED. One sync runs at a time in an isolate. A create that arrives while
+ * one is running does not start another: it asks for ONE more run after the current one (however many
+ * creates asked), so every order is still derived by a sync that started after it existed, right away, as
+ * the owner rule says. A plain time window (no new sync for 30 s) was tried first and failed exactly that
+ * rule: the fee alert for an order created 10 s after another never went out at once. */
+const burst = { inFlight: null, again: false };
+export function resetOrderSyncBurstForTest() { burst.inFlight = null; burst.again = false; }
+export function syncAfterOrderCreate(db, env, { run = syncOperatorEvents } = {}) {
+  if (burst.inFlight) { burst.again = true; return burst.inFlight.then(() => ({ coalesced: true })); }
+  const job = (async () => {
+    let last = null;
+    do {
+      burst.again = false;
+      last = await run(db, env, { throttle: false }).catch((e) => ({ failed: String((e && e.message) || e) }));
+    } while (burst.again);
+    /* Cleared in the same turn as the last check, so a create arriving now starts a run of its own
+       rather than asking a run that has already decided to stop. */
+    burst.inFlight = null;
+    return last;
+  })();
+  burst.inFlight = job;
+  return job;
+}
+
 /* Fire-and-forget from any request that changes or reveals the day. Never blocks, never throws. */
 export function eventsInBackground(context, db, { after = null } = {}) {
   const job = Promise.resolve(after).catch(() => null)

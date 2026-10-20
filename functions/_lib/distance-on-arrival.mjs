@@ -24,7 +24,7 @@
 import { quoteOrder, raiseDistanceObligations } from '../api/operator/distance.js';
 import { testControlsEnabled } from './http.mjs';
 import { feeAmountWords } from './long-distance.mjs';
-import { syncOperatorEvents } from './operator-events.mjs';
+import { syncAfterOrderCreate } from './operator-events.mjs';
 
 /* `request` is optional and read only for the same HSF_TEST_CONTROLS-gated road-minutes override
    `/api/operator/distance` itself honours (see there) — the planner's synthetic road matrix cannot
@@ -57,7 +57,8 @@ export async function quoteNewOrder(env, db, orderId, request = null, context = 
        notification ledger makes it exactly one push per order and level, whoever else syncs. A drive that
        could not be measured (the map is off, or cannot find the address) is said too, not silent. */
     if (context && summary && (summary.needs_decision || summary.state === 'UNCHECKED')) {
-      const job = syncOperatorEvents(db, env, { throttle: false }).catch(() => null);
+      /* One per burst (syncAfterOrderCreate): a burst of creates used to start one full sync each. */
+      const job = syncAfterOrderCreate(db, env).catch(() => null);
       if (typeof context.waitUntil === 'function') context.waitUntil(job);
     }
     return summary;
