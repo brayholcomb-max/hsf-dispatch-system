@@ -98,6 +98,12 @@ async function makeOrder(date, label, items, extra = {}) {
     phone: phone(), address: label + ' Sch Rd, Cumming', service: 'STACKED',
     requested_date: date, source_timestamp: new Date().toISOString(),
     items, ...extra } });
+  /* SAY WHY AN ORDER WAS NOT MADE (release-d-1, gate 12a57b55 round 1). One of section 7's 22 orders came back
+     without an id once, in gate order only, and the suite printed nothing about the response, so the cause could
+     not be read afterwards. The count is still asserted exactly; this line only records what the server said. */
+  if (!(res.data && res.data.order_id)) {
+    console.log('NOTE order ' + label + ' was not created: HTTP ' + res.status + ' ' + JSON.stringify(res.data).slice(0, 600));
+  }
   return res.data && res.data.order_id;
 }
 
