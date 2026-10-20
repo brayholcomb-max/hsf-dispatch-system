@@ -21,6 +21,12 @@ import { ensureServer, isUp } from '../../scripts/test-server.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
+/* THE PORT THIS SUITE IS ACTUALLY TALKING TO (gate-reliability-2). The liveness check and the
+   recovery below said 8788 whatever API was. Run against another port (HSF_TEST_PORT, as parallel
+   worktrees and run-targeted do), every lost-reply tap read "the dev server went down", and the
+   "recovery" freed port 8788 and started a server there: a stranger's server on 8788 would have been
+   killed, and the four lost-reply checks failed with nothing wrong. */
+const SERVER_PORT = Number(new URL(API).port || 8788);
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 
 let failures = 0, passes = 0;
@@ -51,7 +57,7 @@ const apiSafe = async (path, tries = 4, opts = {}) => {
   for (let i = 0; i < tries; i++) {
     try { return await api(path, opts); } catch {
       try {
-        if (!(await isUp(8788))) await ensureServer(serverState, 8788, 'api-contract recovery');
+        if (!(await isUp(SERVER_PORT))) await ensureServer(serverState, SERVER_PORT, 'api-contract recovery');
       } catch { /* one more pass round the loop will tell */ }
       await new Promise((r) => setTimeout(r, 2000));
     }
@@ -217,6 +223,8 @@ const fakeReplyOnce = (pathPart, status, body, contentType) => chrome.eval(`(fun
     }
     return real(url, opts);
   };
+  /* ARMED, AND SAYS SO (release-e-1): the suite confirms this is the fetch the page will call before it taps. */
+  window.fetch.__hsfFakeFor = ${JSON.stringify(pathPart)};
   return 'FAKED'; })()`);
 
 const entry = await openOperator();
@@ -301,7 +309,16 @@ console.log('\n== TODAY, REPLAYED ON A ROUTE EDIT: the tap commits, the reply is
      the edit, because re-tapping ↓ on a stop that already moved is a DIFFERENT
      absolute edit. A second death, or an edit that landed during a death, is
      reported, never swallowed. */
+  /* THE SAME ↓ TWICE IS A DOUBLE TAP TO THE APP (release-e-1). The Operator drops a second tap on the same control
+     within 350 ms (operator.js lastOpTap). Both lost-reply edits tap A's ↓, and on a quiet machine the first edit,
+     its checks included, finished in under 350 ms, so the second tap was swallowed as a double tap: no request,
+     the fault never fired, and the first edit's banner was read as the second's (fails every time on a fast,
+     idle run; passes under load). A person's second, deliberate tap comes later than that, so this waits until
+     the guard window has passed before tapping the same control again. */
+  let lastTapAt = 0;
+  const DOUBLE_TAP_MS = 350;
   const tapWithLostReply = async (orderId, notYet, status, body, contentType) => {
+    let missed = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt > 0) {
         await openOperator();
@@ -312,18 +329,40 @@ console.log('\n== TODAY, REPLAYED ON A ROUTE EDIT: the tap commits, the reply is
       }
       await chrome.eval(`(function(){ window.__toasts = []; return 1; })()`);
       const firedBefore = Number(await chrome.eval(`window.__fakeFired || 0`)); /* 5.0H.81D audit */
+      /* THE FAULT IS ARMED BEFORE THE TAP, AND FIRES, OR NOTHING IS JUDGED (release-e-1; gate d619b19e shard 3).
+         Under load the second ↓ was judged on the FIRST edit's banner (still on screen, so the wait returned at
+         once) before the tap's request had even gone out: "fired": false, then a cascade. Now: the fake is
+         confirmed installed on the page's own fetch; the banner already showing is marked old; the request is
+         waited for until the fake has really replaced its reply; and only a NEW result banner is read. A fake
+         that never fired is a harness miss, never a product verdict: the tap is staged once more (only while
+         the server does not already hold the edit), and judge() still requires fired === true. */
       await fakeReplyOnce('/api/operator/route-pins', status, body, contentType);
+      const armed = await waitFor(`window.fetch && window.fetch.__hsfFakeFor === '/api/operator/route-pins'`, 5000);
+      if (!armed) { console.log('       (the faked reply was not armed on the page — staging the tap again)'); missed = 'FAKE_NOT_ARMED'; continue; }
+      missed = null;
+      await chrome.eval(`(function(){ [].forEach.call(document.querySelectorAll('#reviewEdit .rvedit'), function (e) { e.setAttribute('data-was', '1'); }); return 1; })()`);
+      const sinceLast = Date.now() - lastTapAt;
+      if (sinceLast < DOUBLE_TAP_MS + 150) await wait(DOUBLE_TAP_MS + 150 - sinceLast);
       const tapped = await chrome.eval(`(function(){ var b = document.querySelector('.route[data-route=${JSON.stringify(DRIVER)}] [data-act="stop-down"][data-id=${JSON.stringify(orderId)}]'); if (!b || b.disabled) return false; b.click(); return true; })()`);
+      lastTapAt = Date.now();
       if (!tapped) return { said: 'NO ↓ CONTROL FOR ' + orderId, alive: true, tapped: false };
-      await waitFor(`!document.querySelector('.rvedit--busy') && document.querySelector('.rvedit--ok, .rvedit--no, .rvedit--unknown')`, 60000);
+      const firedInTime = await waitFor(`(window.__fakeFired || 0) > ${firedBefore}`, 30000);
+      if (!firedInTime) {
+        console.log('       (the tap\'s request never met the faked reply — staging the tap again)');
+        missed = 'FAKE_NEVER_FIRED';
+        continue;
+      }
+      await waitFor(`(function(){ var b = document.querySelector('#reviewEdit .rvedit'); return !!b && !b.hasAttribute('data-was') && /rvedit--(ok|no|unknown)/.test(b.className); })()`, 60000);
       const banner = String(await chrome.eval(`(function(){ var b=document.querySelector('#reviewEdit .rvedit'); return b ? b.textContent.replace(/\\s+/g,' ').trim() : ''; })()`));
       const said = [banner].concat(await toasts()).filter(Boolean).join(' || ');
       const fired = Number(await chrome.eval(`window.__fakeFired || 0`)) > firedBefore; /* 5.0H.81D audit */
-      if (await isUp(8788)) return { said, banner, fired, alive: true, tapped: true };
+      if (await isUp(SERVER_PORT)) return { said, banner, fired, alive: true, tapped: true };
       console.log('       (the dev server went down during the tap — reviving and staging it again)');
-      try { await ensureServer(serverState, 8788, 'api-contract recovery'); } catch { /* reported below */ }
+      try { await ensureServer(serverState, SERVER_PORT, 'api-contract recovery'); } catch { /* reported below */ }
       await wait(2000);
     }
+    /* Twice the fault never took: a harness miss, reported as one; judge() fails it, never passes it. */
+    if (missed) return { said: '', alive: true, unjudged: true, fired: false, harness: missed };
     return { said: '', alive: false };
   };
 
