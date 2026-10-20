@@ -147,8 +147,16 @@ function identity() {
 /* The device token was revoked, or is otherwise refused. Clear the credential
    so nothing keeps retrying with it, but leave the downloaded route in place:
    the driver may be standing at a customer's house right now. */
-function markRevoked() {
+function markRevoked(sentToken) {
   if (state.revoked) return;
+  /* A REFUSAL ONLY REVOKES THE CREDENTIAL IT REFUSED (release-fb-1, gate f015930 round 2). A request that left with
+     no token, or with a token this phone no longer holds, says nothing about the token it holds now: a request in
+     flight while the phone was being re-paired came back 401 and marked the NEW pairing "taken off HSF", which
+     hid Start today and GO. With nothing stored there is nothing to revoke, and a later pairing must not inherit
+     a stale "revoked". */
+  const now = token();
+  if (!now) return;
+  if (sentToken !== undefined && sentToken !== now) return;
   state.revoked = true;
   try {
     localStorage.setItem(REVOKED_KEY, '1');
@@ -2555,13 +2563,15 @@ async function sendCheckpoint() {
   const c = pendingCheckpoint();
   if (!c || !sharedDataEnabled()) return { ok: false };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
+  const sent = token();
+  if (!sent) return { ok: false };
   try {
     const res = await timedFetch('/api/driver/checkpoint', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token() },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sent },
       body: JSON.stringify(c)
     });
-    if (res.status === 401 || res.status === 403) { markRevoked(); return { ok: false }; }
+    if (res.status === 401 || res.status === 403) { markRevoked(sent); return { ok: false }; }
     if (!res.ok) return { ok: false, retry: true };
     setPendingCheckpoint(null);
     return { ok: true };
@@ -2575,11 +2585,13 @@ async function sendCheckpoint() {
    --------------------------------------------------------------------------- */
 async function fetchServerCheckpoint() {
   if (!sharedDataEnabled()) return null;
+  const sent = token();
+  if (!sent) return null;
   try {
     const res = await timedFetch('/api/driver/checkpoint', {
-      headers: { Authorization: 'Bearer ' + token() }, cache: 'no-store'
+      headers: { Authorization: 'Bearer ' + sent }, cache: 'no-store'
     });
-    if (res.status === 401 || res.status === 403) { markRevoked(); return null; }
+    if (res.status === 401 || res.status === 403) { markRevoked(sent); return null; }
     if (!res.ok) return null;
     const data = await res.json();
     return (data && data.checkpoint) || null;
