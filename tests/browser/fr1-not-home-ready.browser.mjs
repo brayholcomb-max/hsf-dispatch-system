@@ -286,6 +286,8 @@ try {
   await sleep(400);
   eq('  what happened: they scanned the code', await tap('.rd-choice[data-act="review-agreed"][data-v="scanned"]'), 'OK');
   await sleep(400);
+  eq('  the referral question (driver-fixes-2): no', await tap('#actionbar [data-act="rd-referral"][data-v="no"]'), 'OK');
+  await sleep(400);
   eq('  pull away', await tap('#actionbar [data-act="flow-pulledaway"]'), 'OK');
   await sleep(300);
   const fin = await tap('#actionbar [data-act="finish-stop"]');

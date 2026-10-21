@@ -317,7 +317,8 @@ try {
   await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(600);
   await click('.rd-choice[data-act="review-agreed"][data-v="scanned"]'); await wait(600);
   st = await stopNow(sid);
-  ok('  I asked, then what happened: ASKED + SCANNED, on to the last page', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'SCANNED' && st.flow.step === 'complete', st.result);
+  ok('  I asked, then what happened: ASKED + SCANNED, on to the referral question (driver-fixes-2)', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'SCANNED' && st.flow.step === 'referral', st.result);
+  await click('#actionbar [data-act="rd-referral"][data-v="no"]'); await wait(500);
   await click('#actionbar [data-act="flow-pulledaway"]'); await wait(500);
   await click('#actionbar [data-act="finish-stop"]'); await wait(1500);
   st = await stopNow(sid);

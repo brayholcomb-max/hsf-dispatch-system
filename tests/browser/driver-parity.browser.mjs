@@ -333,12 +333,15 @@ try {
   await chrome.screenshot('parity-14-review-what-happened');
   await click('.rd-choice[data-act="review-agreed"][data-v="link"]'); await wait(600);
   st = await stopNow(sid);
-  ok('  ASKED + NEEDS_LINK recorded, on to the last page', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'NEEDS_LINK' && st.flow.step === 'complete', st.result);
+  /* driver-fixes-2: a customer who said yes to the review is asked for referrals next (here: No). */
+  ok('  ASKED + NEEDS_LINK recorded, on to the referral question', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'NEEDS_LINK' && st.flow.step === 'referral', st.result);
+  await click('#actionbar [data-act="rd-referral"][data-v="no"]'); await wait(500);
+  ok('  No: on to the last page', (await stopNow(sid)).flow.step === 'complete');
 
   console.log('\n== LAST: pull away, thank them, finish ==');
   s = await screen();
   eq('  Pull away first', s.h1, 'Pull away first');
-  eq('  I pulled away and parked', mainLabel(s), 'I pulled away and parked');
+  eq('  I have pulled away and parked safely (the old words)', mainLabel(s), 'I have pulled away and parked safely');
   await chrome.screenshot('parity-15-pull-away');
   await click('#actionbar [data-act="flow-pulledaway"]'); await wait(500);
   s = await screen();
@@ -397,7 +400,9 @@ try {
   }
 
   console.log('\n== NOT HOME: the after photo comes before the video ==');
-  const seqAbsent = await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.present = false; var seq = HSFApp.stepSequenceForTest ? HSFApp.stepSequenceForTest(s) : null; s.flow.present = true; return JSON.stringify(seq); })()`);
+  /* (driver-fixes-2: the referral answer given above is set aside, so this is a not-home customer with no review on file.) */
+  const seqAbsent = await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var ra = s.flow.referralAnswer; s.flow.referralAnswer = null; s.flow.present = false;
+    var seq = HSFApp.stepSequenceForTest ? HSFApp.stepSequenceForTest(s) : null; s.flow.present = true; s.flow.referralAnswer = ra; return JSON.stringify(seq); })()`);
   eq('  drive, not home, count, photo match, after photo, video, payment, review, thank-you', JSON.parse(seqAbsent),
     ['navigate', 'absent', 'count', 'photomatch', 'photo', 'video', 'payment', 'review', 'complete']);
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.status = 'COMPLETE'; HSFApp.saveShift(); return 1; })()`);

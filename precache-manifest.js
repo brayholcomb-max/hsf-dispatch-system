@@ -80,8 +80,11 @@
    text starts Drive there again; knock and say who you are; the photo match, cleanup and after photo, showing the
    result, the review follow-up, pull away and the thank-you text are pages again; Show customer on every stop
    page; the count starts at 0; practice is scored again and shows its result.
+   v85: 4.24.1 - driver-fixes-2 (owner 2026-10-20): park 2-3 houses away and check the order (package, count, fee,
+   what they owe); every amount says an accepted delivery fee; the amount received is asked in sight again; ask a
+   customer who reviewed to refer friends (the old way); after the thank-you the map to the next stop or the barn.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v84';
+self.HSF_CACHE = 'hsf-driver-v85';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
