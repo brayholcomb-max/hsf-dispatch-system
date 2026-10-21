@@ -140,7 +140,10 @@ async function todayButton(who) {
   await openTab('now'); await wait(300); await openTab('today');
   ok(who + ': TODAY shows the plan path, Today’s plan, on sight at 390, without opening MORE',
     await waitFor(`${onSight('#todayBlocks [data-path="plan"]')} && /^Today’s plan$/.test(document.querySelector('#todayBlocks [data-path="plan"] .path-title').textContent)`, 20000));
-  ok('  it is the first path', await js(`(document.querySelector('#todayBlocks .path')||{getAttribute:function(){return null;}}).getAttribute('data-path') === 'plan'`));
+  /* Orders to answer come first when there are any (owner 2026-10-20); otherwise the plan leads. */
+  ok('  it is the first path, after Orders to answer when there are any', await js(`(function(){ var ps = [].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); });
+    return ps.filter(function (p) { return p !== 'answer'; })[0] === 'plan' && (ps[0] === 'plan' || ps[0] === 'answer'); })()`),
+    await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); })`));
   await js(`document.querySelector('#todayBlocks [data-path="plan"]').click(); 1`);
   ok('  one tap: the plan page carries Open the daily plan (PDF) for today, on sight',
     await waitFor(`document.querySelector('#dailyPlanCard[data-date=${J(DAY)}]') && ${cardOnSight}`, 20000));

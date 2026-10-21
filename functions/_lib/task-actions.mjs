@@ -143,11 +143,12 @@ export async function applyTaskAction(db, actor, input, { now = Date.now() } = {
 export async function suppressedKeys(db, specs) {
   const keys = [...new Set((specs || []).map((s) => suppressKey(s.type, s.entityType, s.entityId)))];
   const out = new Set();
-  for (let i = 0; i < keys.length; i += 40) {
-    const part = keys.slice(i, i + 40);
-    const { results = [] } = await db.prepare(`SELECT key FROM operator_settings WHERE key IN (${part.map(() => '?').join(',')})`)
-      .bind(...part).all().catch(() => ({ results: [] }));
-    for (const r of results) out.add(r.key);
-  }
+  /* Every chunk asked at once (today-speed-2): 164 reviewer cards were five round trips one after another. */
+  const parts = [];
+  for (let i = 0; i < keys.length; i += 40) parts.push(keys.slice(i, i + 40));
+  const answers = await Promise.all(parts.map((part) =>
+    db.prepare(`SELECT key FROM operator_settings WHERE key IN (${part.map(() => '?').join(',')})`)
+      .bind(...part).all().catch(() => ({ results: [] }))));
+  for (const { results = [] } of answers) for (const r of results) out.add(r.key);
   return out;
 }

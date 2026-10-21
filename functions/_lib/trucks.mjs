@@ -387,9 +387,24 @@ async function withDayCapacity(db, date, truck) {
   return row && Number(row.capacity_je) > 0 ? { ...truck, day_capacity_je: Number(row.capacity_je) } : truck;
 }
 
-export async function trucksByDriver(db, { practiceSessionId = null, date = null } = {}) {
-  const all = await allTrucksByDriver(db, { practiceSessionId });
-  const chosen = date ? await dayTruckChoices(db, date, { practiceSessionId }) : new Map();
+/* ONE ANSWER PER REQUEST (today-speed-2): TODAY asks for the same day's trucks from the sent-day facts, the day packet and
+   the repair check. Kept per coalescing binding (per request) and per write generation, so a write starts afresh. */
+const TRUCK_MEMO = new WeakMap();
+export function trucksByDriver(db, opts = {}) {
+  if (!db || !db.__coalescing) return trucksByDriverRead(db, opts);
+  let m = TRUCK_MEMO.get(db);
+  if (!m) { m = new Map(); TRUCK_MEMO.set(db, m); }
+  const key = (opts.practiceSessionId || '') + '|' + (opts.date || '') + '|' + ((db.stats && db.stats.writes) || 0);
+  if (!m.has(key)) { const p = trucksByDriverRead(db, opts); m.set(key, p); p.catch(() => m.delete(key)); }
+  /* Each caller gets its own copy of the map. */
+  return m.get(key).then((x) => (x ? structuredClone(x) : x));
+}
+async function trucksByDriverRead(db, { practiceSessionId = null, date = null } = {}) {
+  /* The fleet, the day's choices and the day's capacities asked together: one round trip. */
+  const capP = date ? db.prepare(`SELECT truck_id, capacity_je FROM truck_day_capacity WHERE delivery_date = ?`).bind(date).all() : null;
+  if (capP) capP.catch(() => {});
+  const [all, chosen] = await Promise.all([allTrucksByDriver(db, { practiceSessionId }),
+    date ? dayTruckChoices(db, date, { practiceSessionId }) : Promise.resolve(new Map())]);
   const map = new Map();
   for (const [driverId, list] of all) {
     if (!list.length) continue;
@@ -408,7 +423,7 @@ export async function trucksByDriver(db, { practiceSessionId = null, date = null
        roster of N trucks cost N trips per call and TODAY grew with the fleet. The answer for a truck is the same. */
     let byTruck = new Map();
     try {
-      const { results = [] } = await db.prepare(`SELECT truck_id, capacity_je FROM truck_day_capacity WHERE delivery_date = ?`).bind(date).all();
+      const { results = [] } = await capP;
       byTruck = new Map(results.map((r) => [r.truck_id, Number(r.capacity_je)]));
     } catch { /* no day-capacity table or row: the truck keeps its own capacity, as before */ }
     for (const [driverId, t] of map) {

@@ -105,9 +105,12 @@ export function packetStates(built, rows) {
 
 /* Build the packet and its states for one date: the single read path for the endpoint, the cycle and plan.js. */
 export async function loadDayPacket(db, date, opts = {}) {
+  /* The stored packet rows are asked beside the facts (today-speed-2); a day with no routes ignores them, as before. */
+  const rowsP = readPacketRows(db, date);
+  rowsP.catch(() => {});
   const facts = await dayPacketFacts(db, date, opts);
   const built = buildDayPacket(facts);
-  const rows = built.status === 'NO_ROUTES' ? [] : await readPacketRows(db, date);
+  const rows = built.status === 'NO_ROUTES' ? [] : await rowsP;
   return { built, rows, states: packetStates(built, rows) };
 }
 

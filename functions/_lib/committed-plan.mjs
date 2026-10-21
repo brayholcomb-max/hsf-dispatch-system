@@ -64,7 +64,46 @@ function packageWords(pkg, snapshot) {
  * in this file that could produce a driver-to-customer pairing that is not
  * already in the database.
  */
-export async function committedPlan(db, date) {
+/* ONE READ PER REQUEST (today-speed-2): TODAY asks for the same day's committed plan twice (the day card's sent facts and
+   the day packet). Kept per binding object, which is per request (coalescingDb wraps each request's binding), so it
+   never outlives the request that read it. A plain binding is not memoized. */
+const PLAN_MEMO = new WeakMap();
+export function committedPlan(db, date) {
+  if (!db || !db.__coalescing) return committedPlanRead(db, date);
+  let m = PLAN_MEMO.get(db);
+  if (!m) { m = new Map(); PLAN_MEMO.set(db, m); }
+  /* A write through the same binding (TODAY's converge phase) starts a new generation: nothing read before it is reused. */
+  const key = date + '|' + ((db.stats && db.stats.writes) || 0);
+  if (!m.has(key)) { const p = committedPlanRead(db, date); m.set(key, p); p.catch(() => m.delete(key)); }
+  /* Each caller gets its own copy: one read, never one shared object a caller could change under another. */
+  return m.get(key).then((x) => (x ? structuredClone(x) : x));
+}
+async function committedPlanRead(db, date) {
+  /* EVERY READ ASKED TOGETHER (today-speed-2): the routes, their stops, the approved version, the plan artifact, the
+     reload choices and the trucks do not depend on each other; started together a coalescing binding sends them as
+     one round trip. The day with no approved routes still returns null. */
+  const qp = (p) => { p.catch(() => {}); return p; };
+  const stopsP = qp(db.prepare(
+    `SELECT s.route_id, s.order_id, s.stop_sequence, s.load_index, s.load_je,
+            s.planned_arrival_min, s.planned_departure_min, s.status,
+            s.finalized_amount_cents, s.operational_snapshot_json
+       FROM route_stops s JOIN routes r ON r.id = s.route_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status != 'CANCELED'
+      ORDER BY s.stop_sequence`
+  ).bind(date).all());
+  const versionP = qp(db.prepare(
+    `SELECT plan_json, objective_json, engine, version FROM plan_versions
+      WHERE delivery_date = ? AND status = 'APPROVED'
+      ORDER BY version DESC LIMIT 1`
+  ).bind(date).first().catch(() => null));
+  const artifactP = qp(db.prepare(
+    `SELECT travel_basis FROM plan_artifacts
+      WHERE delivery_date = ? AND travel_basis IS NOT NULL
+      ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null));
+  const choicesP = qp(reloadChoicesFor(db, date).catch(() => []));
+  const trucksP = qp(db.prepare(
+    `SELECT driver_id, truck_type, truck_size, capacity_juniors, capacity_evidence
+       FROM trucks WHERE active = 1`).all().catch(() => ({ results: [] })));
   const { results: routes = [] } = await db.prepare(
     `SELECT r.id, r.driver_id, r.version, r.barn_events_json, d.display_name AS driver_name
        FROM routes r JOIN drivers d ON d.id = r.driver_id
@@ -73,25 +112,14 @@ export async function committedPlan(db, date) {
   ).bind(date).all();
   if (!routes.length) return null;
 
-  const { results: stops = [] } = await db.prepare(
-    `SELECT s.route_id, s.order_id, s.stop_sequence, s.load_index, s.load_je,
-            s.planned_arrival_min, s.planned_departure_min, s.status,
-            s.finalized_amount_cents, s.operational_snapshot_json
-       FROM route_stops s JOIN routes r ON r.id = s.route_id
-      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status != 'CANCELED'
-      ORDER BY s.stop_sequence`
-  ).bind(date).all();
+  const { results: stops = [] } = await stopsP;
 
   /* The reload timing skeleton from the version that was approved. If it is
      missing — an old day, a hand-repaired route — the stops still stand and the
      day is drawn as one load, which is a smaller lie than inventing times. */
   let segmentsByDriver = new Map();
   let objective = null, engine = null, travelBasis = null, planVersion = null;
-  const version = await db.prepare(
-    `SELECT plan_json, objective_json, engine, version FROM plan_versions
-      WHERE delivery_date = ? AND status = 'APPROVED'
-      ORDER BY version DESC LIMIT 1`
-  ).bind(date).first().catch(() => null);
+  const version = await versionP;
   if (version) planVersion = Number(version.version);
   if (version) {
     engine = version.engine || null;
@@ -103,10 +131,7 @@ export async function committedPlan(db, date) {
        map — which is the single most misleading thing this system could
        forget. */
     if (!travelBasis) {
-      const artifact = await db.prepare(
-        `SELECT travel_basis FROM plan_artifacts
-          WHERE delivery_date = ? AND travel_basis IS NOT NULL
-          ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null);
+      const artifact = await artifactP;
       travelBasis = artifact ? artifact.travel_basis : null;
     }
     try {
@@ -130,15 +155,13 @@ export async function committedPlan(db, date) {
    * record). Reading the frozen copy here would show the owner the barn on a
    * load they had personally redirected an hour earlier. */
   const chosen = new Map();
-  for (const c of await reloadChoicesFor(db, date).catch(() => [])) {
+  for (const c of await choicesP) {
     chosen.set(c.driver_id + ':' + c.load_index, c);
   }
 
   const trucks = new Map();
   {
-    const { results = [] } = await db.prepare(
-      `SELECT driver_id, truck_type, truck_size, capacity_juniors, capacity_evidence
-         FROM trucks WHERE active = 1`).all().catch(() => ({ results: [] }));
+    const { results = [] } = await trucksP;
     for (const t of results) if (!trucks.has(t.driver_id)) trucks.set(t.driver_id, t);
   }
 
@@ -340,19 +363,48 @@ export async function repairSignals(db, date, committed) {
   const driverIds = committed.assignments.map((a) => a.driver_id);
   const nameOf = new Map(committed.assignments.map((a) => [a.driver_id, a.driver_name]));
 
-  /* A DRIVER WHO SAID YES AND THEN COULD NOT COME. Their customers are still on
-     their route and their phone still has them. */
-  if (driverIds.length) {
-    const marks = driverIds.map(() => '?').join(',');
-    const { results = [] } = await db.prepare(
+  /* EVERY QUESTION BELOW, ASKED AT ONCE (today-speed-2). None depends on another; asked one after another they were
+     eight round trips on every TODAY with a sent day. The checks still run in their old order on the answers. */
+  const qp = (p) => { p.catch(() => {}); return p; };
+  const marksAll = driverIds.map(() => '?').join(',');
+  const pre = driverIds.length ? {
+    said: qp(db.prepare(
       `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
               o.window_start AS accepted_start, o.window_end AS accepted_end
          FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
-        WHERE a.delivery_date = ? AND a.driver_id IN (${marks})`
+        WHERE a.delivery_date = ? AND a.driver_id IN (${marksAll})`
     ).bind(date, ...driverIds).all().catch(() => db.prepare(
       `SELECT driver_id, response, estimated_end, end_is_hard FROM driver_availability
-        WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all())
-      .catch(() => ({ results: [] }));
+        WHERE delivery_date = ? AND driver_id IN (${marksAll})`).bind(date, ...driverIds).all())
+      .catch(() => ({ results: [] }))),
+    avRows: qp(db.prepare(
+      `SELECT a.driver_id, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+              o.window_start AS accepted_start, o.window_end AS accepted_end
+         FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
+        WHERE a.delivery_date = ? AND a.driver_id IN (${marksAll}) AND a.response = 'YES'`
+    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))),
+    pins: qp(db.prepare(
+      `SELECT order_id, kind, target_driver_id, seq_rank FROM route_order_pins
+        WHERE delivery_date = ? AND removed_at IS NULL`).bind(date).all().catch(() => ({ results: [] }))),
+    approvedTrucks: qp(db.prepare(
+      `SELECT driver_id, approved_truck_id, approved_capacity_je FROM routes
+        WHERE route_date = ? AND status = 'APPROVED'`).bind(date).all().catch(() => ({ results: [] }))),
+    dayTruck: qp(trucksByDriver(db, { date }).catch(() => null))
+  } : null;
+  const windowsP = qp(db.prepare(
+    `SELECT s.order_id, s.operational_snapshot_json, o.time_commitment AS now_commitment,
+            o.customer_name, o.order_status
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       JOIN orders o ON o.id = s.order_id
+      WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'`
+  ).bind(date).all().catch(() => ({ results: [] })));
+  const lateP = qp(uncommittedOrders(db, date));
+
+  /* A DRIVER WHO SAID YES AND THEN COULD NOT COME. Their customers are still on
+     their route and their phone still has them. */
+  if (driverIds.length) {
+    const { results = [] } = await pre.said;
     const said = new Map(results.map((r) => [r.driver_id, r.response]));
     for (const id of driverIds) {
       const r = said.get(id);
@@ -419,13 +471,7 @@ export async function repairSignals(db, date, committed) {
       return m ? (Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null; };
 
     /* A LATER START than the route was built around: his own hours, or the shift he accepted. */
-    const marks = driverIds.map(() => '?').join(',');
-    const { results: avRows = [] } = await db.prepare(
-      `SELECT a.driver_id, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
-              o.window_start AS accepted_start, o.window_end AS accepted_end
-         FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
-        WHERE a.delivery_date = ? AND a.driver_id IN (${marks}) AND a.response = 'YES'`
-    ).bind(date, ...driverIds).all().catch(() => ({ results: [] }));
+    const { results: avRows = [] } = await pre.avRows;
     const winBy = new Map(avRows.map((r) => [r.driver_id, effectiveWindow(r)]));
     for (const a of committed.assignments) {
       const w = winBy.get(a.driver_id);
@@ -443,9 +489,7 @@ export async function repairSignals(db, date, committed) {
 
     /* AN OWNER'S PIN THE SENT ROUTE DOES NOT KEEP: a stop assigned to a driver the route does not give
        it to, or a place in his day the route does not keep. */
-    const { results: pins = [] } = await db.prepare(
-      `SELECT order_id, kind, target_driver_id, seq_rank FROM route_order_pins
-        WHERE delivery_date = ? AND removed_at IS NULL`).bind(date).all().catch(() => ({ results: [] }));
+    const { results: pins = [] } = await pre.pins;
     const where = new Map();
     for (const a of committed.assignments) {
       (a.stops || []).forEach((st, i) => where.set(st.order_id, { driver_id: a.driver_id, name: a.driver_name, i, status: st.status,
@@ -483,11 +527,9 @@ export async function repairSignals(db, date, committed) {
     /* THE TRUCK: a different truck chosen for the day, or a capacity on record that no longer carries
        the loads the route was built with. (A truck refusing a load at the barn is its own field event,
        CAPACITY_MISS; this is the record changing.) */
-    const { results: approvedTrucks = [] } = await db.prepare(
-      `SELECT driver_id, approved_truck_id, approved_capacity_je FROM routes
-        WHERE route_date = ? AND status = 'APPROVED'`).bind(date).all().catch(() => ({ results: [] }));
+    const { results: approvedTrucks = [] } = await pre.approvedTrucks;
     const approvedBy = new Map(approvedTrucks.map((r) => [r.driver_id, r]));
-    const dayTruck = await trucksByDriver(db, { date }).catch(() => null);
+    const dayTruck = await pre.dayTruck;
     if (dayTruck) {
       for (const a of committed.assignments) {
         const p = pending(a);
@@ -524,14 +566,7 @@ export async function repairSignals(db, date, committed) {
   /* A CUSTOMER WHO CHANGED THEIR PROMISE after the route was built. The route
      was planned around the old window. */
   {
-    const { results = [] } = await db.prepare(
-      `SELECT s.order_id, s.operational_snapshot_json, o.time_commitment AS now_commitment,
-              o.customer_name, o.order_status
-         FROM route_stops s
-         JOIN routes r ON r.id = s.route_id
-         JOIN orders o ON o.id = s.order_id
-        WHERE r.route_date = ? AND r.status = 'APPROVED' AND s.status = 'PENDING'`
-    ).bind(date).all().catch(() => ({ results: [] }));
+    const { results = [] } = await windowsP;
     for (const row of results) {
       let snap = {};
       try { snap = JSON.parse(row.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
@@ -555,7 +590,7 @@ export async function repairSignals(db, date, committed) {
   }
 
   /* AN ORDER THAT ARRIVED AFTER THE DAY WENT OUT. */
-  const late = await uncommittedOrders(db, date);
+  const late = await lateP;
   for (const o of late) {
     reasons.push({
       kind: 'NOT_ON_A_ROUTE', order_id: o.order_id,

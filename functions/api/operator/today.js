@@ -71,7 +71,9 @@ export const onRequestGet = handler(async (context) => {
        4. read what depends on that: phones, the back office, the Saturday stage.
 
      Cards are still added in the old order, so the list reads exactly as it did. */
-  const db = coalescingDb(rawDb);
+  /* ?trace=1 under test controls only: the trip-by-trip trace in perf (today-speed-2). */
+  const traceOn = testControlsEnabled(context.env) && new URL(context.request.url).searchParams.get('trace') === '1';
+  const db = coalescingDb(rawDb, { trace: traceOn });
   const quiet = (p) => { p.catch(() => {}); return p; };
 
   const url = new URL(context.request.url);
@@ -188,6 +190,8 @@ export const onRequestGet = handler(async (context) => {
   /* A DRIVER WHO HAS NOT LEFT BY THE PLANNED TIME (notify-lyle-1), only on the business today:
      on any other day there is no clock to be late against. Started with the other reads. */
   const notStartedP = quiet(date === bizToday ? routesNotStarted(db, { date }) : Promise.resolve([]));
+  /* The reorder batch count, started with the other reads (today-speed-2). */
+  const dueTodayP = quiet(date === bizToday ? dueTodayCount(db, date) : Promise.resolve(0));
   /* release-c location: a driver on this day's or the next day's route whose phone is not sharing location
      properly. Started with the other early reads. */
   const locationP = quiet(locationProblems(db, { days: [date, tomorrow] }));
@@ -699,7 +703,7 @@ export const onRequestGet = handler(async (context) => {
      queue is about now. Never contacts a customer. */
   if (date === bizToday) {
     /* At most today's batch (owner change 9): the number Customer messages shows before SHOW THE REST. */
-    const dueN = await quiet(dueTodayCount(db, date)) || 0;
+    const dueN = await dueTodayP.catch(() => 0) || 0;
     if (dueN) {
       add('WARN', 'REORDERS_DUE', dueWords(dueN).replace(/^./, (c) => c.toUpperCase()),
         'Approve, skip or send them from Customer messages. Lyle and Bray both see this; ' +
@@ -1779,7 +1783,8 @@ export const onRequestGet = handler(async (context) => {
       d1_statements: db.stats.statements,
       d1_batches: db.stats.batches,
       d1_batch_fallbacks: db.stats.fallbacks,
-      server_ms: Date.now() - startedMs
+      server_ms: Date.now() - startedMs,
+      ...(db.stats.trace ? { trace: db.stats.trace } : {})
     }
   });
 });

@@ -62,8 +62,11 @@ export async function batchLeft(db, today) {
   return Math.max(0, size - texted.reorder_sent);
 }
 export async function dueTodayCount(db, today, due) {
+  /* Both asked at once (today-speed-2): one round trip, not two. */
+  const leftP = batchLeft(db, today);
+  leftP.catch(() => {});
   const rows = due || await reordersDue(db, today);
-  return rows.length ? Math.min(rows.length, await batchLeft(db, today)) : 0;
+  return rows.length ? Math.min(rows.length, await leftP) : 0;
 }
 
 /* When a reorder reminder last reached a phone. Due rows created after it are NEW. */

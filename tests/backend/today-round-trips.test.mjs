@@ -142,5 +142,55 @@ console.log('\n== nothing heavy runs while Lyle waits ==');
      wMany.backgroundTrips.map((t) => t.where));
 }
 
+console.log('\n== a busy day: a sent route today, tomorrow booked, 160 reviewers to match (today-speed-2) ==');
+{
+  /* Production on 10/20 had 195 open tasks (164 of them "match this reviewer"), two drivers out today and orders for
+     tomorrow; its TODAY made 65-72 round trips and rewrote every task on every load. This world has the same shape. */
+  const { raw, db } = business(15);
+  const t = businessToday(), tm = addDays(t, 1);
+  const now = new Date().toISOString();
+  for (const [id, name] of [['drv_b', 'Gunnar Busy'], ['drv_c', 'Owen Busy']]) {
+    ins(raw, 'drivers', { id, display_name: name, active: 1, training_status: 'READY', role: 'DRIVER', created_at: now, updated_at: now });
+    ins(raw, 'driver_devices', { id: 'dev_' + id, driver_id: id, device_token_hash: 'h_' + id, active: 1, created_at: now, last_seen_at: now });
+    ins(raw, 'trucks', { id: 'trk_' + id, driver_id: id, name: 'Truck', active: 1, capacity_evidence: 'MODEL_ESTIMATE', capacity_juniors: 0,
+      model_planning_je: 2.45, created_at: now, updated_at: now });
+    ins(raw, 'driver_availability', { id: 'av_' + id + t, driver_id: id, delivery_date: t, response: 'YES', requested_start: '16:00', created_at: now, updated_at: now });
+    ins(raw, 'driver_availability', { id: 'av_' + id + tm, driver_id: id, delivery_date: tm, response: 'YES', requested_start: '08:00', created_at: now, updated_at: now });
+    ins(raw, 'routes', { id: 'rte_t_' + id, route_date: t, driver_id: id, status: 'APPROVED', version: 1, approved_at: now, data_mode: 'PRODUCTION', created_at: now, updated_at: now });
+  }
+  for (let i = 0; i < 3; i++) {
+    const o = 'ord_t' + i;
+    ins(raw, 'orders', { id: o, customer_name: 'Today Customer ' + i, phone: '555-010-' + String(2000 + i), address: i + ' Busy Rd, Cumming, GA',
+      package: 'JUNIOR', service: 'STACKED', order_status: 'ASSIGNED', requested_date: t, planned_date: t, canonical_key: 'kt' + i,
+      data_mode: 'PRODUCTION', pre_cutover: 0, amount_due_cents: 29500, created_at: now, updated_at: now });
+    ins(raw, 'route_stops', { id: 'stp_t' + i, route_id: i < 2 ? 'rte_t_drv_b' : 'rte_t_drv_c', order_id: o, stop_sequence: i + 1, status: 'PENDING',
+      created_at: now, updated_at: now });
+  }
+  for (let i = 0; i < 4; i++) {
+    ins(raw, 'orders', { id: 'ord_m' + i, customer_name: 'Tomorrow Customer ' + i, phone: '555-011-' + String(3000 + i), address: i + ' Next Rd, Cumming, GA',
+      package: 'SOPHOMORE', service: 'STACKED', order_status: 'NEW', requested_date: tm, planned_date: tm, canonical_key: 'km' + i,
+      data_mode: 'PRODUCTION', pre_cutover: 0, amount_due_cents: 10900, created_at: now, updated_at: now });
+  }
+  for (let i = 0; i < 160; i++) {
+    ins(raw, 'review_events', { id: 'rev_' + i, source: 'GOOGLE', reviewer_name: 'Reviewer ' + i, normalized_name: 'reviewer ' + i,
+      rating: 5, review_date: '2026-08-29', imported_at: now });
+  }
+  await loadToday(db);                                          // the first load derives and writes the tasks
+  const open = raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE completed_at IS NULL AND type = 'MATCH_REVIEWER'`).get().n;
+  ok('the world is busy: 160 reviewers to match are open tasks', open >= 160, open);
+  const warm = await loadToday(db);
+  const perf = (warm.body.data || warm.body).perf;
+  /* THE BUDGET. Measured on this world after today-speed-2: about 20 round trips (production's 10/20 copy: 20, was 65).
+     A round trip from a Pages Function to D1 costs ~60 ms in production, so 22 is about 1.3 s of waiting. */
+  const BUSY_TRIPS = 22, BUSY_STATEMENTS = 650;
+  ok('a warm busy TODAY stays under ' + BUSY_TRIPS + ' round trips (production 10/20 was 65-72)', warm.foreground.length <= BUSY_TRIPS,
+     { trips: warm.foreground.length, where: warm.foreground.map((x) => x.kind + ' ' + x.where) });
+  ok('  and under ' + BUSY_STATEMENTS + ' statements (production 10/20 was 911, then 485)', perf.d1_statements <= BUSY_STATEMENTS, perf);
+  /* NOTHING IS REWRITTEN WHEN NOTHING CHANGED: the 160 tasks stand as they are, and none is closed twice. */
+  const writes = warm.foreground.filter((x) => x.kind === 'run' || (x.kind === 'batch' && /obligations\.mjs/.test(x.where)));
+  eq('  a warm load writes no task', writes.map((x) => x.kind + ' ' + x.where), []);
+  eq('  and the 160 stay open, unchanged', raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE completed_at IS NULL AND type = 'MATCH_REVIEWER'`).get().n, open);
+}
+
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

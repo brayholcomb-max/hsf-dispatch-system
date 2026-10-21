@@ -923,6 +923,9 @@ export async function feeRowsFor(db, date) {
 export async function sentDayFacts(db, date, { today, currentGeneration = null } = {}) {
   const plan = await committedPlan(db, date);
   if (!plan) return { trucks: { unknown: [] }, packet: { state: 'NO_ROUTES', all_sent: false, kinds: {} }, day_plan: null };
+  /* The trucks and the day packet asked together (today-speed-2). */
+  const packetP = loadDayPacket(db, date, { now: Date.now() });
+  packetP.catch(() => {});
   const truckMap = await trucksByDriver(db, { date }).catch(() => new Map());
   const unknown = plan.assignments.filter((a) => {
     const t = truckMap.get(a.driver_id);
@@ -931,7 +934,7 @@ export async function sentDayFacts(db, date, { today, currentGeneration = null }
   }).map((a) => ({ driver_id: a.driver_id, name: a.driver_name }));
   let packet = null;
   try {
-    const { states } = await loadDayPacket(db, date, { now: Date.now() });
+    const { states } = await packetP;
     packet = { state: states.state, all_sent: !!states.all_sent,
       kinds: Object.fromEntries(Object.entries(states.kinds || {}).map(([k, v]) => [k, v.state])) };
   } catch { packet = null; }

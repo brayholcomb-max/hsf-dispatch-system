@@ -3905,7 +3905,7 @@ a.btn-text { display: inline-flex; align-items: center; }
 .cc-name { margin: 0; padding: 0; border: 0; background: none; font: inherit; font-weight: inherit; color: inherit; text-align: left;
   cursor: pointer; min-height: 2.75rem; overflow-wrap: anywhere; }
 .cc-name::after { content: '\203A'; margin-left: 0.375rem; color: var(--ds-red); font-weight: 700; }
-.cc-name--inline { min-height: 0; }
+.cc-name--inline { display: inline-flex; align-items: center; min-height: 2.75rem; vertical-align: middle; }
 .cc-name--inline::after { content: none; }
 
 /* ---------- DRIVERS: statistics and profit by day (driver-stats-1). rem only: 320 wide and 200% text hold. ---------- */

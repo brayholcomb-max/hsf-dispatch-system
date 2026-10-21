@@ -22,8 +22,15 @@
  *
  * `trips` counts what actually crossed the network, so TODAY can report it and a test can pin it.
  */
-export function coalescingDb(db, { windowMs = 0 } = {}) {
-  const stats = { trips: 0, statements: 0, batches: 0, fallbacks: 0 };
+export function coalescingDb(db, { windowMs = 0, trace = false } = {}) {
+  const stats = { trips: 0, statements: 0, batches: 0, fallbacks: 0, writes: 0 };
+  /* A TRACE, ONLY WHEN ASKED (today-speed-2): each trip's kind, size and first statement, so a slow screen can be read
+     trip by trip in a test world. Never on in production (the caller only asks under HSF_TEST_CONTROLS). */
+  const t0 = Date.now();
+  if (trace) stats.trace = [];
+  const note = (kind, n, sql, where) => { if (stats.trace) stats.trace.push({ at: Date.now() - t0, kind, n, sql: String(sql || '').replace(/\s+/g, ' ').trim().slice(0, 90), where: where || null }); };
+  const caller = () => { if (!stats.trace) return null; const st = String(new Error().stack || '').split('\n').slice(2)
+    .filter((l) => !/d1-coalesce/.test(l)).slice(0, 3).map((l) => l.replace(/^\s*at\s*/, '').replace(/\(?(file:\/\/)?[^()]*\/functions\//, '').replace(/\)$/, '')); return st.join(' < '); };
   let queue = [];
   let timer = null;
 
@@ -39,6 +46,7 @@ export function coalescingDb(db, { windowMs = 0 } = {}) {
   };
   const single = (item) => {
     stats.trips++;
+    note('read', 1, item.stmt.__sql, item.where);
     const st = item.stmt.__real();
     const p = item.mode === 'first' ? st.first(item.col) : st.all();
     return p.then(item.resolve, item.reject);
@@ -52,6 +60,7 @@ export function coalescingDb(db, { windowMs = 0 } = {}) {
     if (items.length === 1) return single(items[0]);
     stats.trips++;
     stats.batches++;
+    note('reads', items.length, items.map((i) => i.stmt.__sql).slice(0, 3).join(' | '), items[0].where);
     let results;
     try {
       results = await db.batch(items.map((i) => i.stmt.__real()));
@@ -67,17 +76,18 @@ export function coalescingDb(db, { windowMs = 0 } = {}) {
   }
 
   const enqueue = (stmt, mode, col) => new Promise((resolve, reject) => {
-    queue.push({ stmt, mode, col, resolve, reject });
+    queue.push({ stmt, mode, col, resolve, reject, where: caller() });
     if (!timer) timer = setTimeout(flush, windowMs);
   });
 
   const statement = (sql, args) => ({
     __coalesced: true,
+    __sql: sql,
     __real: () => (args ? db.prepare(sql).bind(...args) : db.prepare(sql)),
     bind: (...a) => statement(sql, a),
     all: () => enqueue(statement(sql, args), 'all'),
     first: (col) => enqueue(statement(sql, args), 'first', col),
-    run: () => { stats.trips++; stats.statements++; return statement(sql, args).__real().run(); },
+    run: () => { stats.trips++; stats.statements++; stats.writes++; note('run', 1, sql); return statement(sql, args).__real().run(); },
     raw: (...o) => { stats.trips++; stats.statements++; return statement(sql, args).__real().raw(...o); }
   });
 
@@ -88,10 +98,12 @@ export function coalescingDb(db, { windowMs = 0 } = {}) {
     prepare: (sql) => statement(sql, null),
     batch: (stmts) => {
       stats.trips++;
+      stats.writes++;
       stats.statements += (stmts || []).length;
+      note('write-batch', (stmts || []).length, (stmts || []).slice(0, 2).map((x) => (x && x.__sql) || '?').join(' | '));
       return db.batch((stmts || []).map(real));
     },
-    exec: (...a) => { stats.trips++; return db.exec(...a); },
+    exec: (...a) => { stats.trips++; stats.writes++; return db.exec(...a); },
     dump: (...a) => db.dump(...a)
   };
 }

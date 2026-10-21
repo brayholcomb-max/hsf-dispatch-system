@@ -30,7 +30,14 @@ import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.
 import { isCanDrive } from './availability-state.mjs';
 
 export async function loadInputs(db, date) {
-  const std = await getActiveStandards(db);
+  /* THE DAY'S INDEPENDENT READS, STARTED TOGETHER (today-speed-2): the standards, the fleet, the day's trucks and the
+     owner's crew choice do not depend on the orders or on each other. Started here, they travel with the reads below
+     in one round trip on a coalescing binding; every one is awaited exactly where it was before. */
+  const qp = (p) => { p.catch(() => {}); return p; };
+  const stdP = qp(getActiveStandards(db));
+  const allTrucksP = qp(allTrucksByDriver(db, {}));
+  const dayTruckP = qp(trucksByDriver(db, { date }));
+  const intentP = qp(readCrewIntent(db, date));
 
   /* Unassigned orders, plus orders already on a route for this date (so a
      re-plan sees the whole day, not just the leftovers).
@@ -63,7 +70,7 @@ export async function loadInputs(db, date) {
    * An order on this date's live route belongs to this date's plan whatever
    * the driver has already done with it. Progress is drawn on top of the day;
    * it does not silently remove work from it. */
-  const { results: orders = [] } = await db.prepare(
+  const ordersP = qp(db.prepare(
     `SELECT o.* FROM orders o
       WHERE o.archived_at IS NULL AND o.pre_cutover = 0
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
@@ -78,28 +85,32 @@ export async function loadInputs(db, date) {
                          WHERE s2.order_id = o.id AND r2.route_date != ?
                            AND r2.status != 'CANCELED' AND s2.status = 'PENDING')
       ORDER BY o.created_at`
-  ).bind(date, date, date).all();
+  ).bind(date, date, date).all());
 
   /* ONLY CAN_DRIVE IS PLANNED WITH (availability-state.mjs). A driver who said yes, in any of the ways a
      yes is said, is the stored YES; a MAYBE is shown to the owner and never planned; an unanswered or
      PENDING driver is reported as coverage risk rather than silently assumed. */
   /* With the window of the work offer each driver ACCEPTED (ST1): an accepted window binds the
      planner (effective-window.mjs), and this is the one read that brings it in. */
-  const { results: availAll = [] } = await db.prepare(
+  const availP = qp(db.prepare(
     `SELECT a.*, o.window_start AS accepted_start, o.window_end AS accepted_end
        FROM driver_availability a
        LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
       WHERE a.delivery_date = ?`
-  ).bind(date).all();
-  const yes = availAll.filter(isCanDrive);
+  ).bind(date).all());
 
-  const { results: drivers = [] } = await db.prepare(
+  const driversP = qp(db.prepare(
     `SELECT d.*,
             (SELECT COUNT(*) FROM driver_devices dv
               WHERE dv.driver_id = d.id AND dv.active = 1) AS connected_devices
        FROM drivers d
       WHERE d.active = 1 AND d.practice_session_id IS NULL`
-  ).all();
+  ).all());
+  const std = await stdP;
+  const { results: orders = [] } = await ordersP;
+  const { results: availAll = [] } = await availP;
+  const yes = availAll.filter(isCanDrive);
+  const { results: drivers = [] } = await driversP;
   const yesIds = new Set(yes.map((a) => a.driver_id));
 
   /* WHO MAY BE PLANNED WITH — ONE RULE (5.0H.48B, Part 4).
@@ -147,8 +158,8 @@ export async function loadInputs(db, date) {
 
      `allTrucks` is kept alongside for the screens that must show what a driver
      COULD bring in order to ask the question. */
-  const allTrucks = await allTrucksByDriver(db, {});
-  const dayTruck = await trucksByDriver(db, { date });
+  const allTrucks = await allTrucksP;
+  const dayTruck = await dayTruckP;
   const trucks = [];
   for (const t of dayTruck.values()) trucks.push(t);
 
@@ -233,7 +244,7 @@ export async function loadInputs(db, date) {
   /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
      plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
      availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
-  const intent = await readCrewIntent(db, date);
+  const intent = await intentP;
   applyCrewIntent(inputs, intent, { pinnedDriverIds: intent.stored ? await pinnedDriverIds(db, date) : [], plannability });
   return inputs;
 }

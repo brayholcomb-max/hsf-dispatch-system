@@ -138,6 +138,13 @@ async function raiseMany(db, specs) {
   if (!specs || !specs.length) return [];
   /* DON'T ASK AGAIN (task-actions.mjs): an occurrence a person closed for good is not raised again. It
      is ONE type on ONE entity; nothing else is touched. */
+  /* The suppressed keys and the open set are asked together (today-speed-2): one round trip, not two. */
+  const typesAll = [...new Set(specs.map((x) => x.type))];
+  const openP = db.prepare(
+    `SELECT id, type, entity_type, entity_id, urgency, summary, detail, due_at FROM operator_obligations
+      WHERE completed_at IS NULL AND type IN (${typesAll.map(() => '?').join(',')})`
+  ).bind(...typesAll).all();
+  openP.catch(() => {});
   const quiet = await suppressedKeys(db, specs);
   if (quiet.size) {
     const kept = specs.filter((x) => !quiet.has(suppressKey(x.type, x.entityType, x.entityId)));
@@ -149,11 +156,7 @@ async function raiseMany(db, specs) {
     }
   }
 
-  const types = [...new Set(specs.map((x) => x.type))];
-  const { results: open = [] } = await db.prepare(
-    `SELECT id, type, entity_type, entity_id, urgency, summary, detail, due_at FROM operator_obligations
-      WHERE completed_at IS NULL AND type IN (${types.map(() => '?').join(',')})`
-  ).bind(...types).all();
+  const { results: open = [] } = await openP;
 
   const key = (t, et, ei) => t + '\u0000' + et + '\u0000' + ei;
   const byKey = new Map(open.map((o) => [key(o.type, o.entity_type, o.entity_id), o.id]));
@@ -874,22 +877,51 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
        APPROVE & SEND for that day waits (day-commit preflight) until he is driving — the pin then
        applies by itself — or the owner records "deliver without him this time". Only the coming week is
        raised: a month out nobody has been asked yet. */
+    /* THE LAST SECTIONS' READS, STARTED TOGETHER (today-speed-2): the referral, no-package and intake-check sections
+       below read seven things that do not depend on each other; asked one after another they were seven round trips.
+       Each section still awaits its own, so a failure lands where it always did. */
+    const late = {};
     {
+      const qp = (p) => { p.catch(() => {}); return p; };
       const horizon = new Date(Date.parse(today + 'T12:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
-      const { results: refOrders = [] } = await db.prepare(
+      const cutoff = new Date(Date.now() - Number(noPackageSettleMinutes) * 60000).toISOString();
+      const open = NO_PACKAGE_OPEN_STATUSES.map((x) => "'" + x + "'").join(',');
+      late.horizon = horizon;
+      late.refOrders = qp(db.prepare(
         `SELECT o.id, o.customer_name, COALESCE(o.planned_date, o.requested_date) AS day,
                 o.preferred_driver_id AS driver_id, d.display_name AS driver_name
            FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
           WHERE o.archived_at IS NULL AND o.pre_cutover = 0
             AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
             AND o.order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
-            AND COALESCE(o.planned_date, o.requested_date) BETWEEN ? AND ?`).bind(today, horizon).all();
-      const { results: yesRows = [] } = refOrders.length ? await db.prepare(
+            AND COALESCE(o.planned_date, o.requested_date) BETWEEN ? AND ?`).bind(today, horizon).all());
+      late.yesRows = qp(db.prepare(
         `SELECT driver_id, delivery_date FROM driver_availability
-          WHERE response = 'YES' AND delivery_date BETWEEN ? AND ?`).bind(today, horizon).all() : { results: [] };
+          WHERE response = 'YES' AND delivery_date BETWEEN ? AND ?`).bind(today, horizon).all());
+      late.ovRows = qp(db.prepare(
+        `SELECT key, value_json FROM operator_settings WHERE key LIKE 'referral_override:%'`).all());
+      late.openRef = qp(db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'REFERRER_NOT_DRIVING' AND completed_at IS NULL`).all());
+      late.bare = qp(db.prepare(
+        `SELECT o.* FROM orders o
+          WHERE o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND o.order_status IN (${open})
+            AND TRIM(COALESCE(o.package, '')) = ''
+            AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id)
+            AND o.created_at <= ?`).bind(cutoff).all());
+      late.openNp = qp(db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'NO_PACKAGE' AND completed_at IS NULL`).all());
+      late.overChecks = qp(db.prepare(
+        `SELECT b.entity_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
+          WHERE b.type = 'ORDER_INTAKE_CHECK' AND b.entity_type = 'order' AND b.completed_at IS NULL
+            AND (o.archived_at IS NOT NULL OR UPPER(COALESCE(o.order_status, '')) IN ('COMPLETED', 'CANCELED', 'CANCELLED', 'VOID'))`).all());
+    }
+    {
+      const { results: refOrders = [] } = await late.refOrders;
+      const { results: yesRows = [] } = refOrders.length ? await late.yesRows : { results: [] };
       const yes = new Set(yesRows.map((r) => r.driver_id + '|' + r.delivery_date));
-      const { results: ovRows = [] } = refOrders.length ? await db.prepare(
-        `SELECT key, value_json FROM operator_settings WHERE key LIKE 'referral_override:%'`).all() : { results: [] };
+      const { results: ovRows = [] } = refOrders.length ? await late.ovRows : { results: [] };
       const overridden = new Set();
       for (const r of ovRows) {
         try {
@@ -912,8 +944,7 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
             ' is driving (the order then goes with him by itself) or you choose to deliver without ' + who + ' this time.'
         });
       }
-      const { results: openRef = [] } = await db.prepare(
-        `SELECT entity_id FROM operator_obligations WHERE type = 'REFERRER_NOT_DRIVING' AND completed_at IS NULL`).all();
+      const { results: openRef = [] } = await late.openRef;
       for (const r of openRef) {
         if (!want.has(r.entity_id)) closing.push({ type: 'REFERRER_NOT_DRIVING', entityType: 'order', entityId: r.entity_id });
       }
@@ -927,16 +958,7 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
        order has a package (or the custom line), or it is canceled, archived or done. Nothing here sets a
        package. */
     {
-      const cutoff = new Date(Date.now() - Number(noPackageSettleMinutes) * 60000).toISOString();
-      const open = NO_PACKAGE_OPEN_STATUSES.map((x) => "'" + x + "'").join(',');
-      const { results: bare = [] } = await db.prepare(
-        `SELECT o.* FROM orders o
-          WHERE o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
-            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
-            AND o.order_status IN (${open})
-            AND TRIM(COALESCE(o.package, '')) = ''
-            AND NOT EXISTS (SELECT 1 FROM order_items i WHERE i.order_id = o.id)
-            AND o.created_at <= ?`).bind(cutoff).all();
+      const { results: bare = [] } = await late.bare;
       const want = new Set();
       for (const o of bare) {
         if (!hasNoPackage(o)) continue;
@@ -946,8 +968,7 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
           summary: noPackageSummary(o), detail: noPackageDetail(o)
         });
       }
-      const { results: openNp = [] } = await db.prepare(
-        `SELECT entity_id FROM operator_obligations WHERE type = 'NO_PACKAGE' AND completed_at IS NULL`).all();
+      const { results: openNp = [] } = await late.openNp;
       for (const r of openNp) {
         if (!want.has(r.entity_id)) closing.push({ type: 'NO_PACKAGE', entityType: 'order', entityId: r.entity_id });
       }
@@ -955,16 +976,15 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
     /* AN INTAKE CHECK ON AN ORDER THAT IS OVER (intake-hardening-1). Raised only at intake; it closes itself
        when the order is canceled, completed, voided or archived, because there is nothing left to check. */
     {
-      const { results: overChecks = [] } = await db.prepare(
-        `SELECT b.entity_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
-          WHERE b.type = 'ORDER_INTAKE_CHECK' AND b.entity_type = 'order' AND b.completed_at IS NULL
-            AND (o.archived_at IS NOT NULL OR UPPER(COALESCE(o.order_status, '')) IN ('COMPLETED', 'CANCELED', 'CANCELLED', 'VOID'))`).all();
+      const { results: overChecks = [] } = await late.overChecks;
       for (const r of overChecks) closing.push({ type: 'ORDER_INTAKE_CHECK', entityType: 'order', entityId: r.entity_id });
     }
   } catch { /* Same rule as everything above: this must never take TODAY down. */ }
 
-  await dischargeMany(db, closing);
-  const raised = await raiseMany(db, pending);
+  /* CLOSE AND RAISE TOGETHER (today-speed-2): their reads (the open set, the don't-ask-again keys) go in one round trip.
+     Every type is decided in one section, so a key is never both closed and raised in one pass: the two write
+     batches touch different rows and need no order between them. */
+  const [, raised] = await Promise.all([dischargeMany(db, closing), raiseMany(db, pending)]);
   return {
     created: raised.filter((r) => r.created).length,
     considered: pending.length

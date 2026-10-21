@@ -504,56 +504,58 @@ export function buildDayPacket(f) {
 export const WEATHER_KEY = (date) => 'day_packet_weather:' + date;
 export async function dayPacketFacts(db, date, { env = null, requestUrl = null, now = Date.now() } = {}) {
   const plan = await committedPlan(db, date);
-  const repair = plan ? await repairSignals(db, date, plan) : { needed: false, reasons: [] };
-  const gen = env ? await currentDriverGeneration(env, requestUrl, now).catch(() => null) : null;
-  const phones = plan ? await phoneReadinessForDay(db, { date, now, currentGeneration: gen }).catch(() => []) : [];
   const driverIds = plan ? plan.assignments.map((a) => a.driver_id) : [];
   const marks = driverIds.map(() => '?').join(',');
-  const availability = driverIds.length ? ((await db.prepare(
-    `SELECT driver_id, response, requested_start, estimated_end, end_is_hard, end_basis, commit_offer_id, alt_status
-       FROM driver_availability WHERE delivery_date = ? AND driver_id IN (${marks})`
-  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []) : [];
-  const gear = driverIds.length ? ((await db.prepare(
-    `SELECT driver_id, item_key, state, confirmed_at FROM driver_readiness
-      WHERE delivery_date = ? AND driver_id IN (${marks}) AND item_key IN ('STRAPS', 'WHEELBARROW')
-        AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`
-  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || [])
-    /* "In my truck right now" said on an earlier day is not said (release-c gear, readiness.mjs). */
-    .map((g) => (isStaleToday(g.item_key, g.state, g.confirmed_at, now) ? { ...g, state: 'PENDING' } : g)) : [];
-  const departed = new Set(driverIds.length ? ((await db.prepare(
-    `SELECT driver_id FROM route_departures WHERE delivery_date = ? AND driver_id IN (${marks})`
-  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []).map((r) => r.driver_id) : []);
-  const truckMap = await trucksByDriver(db, { date }).catch(() => new Map());
+  const stopIds = plan ? [...new Set(plan.assignments.flatMap((a) => (a.stops || []).map((s) => s.order_id)).filter(Boolean))] : [];
+  const refMarks = stopIds.map(() => '?').join(',');
+  const rows = (p) => p.then((r) => (r && r.results) || []).catch(() => []);
+  const none = Promise.resolve([]);
+  /* EVERY QUESTION ABOUT THE SENT DAY, ASKED AT ONCE (today-speed-2): the repair check, the phones, the hours, the gear,
+     who left, the trucks, the equipment, the referrals, the stops' places, who said yes and the weather do not depend on
+     each other; asked in turn they were a dozen round trips on every TODAY with a sent day. Same answers, same shape. */
+  const genP = env ? currentDriverGeneration(env, requestUrl, now).catch(() => null) : Promise.resolve(null);
+  const [repair, phones, availability, gearRows, departedRows, truckMap, equipment, referrals, placeRows, yesRows, weatherRow] = await Promise.all([
+    plan ? repairSignals(db, date, plan) : Promise.resolve({ needed: false, reasons: [] }),
+    plan ? genP.then((gen) => phoneReadinessForDay(db, { date, now, currentGeneration: gen })).catch(() => []) : none,
+    driverIds.length ? rows(db.prepare(
+      `SELECT driver_id, response, requested_start, estimated_end, end_is_hard, end_basis, commit_offer_id, alt_status
+         FROM driver_availability WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all()) : none,
+    driverIds.length ? rows(db.prepare(
+      `SELECT driver_id, item_key, state, confirmed_at FROM driver_readiness
+        WHERE delivery_date = ? AND driver_id IN (${marks}) AND item_key IN ('STRAPS', 'WHEELBARROW')
+          AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`).bind(date, ...driverIds).all()) : none,
+    driverIds.length ? rows(db.prepare(
+      `SELECT driver_id FROM route_departures WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all()) : none,
+    trucksByDriver(db, { date }).catch(() => new Map()),
+    driverIds.length ? rows(db.prepare(
+      `SELECT driver_id, hsf_wheelbarrow, hsf_strap, note FROM day_packet_equipment WHERE delivery_date = ? AND driver_id IN (${marks})`
+    ).bind(date, ...driverIds).all()) : none,
+    /* The sent plan's orders that a driver referred (orders.preferred_driver_id is the order sheet's "Referred by"). */
+    stopIds.length ? rows(db.prepare(
+      `SELECT o.id AS order_id, o.customer_name, o.preferred_driver_id AS driver_id, d.display_name AS driver_name
+         FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
+        WHERE o.id IN (${refMarks}) AND o.preferred_driver_id IS NOT NULL`).bind(...stopIds).all()) : none,
+    /* The crew text names each stop by the customer's first name, last initial and town (crew-text-1). */
+    stopIds.length ? rows(db.prepare(
+      `SELECT id AS order_id, customer_name, address FROM orders WHERE id IN (${refMarks})`).bind(...stopIds).all()) : none,
+    /* Everyone who said YES for the day and has no route on it is answered in the same text (owner 10/17). YES is
+       availability-state's CAN_DRIVE (isCanDrive), never a string read here; an inactive driver is not on the crew. */
+    plan ? rows(db.prepare(
+      `SELECT a.driver_id, a.response, d.display_name AS driver_name FROM driver_availability a JOIN drivers d ON d.id = a.driver_id
+        WHERE a.delivery_date = ? AND COALESCE(d.active, 1) = 1`).bind(date).all()) : none,
+    db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`).bind(WEATHER_KEY(date)).first().catch(() => null)
+  ]);
+  /* "In my truck right now" said on an earlier day is not said (release-c gear, readiness.mjs). */
+  const gear = gearRows.map((g) => (isStaleToday(g.item_key, g.state, g.confirmed_at, now) ? { ...g, state: 'PENDING' } : g));
+  const departed = new Set(departedRows.map((r) => r.driver_id));
   const trucks = {};
   for (const id of driverIds) {
     const t = truckMap.get(id) || null;
     trucks[id] = { id: t ? t.id : null, capacity: t ? planningCapacityOf(t) : null };
   }
-  const equipment = driverIds.length ? ((await db.prepare(
-    `SELECT driver_id, hsf_wheelbarrow, hsf_strap, note FROM day_packet_equipment WHERE delivery_date = ? AND driver_id IN (${marks})`
-  ).bind(date, ...driverIds).all().catch(() => ({ results: [] }))).results || []) : [];
-  /* The sent plan's orders that a driver referred (orders.preferred_driver_id is the order sheet's "Referred by"). */
-  const stopIds = plan ? [...new Set(plan.assignments.flatMap((a) => (a.stops || []).map((s) => s.order_id)).filter(Boolean))] : [];
-  const refMarks = stopIds.map(() => '?').join(',');
-  const referrals = stopIds.length ? ((await db.prepare(
-    `SELECT o.id AS order_id, o.customer_name, o.preferred_driver_id AS driver_id, d.display_name AS driver_name
-       FROM orders o JOIN drivers d ON d.id = o.preferred_driver_id
-      WHERE o.id IN (${refMarks}) AND o.preferred_driver_id IS NOT NULL`
-  ).bind(...stopIds).all().catch(() => ({ results: [] }))).results || []) : [];
-  /* The crew text names each stop by the customer's first name, last initial and town (crew-text-1). */
-  const placeRows = stopIds.length ? ((await db.prepare(
-    `SELECT id AS order_id, customer_name, address FROM orders WHERE id IN (${refMarks})`
-  ).bind(...stopIds).all().catch(() => ({ results: [] }))).results || []) : [];
   const stopPlaces = Object.fromEntries(placeRows.map((r) => [String(r.order_id), { customer_name: r.customer_name || null, address: r.address || null }]));
-  /* Everyone who said YES for the day and has no route on it is answered in the same text (owner 10/17). YES is
-     availability-state's CAN_DRIVE (isCanDrive), never a string read here; an inactive driver is not on the crew. */
-  const yesRows = plan ? ((await db.prepare(
-    `SELECT a.driver_id, a.response, d.display_name AS driver_name FROM driver_availability a JOIN drivers d ON d.id = a.driver_id
-      WHERE a.delivery_date = ? AND COALESCE(d.active, 1) = 1`
-  ).bind(date).all().catch(() => ({ results: [] }))).results || []) : [];
   const notNeeded = yesRows.filter((r) => isCanDrive(r) && !driverIds.includes(r.driver_id))
     .map((r) => ({ driver_id: r.driver_id, driver_name: r.driver_name }));
-  const weatherRow = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`).bind(WEATHER_KEY(date)).first().catch(() => null);
   let weather = null;
   try { const v = weatherRow ? JSON.parse(weatherRow.value_json) : null; weather = v && typeof v.line === 'string' && v.line.trim() ? v.line.trim() : null; } catch { weather = null; }
   return { date, plan, repair, phones, availability, gear, departed, trucks, equipment, referrals, weather, stopPlaces, notNeeded,
