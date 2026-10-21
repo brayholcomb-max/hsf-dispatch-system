@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.24.1';
+  var APP_BUILD = 'Driver build 4.24.2';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1985,7 +1985,13 @@
        never left HSF for Messages has not been taught it. */
     if (practiceState.active) {
       if (!tutorialActive()) {
-        toast('PRACTICE — nothing sent. On a route this opens your texting app to the customer.');
+        /* practice-eta-1: the words are copied, exactly as on a route, and nothing opens. */
+        var practiceSaid = 'PRACTICE: the text is copied, nothing was sent. On a route this opens your texting app to the customer.';
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { toast(practiceSaid); },
+            function () { copyText(text); });
+        } else { copyText(text); }
+        toast(practiceSaid);
         return { opened: false, practice: true };
       }
       if (digits !== TUTORIAL_DIGITS) {
@@ -3531,26 +3537,40 @@
     else bar = rdStepBar(rdTextBtn('Text it again', 'rd-eta-text', { id: s.id }),
       rdMain('I sent it. Start driving', 'start-driving', { id: s.id, sent: 1 }));
     return {
+      /* WITH A TIME IN, THE TEXT LEADS THE PAGE (practice-eta-1, owner 2026-10-21: in Practice he never saw it). The
+         on-my-way text is right under the heading, in full and editable, with Copy and Reset; the map, the time and
+         the old buffer lines are under it, to change the time. Before a time is in, the map and the time box lead. */
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1" data-eta-page="1">Text ' + esc(first) + ' your arrival time</h1>',
-        '<p class="rd-addr">' + addrHtml(addr) + '</p>',
-        '<p class="rd-label">1. Open your map to see when you get there</p>',
+        told ? '<p class="rd-label">Send ' + esc(first) + ' this on-my-way text</p>' : '',
+        stale ? rdBanner('eta-stale', 'The text does not say ' + fmtTime12(told), 'The arrival time changed after you edited it. Fix the time in the text, or reset it.',
+          rdQuiet('Reset to the current time', 'prearrival-reset', { id: s.id })) : '',
+        told ? textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 6 }) : '',
+        told ? '<p class="rd-sub" data-reread="1">Check the name and the arrival time.</p>' : '',
+        told ? '<div class="rd-two" data-eta-tools="1">' + rdQuiet('Copy the text', 'prearrival-copy', { id: s.id }) +
+          (f.prearrivalText !== null && f.prearrivalText !== undefined && !stale
+            ? rdQuiet('Reset to standard wording', 'prearrival-reset', { id: s.id }) : '') + '</div>' : '',
+        told ? lastNameFlagHtml(s) : '',
+        rdPromiseCall(s, told),
+        '<p class="rd-addr" style="margin-top:14px">' + addrHtml(addr) + '</p>',
+        '<p class="rd-label">' + (told ? 'The map' : '1. Open your map to see when you get there') + '</p>',
         '<div class="rd-two">' +
           extLinkAction('Google Maps', mapsUrl(addr), 'btn--ghost rd-quiet') +
           extLinkAction('Waze', wazeUrl(addr), 'btn--ghost rd-quiet') +
         '</div>',
-        '<p class="rd-label">2. Your map says you get there at</p>',
+        '<p class="rd-label">' + (told ? 'Your map says you get there at' : '2. Your map says you get there at') + '</p>',
         textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' }),
+        practiceState.active
+          ? '<p class="rd-sub" data-practice-time="1">Practice: a sample map time is filled in. On a route you read it off Google Maps or Waze.</p>'
+          : (told ? '' : '<p class="rd-sub" data-time-hint="1">Tap the box and set the time your map shows. The text to ' + esc(first) + ' appears at the top.</p>'),
         promiseWords(s) ? '<p class="rd-sub" data-promised="1">Promised: <b>' + esc(promiseWords(s)) + '</b></p>' : '',
-        told ? '<p class="rd-sub" data-told="' + esc(fmtTime12(told)) + '">' + esc(first) + ' will be told <b>' +
-          esc(fmtTime12(told)) + '</b>. That is 5 minutes to spare, on purpose.</p>' : '',
-        rdPromiseCall(s, told),
-        told ? '<p class="rd-label">3. Check the name and the time, then text it</p>' : '',
-        stale ? rdBanner('eta-stale', 'The text does not say ' + fmtTime12(told), 'The arrival time changed after you edited the text.',
-          rdQuiet('Use the new time', 'prearrival-reset', { id: s.id })) : '',
-        told ? textArea('stop.' + s.id + '.flow.prearrivalText', text, { rows: 5 }) : '',
-        told ? lastNameFlagHtml(s) : ''
+        /* THE OLD "3. Send the customer their ETA" lines (6de094f4): the navigation arrival, HSF's +5 minute buffer,
+           and the time the text says. */
+        told ? '<div class="rd-box" data-eta-math="1"><span class="rd-check-row">Navigation arrival: <b>' + esc(fmtTime12(f.mapsArrival)) + '</b></span>' +
+          '<span class="rd-check-row">HSF customer buffer: <b>+5 min</b> (small delays never make you late)</span>' +
+          '<span class="rd-check-row" data-told="' + esc(fmtTime12(told)) + '">' + esc(first) + ' will be told <b>' +
+          esc(fmtTime12(told)) + '</b>.</span></div>' : ''
       ]),
       actionbar: bar
     };
@@ -4307,6 +4327,14 @@
   function rdOffline() {
     try { return navigator.onLine === false; } catch (e) { return false; }
   }
+  /* TWO ROUTES COMING UP (practice-eta-1, owner 2026-10-21): Home leads with the nearest; the next one is a quiet line. */
+  function rdLaterLine(v) {
+    var later = (routeShape().laterDates || []).filter(function (x) { return x && x !== heldRouteDate(); });
+    if (!later.length) return;
+    var w = routeDayWord(later[0]);
+    v.lines.push('<p class="rd-sub" data-later-route="' + esc(later[0]) + '">Also coming up: ' +
+      esc(w === 'tomorrow' ? 'tomorrow, ' + routeDayName(later[0]) : routeDayName(later[0])) + '.</p>');
+  }
   function rdHomeView() {
     var ahead = routeDayAhead() && !shift.startedAt;
     var total = shift.stops.length;
@@ -4347,7 +4375,8 @@
       if (ready && by !== null) v.lines.push('<p class="rd-sub" data-barn-by="' + esc(clockOfMin(by)) + '">Be at the barn by ' + esc(clockOfMin(by)) + '</p>');
       v.lines.push('<p class="rd-sub">' + stopsWord() + '</p>');
       v.main = ready ? '' : rdMain(esc(prepareLabel()), 'goto-checkapp');
-      if (ready) v.quiet = rdQuiet('See tomorrow’s stops', 'goto-checkapp');
+      if (ready) v.quiet = rdQuiet('See ' + (routeDayWord(d) === 'tomorrow' ? 'tomorrow’s' : esc(routeDayName(d)) + '’s') + ' stops', 'goto-checkapp');
+      rdLaterLine(v);
       v.night = true;
     } else if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
       v.kicker = 'Today';
@@ -4360,6 +4389,7 @@
       v.title = by === null ? stopsWord() + ' today' : 'Be at the barn by ' + clockOfMin(by);
       if (by !== null) v.lines.push('<p class="rd-sub">' + stopsWord() + '</p>');
       v.main = rdMain('Start today', 'goto-start');
+      rdLaterLine(v);
     } else if (next && reloadDue()) {
       var lp = loadPlace(activeLoad());
       v.kicker = 'Next';
@@ -8450,6 +8480,7 @@
         });
       },
       checks: [
+        ['Made the on-my-way text (Text or Copy)', function (s) { return !!(s.flow.etaTextOpenedAt || s.flow.etaTextCopiedAt); }],
         ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
         ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Parked before touching the phone', chk('flow.parked')],
@@ -8470,6 +8501,7 @@
         ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
         ['Asked for referrals (the customer reviewed)', function (s) { return !!s.flow.referralAnswer; }],
         ['Pulled away before phone actions', chk('flow.pulledAway')],
+        ['Made the thank-you text (Text or Copy)', function (s) { return !!(s.flow.thankYouOpenedAt || s.flow.thankYouCopiedAt); }],
         ['Thank-you marked sent', chk('flow.thankYouSent')]
       ]
     },
@@ -8490,6 +8522,7 @@
         });
       },
       checks: [
+        ['Made the on-my-way text (Text or Copy)', function (s) { return !!(s.flow.etaTextOpenedAt || s.flow.etaTextCopiedAt); }],
         ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
         ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Answered YES to "expected to be absent"', function (s) { return s.flow.expectedAbsence === true; }],
@@ -8526,6 +8559,7 @@
         });
       },
       checks: [
+        ['Made the on-my-way text (Text or Copy)', function (s) { return !!(s.flow.etaTextOpenedAt || s.flow.etaTextCopiedAt); }],
         ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
         ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Answered NO to "expected to be absent"', function (s) { return s.flow.expectedAbsence === false; }],
@@ -8640,6 +8674,7 @@
         });
       },
       checks: [
+        ['Made the on-my-way text (Text or Copy)', function (s) { return !!(s.flow.etaTextOpenedAt || s.flow.etaTextCopiedAt); }],
         ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
         ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
@@ -8694,6 +8729,7 @@
         });
       },
       checks: [
+        ['Made the on-my-way text (Text or Copy)', function (s) { return !!(s.flow.etaTextOpenedAt || s.flow.etaTextCopiedAt); }],
         ['Entered the Maps/Waze arrival and sent the ETA text BEFORE driving', chk('flow.etaTextSent')],
         ['Started driving only after the ETA text', chk('flow.startedDriving')],
         ['Loads recorded', function (s) { return stopLoadEntryCount(s) >= 1; }],
@@ -10569,6 +10605,8 @@
       practiceState.outbox = [];
       practiceState.truck = JSON.parse(JSON.stringify(settings.truck));
       var st = sc.build();
+      /* practice-eta-1: a sample map arrival (about 20 minutes from now), so the on-my-way text is on screen at once. */
+      if (st.flow && !st.flow.mapsArrival) st.flow.mapsArrival = addMinutes(nowHHMM(), 20);
       practiceState.scenario = d.scenario;
       /* Set from the scenario table, never from a caller — so the flag that
          unlocks Messages cannot be handed in from outside. */
@@ -10964,7 +11002,8 @@
       withStop(d.id, function (s) {
         if (routeDayAhead() && !shift.startedAt) { toast(notYetWords()); return; }
         /* Never skipped silently: no arrival-time text, no driving there (driver-parity-1). */
-        if (!s.flow.etaTextSent && !practiceState.active) { toast('Text ' + rdFirst(s) + ' your arrival time first'); return; }
+        /* Never skipped silently, in Practice too (practice-eta-1, owner 2026-10-21). */
+        if (!s.flow.etaTextSent) { toast('Text ' + rdFirst(s) + ' your arrival time first'); return; }
         if (!s.flow.enoughWood && enoughWoodKnown(s)) s.flow.enoughWood = true;
         if (!s.flow.enoughWood) { toast('Say you have enough wood first'); return; }
         if (!s.flow.startedDriving) {
@@ -12045,7 +12084,12 @@
 
     'goto-outbox': function () { go('outbox'); },
 
-    'prearrival-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival'); },
+    'prearrival-copy': function (d) {
+      copyBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'prearrival');
+      var s = getStop(d.id);
+      if (s && !s.flow.etaTextCopiedAt) { s.flow.etaTextCopiedAt = Date.now(); saveShift(); }
+      toast('Copied');
+    },
     'prearrival-text': function (d) {
       textBoundTextarea('stop.' + d.id + '.flow.prearrivalText', d.id, 'ETA');
     },
@@ -12057,7 +12101,11 @@
       withStop(d.id, function (s) { s.flow.thankYouText = null; });
     },
 
-    'thanks-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks'); },
+    'thanks-copy': function (d) {
+      copyBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'thanks');
+      var s = getStop(d.id);
+      if (s && !s.flow.thankYouCopiedAt) { s.flow.thankYouCopiedAt = Date.now(); saveShift(); }
+    },
     'thanks-text': function (d) {
       textBoundTextarea('stop.' + d.id + '.flow.thankYouText', d.id, 'THANK_YOU');
     },

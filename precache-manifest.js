@@ -83,8 +83,11 @@
    v85: 4.24.1 - driver-fixes-2 (owner 2026-10-20): park 2-3 houses away and check the order (package, count, fee,
    what they owe); every amount says an accepted delivery fee; the amount received is asked in sight again; ask a
    customer who reviewed to refer friends (the old way); after the thank-you the map to the next stop or the barn.
+   v86: 4.24.2 - practice-eta-1 (owner 2026-10-21): the on-my-way text is on screen as soon as the map time is in (a
+   sample time in Practice), with the old buffer lines, Copy and Reset; Practice copies the text and requires it
+   before I'm parked, and scores each text step.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v85';
+self.HSF_CACHE = 'hsf-driver-v86';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

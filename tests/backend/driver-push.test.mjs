@@ -234,8 +234,9 @@ console.log('\n== 5. NIGHT_BEFORE: 7 PM, only if he has not prepared ==');
   const t = await DN.driverAlertsTick(db, ENV, { now: at(SAT, '19:00'), fetchImpl: pushFetch });
   eq('7:00 PM: Silas only (Cole prepared)', take(), ['https://push.test/silas']);
   const n = rows(`SELECT title, body, url FROM driver_notifications WHERE driver_id = 'drv_silas' AND kind = 'DRIVER_NIGHT_BEFORE'`)[0] || {};
-  eq('  his words: barn time, wheelbarrow and strap, get ready', [n.title, n.body, n.url],
-    ['Tomorrow: be at the barn by 8:45 AM', 'Bring your wheelbarrow and strap. Tap to get ready.', '#/checkapp']);
+  /* practice-eta-1 (owner 2026-10-21): "Tomorrow: be at the barn by H:MM. Open the app and tap Prepare for tomorrow." */
+  eq('  his words: barn time, then open the app and tap Prepare for tomorrow', [n.title, n.body, n.url],
+    ['Tomorrow: be at the barn by 8:45 AM', 'Open the app and tap Prepare for tomorrow.', '#/checkapp']);
   ok('  one raised', t.raised === 1, t);
   await DN.driverAlertsTick(db, ENV, { now: at(SAT, '19:15'), fetchImpl: pushFetch });
   eq('7:15 PM: once only', take().length, 0);

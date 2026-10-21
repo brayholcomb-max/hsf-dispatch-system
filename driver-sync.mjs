@@ -424,6 +424,8 @@ export function routeShapeFromRemote(remote) {
     })) : [],
     /* The barn's address, for the map after the last stop (driver-fixes-2). Null when HSF has none. */
     barn: r.barn && r.barn.address ? { name: r.barn.name || 'The barn', address: String(r.barn.address) } : null,
+    /* Later approved routes for this driver, dates only (practice-eta-1): Home names the next one quietly. */
+    laterDates: Array.isArray(r.later_dates) ? r.later_dates.map(String).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
     capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
     /* COUNT OR NO COUNT per load, as approved (5.0H.81E). Null for a route from
        before barn events existed, which the phone treats as unknown. */

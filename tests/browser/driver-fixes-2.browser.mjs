@@ -16,6 +16,7 @@
  *   node tests/browser/driver-fixes-2.browser.mjs */
 import { Chrome } from './_chrome.mjs';
 import { emptyDays } from '../fixture-day.mjs';
+import { TICK_GEAR_JS } from './_gear.mjs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { join } from 'node:path';
@@ -213,7 +214,22 @@ try {
     await js(`!!document.querySelector('#main a[href*="Timber%20Ridge"], #main a[href*="Timber+Ridge"]')`), s.text.slice(0, 400));
   eq('  and Finish the day', mainLabel(s), 'Finish the day');
   await chrome.screenshot('fixes2-5-done-barn');
+  console.log('\n== PRACTICE: the on-my-way text is shown and required (practice-eta-1) ==');
   await setToday(null);
+  await js(TICK_GEAR_JS);
+  await render('#/practice'); await wait(600);
+  await click('[data-act="practice-start"][data-scenario="typical"]'); await wait(700);
+  s = await screen();
+  eq('  practice opens on Text <name> your arrival time', s.h1, 'Text Sam your arrival time');
+  /* practice-eta-1: Practice shows the on-my-way text at once (a sample map time) and requires it before I'm parked. */
+  const pEta = JSON.parse(await js(`JSON.stringify((function(){ var t = document.querySelector('textarea[data-bind$=".flow.prearrivalText"]');
+    return { text: t ? t.value : '', practiceLine: !!document.querySelector('[data-practice-time]') }; })())`));
+  ok('  Practice shows the on-my-way text at once, with the sample map time', /I am headed your way now and expect to arrive around \d{1,2}:\d{2} (AM|PM)\./.test(pEta.text) && pEta.practiceLine, pEta);
+  await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'rd-parked'); b.setAttribute('data-id', HSFApp.getShift().stops[0].id); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  await wait(400);
+  ok('  and I\'m parked is refused until the text is sent, in Practice too', await js(`!HSFApp.getShift().stops[0].flow.parked`));
+  await render('#/practice'); await wait(300);
+  await click('[data-act="practice-exit"]'); await wait(500);
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

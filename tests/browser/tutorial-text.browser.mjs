@@ -316,6 +316,11 @@ console.log('\n== the tutorial walks the real stop: the arrival-time text first,
   await sleep(500);
   const h1 = String(await chrome.eval(`((document.querySelector('#main h1') || {}).textContent || '').trim()`));
   eq('the tutorial stop opens on the arrival-time text', h1, 'Text Tutorial your arrival time');
+  /* practice-eta-1: the on-my-way text is already on screen (a sample map time is filled in). */
+  ok('  with the on-my-way text already on screen', /I am headed your way now/.test(String(await chrome.eval(`(document.querySelector('textarea[data-bind$=".flow.prearrivalText"]') || {}).value || ''`))));
+  await chrome.eval(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'rd-parked'); b.setAttribute('data-id', HSFApp.getShift().stops[0].id); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  await sleep(400);
+  ok('  and I\'m parked is refused until the text is sent', await chrome.eval(`!HSFApp.getShift().stops[0].flow.parked`));
   await chrome.eval(`(function(){ var a = window.HSFApp; var st = a.getShift().stops[0];
     var i = document.querySelector('input[data-bind="stop.' + st.id + '.flow.mapsArrival"]'); i.value = '09:10'; i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
   await sleep(600);

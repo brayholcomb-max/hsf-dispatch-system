@@ -270,6 +270,14 @@ export const onRequestGet = handler(async (context) => {
       ORDER BY c.load_index`
   ).bind(route.route_date, who.driverId).all().catch(() => ({ results: [] }));
 
+  /* THE ROUTES AFTER THIS ONE (practice-eta-1, owner 2026-10-21: two routes coming up, Home leads with the nearest
+     and says the later one quietly). Dates only. */
+  const { results: laterRows = [] } = await db.prepare(
+    `SELECT route_date FROM routes WHERE driver_id = ? AND status = 'APPROVED' AND route_date > ?
+      ORDER BY route_date ASC LIMIT 3`
+  ).bind(who.driverId, route.route_date).all().catch(() => ({ results: [] }));
+  const laterDates = laterRows.map((r) => String(r.route_date));
+
   /* WHERE THE BARN IS (driver-fixes-2, owner 2026-10-20: after the last stop the phone opens the map to the barn).
      The home-base load point the Operator already holds; only sent to this paired driver with his route. */
   const barnRow = await db.prepare(
@@ -306,6 +314,7 @@ export const onRequestGet = handler(async (context) => {
         at_home_base: false
       })),
       barn: barnAddress ? { name: (barnRow && barnRow.label) || 'The barn', address: barnAddress } : null,
+      later_dates: laterDates,
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       /* When he is due at the barn, as approved (release-c-1). */
       ...barnStartOf(route.planned_schedule_json),

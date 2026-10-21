@@ -158,8 +158,9 @@ try {
        fn.indexOf('practiceState.active') < fn.indexOf("'sms:'"), null);
     ok('  and ordinary practice returns without opening anything',
        /return \{ opened: false, practice: true \}/.test(fn), null);
+    /* practice-eta-1: Practice copies the words (so the driver has the text in hand) and still opens nothing. */
     ok('  and says what would happen on a real route',
-       /PRACTICE — nothing sent\. On a route this opens your texting app to the customer/.test(appJs),
+       /PRACTICE: the text is copied, nothing was sent\. On a route this opens your texting app to the customer/.test(appJs),
        null);
 
     /* AND THE ONE EXCEPTION IS BOUNDED TO A NUMBER THAT CANNOT BE REAL.

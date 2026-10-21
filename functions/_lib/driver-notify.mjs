@@ -124,9 +124,11 @@ export function driverWords(kind, { routeDate, barnBy = null, today }) {
     case KINDS.DAY_BEFORE:
       return { title: Day === 'Tomorrow' ? 'Tomorrow you’re driving' : Day + ' you’re driving',
         body: (barn ? 'Be at the barn by ' + barn + '. ' : '') + 'Tap to see your stops.', url: '#/stops' };
+    /* Owner 2026-10-21: "Tomorrow: be at the barn by H:MM. Open the app and tap Prepare for tomorrow." Only while he
+       has not prepared (the raise and the send both check), once per route day. */
     case KINDS.NIGHT_BEFORE:
       return { title: barn ? Day + ': be at the barn by ' + barn : Day + ' you’re driving',
-        body: 'Bring your wheelbarrow and strap. Tap to get ready.', url: '#/checkapp' };
+        body: 'Open the app and tap Prepare for ' + day + '.', url: '#/checkapp' };
     default:
       return null;
   }

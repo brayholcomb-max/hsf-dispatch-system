@@ -414,6 +414,13 @@ try {
   await click('[data-act="practice-start"][data-scenario="typical"]'); await wait(800);
   s = await screen();
   eq('  practice starts on the arrival-time text', s.h1, 'Text Sam your arrival time');
+  /* practice-eta-1: Practice shows the on-my-way text at once (a sample map time) and requires it before I'm parked. */
+  const pEta = JSON.parse(await js(`JSON.stringify((function(){ var t = document.querySelector('textarea[data-bind$=".flow.prearrivalText"]');
+    return { text: t ? t.value : '', practiceLine: !!document.querySelector('[data-practice-time]') }; })())`));
+  ok('  Practice shows the on-my-way text at once, with the sample map time', /I am headed your way now and expect to arrive around \d{1,2}:\d{2} (AM|PM)\./.test(pEta.text) && pEta.practiceLine, pEta);
+  await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'rd-parked'); b.setAttribute('data-id', HSFApp.getShift().stops[0].id); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
+  await wait(400);
+  ok('  and I\'m parked is refused until the text is sent, in Practice too', await js(`!HSFApp.getShift().stops[0].flow.parked`));
   /* Finish it quickly, as a driver who skipped most of it would. */
   await js(`(function(){ var st = HSFApp.getShift().stops[0]; st.flow.step = 'complete'; st.flow.pulledAway = true; st.result.payMethod = 'CASH'; st.result.reviewOutcome = 'ALREADY REVIEWED';
     HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(500);
