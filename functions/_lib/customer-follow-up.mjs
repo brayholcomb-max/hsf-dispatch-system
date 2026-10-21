@@ -367,8 +367,8 @@ function stateFor(order, f, { today, actor }) {
   else if (thank.state === 'DUE') pending = STEPS.THANK_YOU;
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
   else if (review.reviewed_by) {
-    /* Thanked already, never asked: step 3 on its own (within the window, below). */
-    if (thank.state === 'SENT' && referralDue) pending = STEPS.REFERRAL_ASK;
+    /* Thanked already, never asked: step 3 on its own (within the window, below). Skip / Skip all older pass it over. */
+    if (thank.state === 'SENT' && referralDue && !skippedAll) pending = STEPS.REFERRAL_ASK;
     else hold = 'ALREADY_REVIEWED';
   }
   else if (skippedAll) hold = 'SKIPPED';

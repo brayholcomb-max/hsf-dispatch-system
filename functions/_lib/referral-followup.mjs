@@ -39,12 +39,12 @@ export const REFERRAL_ASK_SENT = 'REFERRAL_ASK_SENT';
 export const REFERRAL_LEAD = 'REFERRAL_LEAD';
 export const LEAD_OPEN = 'OPEN', LEAD_TEXTED = 'TEXTED', LEAD_SKIPPED = 'SKIPPED';
 
-/* "Hi Ms. Fields, this is Lyle with High School Firewood. Thank you so much for the review! ..." (the owner's words). */
+/* "Hi Ms. Fields, this is <sender> with High School Firewood. Thank you so much for the review! ..." (the owner's words). */
 export function referralAskText(order, actor = null) {
   const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
   if (!who) return null;
   return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Thank you so much for the review! Would you be willing to share ' +
-    'our information with a couple of friends who might need firewood? Here's our contact info: ' + HSF_WEBSITE +
+    'our information with a couple of friends who might need firewood? Here\'s our contact info: ' + HSF_WEBSITE +
     ', ' + HSF_PUBLIC_PHONE + '.';
 }
 
@@ -54,7 +54,7 @@ const firstOf = (name) => {
   return w ? w.charAt(0).toUpperCase() + w.slice(1) : '';
 };
 
-/* "Hi Sarah, this is Lyle with High School Firewood. Nancy Fields thought you might be interested in firewood. ..."
+/* "Hi Sarah, this is <sender> with High School Firewood. Nancy Fields thought you might be interested in firewood. ..."
    The owner's opening, finished plainly: who we are and how to order, no discount, nothing about a driver. */
 export function leadText({ leadName, referrerName, actor = null }) {
   const first = firstOf(leadName);

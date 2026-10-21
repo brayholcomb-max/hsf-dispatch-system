@@ -295,6 +295,13 @@ console.log('\n== step 3 of 3, ask for referrals (referral-followup-1, owner 202
   ok('  the same words', /^Hi Ms\. Lark, this is Bray with High School Firewood\. Thank you so much for the review!/.test(f.text), f.text);
   f = await stateOf(db, raw, old, addDays(YESTERDAY, WINDOW_DAYS + 2));
   eq('  past the follow-up window it is not offered', [f.step, f.hold], [null, 'EXPIRED']);
+  const skipped = order(raw, { name: 'Sara Skip' });
+  delivered(raw, skipped, b);
+  comm(raw, skipped, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  comm(raw, skipped, 'THANK_YOU_SENT', TODAY + 'T08:05:00.000Z');
+  comm(raw, skipped, FOLLOW_UP_SKIPPED, TODAY + 'T08:10:00.000Z', 'SKIPPED_ALL', 'Skipped from Follow-up texts by Bray');
+  f = await stateOf(db, raw, skipped);
+  eq('  Skip (the whole delivery) passes step 3 over too', [f.step, f.hold], [null, 'ALREADY_REVIEWED']);
 
   /* A poor review: no cheerful thank-you, no ask. */
   const poor = order(raw, { name: 'Pete Poor' });

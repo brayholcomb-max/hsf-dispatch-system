@@ -116,15 +116,16 @@ const PAGE = `(function(){ var p = document.querySelector('#todayRunPg .run'); i
     words: (document.getElementById('runText')||{}).textContent || '',
     buttons: [].map.call(p.querySelectorAll('.pg-actions button'), function (b) { return b.textContent.trim(); }),
     mains: p.querySelectorAll('.btn-main').length }); })()`;
-const CARD = `(function(){ var c = document.getElementById('ccCard'); if (!c) return JSON.stringify({ none: true });
+/* The sheet's card only: the run page behind it can carry the same ids for another customer. */
+const CARD = `(function(){ var c = document.querySelector('#opSheet #ccCard'); if (!c) return JSON.stringify({ none: true });
+  var q = function (sel) { return (c.querySelector(sel)||{}).textContent || ''; };
   return JSON.stringify({ order: c.getAttribute('data-order'), kind: c.getAttribute('data-kind'), step: c.getAttribute('data-step'), phase: c.getAttribute('data-phase'),
-    label: (document.getElementById('ccStep')||{}).textContent || '', door: (document.getElementById('ccDoor')||{}).textContent || '',
-    namesQ: (document.getElementById('ccNamesQ')||{}).textContent || '', namesBtn: !!c.querySelector('[data-act="cc-names"]'),
+    label: q('#ccStep'), door: q('#ccDoor'), namesQ: q('#ccNamesQ'), namesBtn: !!c.querySelector('[data-act="cc-names"]'),
     rows: c.querySelectorAll('.cc-nm-row').length, leads: [].map.call(c.querySelectorAll('.cc-lead'), function (l) { return [l.textContent, l.getAttribute('data-status')]; }),
-    text: (document.getElementById('ccText')||{}).textContent || '' }); })()`;
+    text: q('#ccText') }); })()`;
 const openCard = async (id) => {
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); window.__hsfOpenCustomer(${JSON.stringify(id)}); return 1; })()`);
-  return waitFor(`(document.getElementById('ccCard')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(id)}`, 20000);
+  return waitFor(`(document.querySelector('#opSheet #ccCard')||{getAttribute:function(){return null;}}).getAttribute('data-order') === ${JSON.stringify(id)}`, 20000);
 };
 const closeCard = () => js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 
@@ -160,7 +161,7 @@ try {
   m = JSON.parse(await js(MEASURE));
   ok('  at 320 and 200% text: the same', !m.sideways && !m.small.length && !m.clipped.length, m);
   await bigText(false);
-  await js(`window.scrollTo(0,0); 1`);
+  await js(`(function(){ var t = document.getElementById('toast'); if (t) t.hidden = true; var w = document.getElementById('runText'); if (w) w.scrollIntoView({ block: 'center' }); return 1; })()`);
   await chrome.screenshot('referral-step3-320');
 
   await js(`window.__copied = []; document.querySelector('#todayRunPg [data-act="run-copy"]').click(); 1`);
@@ -181,31 +182,32 @@ try {
   ok('Mary’s card opens', await openCard(MARY.oid));
   let c = JSON.parse(await js(CARD));
   ok('  it asks Who did you share it with?, with They gave us names', c.namesQ === 'Who did you share it with?' && c.namesBtn && !c.label, c);
-  await js(`document.querySelector('#ccCard [data-act="cc-names"]').click(); 1`);
-  ok('  They gave us names opens one name and phone', await waitFor(`document.querySelectorAll('#ccNames .cc-nm-row').length === 1`, 5000));
-  const fill = (i, name, phone) => js(`(function(){ var r = document.querySelectorAll('#ccNames .cc-nm-row')[${i}];
+  await js(`document.querySelector('#opSheet #ccCard [data-act="cc-names"]').click(); 1`);
+  ok('  They gave us names opens one name and phone', await waitFor(`document.querySelectorAll('#opSheet #ccNames .cc-nm-row').length === 1`, 5000));
+  const fill = (i, name, phone) => js(`(function(){ var r = document.querySelectorAll('#opSheet #ccNames .cc-nm-row')[${i}];
     r.querySelector('.cc-nm-name').value = ${JSON.stringify(name)}; r.querySelector('.cc-nm-phone').value = ${JSON.stringify(phone)}; return 1; })()`);
   const GINA = 'Gina ' + LAST + 'fr', HAL = 'Hal ' + LAST + 'fr';
   await fill(0, GINA, '12');
-  await js(`document.querySelector('#ccNames [data-act="cc-names-save"]').click(); 1`);
+  await js(`document.querySelector('#opSheet #ccNames [data-act="cc-names-save"]').click(); 1`);
   await wait(500);
-  ok('  a number that is not 10 digits is refused before anything is saved', (await js(`document.querySelectorAll('#ccNames .cc-nm-row').length`)) === 1 &&
+  ok('  a number that is not 10 digits is refused before anything is saved', (await js(`document.querySelectorAll('#opSheet #ccNames .cc-nm-row').length`)) === 1 &&
     !(((await call('/api/operator/referral-leads')).data || {}).leads || []).some((l) => l.referred_by_order_id === MARY.oid));
   await fill(0, GINA, phoneOf(51));
-  await js(`document.querySelector('#ccNames [data-act="cc-names-add"]').click(); 1`);
-  ok('  Add another keeps what was typed and adds a row', await waitFor(`document.querySelectorAll('#ccNames .cc-nm-row').length === 2 && document.querySelector('#ccNames .cc-nm-name').value === ${JSON.stringify(GINA)}`, 5000));
+  await js(`document.querySelector('#opSheet #ccNames [data-act="cc-names-add"]').click(); 1`);
+  ok('  Add another keeps what was typed and adds a row', await waitFor(`document.querySelectorAll('#opSheet #ccNames .cc-nm-row').length === 2 && document.querySelector('#opSheet #ccNames .cc-nm-name').value === ${JSON.stringify(GINA)}`, 5000));
   await fill(1, HAL, phoneOf(52));
   await bigText(true); await wait(300);
   m = JSON.parse(await js(MEASURE));
   ok('  the form at 320 and 200% text: no sideways scroll, inputs and buttons 44 points or more, nothing clipped', !m.sideways && !m.small.length && !m.clipped.length, m);
+  await js(`(function(){ var t = document.getElementById('toast'); if (t) t.hidden = true; var n = document.querySelector('#opSheet #ccNames'); if (n) n.scrollIntoView({ block: 'start' }); return 1; })()`);
   await chrome.screenshot('referral-names-320-200');
   await bigText(false);
-  await js(`document.querySelector('#ccNames [data-act="cc-names-save"]').click(); 1`);
-  ok('  Save names lists both on her card, waiting on Referral leads', await waitFor(`document.querySelectorAll('#ccLeads .cc-lead[data-status="OPEN"]').length === 2 && !document.querySelector('#ccNames .cc-nm-row')`, 20000),
+  await js(`document.querySelector('#opSheet #ccNames [data-act="cc-names-save"]').click(); 1`);
+  ok('  Save names lists both on her card, waiting on Referral leads', await waitFor(`document.querySelectorAll('#opSheet #ccLeads .cc-lead[data-status="OPEN"]').length === 2 && !document.querySelector('#opSheet #ccNames .cc-nm-row')`, 20000),
     JSON.parse(await js(CARD)));
   c = JSON.parse(await js(CARD));
   ok('  each with its number', c.leads.some((l) => l[0].indexOf(GINA) === 0 && /555-041-/.test(l[0])) && c.leads.some((l) => l[0].indexOf(HAL) === 0), c.leads);
-  ok('  and They gave us more names, for later', await js(`/They gave us more names/.test((document.querySelector('#ccCard [data-act="cc-names"]')||{}).textContent||'')`));
+  ok('  and They gave us more names, for later', await js(`/They gave us more names/.test((document.querySelector('#opSheet #ccCard [data-act="cc-names"]')||{}).textContent||'')`));
   await closeCard();
 
   console.log('\n== the driver asked at the door ==');
@@ -245,7 +247,7 @@ try {
   await bigText(true); await wait(300);
   m = JSON.parse(await js(MEASURE));
   ok('  at 320 and 200% text: the same', !m.sideways && !m.small.length && !m.clipped.length, m);
-  await js(`window.scrollTo(0,0); 1`);
+  await js(`(function(){ var t = document.getElementById('toast'); if (t) t.hidden = true; window.scrollTo(0,0); return 1; })()`);
   await chrome.screenshot('referral-lead-320-200');
   await bigText(false);
 
@@ -266,7 +268,7 @@ try {
   } else ok('the second lead followed (' + JSON.stringify(second) + ')', false);
   ok('nothing was ever sent by the app: no texting link was opened', (await js(`(window.__hsfGvLog||[]).length`)) === 0);
   ok('  and Mary’s card now shows both leads closed', await openCard(MARY.oid) &&
-    await waitFor(`document.querySelectorAll('#ccLeads .cc-lead[data-status="TEXTED"]').length === 1 && document.querySelectorAll('#ccLeads .cc-lead[data-status="SKIPPED"]').length === 1`, 15000),
+    await waitFor(`document.querySelectorAll('#opSheet #ccLeads .cc-lead[data-status="TEXTED"]').length === 1 && document.querySelectorAll('#opSheet #ccLeads .cc-lead[data-status="SKIPPED"]').length === 1`, 15000),
     JSON.parse(await js(CARD)).leads);
   await closeCard();
 } finally {

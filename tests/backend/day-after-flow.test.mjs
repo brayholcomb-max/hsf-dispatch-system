@@ -536,6 +536,8 @@ console.log('\n== step 3: the referral ask, once a season; the driver at the doo
   const ask = itemOf(await queue(db, 'BRAY', SUN), first)[0];
   ok('the first thank-you of the season is the ask', ask && ask.type === 'THANK_YOU' && ask.referral_ask === true && /share our information/.test(ask.draft), ask);
   await send(db, 'BRAY', first, 'THANK_YOU_SENT', ask.draft);
+  /* The send is stamped with the real clock; these fixtures live in 2031, so the ask is put on the fixture Sunday. */
+  raw.prepare("UPDATE communication_events SET occurred_at = ? WHERE order_id = ? AND type = 'REFERRAL_ASK_SENT'").run(SUN + 'T14:00:00.000Z', first);
   const second = delivery(raw, { name: 'Rhea Repeat', phone: '(404) 555-7001', day: MON });
   await mark(second);
   const thanks = itemOf(await queue(db, 'BRAY', '2031-05-20'), second)[0];

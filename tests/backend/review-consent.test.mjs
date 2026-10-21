@@ -133,8 +133,12 @@ console.log('\n== 17-21. the thank-you: once, only for a review that exists ==')
   const s = await stateOf(db);
   eq('20. marked reviewed: the request stops and ONE thank-you is next', [s.step, s.review_state], [STEPS.THANK_YOU, STAGES.ALREADY_REVIEWED]);
   await say(db, THANK_YOU_SENT);
+  /* Thanked in other words (not the referral ask): step 3, the ask, is all that is left (referral-followup-1). */
+  const thanked = await stateOf(db);
+  eq('21. once thanked, only step 3 (ask for referrals) is left', [thanked.step, thanked.referral.stage], ['REFERRAL_ASK', 'DUE']);
+  await say(db, 'REFERRAL_ASK_SENT');
   const done = await stateOf(db);
-  eq('21. once thanked, nothing more for this delivery', [done.step, done.hold], [null, 'ALREADY_REVIEWED']);
+  eq('    and once asked, nothing more for this delivery', [done.step, done.hold], [null, 'ALREADY_REVIEWED']);
 }
 
 console.log('\n== 22-24. one link, one source ==');
