@@ -1159,3 +1159,6 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 .rd-ref img { display: block; width: 100%; border-radius: var(--r); }
 .rd-tick--quiet .rd-tick-txt { font-weight: 500; color: var(--ink-2); }
 .rd-tick--missed .rd-tick-box { background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* driver-fixes-2: the order check on Drive there */
+.rd-check-row { display: block; font-size: 18px; line-height: 1.45; overflow-wrap: anywhere; }

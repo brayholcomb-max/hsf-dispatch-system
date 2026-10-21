@@ -422,6 +422,8 @@ export function routeShapeFromRemote(remote) {
       name: p.name || 'Reload point',
       address: p.address || null
     })) : [],
+    /* The barn's address, for the map after the last stop (driver-fixes-2). Null when HSF has none. */
+    barn: r.barn && r.barn.address ? { name: r.barn.name || 'The barn', address: String(r.barn.address) } : null,
     capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
     /* COUNT OR NO COUNT per load, as approved (5.0H.81E). Null for a route from
        before barn events existed, which the phone treats as unknown. */

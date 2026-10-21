@@ -191,7 +191,8 @@ ok('reporting it is wrapped so a failure cannot escape',
 {
   /* driver-redesign-1: START TODAY turns on the gear check (the wheelbarrow and the strap, today) and the route;
      the rest of the departure checklist and the truck are on Help. */
-  const bar = appJs.slice(appJs.indexOf("rdMain(label, 'start-route-now'") - 2400,
+  /* (driver-fixes-2: Start today grew a weather row above the bar, so the window reaches further back.) */
+  const bar = appJs.slice(appJs.indexOf("rdMain(label, 'start-route-now'") - 3600,
                           appJs.indexOf("rdMain(label, 'start-route-now'") + 200);
   ok('START THE ROUTE turns on the gear check and the route',
      /var ok = rdBarnGearOk\(\);/.test(bar) && /'start-route-now', null, !\(ok && haveRoute\)/.test(bar), bar.slice(-220));

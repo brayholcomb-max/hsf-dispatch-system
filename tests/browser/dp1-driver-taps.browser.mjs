@@ -224,6 +224,7 @@ try {
       taps++; await wait(600);
       await tap('#actionbar [data-act="step-next"]', 'Next');
     } else if (st === 'final') await tap('#actionbar [data-act="rd-shown"]', 'they are happy with it');
+    else if (st === 'referral') await tap('#actionbar [data-act="rd-referral"][data-v="no"]', 'no referral');
     else if (st === 'complete') {
       if (await q('#actionbar [data-act="flow-pulledaway"]')) await tap('#actionbar [data-act="flow-pulledaway"]', 'pulled away');
       await tap('#actionbar [data-act="finish-stop"]', 'Finish the stop');

@@ -442,6 +442,9 @@ HSF.greetSuffix = function (d) {
   return n ? ', ' + n : '';
 };
 
+/* HSF's public number, as the website gives it (highschoolfirewood.com: 404-698-1463). Customer-facing only. */
+HSF.PUBLIC_PHONE = '(404) 698-1463';
+
 HSF.MESSAGES = {
   /* v4.6: sent only as a remote-start exception — the ETA segment appears
      only if the driver actually entered one; never a guessed time. */
@@ -532,6 +535,19 @@ HSF.MESSAGES = {
   reviewLinkDraft: function (d) {
     return 'Thank you again' + HSF.greetSuffix(d) +
            '. Here is the link to leave a review for High School Firewood: ' + d.link;
+  },
+
+  /* REFERRALS (owner 2026-10-20). Asked only of a customer who has reviewed, in the owner's own words. No discount
+     is offered. */
+  referralAsk: 'Would you be willing to refer us to your friends? If so, we can send you our contact information.',
+
+  /* The note the customer shares (owner 2026-10-20): simply HSF's contact information. Nothing about the driver and
+     nothing about a discount. One blank line between lines, so it pastes clean. */
+  referralNote: function (d) {
+    var n = HSF.greetName(d.title, d.name);
+    return 'Hi' + (n ? ' ' + n : '') + '! Here\u2019s our contact information. Would you be willing to share this with a couple friends?\n\n' +
+           'High School Firewood: local high school students delivering seasoned firewood, stacked where you want it.\n\n' +
+           'Order at highschoolfirewood.com, or call or text ' + HSF.PUBLIC_PHONE + '.';
   }
 };
 

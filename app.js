@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.24.0';
+  var APP_BUILD = 'Driver build 4.24.1';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -3363,7 +3363,7 @@
      COMPLETE update are pages again, in the same style. */
   var RD_PAGE_STEPS = {
     navigate: 1, door: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1,
-    video: 1, payment: 1, nopay: 1, review: 1, complete: 1
+    video: 1, payment: 1, nopay: 1, review: 1, referral: 1, complete: 1
   };
   function rdPages(s) {
     return stepSequence(s).filter(function (x) { return RD_PAGE_STEPS[x]; });
@@ -3414,6 +3414,42 @@
   }
 
   /* D5. DRIVE THERE, THEN "I'M PARKED". The stop timer starts on the tap, as it always did. */
+  /* WHAT THE CUSTOMER OWES, IN ONE PLACE (driver-fixes-2, Bollingham 10/20). Every amount the driver sees (Drive there,
+     payment, the order shown to the customer, the last page) is stopDueCents: the approved total, an accepted
+     delivery fee included. When there is a fee it is said, so "$315" is never a surprise next to a $295 Junior. */
+  function rdFeeSplit(s) {
+    var due = stopDueCents(s), fee = stopSurchargeCents(s);
+    return fee > 0 && due > fee ? { due: due, wood: due - fee, fee: fee } : { due: due, wood: due, fee: 0 };
+  }
+  function rdOwesWords(s) {
+    if (!paymentDue(s)) return '';
+    if (s.pkg === 'CUSTOM' && !customCountFinal(s)) {
+      var f0 = stopSurchargeCents(s);
+      return 'the price from the count' + (f0 > 0 ? ' plus the $' + money(fromCents(f0)) + ' delivery fee' : '');
+    }
+    var p = rdFeeSplit(s);
+    if (!p.due) return '';
+    return '$' + money(fromCents(p.due)) + (p.fee ? ' ($' + money(fromCents(p.wood)) + ' wood + $' + money(fromCents(p.fee)) + ' delivery fee)' : '');
+  }
+  /* THE ORDER CHECK, PARKED A FEW HOUSES AWAY (owner 2026-10-20): the package and the count, stacked or dumped, the
+     extras (a delivery fee, a make-good, a trip of a bigger order), the placement note and what they owe. The order's
+     own notes stay in their box below. */
+  function rdOrderCheckHtml(s) {
+    var pieces = isFillStop(s) ? 'fill the space' : (totalPieces(s) ? 'about ' + totalPieces(s) + ' pieces' : '');
+    if (s.pkg === 'FRESHMAN' && totalPieces(s)) pieces = 'exactly ' + totalPieces(s) + ' pieces';
+    var rows = [
+      ['Deliver', (itemsLabel(s) || pkgLabel(s)) + (pieces ? ', ' + pieces : '')],
+      ['How', s.service === 'DUMPED' ? 'Dumped' : 'Stacked'],
+      String(s.placement || '').trim() ? ['Where', String(s.placement).trim()] : null,
+      tripWords(s) ? ['Trip', tripWords(s)] : null,
+      rdOwesWords(s) ? ['They owe', rdOwesWords(s)] : null
+    ].filter(Boolean);
+    return '<div class="rd-box" data-order-check="1"><span class="rd-note-label">Check the order</span>' +
+      rows.map(function (r) {
+        return '<span class="rd-check-row"><b>' + esc(r[0]) + ':</b> ' + (r[0] === 'They owe'
+          ? '<b data-owes-line="1">' + esc(r[1]) + '</b>' : esc(r[1])) + '</span>';
+      }).join('') + '</div>';
+  }
   function rdArrivePage(s) {
     var f = s.flow;
     var woodUnknown = !f.enoughWood && !enoughWoodKnown(s);
@@ -3425,6 +3461,12 @@
         '<p class="rd-addr">' + addrHtml(addr) + '</p>',
         f.etaTextSent && s.plannedEta ? '<p class="rd-sub" data-eta-sent="1">' + esc(rdFirst(s)) + ' was told about <b>' +
           esc(fmtTime12(s.plannedEta)) + '</b>.</p>' : '',
+        /* PARK FIRST, IN THE OLD APP'S WORDS (6de094f4 renderStepParked: "Drive until you are about 2–3 houses away." /
+           "Pull over and park safely, out of the road."), and there, the old customer-card check (SOP 6, "Before each
+           customer": package, amount due, stacking or dumping, placement, special notes) as one short box. */
+        '<p class="rd-strong" data-three-houses="1">Drive until you are about 2–3 houses away. Pull over and park safely, ' +
+          'out of the road. Then check the order before you pull up.</p>',
+        rdOrderCheckHtml(s),
         /* A note on the order (a gate code, a dog) is read before he walks up, so it is here, only when there is one. */
         String(s.notes || '').trim() ? '<div class="rd-box" data-order-notes="1"><span class="rd-note-label">Note on the order</span>' +
           '<span class="rd-note-text">' + esc(String(s.notes).trim()) + '</span></div>' : '',
@@ -3591,7 +3633,11 @@
         stepLabelHtml(s),
         '<h1 class="rd-h1">Let them test the wood</h1>',
         '<p class="rd-label">Say something like this</p>',
-        '<div class="rd-say" data-say="moisture">“' + esc(SOP.MESSAGES.moistureExample) + '”</div>'
+        '<div class="rd-say" data-say="moisture">“' + esc(SOP.MESSAGES.moistureExample) + '”</div>',
+        /* The old moisture step's own guidance (6de094f4), folded: a high reading, and rain. */
+        '<details class="help" data-moisture-help="1"><summary>A piece reads high, or it is raining?</summary><div class="help-body">' +
+          'If a piece reads high, consider recent rain or surface moisture, remove that piece from the delivery, and let them ' +
+          'test another. If it is raining, explain that rain can temporarily affect surface readings.</div></details>'
       ]),
       actionbar: rdStepBar(
         rdTextBtn('They didn’t want to', 'rd-moisture', { id: s.id, v: 'declined' }),
@@ -3906,17 +3952,22 @@
     var payerField = field('Name on the ' + (r.payMethod === 'VENMO' ? 'Venmo' : 'Zelle') + ' payment',
       textInput('stop.' + s.id + '.result.payerName', r.payerName, { placeholder: 'The name it shows' }));
     if (r.payMethod === 'VENMO') {
-      extra = rdQuiet('Show the Venmo code', 'qt-qrshow', { id: s.id, v: 'venmo' }) + payerField;
+      extra = rdQuiet('Show the Venmo code', 'qt-qrshow', { id: s.id, v: 'venmo' }) +
+        '<p class="rd-sub" data-never-guess="1">Make sure they used this exact HSF Venmo. Never guess recipient information.</p>' + payerField;
     } else if (r.payMethod === 'ZELLE') {
       extra = settings.zelleRecipient
         ? rdQuiet('Show the Zelle code', 'qt-qrshow', { id: s.id, v: 'zelle' }) +
           rdTick('zelleNameConfirmed', first + ' saw it go to ' + ZELLE_BUSINESS_NAME, !!r.zelleNameConfirmed,
-            'zelle-confirm', { id: s.id }) + payerField
+            'zelle-confirm', { id: s.id }) + payerField +
+          '<p class="rd-sub" data-never-guess="1">If you cannot confidently confirm the payment went through, pick Didn’t pay instead. The owner checks it.</p>'
         : '<p class="rd-sub">Zelle is not set up on this phone. Pick another way, or Didn’t pay.</p>';
     } else if (r.payMethod === 'CASH') {
       extra = '<p class="rd-sub">Do not count the cash in front of them.</p>';
     } else if (r.payMethod === 'CHECK') {
       extra = '<p class="rd-sub">Made out to High School Firewood.</p>';
+    } else if (r.payMethod === 'UNPAID') {
+      /* The old UNPAID note: the honest answer, and the follow-up is not his. */
+      extra = '<p class="rd-sub" data-unpaid-note="1">That is the honest answer when payment is not clearly completed. The owner follows up.</p>';
     }
     /* More than what is owed: electronic money is in an HSF account (the owner reviews it); cash over the amount is a
        tip only if the driver keeps it apart (the old warning). */
@@ -3933,6 +3984,8 @@
         stepLabelHtml(s),
         '<p class="rd-sub">' + esc(first) + ' owes</p>',
         '<p class="rd-money" data-owes="' + esc(money(due)) + '">$' + esc(money(due)) + '</p>',
+        rdFeeSplit(s).fee ? '<p class="rd-sub" data-fee-line="1">$' + esc(money(fromCents(rdFeeSplit(s).wood))) + ' for the wood + $' +
+          esc(money(fromCents(rdFeeSplit(s).fee))) + ' delivery fee (they agreed to it)</p>' : '',
         s.service === 'DUMPED' ? '<p class="rd-sub" data-dumped="1">' + (s.atDoorDump
           ? 'Dumped at the door: they ordered stacking, so there is no 2.5% discount.'
           : 'Dumped: the 2.5% discount is already in this amount.') + '</p>' : '',
@@ -3941,10 +3994,16 @@
           return rdChoice(p[1], 'pay-method', r.payMethod === p[0], { id: s.id, v: p[0] });
         }).join('') + '</div>',
         extra,
+        /* THE AMOUNT RECEIVED IS ASKED AGAIN, IN SIGHT (driver-fixes-2; the old payment screen's field). Folded away in
+           4.23 it was never filled: Bollingham's CASH reached the books with no amount. Still only what he actually saw,
+           and one tap when it is exactly what is owed. */
         r.payMethod && r.payMethod !== 'UNPAID'
-          ? '<details class="help"><summary>A different amount, or a tip?</summary><div class="help-body">' +
-              field('Amount you actually saw (optional)', textInput('stop.' + s.id + '.result.amountCollected', r.amountCollected,
+          ? field('Amount you actually saw', textInput('stop.' + s.id + '.result.amountCollected', r.amountCollected,
                 { inputmode: 'decimal', placeholder: 'Due: $' + money(due) })) +
+            (String(r.amountCollected || '').trim() === '' && stopDueCents(s) > 0
+              ? rdQuiet({ CASH: 'I have the $' + money(due), CHECK: 'The check is for $' + money(due) }[r.payMethod] ||
+                  ('I saw $' + money(due) + ' go through'), 'rd-pay-exact', { id: s.id }) : '') +
+            '<details class="help"><summary>A tip?</summary><div class="help-body">' +
               field('Your tip (yours, never HSF money)', textInput('stop.' + s.id + '.result.tipAmount', r.tipAmount,
                 { inputmode: 'decimal', placeholder: 'Optional' })) +
             '</div></details>'
@@ -4018,11 +4077,57 @@
         '<div class="rd-say" data-say="review">“' + esc(ask) + '”</div>',
         /* THE SAME NEUTRAL RULE FOR EVERYBODY (OS1, owner correction): asking only the customers who seemed happy
            is review gating, which Google prohibits. */
-        '<p class="rd-sub">Ask everyone the same way. Never ask for stars or for them to mention you.</p>',
+        /* The old review step's rule (OS1, owner correction), in its own words: who not to ask, and everyone else the
+           same way. */
+        '<p class="rd-sub" data-review-rule="1">If they already reviewed, do not ask. If something went wrong that is not fixed yet, ' +
+          'do not ask: tell the owner so it gets put right, and HSF asks later. Otherwise, ask everyone the same way. ' +
+          'Never ask for stars or for them to mention you.</p>',
+        '<details class="help"><summary>The code will not scan?</summary><div class="help-body">' +
+          'Keep the full code on screen and try again, about 8 to 12 inches away. Turn the brightness up and step out of glare. ' +
+          'A dirty camera lens is the most common cause. Still stuck? Tap I asked, then "They want the link texted": the link ' +
+          'goes into the thank-you text. Google may ask them to sign in; never troubleshoot their passwords or accounts.</div></details>',
         rdQuiet('Show the review code', 'qt-qrshow', { id: s.id, v: 'review' })
       ]),
       actionbar: rdStepBar(rdTextBtn('I didn’t ask', 'rd-review', { id: s.id, v: 'not' }),
         rdMain('I asked', 'rd-review', { id: s.id, v: 'asked' }))
+    };
+  }
+
+  /* REFERRALS, ASKED THE OLD WAY (owner 2026-10-20: "Would you be willing to refer us to your friends? If so, we can
+     send you our contact information."). Yes: HSF's contact information to share (nothing about the driver, no
+     discount). No: move on. Nobody home with a review on file: the note goes by text, no question. Either answer is
+     recorded on the stop (a NOTE event, REFERRAL_ASK). */
+  function rdReferralPage(s) {
+    var f = s.flow;
+    var first = rdFirst(s);
+    if (f.present !== false && f.referralAnswer !== 'YES' && f.referralAnswer !== 'SENT') {
+      return {
+        html: rdPage('', [
+          stepLabelHtml(s),
+          '<h1 class="rd-h1">Ask ' + esc(first) + ' to refer friends</h1>',
+          '<p class="rd-label">Say this</p>',
+          '<div class="rd-say" data-say="referral">“' + esc(SOP.MESSAGES.referralAsk) + '”</div>'
+        ]),
+        actionbar: rdStepBar(rdTextBtn('No', 'rd-referral', { id: s.id, v: 'no' }),
+          rdMain('Yes, send them our information', 'rd-referral', { id: s.id, v: 'yes' }))
+      };
+    }
+    var text = f.referralText === null || f.referralText === undefined
+      ? SOP.MESSAGES.referralNote({ title: s.title, name: s.name })
+      : f.referralText;
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Text ' + esc(first) + ' our contact information</h1>',
+        f.present === false ? '<p class="rd-sub">' + esc(first) + ' already reviewed HSF. Send our contact information to share with friends.</p>'
+          : '<p class="rd-sub">They can share it with friends.</p>',
+        textArea('stop.' + s.id + '.flow.referralText', text, { rows: 7 })
+      ]),
+      actionbar: f.referralAnswer === 'SENT' ? rdMain('Next', 'step-next', { id: s.id })
+        : f.referralTextOpenedAt
+          ? rdStepBar(rdTextBtn('Text it again', 'rd-referral-text', { id: s.id }), rdMain('I sent it. Next', 'rd-referral', { id: s.id, v: 'sent' }))
+          : rdStepBar(f.present === false ? rdTextBtn('Not this time', 'rd-referral', { id: s.id, v: 'no' })
+              : rdTextBtn('Copy it', 'rd-referral-copy', { id: s.id }), rdMain('Text ' + esc(first), 'rd-referral-text', { id: s.id }))
     };
   }
 
@@ -4039,10 +4144,11 @@
       return {
         html: rdPage('', [
           stepLabelHtml(s),
+          /* The old PULL AWAY FIRST step's own words (6de094f4 renderStepPullaway). */
           '<h1 class="rd-h1">Pull away first</h1>',
-          '<div class="rd-say">Drive a few houses away and park safely, out of ' + esc(first) + '’s view, before you use your phone.</div>'
+          '<div class="rd-say" data-say="pullaway">Pull a few houses away and park safely, out of the customer’s direct view, before you touch the phone.</div>'
         ]),
-        actionbar: rdMain('I pulled away and parked', 'flow-pulledaway', { id: s.id })
+        actionbar: rdMain('I have pulled away and parked safely', 'flow-pulledaway', { id: s.id })
       };
     }
     var thankText = f.thankYouText === null || f.thankYouText === undefined ? composeThankYou(s) : f.thankYouText;
@@ -4095,6 +4201,15 @@
         next ? '<h1 class="rd-h1">Stop done.</h1>' : '<h1 class="rd-h1">Route done. Nice work.</h1>',
         next ? '<p class="rd-next" data-next="1">Next: ' + words + '.</p>'
           : (s ? '<p class="rd-next">' + esc(s.name || 'That stop') + ' is recorded.</p>' : ''),
+        (function () {
+          var place = next && reloadDue() ? (loadPlace(activeLoad()) || routeShape().barn || null) : (!next ? routeShape().barn || null : null);
+          var addr = place && String(place.address || '').trim();
+          if (!(next && reloadDue()) && next) return '';
+          return '<p class="rd-label" style="margin-top:14px" data-barn-nav="1">' + (next ? 'Head to the reload' : 'Head back to the barn') + '</p>' +
+            (addr ? '<div class="rd-two">' + extLinkAction('Google Maps', mapsUrl(addr), 'btn--ghost rd-quiet') +
+              extLinkAction('Waze', wazeUrl(addr), 'btn--ghost rd-quiet') + '</div>'
+              : '<p class="rd-sub">No address for it on this phone. Call the owner if you need it.</p>');
+        })(),
         /* THE COMPLETE UPDATE FOR THE OWNER (driver-parity-1): written to the Outbox by FINISH THE STOP, sent from
            here, where the old Complete step had its Share. Quiet, and never a nag on Home. */
         (function () {
@@ -4106,9 +4221,13 @@
             : rdQuiet('Send the owner the stop update', 'complete-share', { id: s.id });
         })()
       ]),
-      /* After the last stop the design has no button. The day is not closed yet, though (where the truck ended
-         up, HSF property back, location sharing off), so the one button left is finishing the day. */
-      actionbar: next ? rdMain('Next', 'goto-home') : rdMain('Finish the day', 'goto-endroute')
+      /* PUT IN THE ROUTE (owner 2026-10-20: pull away, the thank-you, then navigation to the next stop, or to the barn
+         after the last one). The next stop opens on its arrival-time text with Google Maps and Waze on it (the old
+         NAVIGATE / SEND ETA step); a reload or the end of the day gets the map to the barn or the reload point here. */
+      actionbar: (function () {
+        if (next && !reloadDue()) return rdMain('Go to ' + esc(next.name || 'the next stop'), 'rd-go', { id: next.id });
+        return rdMain(next ? 'Next' : 'Finish the day', next ? 'goto-home' : 'goto-endroute');
+      })()
     };
   };
 
@@ -4427,6 +4546,9 @@
           rdRow('Truck: ' + esc(truckLabel()), 'goto-truck', null, 'Different truck today? Tap here') +
           rdRow('The rest of the checklist', 'goto-readiness', null, 'Fuel, water, shirt and the rest') +
           rdRow('Starting away from the barn?', 'goto-startroute', null, 'Send the owner a start notice') +
+          /* The old Start shift's weather check (CHECK WEATHER, Apple Weather preferred); it never blocks the route. */
+          rdLinkRow('Check the weather<small>Apple Weather works too. It never stops the route.</small>', 'https://weather.com',
+            ' target="_blank" rel="noopener" data-weather="1"') +
         '</div>'
       ]),
       actionbar: rdMain(label, 'start-route-now', null, !(ok && haveRoute))
@@ -6177,6 +6299,17 @@
     return !!(meta && meta.visualGate);
   }
 
+  function rdReferralApplies(s) {
+    if (!s || !s.flow || !s.result) return false;
+    if (s.flow.referralAnswer) return true;
+    if (laterTripFollows(s)) return false;
+    /* Nobody home (owner 2026-10-20): a customer with a review on file gets the note by text; there is no one to ask. */
+    if (s.flow.present === false) return s.reviewStatus === 'ALREADY' || !!String(s.reviewOnFile || '').trim();
+    var r = s.result;
+    return r.reviewOutcome === 'ALREADY REVIEWED' ||
+      (r.reviewOutcome === 'ASKED' && (r.reviewDetail === 'SCANNED' || r.reviewDetail === 'NEEDS_LINK'));
+  }
+
   function stepSequence(s) {
     /* THE PAGES OF A DELIVERY. driver-redesign-1 (2026-10-18) made them one thing at a time; driver-parity-1
        (owner 2026-10-20: "concepts and progressions from the old app must still be there") puts back every old
@@ -6203,6 +6336,9 @@
     seq.push(paymentDue(s) ? 'payment' : 'nopay');
     /* THE REVIEW IS ASKED ON THE LAST TRIP ONLY (release-c-1, owner 2026-10-16). */
     if (!laterTripFollows(s)) seq.push('review');
+    /* REFERRALS (owner 2026-10-20): asked right after the review, only of a customer who has reviewed (scanned the
+       code, wants the link, or already had one on file). */
+    if (rdReferralApplies(s)) seq.push('referral');
     seq.push('complete');
     return seq;
   }
@@ -6459,6 +6595,7 @@
         return { ok: okR, why: whyR };
       }
       case 'pullaway': return { ok: f.pulledAway };
+      case 'referral': return { ok: f.referralAnswer === 'NO' || f.referralAnswer === 'SENT', why: 'Answer the referral question' };
       case 'complete': return { ok: true };
       default: return { ok: true };
     }
@@ -6503,14 +6640,16 @@
       ? noPayWords(s)
       : (isFillStop(s) && !customCountFinal(s)
         ? 'Final price: TBD — set by the actual count'
-        : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '')
+        : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '') +
+              (stopSurchargeCents(s) > 0 && dueC > stopSurchargeCents(s) ? ' (includes the $' + money(fromCents(stopSurchargeCents(s))) + ' delivery fee)' : '')
               : (s.pkg === 'CUSTOM' ? 'Priced from the count on site' : 'Not set')));
   }
 
   function customerCardHtml(s) {
     var dueC = stopDueCents(s);
     var overridden = String(s.amountDue || '').trim() &&
-      stopStdPriceCents(s) !== null && toCents(parseMoney(s.amountDue)) !== stopStdPriceCents(s);
+      stopStdPriceCents(s) !== null && toCents(parseMoney(s.amountDue)) !== stopStdPriceCents(s) + stopSurchargeCents(s);
+    /* driver-fixes-2: an accepted delivery fee is part of the approved total, not an "order total override". */
     var lines = stopLines(s);
     var rows = [
       /* Named "Packages" and listed one per row when there is more than one —
@@ -6723,6 +6862,7 @@
       case 'video': body = renderStepVideo(s); break;
       case 'payment': body = rdPaymentPage(s); break;
       case 'review': body = rdReviewPage(s); break;
+      case 'referral': body = rdReferralPage(s); break;
       case 'complete': body = rdCompletePage(s); break;
       default: body = renderStepNavigate(s);
     }
@@ -8328,6 +8468,7 @@
         ['Showed result / above-and-beyond', chk('flow.checks.shown')],
         ['Payment recorded as CASH (what this customer used)', function (s) { return s.result.payMethod === 'CASH'; }],
         ['Review handled', function (s) { return !!s.result.reviewOutcome; }],
+        ['Asked for referrals (the customer reviewed)', function (s) { return !!s.flow.referralAnswer; }],
         ['Pulled away before phone actions', chk('flow.pulledAway')],
         ['Thank-you marked sent', chk('flow.thankYouSent')]
       ]
@@ -10974,6 +11115,35 @@
     },
 
     /* One wheelbarrow at a time: this load's pieces are added to the running count. */
+    /* Referrals (owner 2026-10-20). */
+    'rd-referral': function (d) {
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (d.v === 'yes') { f.referralAnswer = 'YES'; return; }
+        var answer = d.v === 'sent' ? 'SENT' : 'NO';
+        f.referralAnswer = answer;
+        f.referralAnsweredAt = Date.now();
+        sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: answer === 'SENT' ? 'YES' : 'NO', sent: answer === 'SENT',
+          asked: f.present !== false, at: new Date(f.referralAnsweredAt).toISOString() },
+          { eventId: milestoneEventId(s, 'REFERRAL') });
+        rdAdvance(s);
+      });
+    },
+    'rd-referral-text': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      textBoundTextarea('stop.' + s.id + '.flow.referralText', s.id, 'REFERRAL');
+      if (!s.flow.referralTextOpenedAt) s.flow.referralTextOpenedAt = Date.now();
+      saveShift();
+      render();
+    },
+    'rd-referral-copy': function (d) { copyBoundTextarea('stop.' + d.id + '.flow.referralText', d.id, 'referral'); },
+
+    /* One tap when what he saw is exactly what is owed (the amount field above it stays for anything else). */
+    'rd-pay-exact': function (d) {
+      withStop(d.id, function (s) { s.result.amountCollected = money(fromCents(stopDueCents(s))); });
+    },
+
     'rd-count-load': function (d) {
       var sec = parseInt(d.sec, 10) || 0;
       var inp = document.getElementById('rdload-' + d.id + '-' + sec);
