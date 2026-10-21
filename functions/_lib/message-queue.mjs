@@ -54,11 +54,11 @@ import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.m
 
 export const TYPE_WORDS = {
   ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
-  FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you',
+  FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Referral ask',
   REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up'
 };
 /* The three steps of the day after. One item per delivery, never two for the same one. */
-export const DAY_AFTER_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU']);
+export const DAY_AFTER_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU', 'REFERRAL_ASK']);
 
 /* THE DRAFT VERSION: a short fingerprint of the facts a draft says (greeting, driver, window, day,
    package...), never of the sender's name, so the same draft read by Lyle and by Bray is the same
@@ -208,7 +208,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     const g = salutationForOrder({ customer_name: f.customer_name, title: f.title });
     const step = f.step;
     /* The thank-you is owed whenever a review exists, so it is due the day it is known. */
-    const dueDate = step === 'THANK_YOU' ? today : (f.due_date || today);
+    /* Step 3 (the referral ask, referral-followup-1) is owed the same way: from the day the review is known. */
+    const reviewed = step === 'THANK_YOU' || step === 'REFERRAL_ASK';
+    const dueDate = reviewed ? today : (f.due_date || today);
     const late = daysBetween(dueDate, today);
     const by = f.delivered_by && f.delivered_by.basis === 'CONFIRMED_IN_APP' && f.delivered_by.driver_name
       ? 'Delivered by ' + f.delivered_by.driver_name : null;
@@ -218,15 +220,18 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       delivery_date: f.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
       bucket: late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: f.band === 'OPEN_ISSUE',
       due_date: dueDate, age_days: late > 0 ? late : 0,
-      overdue_words: step === 'THANK_YOU' ? '' : (f.overdue_words || ''),
+      overdue_words: reviewed ? '' : (f.overdue_words || ''),
       why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') +
-        (step === 'THANK_YOU' ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')) +
-        (by && step !== 'THANK_YOU' ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
+        (reviewed ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')) +
+        (by && !reviewed ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
       driver_first_name: f.driver_first_name || null, delivered_weekday: f.weekday || null,
       in_person_says: f.in_person_says || null, review_event_id: f.thank_you_review_event_id || null,
       link_already_sent: !!f.link_already_sent,
+      /* The words are the referral ask: I sent it records REFERRAL_ASK_SENT too (referral-followup-1). */
+      referral_ask: !!(f.referral && f.referral.ask_in_text),
       auto_draft: f.text || null,
-      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]),
+      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]
+        .concat(f.referral && f.referral.ask_in_text ? ['REFERRAL'] : [])),
       plan_version: null, prepared_at: f.delivered_date || null,
       /* A review request the driver already sent has no words and nothing to fix: it is not blocked, it is done but for
          ALREADY REVIEWED / NOT NOW. */
@@ -416,8 +421,9 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
-                         'REVIEW_REQUEST_SENT','THANK_YOU_SENT',
+                         'REVIEW_REQUEST_SENT','THANK_YOU_SENT','REFERRAL_ASK_SENT',
                          'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT')
+          AND NOT (c.type = 'REFERRAL_ASK_SENT' AND c.channel = 'NONE')
         ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
     db.prepare(
       `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title

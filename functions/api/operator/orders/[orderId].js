@@ -154,6 +154,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT id, type, channel, body_text, actor_id, occurred_at
        FROM communication_events
       WHERE order_id = ? AND status = 'SENT' AND type <> 'WAIT_RESOLVED'
+        AND NOT (type = 'REFERRAL_ASK_SENT' AND channel = 'NONE')
       ORDER BY occurred_at, created_at LIMIT 50`
   ).bind(order.id).all().then((r) => (r.results || []).map((c) => ({
     id: c.id, type: c.type, channel: c.channel || 'SMS', body_text: c.body_text || null,

@@ -68,7 +68,7 @@ const D1 = addDays(TODAY, -1), D10 = addDays(TODAY, -10), TOMORROW = addDays(TOD
 {
   const pre = (await call('/api/operator/messages?type=DAY_AFTER')).data.items || [];
   for (const it of pre) {
-    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT'], ['REFERRAL_ASK_SENT', 'SENT']]) {
       sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
            VALUES (${lit('ce_rdpre_' + type + it.order_id)}, ${lit(it.order_id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)},
                    datetime('now'), datetime('now'));`);
@@ -201,7 +201,7 @@ try {
   ok('TODAY: titled Today', await waitFor(`(document.querySelector('#todayLead .pg-title')||{}).textContent === 'Today'`));
   ok('  the paths arrive', await waitFor(`/answer/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'') && /follow/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'')`, 30000));
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); })`);
-  const order3 = paths.filter((p) => p !== 'more');
+  const order3 = paths.filter((p) => p !== 'more' && p !== 'lead');   /* Referral leads, when any, follow these (referral-followup-1) */
   eq('  in the owner\u2019s order: orders to answer first, then the plan, then follow-up texts (owner 2026-10-20)', order3, ['answer', 'plan', 'follow']);
   ok('  Other things, when there is any, comes last', paths.indexOf('more') === -1 || paths.indexOf('more') === paths.length - 1, paths);
   eq('  Orders to answer counts the three', await text('#todayBlocks [data-path="answer"] .path-count'), '3');
@@ -316,7 +316,7 @@ try {
   /* THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the phone, Copy number, the facts, the step. */
   ok('  the phone is on the page, tap to call, with Copy number', await waitFor(`/^\\d{3}-\\d{3}-\\d{4}$/.test((document.getElementById('ccTel')||{}).textContent||'') &&
     /^tel:/.test(document.getElementById('ccTel').getAttribute('href')) && !!document.querySelector('#todayRunPg [data-act="cc-copy-num"]')`, 15000));
-  ok('  Step 1 of 2: check in', await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 1 of 2: check in'`, 15000), await text('#ccStep'));
+  ok('  Step 1 of 3: check in', await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 1 of 3: check in'`, 15000), await text('#ccStep'));
   ok('  the address and the driver are on it', await waitFor(`document.querySelectorAll('#todayRunPg .cc-fact').length >= 2`, 15000));
   await shot('O5-follow-up');
   const firstFu = await js(`document.querySelector('#todayRunPg .run').getAttribute('data-order')`);
@@ -407,7 +407,7 @@ try {
   sql(`UPDATE operator_obligations SET completed_at = datetime('now'), completed_by = 'TEST_CLEANUP' WHERE completed_at IS NULL
        AND (entity_id IN (${lit(OWEN)}, ${lit(LUKE)}) OR entity_id LIKE ${lit(OWEN + ':%')} OR entity_id LIKE ${lit(LUKE + ':%')});`);
   for (const id of FU) {
-    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT'], ['REFERRAL_ASK_SENT', 'SENT']]) {
       sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
            VALUES (${lit('ce_rdpost_' + type + id)}, ${lit(id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)}, datetime('now'), datetime('now'));`);
     }

@@ -27,7 +27,7 @@ export const SKIP_OLDER_THAN_DAYS = 7;
 const LATEST_WITHIN_DAYS = 6;
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const STEP_WORDS = { FOLLOW_UP: 'Check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you' };
+const STEP_WORDS = { FOLLOW_UP: 'Check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Referral ask' };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* "Yesterday's" / "Saturday's" for the card's day. */

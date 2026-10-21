@@ -340,29 +340,62 @@ ok('the order sheet offers the three answers',
   review('old', RITA, '2026-08-29');
   ok('Rita’s card opens', await open(RITA));
   c = await card();
-  ok('  a review older than the delivery is ignored: no mark, Step 1 of 2', !c.reviewed && c.label === 'Step 1 of 2: check in' && c.kind === 'send', c);
+  ok('  a review older than the delivery is ignored: no mark, Step 1 of 3', !c.reviewed && c.label === 'Step 1 of 3: check in' && c.kind === 'send', c);
   ok('  They left a review and Check Google reviews are offered', c.leftBtn && /^https:\/\/g\.page\/r\/CfjM3MezTkQxEBM$/.test(c.google || ''), c);
   await chrome.screenshot('cc-customer-card-390');
   /* Her own review, the day after the wood came. */
   review('new', RITA, BUSINESS_TODAY);
   ok('a review matched to this delivery: the card says Left a review ✓', await open(RITA) && (await card()).reviewed === 'Left a review ✓', await card());
   c = await card();
-  ok('  and no ask: no step 1 or 2, no question, no review words, no They left a review', !/^Step/.test(c.label) && !c.question && !/g\.page/.test(c.text) && !c.leftBtn, c);
-  eq('  what is left is the thank-you', c.label, 'Thank them for the review');
+  ok('  and no review ask: no step 1 or 2, no question, no review words, no They left a review', !/^Step [12]/.test(c.label) && !c.question && !/g\.page/.test(c.text) && !c.leftBtn, c);
+  /* STEP 3 (referral-followup-1, owner 2026-10-20): the thank-you is the referral ask, in the owner's words, signed. */
+  eq('  what is left is step 3', c.label, 'Step 3 of 3: ask for referrals');
+  ok('  the thank-you asks them to share our information, with the website and HSF\u2019s number, signed by Bray',
+    c.text === "Hi Ms. Reviewzz, this is Bray with High School Firewood. Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463.", c.text);
+  ok('  no discount and nothing about the driver', !/discount|free|\$|driver|Revzz/i.test(c.text), c.text);
+  ok('  no names question before the ask has gone out', !(await js(`!!document.getElementById('ccNamesQ')`)));
   await chrome.screenshot('cc-left-a-review-390');
+  /* Copy text, then I sent it: THANK_YOU_SENT and REFERRAL_ASK_SENT, and the card turns to Who did you share it with? */
+  await js(`document.querySelector('#ccCard [data-act="cc-copy-text"]').click(); 1`);
+  ok('  Copy text asks Did you send it?', await waitFor(`(document.getElementById('ccCard')||{getAttribute:function(){}}).getAttribute('data-phase') === 'ask'`, 10000));
+  await js(`document.querySelector('#ccCard [data-act="cc-sent"]').click(); 1`);
+  let ritaTypes = [];
+  for (let i = 0; i < 60; i++) {
+    ritaTypes = (((await call('/api/operator/comms?order_id=' + RITA)).data || {}).events || []).map((e) => e.type);
+    if (ritaTypes.includes('THANK_YOU_SENT') && ritaTypes.includes('REFERRAL_ASK_SENT')) break;
+    await wait(300);
+  }
+  ok('  I sent it records the thank-you and the referral ask', ritaTypes.includes('THANK_YOU_SENT') && ritaTypes.includes('REFERRAL_ASK_SENT'), ritaTypes);
+  ok('  and the card asks Who did you share it with?, with They gave us names', await waitFor(`/Who did you share it with\?/.test((document.getElementById('ccNamesQ')||{}).textContent||'') && !!document.querySelector('#ccCard [data-act="cc-names"]')`, 20000));
+  await js(`document.querySelector('#ccCard [data-act="cc-names"]').click(); 1`);
+  ok('  They gave us names opens a name and a phone', await waitFor(`document.querySelectorAll('#ccNames .cc-nm-row').length === 1`, 5000));
+  await js(`(function(){ var r = document.querySelector('#ccNames .cc-nm-row'); r.querySelector('.cc-nm-name').value = 'Gina Friendzz'; r.querySelector('.cc-nm-phone').value = '(555) 035-${1000 + (Number(stamp) % 8000)}'; return 1; })()`);
+  await js(`document.querySelector('#ccNames [data-act="cc-names-add"]').click(); 1`);
+  ok('  Add another keeps what was typed and adds a row', await waitFor(`document.querySelectorAll('#ccNames .cc-nm-row').length === 2 && document.querySelector('#ccNames .cc-nm-name').value === 'Gina Friendzz'`, 5000));
+  await js(`(function(){ var r = document.querySelectorAll('#ccNames .cc-nm-row')[1]; r.querySelector('.cc-nm-name').value = 'Hal Friendzz'; r.querySelector('.cc-nm-phone').value = '555-036-${1000 + (Number(stamp) % 8000)}'; return 1; })()`);
+  await js(`document.querySelector('#ccNames [data-act="cc-names-save"]').click(); 1`);
+  ok('  Save names: both are listed on her card, on Referral leads', await waitFor(`document.querySelectorAll('#ccLeads .cc-lead[data-status="OPEN"]').length === 2`, 20000),
+    await js(`(document.getElementById('ccLeads')||{}).textContent||''`));
+  const leads = ((await call('/api/operator/referral-leads')).data || {}).leads || [];
+  const mine = leads.filter((l) => l.referred_by_order_id === RITA);
+  /* (read with the admin token, so signed by the company rather than a person) */
+  ok('  each is a lead tied to Rita, with its first text ready', mine.length === 2 && mine.every((l) => /^Rita Reviewzz/.test(l.referred_by) &&
+    /^Hi (Gina|Hal), this is High School Firewood\. Rita Reviewzz \d+ thought you might be interested in firewood\./.test(l.draft)), mine);
+  for (const l of mine) await call('/api/operator/referral-leads', { body: { lead_id: l.id, action: 'SKIP' } });
 
-  ok('Sam’s card opens at step 1', await open(SAM) && (await card()).label === 'Step 1 of 2: check in');
+  ok('Sam’s card opens at step 1', await open(SAM) && (await card()).label === 'Step 1 of 3: check in');
   await js(`document.querySelector('#ccCard [data-act="cc-reviewed"]').click(); 1`);
   ok('They left a review records it and the mark replaces the ask', await waitFor(`/Left a review/.test((document.getElementById('ccReviewed')||{}).textContent||'')`, 20000) &&
     ((await call('/api/operator/comms?order_id=' + SAM)).data.events || []).some((e) => e.type === 'REVIEW_ALREADY_REVIEWED'),
     ((await call('/api/operator/comms?order_id=' + SAM)).data.events || []).map((e) => e.type));
   c = await card();
-  ok('  no check-in, no review ask after it', !c.question && !/^Step/.test(c.label) && !c.leftBtn, c);
+  ok('  no check-in, no review ask after it', !c.question && !/^Step [12]/.test(c.label) && !c.leftBtn, c);
+  eq('  step 3 is next for Sam', c.label, 'Step 3 of 3: ask for referrals');
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 }
 /* Leave them finished: thanked, and the matches no longer pending anything. */
 for (const id of REVIEW_FIX) {
-  for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+  for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT'], ['REFERRAL_ASK_SENT', 'SENT']]) {
     sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
          VALUES (${lit('ce_cfrpost_' + type + id)}, ${lit(id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)}, datetime('now'), datetime('now'));`);
   }

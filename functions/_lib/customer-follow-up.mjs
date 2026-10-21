@@ -24,7 +24,11 @@
  *                    positive reply.
  *   THANK_YOU        due once when the delivery is ALREADY REVIEWED by an Operator's mark or a
  *                    matched review. It replaces the check-in: someone who has already reviewed is
- *                    thanked, not quizzed.
+ *                    thanked, not quizzed. It is STEP 3 OF 3, ASK FOR REFERRALS (referral-followup-1, owner
+ *                    2026-10-20): unless this customer was already asked this season (here or by the
+ *                    driver at the door), the thank-you's words ARE the referral ask (referral-followup.mjs).
+ *   REFERRAL_ASK     the ask on its own, for a reviewer who was thanked before the ask existed (or whose
+ *                    thank-you went out from the reviews screen), within the window, once a season.
  * An OPEN customer issue (service_recovery) hides every step: the service-recovery card on TODAY is
  * the one thing to do about that customer until it is resolved. Resolving it brings the review
  * request back; it is never sent by itself.
@@ -50,6 +54,9 @@ import { splitPartner, isZeroTrip, mentionedOrderIds } from './split-trips.mjs';
 import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil, reviewLinkRead, linkSentContext,
          REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, STAGES }
   from './review-consent.mjs';
+import { referralAskText, doorAskRead, doorAskWords, REFERRAL_ASK_SENT, REFERRAL_LEAD } from './referral-followup.mjs';
+import { phoneKey } from './review-lineage.mjs';
+import { seasonOf } from './repeat-revenue.mjs';
 
 export { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT };
 
@@ -70,7 +77,8 @@ export const OUTCOMES = {
 };
 const OUTCOME_TYPES = Object.values(OUTCOMES);
 
-export const STEPS = { FOLLOW_UP: 'FOLLOW_UP', REVIEW_REQUEST: 'REVIEW_REQUEST', THANK_YOU: 'THANK_YOU' };
+export const STEPS = { FOLLOW_UP: 'FOLLOW_UP', REVIEW_REQUEST: 'REVIEW_REQUEST', THANK_YOU: 'THANK_YOU', REFERRAL_ASK: 'REFERRAL_ASK' };
+export { REFERRAL_ASK_SENT };
 
 export const WINDOW_DAYS = 28;
 /* How far past the window we still COUNT what was not offered (so the number is bounded and honest). */
@@ -189,12 +197,12 @@ const instantOf = (ev) => {
 const payloadOf = (ev) => { try { return JSON.parse(ev.payload || '{}') || {}; } catch { return {}; } };
 
 const COMM_TYPES = [FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, FOLLOW_UP_SNOOZED, ...OUTCOME_TYPES,
-  REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT];
+  REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, REFERRAL_ASK_SENT, REFERRAL_LEAD];
 
 async function readFacts(db, orders) {
   const ids = orders.map((o) => o.id);
-  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [] };
-  const [attribution, evs, comms, recov, matches] = await Promise.all([
+  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [], asks: [] };
+  const [attribution, evs, comms, recov, matches, asks] = await Promise.all([
     deliveredByMany(db, ids).catch(() => new Map()),
     chunked(ids, async (part) => (await db.prepare(
       `SELECT s.order_id, c.event_type, c.event_payload_json AS payload, c.client_created_at AS client_at,
@@ -202,7 +210,9 @@ async function readFacts(db, orders) {
          FROM completion_events c
          JOIN route_stops s ON s.id = c.route_stop_id
          JOIN routes r ON r.id = s.route_id
-        WHERE s.order_id IN (${inList(part.length)}) AND c.event_type IN ('COMPLETE', 'REVIEW_STATUS')
+        WHERE s.order_id IN (${inList(part.length)})
+          AND (c.event_type IN ('COMPLETE', 'REVIEW_STATUS')
+               OR (c.event_type = 'NOTE' AND c.event_payload_json LIKE '%REFERRAL_ASK%'))
           AND UPPER(s.status) <> 'CANCELED' AND r.practice_session_id IS NULL
         ORDER BY c.server_received_at ASC`).bind(...part).all().catch(() => ({ results: [] }))).results || []),
     chunked(ids, async (part) => (await db.prepare(
@@ -219,9 +229,28 @@ async function readFacts(db, orders) {
               (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = m.review_event_id) AS thanked
          FROM review_matches m JOIN review_events re ON re.id = m.review_event_id
         WHERE m.order_id IN (${inList(part.length)}) AND m.status IN ('MATCHED', 'CONFIRMED')`).bind(...part).all()
-      .catch(() => ({ results: [] }))).results || [])
+      .catch(() => ({ results: [] }))).results || []),
+    seasonAsks(db)
   ]);
-  return { attribution, evs, comms, recov, matches };
+  return { attribution, evs, comms, recov, matches, asks };
+}
+
+/* EVERY REFERRAL ASK ON RECORD, BY PHONE (referral-followup-1): a card ask (REFERRAL_ASK_SENT) or the driver's at the
+   door (a NOTE { kind: 'REFERRAL_ASK' }), on any order. Few rows (one per customer per season at most), read once for
+   the whole queue, so "never asked twice a season" holds across a customer's orders and across both apps. */
+async function seasonAsks(db) {
+  const [card, door] = await Promise.all([
+    db.prepare(
+      `SELECT c.order_id, o.phone, c.occurred_at AS at FROM communication_events c JOIN orders o ON o.id = c.order_id
+        WHERE c.type = ? AND c.status = 'SENT'`).bind(REFERRAL_ASK_SENT).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT s.order_id, o.phone, COALESCE(c.client_created_at, c.server_received_at) AS at
+         FROM completion_events c JOIN route_stops s ON s.id = c.route_stop_id JOIN orders o ON o.id = s.order_id
+        WHERE c.event_type = 'NOTE' AND c.event_payload_json LIKE '%REFERRAL_ASK%'`).all().catch(() => ({ results: [] }))
+  ]);
+  return [...(card.results || []), ...(door.results || [])]
+    .map((r) => ({ order_id: r.order_id, phone_key: phoneKey(r.phone), day: businessDayOf(r.at) }))
+    .filter((r) => r.phone_key && r.day);
 }
 
 const OPEN_NOT = ['FULFILLED', 'CANCELLED', 'CANCELED', 'RESOLVED'];
@@ -304,6 +333,26 @@ function stateFor(order, f, { today, actor }) {
   });
   const thank = thankYouStateFor({ reviewedMark, matchedReview, thanked });
 
+  /* ---- step 3: the referral ask (referral-followup-1) ---- */
+  const door = doorAskRead(evs.filter((e) => e.event_type === 'NOTE')
+    .map((e) => ({ payload: payloadOf(e), at: e.client_at || e.server_at || null })));
+  const askedHere = sentOf(REFERRAL_ASK_SENT);
+  const key = phoneKey(order.phone);
+  const season = seasonOf(today);
+  const askedSeason = !!askedHere || !!door ||
+    (!!key && (f.asks || []).some((a) => a.phone_key === key && seasonOf(a.day) === season));
+  /* "Known to have left a review": marked, or matched on or after the delivery, and not a poor one (a 1-3 star review
+     gets a real reply, never a cheerful ask). */
+  const reviewKnown = thank.state === 'DUE' || thank.state === 'SENT';
+  const referralDue = reviewKnown && !askedSeason && !issueOpen;
+  const leads = comms.filter((c) => c.type === REFERRAL_LEAD).map((c) => {
+    let b = {}; try { b = JSON.parse(c.body_text || '{}') || {}; } catch { b = {}; }
+    return { name: b.name || '', phone: b.phone || '', status: c.status || 'OPEN', at: c.occurred_at };
+  });
+  /* "WHO DID YOU SHARE IT WITH?": after this card's ask went out, or when the driver heard yes at the door. */
+  const doorYes = !!(door && door.asked && door.answer === 'YES');
+  const namesOpen = !!askedHere || doorYes;
+
   const phone = order.phone || (match && match.review_phone) || null;
   const nameOk = !!salutationOrNull(order.customer_name, { title: order.title });
 
@@ -317,7 +366,11 @@ function stateFor(order, f, { today, actor }) {
      delivery, so this does not wait on the order's status. */
   else if (thank.state === 'DUE') pending = STEPS.THANK_YOU;
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
-  else if (review.reviewed_by) hold = 'ALREADY_REVIEWED';
+  else if (review.reviewed_by) {
+    /* Thanked already, never asked: step 3 on its own (within the window, below). */
+    if (thank.state === 'SENT' && referralDue) pending = STEPS.REFERRAL_ASK;
+    else hold = 'ALREADY_REVIEWED';
+  }
   else if (skippedAll) hold = 'SKIPPED';
   else if (!checkInDone) pending = STEPS.FOLLOW_UP;
   else if (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.LINK_ALREADY_SENT) pending = STEPS.REVIEW_REQUEST;
@@ -335,7 +388,9 @@ function stateFor(order, f, { today, actor }) {
   const text = linkAlreadySent ? null : step === STEPS.FOLLOW_UP
     ? followUpText({ order, actor, deliveredDate, today, driverFirstName: driverFirst, stacked })
     : (step === STEPS.REVIEW_REQUEST ? reviewRequestText()
-      : (step === STEPS.THANK_YOU ? thankYouText(order.customer_name, actor, order.title) : null));
+      : (step === STEPS.THANK_YOU
+        ? (referralDue ? referralAskText(order, actor) : thankYouText(order.customer_name, actor, order.title))
+        : (step === STEPS.REFERRAL_ASK ? referralAskText(order, actor) : null)));
 
   /* WHEN THE LINK WENT: the day the driver texted it (its own stamp, else when HSF heard), said the usual way. */
   const linkDay = linkRead.at ? businessDate(Date.parse(linkRead.at)) : null;
@@ -375,6 +430,16 @@ function stateFor(order, f, { today, actor }) {
     review_sent_at: (sentOf(REVIEW_REQUEST_SENT) || {}).occurred_at || null,
     thank_you: thank, thank_you_review_event_id: thank.review_event_id || null,
     thank_you_sent_at: (sentOf(THANK_YOU_SENT) || {}).occurred_at || null,
+    /* STEP 3 (referral-followup-1). `ask_in_text`: the words above are the referral ask, so I sent it records
+       REFERRAL_ASK_SENT as well. `door_words`: what the driver heard at the door, said once. */
+    referral: {
+      stage: door ? (door.asked ? 'DOOR_' + door.answer : 'DOOR_TEXTED') : (askedHere ? 'ASKED'
+        : (askedSeason ? 'ASKED_THIS_SEASON' : (referralDue ? 'DUE' : null))),
+      ask_in_text: !!text && (step === STEPS.REFERRAL_ASK || (step === STEPS.THANK_YOU && referralDue)),
+      asked_at: askedHere ? askedHere.occurred_at : null, asked_by: askedHere ? askedHere.actor_id || null : null,
+      door: door, door_words: doorAskWords(door),
+      names_open: namesOpen, leads
+    },
     /* Said on the object, so the next person to read this code does not have to infer it. */
     policy: 'Prepared the same way for every delivery and never sent by HSF. The review request is ' +
       'neutral: it is never held for, or sent because of, what the customer said.'
@@ -500,7 +565,8 @@ export async function followUpQueue(db, { today, limit = 150, actor = null } = {
     by_step: {
       FOLLOW_UP: items.filter((f) => f.step === STEPS.FOLLOW_UP).length,
       REVIEW_REQUEST: items.filter((f) => f.step === STEPS.REVIEW_REQUEST).length,
-      THANK_YOU: items.filter((f) => f.step === STEPS.THANK_YOU).length
+      THANK_YOU: items.filter((f) => f.step === STEPS.THANK_YOU).length,
+      REFERRAL_ASK: items.filter((f) => f.step === STEPS.REFERRAL_ASK).length
     }
   };
 }
@@ -508,7 +574,7 @@ export async function followUpQueue(db, { today, limit = 150, actor = null } = {
 function emptyQueue() {
   return { count: 0, items: [], suppressed: [], awaiting_reply: [], awaiting_count: 0, expired_count: 0,
     window_days: WINDOW_DAYS, oldest_date: null, oldest_days_ago: null, overdue_count: 0, backlog_count: 0,
-    new_count: 0, issue_count: 0, by_step: { FOLLOW_UP: 0, REVIEW_REQUEST: 0, THANK_YOU: 0 } };
+    new_count: 0, issue_count: 0, by_step: { FOLLOW_UP: 0, REVIEW_REQUEST: 0, THANK_YOU: 0, REFERRAL_ASK: 0 } };
 }
 
 /* SENT, AND NOBODY HAS SAID WHAT CAME BACK (P5B). A check-in that has gone out leaves the due list
@@ -548,6 +614,7 @@ export function queueDetail(q) {
   if (s.FOLLOW_UP) bits.push(s.FOLLOW_UP + (s.FOLLOW_UP === 1 ? ' check-in' : ' check-ins'));
   if (s.REVIEW_REQUEST) bits.push(s.REVIEW_REQUEST + (s.REVIEW_REQUEST === 1 ? ' review request' : ' review requests'));
   if (s.THANK_YOU) bits.push(s.THANK_YOU + (s.THANK_YOU === 1 ? ' thank-you' : ' thank-yous'));
+  if (s.REFERRAL_ASK) bits.push(s.REFERRAL_ASK + (s.REFERRAL_ASK === 1 ? ' referral ask' : ' referral asks'));
   if (q.overdue_count) bits.push(q.overdue_count + ' overdue');
   return bits.join(' · ') + '. HSF does not send these, you do.';
 }

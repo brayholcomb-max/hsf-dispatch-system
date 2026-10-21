@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.127.1';
+  var OPERATOR_BUILD = 'Operator 5.0H.128.0';
 
   var state = {
     screen: 'today',
@@ -1466,7 +1466,7 @@
      history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
   var SENT_KIND_WORDS = {
     ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
-    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you',
+    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Referral ask',
     CUSTOMER_UPDATE_SENT: 'Customer update',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
     WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
@@ -2596,10 +2596,11 @@
      they used to sit on ORDERS above the active orders).
      ========================================================================= */
   var MSGQ_TYPE = { ACK: 'ORDER RECEIVED', DAY_BEFORE: 'DAY BEFORE', DAY_BEFORE_UPDATE: 'PLAN CHANGED',
-    FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU',
+    FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'REFERRAL ASK',
     REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
   /* The three day-after steps: one row per delivery, always its single next step (day-after-1). */
-  var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT' };
+  var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT',
+    REFERRAL_ASK: 'REFERRAL_ASK_SENT' };
   function msgqWho(identity) {
     var u = String(identity || '').toUpperCase();
     return u === 'BRAY' ? 'Bray' : (u === 'OPERATOR' ? 'Lyle' : (identity || 'someone'));
@@ -2897,7 +2898,7 @@
       : Promise.resolve();
     var call = MSGQ_DAY_AFTER[it.type]
       ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
-          body_text: text, confirm_sent: true, channel: 'SMS' } })
+          body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!it.referral_ask } })
       : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
           action: it.reorder_touch === 'REMINDER' ? 'REMINDER_SENT' : (it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT'),
           text: text } }); });
@@ -4182,6 +4183,12 @@
     if (pd) out.push({ id: 'plan', title: pd.title, hint: pd.hint, alert: !!(pd.action || pd.texts.length) });
     var fu = state.fuCard;
     if (fu && fu.owed) out.push({ id: 'follow', title: 'Follow-up texts', hint: fuHint(fu), count: fu.owed, tone: 'ink' });
+    /* REFERRAL LEADS (referral-followup-1): friends a customer sent us, each with a first text to send. */
+    var leads = state.leadRows || [];
+    if (leads.length) {
+      var lf = properFirst(leads[0].customer_name);
+      out.push({ id: 'lead', title: 'Referral leads', hint: lf ? 'Start with ' + lf : '', count: leads.length, tone: 'ink' });
+    }
     var cards = todayOtherCards();
     var wd = waitingDue();
     if (cards.length || wd) {
@@ -4314,6 +4321,19 @@
       if (state.screen === 'today') applyTodayPage();
       return d;
     }).catch(function () { state.fuLoaded = true; if (state.screen === 'today') applyTodayPage(); return state.fuCard; });
+  }
+  /* THE REFERRAL LEADS STILL TO TEXT (referral-followup-1), as run items: the friend's name and number, who sent them,
+     and the first text signed by whoever is using this phone. */
+  function loadTodayLeads() {
+    return api('/operator/referral-leads').then(function (d) {
+      state.leadRows = (d.leads || []).map(function (l) {
+        return { key: l.id, lead_id: l.id, order_id: l.referred_by_order_id, customer_name: l.name, phone: l.phone,
+          referred_by: l.referred_by, suggested_text: l.draft, added_at: l.added_at };
+      });
+      runForget('lead', state.leadRows.map(function (x) { return x.lead_id; }), 'lead_id');
+      if (state.screen === 'today') applyTodayPage();
+      return state.leadRows;
+    }).catch(function () { if (state.screen === 'today') applyTodayPage(); return state.leadRows || []; });
   }
   function loadTodayAnswers() {
     return api('/operator/messages-due').then(function (d) {
@@ -4461,11 +4481,11 @@
      state.run = { kind: 'answer' | 'follow', items, done, phase: 'item' | 'ask' | 'done', text, editing }.
      `items` are the ones still to do (the first is on the screen); `done` counts what was sent, skipped or handled in
      this run, so the header reads "2 of 3" after the first. A sent one leaves the list; the next slides in. */
-  var RUN_ORDER = ['answer', 'follow', 'more'];
-  var RUN_DONE_WORDS = { answer: 'All orders answered.', follow: 'All follow-up texts done.' };
+  var RUN_ORDER = ['answer', 'follow', 'lead', 'more'];
+  var RUN_DONE_WORDS = { answer: 'All orders answered.', follow: 'All follow-up texts done.', lead: 'All referral leads texted.' };
   function startRun(kind, firstOrder) {
     var go = function () {
-      var items = kind === 'answer' ? todayAckRows().slice() : fuRunRows();
+      var items = kind === 'answer' ? todayAckRows().slice() : (kind === 'lead' ? (state.leadRows || []).slice() : fuRunRows());
       /* Opened at one order (a test, or a tap that names the order): that one first, the rest in their order. */
       if (firstOrder) {
         var at = items.filter(function (x) { return x.order_id === firstOrder; })[0];
@@ -4478,6 +4498,7 @@
     /* Opened before its list arrived: wait for it rather than show an empty page. */
     if (kind === 'answer' && !state.dueRows) { loadTodayAnswers().then(go); return; }
     if (kind === 'follow' && !state.fuCard) { loadTodayFollowups().then(go); return; }
+    if (kind === 'lead' && !state.leadRows) { loadTodayLeads().then(go); return; }
     go();
   }
   /* Test hook: a TODAY path opened at one order, the way a tap on that path would, with that order first. */
@@ -4486,6 +4507,7 @@
     /* Follow-up texts are read fresh first, so the page opens at the delivery's step as it is now. */
     if (kind === 'follow') { loadTodayFollowups().then(function () { startRun('follow', orderId || null); }); return true; }
     if (kind === 'answer') startRun(kind, orderId || null);
+    if (kind === 'lead') { loadTodayLeads().then(function () { startRun('lead', orderId || null); }); }
     return true;
   };
   /* Newest first: the card's day, then every older one (the server already sorts those newest first). */
@@ -4546,7 +4568,8 @@
       pg.innerHTML = '<div class="pg run" data-run="' + esc(r.kind) + '" data-phase="ask" data-order="' + esc(it.order_id) + '">' +
         '<h1 class="pg-title">Did you send it?</h1>' +
         '<p class="run-name run-name--sm">' + esc(name) + '</p>' +
-        (r.kind === 'follow' && CC_STEP[runFollowStep(it)] ? '<p class="cc-step" id="ccStep">' + esc(CC_STEP[runFollowStep(it)]) + '</p>' : '') +
+        (r.kind === 'follow' && ccStepWords(ccModel(it.order_id, ccDetails()[it.order_id] || null, it))
+          ? '<p class="cc-step" id="ccStep">' + esc(ccStepWords(ccModel(it.order_id, ccDetails()[it.order_id] || null, it))) + '</p>' : '') +
         '<div class="pg-actions">' +
           (r.via === 'copy'
             ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy the text again</button>'
@@ -4580,6 +4603,16 @@
       mainHtml = canText
         ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>'
         : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">Open the order</button>';
+    } else if (r.kind === 'lead') {
+      /* A REFERRAL LEAD (referral-followup-1): the friend a customer sent us, the number, who sent them, the first text. */
+      var leadPhone = !!phoneWords(it.phone);
+      canText = leadPhone && !!draft;
+      html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
+        '<p class="run-line" id="leadFrom">' + esc(it.referred_by ? 'Referred by ' + it.referred_by : 'Referred by a customer') + '</p>' +
+        ccFactsHtml({ phone: it.phone, loaded: true });
+      second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
+        '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>';
+      mainHtml = canText ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>' : '';
     } else {
       /* THE CUSTOMER CARD IS THE PAGE (follow-up-card-1, owner 2026-10-19): the phone, the facts, the step, the words. */
       var dd = ccDetails()[it.order_id] || null;
@@ -4624,7 +4657,7 @@
     }
     /* "The text" (component "Message preview"): the exact words that will be filled in. Change the words makes it a box. */
     var textHtml = draft
-      ? '<p class="run-label">' + (r.kind === 'follow' ? 'Suggested text' : 'The text') + '</p>' +
+      ? '<p class="run-label">' + (r.kind !== 'answer' ? 'Suggested text' : 'The text') + '</p>' +
         (r.editing
           ? '<textarea class="msgcard msgcard--edit" id="runText" rows="6">' + esc(draft) + '</textarea>'
           : '<div class="msgcard" id="runText">' + esc(draft) + '</div>' +
@@ -4634,7 +4667,10 @@
         (r.kind === 'follow' ? ' data-step="' + esc(runFollowStep(it) || '') + '" data-kind="' + esc(ccModel(it.order_id, ccDetails()[it.order_id] || null, it).kind) + '"' : '') +
         (it.key ? ' data-key="' + esc(it.key) + '"' : '') + '>' +
       html + textHtml +
-      '<div class="pg-actions">' + second + mainHtml + '</div></div>';
+      '<div class="pg-actions">' + second + mainHtml + '</div>' +
+      /* Who did you share it with? sits under the step, on the same customer (referral-followup-1). */
+      (r.kind === 'follow' ? ccReferralHtml(ccModel(it.order_id, ccDetails()[it.order_id] || null, it)) : '') +
+      '</div>';
     if (r.editing) { var ta = el('runText'); if (ta) { ta.style.height = 'auto'; ta.style.height = (ta.scrollHeight + 4) + 'px'; } }
     paintHeaderChrome();
   }
@@ -4698,11 +4734,20 @@
     var text = runDraft(it);
     if (btn) { btn.disabled = true; btn.textContent = 'Recording…'; }
     var again = function (msg) { if (btn) { btn.disabled = false; btn.textContent = 'I sent it'; } toast(msg); };
+    if (r.kind === 'lead') {
+      return api('/operator/referral-leads', { method: 'POST', body: { lead_id: it.lead_id, action: 'SENT', body_text: text,
+        confirm_sent: true } }).then(function (res) {
+        state.leadRows = (state.leadRows || []).filter(function (x) { return x.lead_id !== it.lead_id; });
+        runAdvance(res && res.already ? 'Already recorded' + (res.by ? ' by ' + msgqWho(res.by) : '') : 'Recorded as sent');
+        loadTodayLeads();
+      }).catch(function (e) { again('Not recorded: ' + e.message); });
+    }
     if (r.kind === 'follow') {
       var sentType = MSGQ_DAY_AFTER[runFollowStep(it)];
       if (!sentType) { again('This one is sent from Customer messages.'); return; }
+      var fm = ccModel(it.order_id, ccDetails()[it.order_id] || null, it);
       return api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: sentType,
-        body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (res) {
+        body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!fm.referral_ask } }).then(function (res) {
         ccForget(it.order_id);
         runAdvance(res && res.already ? 'Already recorded as sent' + (res.by ? ' by ' + msgqWho(res.by) : '') : 'Recorded as sent');
         loadTodayFollowups();
@@ -4733,7 +4778,7 @@
     if (act === 'path-open') {
       var path = t.getAttribute('data-path');
       if (path === 'plan') { setTodayPage('plan'); return true; }
-      if (path === 'answer' || path === 'follow') { startRun(path); return true; }
+      if (path === 'answer' || path === 'follow' || path === 'lead') { startRun(path); return true; }
       if (path === 'more') { setTodayPage('more'); return true; }
       return true;
     }
@@ -4755,6 +4800,15 @@
         if (state.dueRows) state.dueRows = state.dueRows.filter(function (x) { return x !== it; });
         runAdvance('Marked handled');
       });
+      return true;
+    }
+    if (act === 'run-skip' && r.kind === 'lead') {
+      api('/operator/referral-leads', { method: 'POST', body: { lead_id: it.lead_id, action: 'SKIP' } })
+        .then(function () {
+          state.leadRows = (state.leadRows || []).filter(function (x) { return x.lead_id !== it.lead_id; });
+          runAdvance('Skipped. Nothing was sent.'); loadTodayLeads();
+        })
+        .catch(function (e) { toast('Not skipped: ' + e.message); });
       return true;
     }
     if (act === 'run-skip') {
@@ -4791,6 +4845,7 @@
   var SENT_ROW_WORDS = {
     ACK_SENT: 'Order text', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
     FOLLOW_UP_SENT: 'Follow-up text', REVIEW_REQUEST_SENT: 'Review request', THANK_YOU_SENT: 'Thank-you',
+    REFERRAL_ASK_SENT: 'Referral ask',
     REORDER_ASK_SENT: 'Reorder text', REORDER_FOLLOW_UP_SENT: 'Reorder follow-up', REORDER_REMINDER_SENT: 'Reorder reminder',
     CUSTOMER_UPDATE_SENT: 'Update text', FOLLOW_UP_SKIPPED: 'Skipped'
   };
@@ -4885,15 +4940,17 @@
      and a suggested text."
 
      ONE CUSTOMER: the full name; the phone as a big tap-to-call link with Copy number; the address, what was delivered and
-     when, the driver, how they paid. Then the day-after as TWO STEPS, read from the server's own day-after state
-     (customer-follow-up.mjs), with the same words and the same endpoints as the day-after sheet:
-       Step 1 of 2: check in           the check-in text, signed by whoever is using this phone. Text <name> / Copy text,
+     when, the driver, how they paid. Then the day-after as THREE STEPS (the third added by referral-followup-1), read
+     from the server's own day-after state (customer-follow-up.mjs), with the same words and endpoints as the day-after sheet:
+       Step 1 of 3: check in           the check-in text, signed by whoever is using this phone. Text <name> / Copy text,
                                        then Did you send it? -> I sent it (FOLLOW_UP_SENT).
-       Step 2 of 2: ask for a review   How did they answer?  Happy -> outcome ALL_GOOD, then the review request with the
+       Step 2 of 3: ask for a review   How did they answer?  Happy -> outcome ALL_GOOD, then the review request with the
                                        Google link (Text / Copy text / I sent it, REVIEW_REQUEST_SENT).  Problem -> outcome
                                        PROBLEM (service recovery; the ask waits until it is fixed, then comes back).  No
                                        answer yet -> review NOT_NOW, back on the list tomorrow.  Nobody is dropped from the
                                        ask for what they said: the request itself stays neutral (review-consent.mjs).
+       Step 3 of 3: ask for referrals  once a review is known: the thank-you is the owner's referral ask (once a season),
+                                       then "Who did you share it with?" -> They gave us names -> Referral leads.
      A REVIEW ON FILE for this delivery (matched to it, marked, or told to the driver) shows "Left a review ✓" and no ask.
      "They left a review" records the existing ALREADY_REVIEWED answer; "Check Google reviews" opens the reviews page.
      NOTHING IS EVER SENT BY THE APP: Text opens the texting app chosen on Help; only I sent it records anything.
@@ -4913,7 +4970,14 @@
     DECLINED_IN_PERSON: 'They told the driver they would rather not leave a review.',
     SKIPPED: 'The follow-up was skipped.'
   };
-  var CC_STEP = { FOLLOW_UP: 'Step 1 of 2: check in', REVIEW_REQUEST: 'Step 2 of 2: ask for a review', THANK_YOU: 'Thank them for the review' };
+  /* THREE STEPS (referral-followup-1, owner 2026-10-20): check in, ask for a review, then ask for referrals. The thank-you
+     for a review IS step 3 when its words are the referral ask; a reviewer already asked this season is only thanked. */
+  var CC_STEP = { FOLLOW_UP: 'Step 1 of 3: check in', REVIEW_REQUEST: 'Step 2 of 3: ask for a review', THANK_YOU: 'Thank them for the review',
+    REFERRAL_ASK: 'Step 3 of 3: ask for referrals' };
+  function ccStepWords(m) {
+    if (!m || !CC_STEP[m.step]) return '';
+    return m.step === 'THANK_YOU' && m.referral_ask ? CC_STEP.REFERRAL_ASK : CC_STEP[m.step];
+  }
   function ccDetails() { if (!state.ccDetail) state.ccDetail = {}; return state.ccDetail; }
   function ccFetch(orderId) {
     return api('/operator/orders/' + encodeURIComponent(orderId)).then(function (d) { ccDetails()[orderId] = d; return d; });
@@ -4931,7 +4995,7 @@
     var linkSent = d ? !!(fu && fu.link_already_sent) : !!row.link_already_sent;
     var kind;
     if (!d && step !== 'FOLLOW_UP') kind = 'loading';                // step 2 waits for the check-in's answer
-    else if (step === 'FOLLOW_UP' || step === 'THANK_YOU') kind = 'send';
+    else if (step === 'FOLLOW_UP' || step === 'THANK_YOU' || step === 'REFERRAL_ASK') kind = 'send';
     else if (step === 'REVIEW_REQUEST') {
       if (linkSent) kind = 'linksent';
       else if (fu && fu.check_in === 'SENT' && !fu.outcome) kind = 'answer';
@@ -4954,6 +5018,9 @@
       fu: fu, loaded: !!d, step: step, text: text, kind: kind, reviewed_by: reviewedBy,
       hold: fu ? fu.hold : null, says: fu ? fu.in_person_says : (row.in_person_says || null),
       thanked: !!(fu && fu.thank_you && fu.thank_you.state === 'SENT'),
+      /* Step 3 (referral-followup-1): the words are the ask; what the driver heard at the door; the names question. */
+      referral: (fu && fu.referral) || null,
+      referral_ask: d ? !!(fu && fu.referral && fu.referral.ask_in_text) : !!row.referral_ask,
       reviews_page: (d && d.reviews_page) || null,
       sent: (d && d.sent_texts) || []
     };
@@ -4976,13 +5043,69 @@
   function ccStatusHtml(m) {
     var out = '';
     if (m.reviewed_by) out += '<p class="cc-mark" id="ccReviewed" data-reviewed-by="' + esc(m.reviewed_by) + '">Left a review ✓</p>';
-    if (CC_STEP[m.step] && m.kind !== 'none' && m.kind !== 'hold') out += '<p class="cc-step" id="ccStep">' + esc(CC_STEP[m.step]) + '</p>';
+    if (ccStepWords(m) && m.kind !== 'none' && m.kind !== 'hold') out += '<p class="cc-step" id="ccStep">' + esc(ccStepWords(m)) + '</p>';
     if (m.kind === 'hold') {
       var words = m.hold === 'ALREADY_REVIEWED' ? (m.thanked ? 'Thank-you sent.' : '') : (CC_HOLD[m.hold] || '');
       if (words) out += '<p class="run-wait cc-hold" id="ccHold">' + esc(words) + '</p>';
     }
     if (m.kind === 'linksent' && m.says) out += '<p class="run-wait" id="ccLinkSent">' + esc(m.says) + '</p>';
+    /* WHAT THE DRIVER HEARD AT THE DOOR (referral-followup-1): "Asked at the door: said yes", once. */
+    if (m.referral && m.referral.door_words) {
+      out += '<p class="run-wait cc-door" id="ccDoor" data-door="' + esc(m.referral.stage || '') + '">' + esc(m.referral.door_words) + '</p>';
+    }
     return out;
+  }
+  /* "WHO DID YOU SHARE IT WITH?" (referral-followup-1, owner 2026-10-20). After the referral ask went out, or when the
+     customer told the driver yes at the door: the names already given, and They gave us names, which opens a name and
+     a phone (and Add another). Each saved name is a lead tied to this customer, on TODAY's Referral leads with its first
+     text ready. Nothing is texted from here. */
+  function ccNamesState() { if (!state.ccNames) state.ccNames = {}; return state.ccNames; }
+  var LEAD_STATUS_WORDS = { OPEN: 'on Referral leads', TEXTED: 'texted', SKIPPED: 'skipped' };
+  function ccReferralHtml(m) {
+    var rf = m.referral;
+    if (!rf || !rf.names_open) return '';
+    var leads = rf.leads || [];
+    var form = ccNamesState()[m.order_id] || null;
+    var out = '<div class="cc-names" id="ccNames" data-order="' + esc(m.order_id) + '">' +
+      '<p class="cc-q" id="ccNamesQ">Who did you share it with?</p>';
+    if (leads.length) {
+      out += '<ul class="cc-leads" id="ccLeads">' + leads.map(function (l) {
+        return '<li class="cc-lead" data-status="' + esc(l.status || '') + '">' + esc(l.name) +
+          (l.phone ? ' · ' + esc(phoneWords(l.phone) || l.phone) : '') + ' · ' + esc(LEAD_STATUS_WORDS[l.status] || '') + '</li>';
+      }).join('') + '</ul>';
+    }
+    if (!form) {
+      return out + '<div class="cc-answers"><button type="button" class="btn-quiet2" data-act="cc-names" data-order="' + esc(m.order_id) + '">' +
+        (leads.length ? 'They gave us more names' : 'They gave us names') + '</button></div></div>';
+    }
+    out += form.rows.map(function (r, i) {
+      return '<div class="cc-nm-row" data-i="' + i + '">' +
+        '<label class="cc-nm-l">Name<input class="cc-nm-in cc-nm-name" type="text" autocomplete="off" autocapitalize="words" value="' + esc(r.name || '') + '"></label>' +
+        '<label class="cc-nm-l">Phone<input class="cc-nm-in cc-nm-phone" type="tel" inputmode="tel" autocomplete="off" value="' + esc(r.phone || '') + '"></label>' +
+      '</div>';
+    }).join('') +
+      '<button type="button" class="btn-text btn-text--left" data-act="cc-names-add" data-order="' + esc(m.order_id) + '">Add another</button>' +
+      '<div class="cc-answers">' +
+        '<button type="button" class="btn-quiet2" data-act="cc-names-cancel" data-order="' + esc(m.order_id) + '">Cancel</button>' +
+        '<button type="button" class="btn-quiet2 cc-names-save" data-act="cc-names-save" data-order="' + esc(m.order_id) + '">Save names</button>' +
+      '</div>';
+    return out + '</div>';
+  }
+  function focusFirstName() {
+    setTimeout(function () {
+      var ins = document.querySelectorAll('.cc-names .cc-nm-name');
+      var i = ins.length ? ins[ins.length - 1] : null;
+      if (i && !i.value) i.focus();
+    }, 0);
+  }
+  /* What is typed in the open form, kept when it is drawn again (Add another). */
+  function ccNamesRead(t) {
+    var box = t && t.closest ? t.closest('.cc-names') : null;
+    if (!box) return [];
+    return [].map.call(box.querySelectorAll('.cc-nm-row'), function (row) {
+      var n = row.querySelector('.cc-nm-name'), ph = row.querySelector('.cc-nm-phone');
+      return { name: n ? String(n.value || '').trim() : '', phone: ph ? String(ph.value || '').trim() : '' };
+    });
   }
   /* Step 2's question: three ordinary answers, none of them the main button. */
   function ccAnswerHtml(m) {
@@ -5064,7 +5187,7 @@
       body = '<div class="cc-answers">' +
         '<button type="button" class="btn-quiet2" data-act="cc-noanswer" data-order="' + esc(m.order_id) + '">No answer yet</button></div>';
     }
-    box.innerHTML = open + ' data-phase="item">' + ccFactsHtml(m) + ccStatusHtml(m) + body + ccReviewLinksHtml(m) + ccSentHtml(m) +
+    box.innerHTML = open + ' data-phase="item">' + ccFactsHtml(m) + ccStatusHtml(m) + body + ccReferralHtml(m) + ccReviewLinksHtml(m) + ccSentHtml(m) +
       '<div class="cc-foot"><button type="button" class="btn-text btn-text--left" data-act="order-edit" data-id="' + esc(m.order_id) + '">Open the order</button></div>' +
       '</div>';
   }
@@ -5110,6 +5233,32 @@
       ccPost(orderId, { review: 'ALREADY_REVIEWED' }).then(function () { return ccAfter(orderId, 'Recorded: they left a review', inRun, false); }).catch(fail);
       return true;
     }
+    /* THEY GAVE US NAMES (referral-followup-1). Opening, adding a row and cancelling only change this screen. */
+    var repaint = function () { if (inRun) paintRunIfOn(); else ccPaintSheet(); };
+    var names = ccNamesState();
+    if (act === 'cc-names') { names[orderId] = { rows: [{ name: '', phone: '' }] }; repaint(); focusFirstName(); return true; }
+    if (act === 'cc-names-add') {
+      names[orderId] = { rows: ccNamesRead(t).concat([{ name: '', phone: '' }]) };
+      repaint(); focusFirstName();
+      return true;
+    }
+    if (act === 'cc-names-cancel') { delete names[orderId]; repaint(); return true; }
+    if (act === 'cc-names-save') {
+      var rows = ccNamesRead(t).filter(function (r) { return r.name || r.phone; });
+      if (!rows.length) { toast('Type a name and a phone number'); return true; }
+      var bad = rows.filter(function (r) { return !r.name || String(r.phone).replace(/[^0-9]/g, '').length < 10; })[0];
+      if (bad) { names[orderId] = { rows: ccNamesRead(t) }; toast(!bad.name ? 'Each phone number needs a name' : 'Each name needs a 10-digit phone number'); return true; }
+      t.disabled = true; t.textContent = 'Saving…';
+      ccPost(orderId, { referral_leads: rows }).then(function (r) {
+        delete names[orderId];
+        var res = (r && r.referral_leads) || {};
+        var n = (res.added || []).length;
+        loadTodayLeads();
+        return ccAfter(orderId, n ? (n === 1 ? 'Saved. 1 name is on Referral leads' : 'Saved. ' + n + ' names are on Referral leads')
+          : 'Already saved', inRun, false);
+      }).catch(function (e) { t.disabled = false; t.textContent = 'Save names'; fail(e); });
+      return true;
+    }
     /* Texting and copying from the sheet (the run page has its own run-text / run-copy / run-sent). */
     var c = state.cc;
     if (!inSheet || !c || c.order_id !== orderId) return true;
@@ -5132,7 +5281,7 @@
       var type = MSGQ_DAY_AFTER[m.step];
       if (!type) { toast('Nothing to record for this one'); return true; }
       t.disabled = true; t.textContent = 'Recording…';
-      ccPost(orderId, { type: type, body_text: text, confirm_sent: true, channel: 'SMS' }).then(function (r) {
+      ccPost(orderId, { type: type, body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!m.referral_ask }).then(function (r) {
         return ccAfter(orderId, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent', false, false);
       }).catch(function (e) { t.disabled = false; t.textContent = 'I sent it'; fail(e); });
       return true;
@@ -5374,6 +5523,7 @@
       paintDailyPlan('dailyPlanBody');
       loadTodayFollowups();
       loadTodayAnswers();
+      loadTodayLeads();
     }, 0); };
     todayP.then(afterToday, afterToday);
     todayP.then(function (d) {
@@ -6955,9 +7105,9 @@
      request, right after their check-in) loads from the same shared truth Lyle and Bray both read.
      This replaced the old follow-up sheet (a list of textareas) and the three-message review conversation.
      ========================================================================= */
-  var DA_STEP = { FOLLOW_UP: 'TEXT 1 · CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU' };
-  var DA_SENT = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT' };
-  var DA_TYPES = { FOLLOW_UP: 1, REVIEW_REQUEST: 1, THANK_YOU: 1 };
+  var DA_STEP = { FOLLOW_UP: 'TEXT 1 · CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'REFERRAL ASK' };
+  var DA_SENT = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT', REFERRAL_ASK: 'REFERRAL_ASK_SENT' };
+  var DA_TYPES = { FOLLOW_UP: 1, REVIEW_REQUEST: 1, THANK_YOU: 1, REFERRAL_ASK: 1 };
   function daFirstName(it) {
     var n = String(it.display_name || it.customer_name || '').trim().split(/\s+/)[0] || 'Customer';
     return n.charAt(0).toUpperCase() + n.slice(1);
@@ -6998,8 +7148,9 @@
     }
     var left = da.items.length;
     var pos = Math.max(1, (da.total || left) - left + 1);
-    var by = it.driver_first_name && it.type !== 'THANK_YOU' ? ' · Delivered by ' + esc(it.driver_first_name) : '';
-    var day = it.type === 'THANK_YOU' ? ' · Reviewed us' : (it.delivered_weekday ? ' · ' + esc(it.delivered_weekday) : '');
+    var reviewedStep = it.type === 'THANK_YOU' || it.type === 'REFERRAL_ASK';
+    var by = it.driver_first_name && !reviewedStep ? ' · Delivered by ' + esc(it.driver_first_name) : '';
+    var day = reviewedStep ? ' · Reviewed us' : (it.delivered_weekday ? ' · ' + esc(it.delivered_weekday) : '');
     var step = it.type;
     var key = it.key;
     var went = !!da.went[key];
@@ -7082,7 +7233,7 @@
     }
     if (act === 'da-sent') {
       api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: DA_SENT[it.type],
-        body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (r) {
+        body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!it.referral_ask } }).then(function (r) {
         /* The check-in done, the same customer's review request is the next screen (if they are eligible). */
         return daAfter(it, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent',
           it.type === 'FOLLOW_UP');
@@ -7236,7 +7387,8 @@
                     outcomeBtn(o.id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
                     outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
                   '</div>')
-            : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed' : (fu.step === 'REVIEW_REQUEST' ? (fu.link_already_sent ? 'Review link already sent' : 'Ask for a review') : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
+            : '<strong>' + (fu.step === 'THANK_YOU' ? (fu.referral && fu.referral.ask_in_text ? 'Thank them and ask for referrals' : 'A thank-you is owed')
+              : fu.step === 'REFERRAL_ASK' ? 'Ask for referrals' : (fu.step === 'REVIEW_REQUEST' ? (fu.link_already_sent ? 'Review link already sent' : 'Ask for a review') : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
           (reviewLine ? '<br><span class="sub">' + esc(reviewLine) + '</span>' : '') +
           (fu.step
             ? '<br><button type="button" class="btn btn--quiet" data-act="dayafter-open" data-id="' + esc(o.id) +
@@ -11494,6 +11646,8 @@
     /* follow-up-card-1: opening the customer card, copying the number or the words, and opening the texting app only
        look. Happy / Problem / No answer yet / They left a review / I sent it record something and keep the guard. */
     'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
+    /* referral-followup-1: opening the names form, adding a row, cancelling only change the screen. Save names records. */
+    'cc-names': 1, 'cc-names-add': 1, 'cc-names-cancel': 1,
     'help-texting': 1, 'help-batch': 1, 'help-add-order': 1, 'help-call': 1, 'help-learn': 1, 'help-alerts': 1, 'help-more': 1, 'help-lock': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).

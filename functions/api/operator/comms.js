@@ -8,6 +8,9 @@
                                       (+ whole: true → the whole delivery's day-after, followups-card-1)
      POST { order_id, snooze }      → hold the check-in until tomorrow
      POST { order_id, review: 'ALREADY_REVIEWED' | 'NOT_NOW' } → the review request's two non-sends
+     POST { order_id, type: 'REFERRAL_ASK_SENT' | 'THANK_YOU_SENT', referral_ask, ... } → step 3, the referral ask
+                                      (a thank-you whose words are the ask records REFERRAL_ASK_SENT as well)
+     POST { order_id, referral_leads: [{ name, phone }] } → "They gave us names": each a lead on this order
 
    THE DAY-AFTER QUEUE ITSELF IS READ FROM /api/operator/messages (day-after-1): one shared queue for
    Bray and Lyle, keyed on the delivery. The old ?follow_ups=1 read is gone with the sheet that used it.
@@ -26,10 +29,15 @@ import { newId, nowIso } from '../../_lib/db.mjs';
 import { deliveredBy } from '../../_lib/delivered-by.mjs';
 import { discharge } from '../../_lib/obligations.mjs';
 import { businessToday, tomorrowOf } from '../../_lib/business-date.mjs';
+import { REFERRAL_ASK_SENT, addLeads } from '../../_lib/referral-followup.mjs';
 
 /* The day-after sends: one of each per delivery, ever. A second tap, or the other owner's phone,
    finds the first and says who sent it and when. */
-const ONCE_PER_DELIVERY = new Set([FOLLOW_UP_SENT, REVIEW_REQUEST_SENT, THANK_YOU_SENT]);
+const ONCE_PER_DELIVERY = new Set([FOLLOW_UP_SENT, REVIEW_REQUEST_SENT, THANK_YOU_SENT, REFERRAL_ASK_SENT]);
+
+/* THE THANK-YOU THAT IS ALSO THE ASK (referral-followup-1): the card says so (`referral_ask`), and the words say so
+   too, whichever screen sent them. */
+const isReferralAsk = (body) => body.referral_ask === true || /share our information/i.test(String(body.body_text || ''));
 
 function tomorrowIso() {
   return tomorrowOf(businessToday());
@@ -195,6 +203,17 @@ export const onRequestPost = handler(async (context) => {
     return badRequest('review must be ALREADY_REVIEWED or NOT_NOW');
   }
 
+  /* "WHO DID YOU SHARE IT WITH?" (referral-followup-1): Lyle types the names and numbers the customer gave. Each is a
+     REFERRAL_LEAD on this order, tied to the customer who sent them; nothing is texted. */
+  if (Array.isArray(body.referral_leads)) {
+    const r = await addLeads(db, { orderId: body.order_id, leads: body.referral_leads,
+      actorId: (actor && actor.identity) || 'operator' });
+    if (!r.added.length && !r.already.length) {
+      return badRequest(r.refused.length ? r.refused[0].why : 'Add at least one name and phone number');
+    }
+    return ok({ referral_leads: r, message_sent_by_hsf: false });
+  }
+
   /* HELD UNTIL TOMORROW (day-after-1). Not a decision about the customer, only about today: the whole delivery
      leaves today's list and comes back on the next business day. */
   if (body.snooze) {
@@ -296,7 +315,19 @@ export const onRequestPost = handler(async (context) => {
         by: (actor && actor.identity) || 'operator', evidence: tid }).catch(() => null);
     }
   }
-  return ok({ recorded: rec, type, message_sent_by_hsf: false });
+  /* STEP 3 RODE ON THE THANK-YOU (referral-followup-1): once per delivery, like every day-after send. */
+  let referral = null;
+  if (type === THANK_YOU_SENT && isReferralAsk(body)) {
+    const had = await db.prepare(
+      `SELECT id FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' LIMIT 1`)
+      .bind(body.order_id, REFERRAL_ASK_SENT).first().catch(() => null);
+    if (!had) {
+      /* Channel NONE: the text itself is the THANK_YOU_SENT row above, so Texts already sent shows it once. */
+      referral = await recordCommunication(db, { orderId: body.order_id, routeStopId, type: REFERRAL_ASK_SENT,
+        channel: 'NONE', bodyText: null, actorId: (actor && actor.identity) || 'operator' });
+    }
+  }
+  return ok({ recorded: rec, type, referral_ask: referral, message_sent_by_hsf: false });
 });
 
 /* The business day an action counts from: today in Georgia, or the test clock where test controls are on

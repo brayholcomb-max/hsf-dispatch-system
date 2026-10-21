@@ -33,6 +33,7 @@ import { dayAfterDueDate, isDayAfterDue, completeDayOf, deliveredWhen, overdueWo
          STEPS, WINDOW_DAYS } from '../../functions/_lib/customer-follow-up.mjs';
 import { REVIEW_LINK, reviewRequestText } from '../../functions/_lib/review-request.mjs';
 import { thankYouText } from '../../functions/_lib/review-match.mjs';
+import { referralAskText } from '../../functions/_lib/referral-followup.mjs';
 import { resolveRecovery, RESOLUTIONS } from '../../functions/_lib/service-recovery-close.mjs';
 import { ownerOf, AREAS, OWNERS } from '../../functions/_lib/task-ownership.mjs';
 const messagesApi = await import('../../functions/api/operator/messages.js');
@@ -227,7 +228,9 @@ console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, 
   ok('24. no incentive wording to the customer (no discount, free, bonus, gift, credit, $, coupon, reward, enter to win)',
     !/discount|free|bonus|gift|credit|\$|coupon|reward|win\b|raffle|off your|% off/i.test(all.join(' ')), all.filter((t) => /discount|free|bonus|gift|credit|\$|coupon|reward/i.test(t)));
   ok('    nor a request for particular content (mention, driver, name)', !/mention|by name|driver/i.test(review.draft));
-  ok('    the thank-you is the existing reviewer thank-you, not an incentive', /Thank you so much for taking the time to leave us a review/.test(thank.draft) && !/\$|free|discount/i.test(thank.draft), thank.draft);
+  ok('    the thank-you is step 3, the owner\'s referral ask: no incentive, nothing about the driver',
+    /Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood\? Here's our contact info: highschoolfirewood\.com, \(404\) 698-1463\.$/.test(thank.draft) &&
+    !/\$|free|discount|driver|Silas|Conrad/i.test(thank.draft), thank.draft);
 }
 function walk(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(dir + '/' + e.name) : [dir + '/' + e.name]);
@@ -354,14 +357,18 @@ console.log('\n== 21. ALREADY REVIEWED stops the requests and makes ONE thank-yo
   eq('marked (not a send, so no confirm needed)', mark.status, 200);
   let it = itemOf(await queue(db, 'BRAY', SUN), o);
   eq('the request stops and a thank-you is due, once', it.map((i) => i.type), ['THANK_YOU']);
-  eq('   in the existing reviewer thank-you words', it[0].draft, thankYouText('Nancy Fields', 'BRAY', 'Ms.'));
+  eq('   in the words of step 3, the referral ask (referral-followup-1), signed by Bray', it[0].draft, referralAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'BRAY'));
+  ok('   which opens with the greeting and Bray\'s name', /^Hi Ms\. Fields, this is Bray with High School Firewood\. Thank you so much for the review!/.test(it[0].draft), it[0].draft);
+  eq('   Lyle sees it signed by Lyle', itemOf(await queue(db, 'OPERATOR', SUN), o)[0].draft, referralAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'OPERATOR'));
   eq('   and Lyle sees the same one', itemOf(await queue(db, 'OPERATOR', SUN), o).map((i) => i.type), ['THANK_YOU']);
   const m2 = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: o, review: 'ALREADY_REVIEWED' } });
   ok('   marking it twice records one mark', m2.data.already === true && comms(raw, o, 'REVIEW_ALREADY_REVIEWED').length === 1);
   const sent = await send(db, 'BRAY', o, 'THANK_YOU_SENT', it[0].draft);
   eq('sending the thank-you records it', sent.status, 200);
+  eq('   and, since its words were the ask, one REFERRAL_ASK_SENT beside it', comms(raw, o, 'REFERRAL_ASK_SENT').length, 1);
   eq('   and then nothing is owed for that delivery, ever', itemOf(await queue(db, 'BRAY', SUN), o).length, 0);
   eq('   a second thank-you is refused as already sent', (await send(db, 'OPERATOR', o, 'THANK_YOU_SENT', 'x')).data.already, true);
+  eq('   and records no second ask', comms(raw, o, 'REFERRAL_ASK_SENT').length, 1);
   eq('   no review request is ever recorded for them', comms(raw, o, 'REVIEW_REQUEST_SENT').length, 0);
 
   /* a MATCHED review does the same without anybody marking it */
@@ -371,6 +378,11 @@ console.log('\n== 21. ALREADY REVIEWED stops the requests and makes ONE thank-yo
   eq('a review MATCHED to a delivery makes the same single thank-you due', itemOf(await queue(db, 'BRAY', SUN), m).map((i) => i.type), ['THANK_YOU']);
   await send(db, 'BRAY', m, 'THANK_YOU_SENT', 'x');
   eq('   and sending it also closes the review\'s own one-per-review record', raw.prepare('SELECT COUNT(*) n FROM review_thankyous WHERE review_event_id = ?').get('rev_m').n, 1);
+  /* A thank-you sent with other words (here 'x') did not ask: step 3 is offered on its own, once. */
+  eq('   thanked in other words, never asked: step 3 on its own, the referral ask', itemOf(await queue(db, 'BRAY', SUN), m).map((i) => i.type), ['REFERRAL_ASK']);
+  await send(db, 'BRAY', m, 'REFERRAL_ASK_SENT', referralAskText({ customer_name: 'Mara Matched' }, 'BRAY'));
+  eq('   and once it is sent nothing more is owed', itemOf(await queue(db, 'BRAY', SUN), m).length, 0);
+  eq('   a second ask is refused as already sent', (await send(db, 'OPERATOR', m, 'REFERRAL_ASK_SENT', 'x')).data.already, true);
   const poor = delivery(raw, { name: 'Pia Poor' });
   ins(raw, 'review_events', { id: 'rev_p', source: 'GOOGLE', rating: 2, imported_at: NOW });
   ins(raw, 'review_matches', { id: 'mat_p', review_event_id: 'rev_p', order_id: poor, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: NOW });
@@ -506,6 +518,72 @@ console.log('\n== the owner: one follow-ups card for Bray AND Lyle, on top, neve
   const busyCard = await cardOf('BRAY');
   ok('on a busy TODAY (' + busyTrucks + ' other cards) the follow-ups card still lists both', busyCard.owed === 2 && busyCard.rows.length === 1, busyCard.title);
   ok('   (and the cap really was in play)', busyTrucks >= 40 || (busy.needs_more || busy.more || 0) > 0 || (busy.needs_you || []).length >= 40, (busy.needs_you || []).length);
+}
+
+/* =================================================================== step 3: ask for referrals (referral-followup-1) */
+console.log('\n== step 3: the referral ask, once a season; the driver at the door; the names they gave ==');
+{
+  const { raw, db } = world();
+  const leadsApi = await import('../../functions/api/operator/referral-leads.js');
+  const doorNote = (id, payload, at = SAT + 'T19:02:00.000Z') => ins(raw, 'completion_events', { event_id: 'note_' + id,
+    route_stop_id: 'stp_' + id, event_type: 'NOTE', event_payload_json: JSON.stringify({ kind: 'REFERRAL_ASK', at, ...payload }),
+    client_created_at: at, server_received_at: at });
+  const mark = (id) => call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: id, review: 'ALREADY_REVIEWED' } });
+
+  /* The same customer (one phone) on two deliveries this season: asked on the first, only thanked on the second. */
+  const first = delivery(raw, { name: 'Rhea Repeat', phone: '404-555-7001', day: SAT });
+  await send(db, 'BRAY', first, 'FOLLOW_UP_SENT', 'x'); await mark(first);
+  const ask = itemOf(await queue(db, 'BRAY', SUN), first)[0];
+  ok('the first thank-you of the season is the ask', ask && ask.type === 'THANK_YOU' && ask.referral_ask === true && /share our information/.test(ask.draft), ask);
+  await send(db, 'BRAY', first, 'THANK_YOU_SENT', ask.draft);
+  const second = delivery(raw, { name: 'Rhea Repeat', phone: '(404) 555-7001', day: MON });
+  await mark(second);
+  const thanks = itemOf(await queue(db, 'BRAY', '2031-05-20'), second)[0];
+  ok('a second delivery the same season: only thanked, never asked twice', thanks && thanks.type === 'THANK_YOU' && !thanks.referral_ask &&
+    thanks.draft === thankYouText('Rhea Repeat', 'BRAY'), thanks);
+
+  /* The driver asked at the door. */
+  const yes = delivery(raw, { name: 'Yara Yes', phone: '404-555-7002' });
+  doorNote(yes, { answer: 'YES', sent: false });
+  const no = delivery(raw, { name: 'Noel No', phone: '404-555-7003' });
+  doorNote(no, { answer: 'NO', sent: false });
+  await mark(yes); await mark(no);
+  const fy = (await call(orderApi, 'Get', db, { path: '/orders/' + yes, params: { orderId: yes } })).data.follow_up;
+  eq('door yes: "Asked at the door: said yes", straight to the names question, and the thank-you is not the ask again',
+    [fy.referral.door_words, fy.referral.names_open, fy.referral.ask_in_text, fy.text], ['Asked at the door: said yes.', true, false, thankYouText('Yara Yes', 'BRAY')]);
+  const fn = (await call(orderApi, 'Get', db, { path: '/orders/' + no, params: { orderId: no } })).data.follow_up;
+  eq('door no: "Asked at the door: said no", no ask and no names question', [fn.referral.door_words, fn.referral.names_open, fn.referral.ask_in_text],
+    ['Asked at the door: said no.', false, false]);
+
+  /* They gave us names. */
+  const add = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: yes, referral_leads: [
+    { name: 'Sarah Jones', phone: '404-555-8801' }, { name: 'Tom Hill', phone: '(770) 555-8802' }, { name: 'No Number', phone: '12' }] } });
+  eq('two leads saved, the one without a real number refused', [add.status, add.data.referral_leads.added.length, add.data.referral_leads.refused.length], [200, 2, 1]);
+  const again = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: yes, referral_leads: [{ name: 'Sarah J', phone: '4045558801' }] } });
+  eq('the same number again is not a second lead', [again.data.referral_leads.added.length, again.data.referral_leads.already.length], [0, 1]);
+  const rows = raw.prepare("SELECT * FROM communication_events WHERE type = 'REFERRAL_LEAD' ORDER BY occurred_at").all();
+  ok('each lead is a REFERRAL_LEAD on the referring order, OPEN, sent by nobody', rows.length === 2 && rows.every((r) => r.order_id === yes && r.status === 'OPEN' && r.channel === 'NONE'), rows);
+  const list = (who) => call(leadsApi, 'Get', db, { path: '/referral-leads', who });
+  const lj = (await list('OPERATOR')).data, lb = (await list('BRAY')).data;
+  eq('Referral leads lists both, with who referred them', lj.leads.map((l) => [l.name, l.referred_by]), [['Sarah Jones', 'Yara Yes'], ['Tom Hill', 'Yara Yes']]);
+  eq('the first text, signed by Lyle', lj.leads[0].draft, 'Hi Sarah, this is Lyle with High School Firewood. Yara Yes thought you might be interested in firewood. ' +
+    'We are a local high school crew that delivers and stacks firewood. You can order at highschoolfirewood.com, or call or text (404) 698-1463.');
+  ok('   and by Bray for Bray', /^Hi Sarah, this is Bray with High School Firewood\./.test(lb.leads[0].draft), lb.leads[0].draft);
+  ok('   no discount, nothing about a driver, nothing unfinished', lj.leads.every((l) => !/discount|free|\$|driver/i.test(l.draft) && !UNFINISHED.test(l.draft)));
+  const fy2 = (await call(orderApi, 'Get', db, { path: '/orders/' + yes, params: { orderId: yes } })).data.follow_up;
+  eq('the customer\'s card lists the names they gave', fy2.referral.leads.map((l) => [l.name, l.status]), [['Sarah Jones', 'OPEN'], ['Tom Hill', 'OPEN']]);
+
+  const close = (who, body) => call(leadsApi, 'Post', db, { path: '/referral-leads', who, body });
+  eq('I sent it needs confirm_sent', (await close('OPERATOR', { lead_id: lj.leads[0].id, action: 'SENT', body_text: lj.leads[0].draft })).status, 400);
+  const sent = await close('OPERATOR', { lead_id: lj.leads[0].id, action: 'SENT', body_text: lj.leads[0].draft, confirm_sent: true });
+  eq('I sent it closes the lead for both', [sent.status, sent.data.status], [200, 'TEXTED']);
+  eq('   a second tap (Bray) is told it is done', (await close('BRAY', { lead_id: lj.leads[0].id, action: 'SENT', body_text: 'x', confirm_sent: true })).data.already, true);
+  await close('BRAY', { lead_id: lj.leads[1].id, action: 'SKIP' });
+  eq('Skip closes the other; nothing is left to text', (await list('BRAY')).data.count, 0);
+  const kept = JSON.parse(raw.prepare('SELECT body_text FROM communication_events WHERE id = ?').get(lj.leads[0].id).body_text);
+  ok('the words Lyle sent are kept on the lead, with who and when', kept.text === lj.leads[0].draft && kept.texted_by === 'OPERATOR' && !!kept.texted_at, kept);
+  eq('no SENT row is written on the referrer\'s order for a friend\'s text', raw.prepare(
+    "SELECT COUNT(*) n FROM communication_events WHERE order_id = ? AND status = 'SENT' AND type LIKE 'REFERRAL%'").get(yes).n, 0);
 }
 
 /* =================================================================== the 24-hour path is gone */

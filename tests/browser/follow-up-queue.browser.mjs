@@ -223,7 +223,7 @@ ok('  and no per-customer follow-up card survives anywhere on it',
   /* THE CUSTOMER CARD (follow-up-card-1): the page has the phone to call or copy, the facts and the step. */
   ok('  the page is the customer card: the phone, Copy number, the address, the step',
     await waitFor(`/^\\d{3}-\\d{3}-\\d{4}$/.test((document.getElementById('ccTel')||{}).textContent||'') && !!document.querySelector('#todayRunPg [data-act="cc-copy-num"]') &&
-      document.querySelectorAll('#todayRunPg .cc-fact').length >= 2 && /^Step [12] of 2: /.test((document.getElementById('ccStep')||{}).textContent||'')`, 20000),
+      document.querySelectorAll('#todayRunPg .cc-fact').length >= 2 && /^Step [12] of 3: /.test((document.getElementById('ccStep')||{}).textContent||'')`, 20000),
     await js(`(document.querySelector('#todayRunPg .run')||{}).innerText||''`));
   await js(`(function(){ var b=document.getElementById('backBtn'); if (b && !b.hidden) b.click(); return 1; })()`);
   ok('  never showing a machine word', !/CUSTOMER_FOLLOW_UP|BACKLOG|undefined/.test(words), words.slice(0, 300));
@@ -355,9 +355,9 @@ await chrome.screenshot('fq-queue-after-390');
      d.data.follow_up.step === 'REVIEW_REQUEST' && d.data.follow_up.review_state === 'REQUEST_DUE', d.data.follow_up);
   /* THE CUSTOMER CARD (follow-up-card-1): an answer already on the record is not asked again; step 2 is the review ask. */
   await js(`window.__hsfOpenPath('follow', ${JSON.stringify(quiet)}); 1`);
-  ok('  on the Follow-up texts page: Step 2 of 2, the review ask straight away (no How did they answer?)',
+  ok('  on the Follow-up texts page: Step 2 of 3, the review ask straight away (no How did they answer?)',
     await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run[data-run="follow"]'); return p && p.getAttribute('data-order') === ${JSON.stringify(quiet)} &&
-      p.getAttribute('data-kind') === 'send' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' &&
+      p.getAttribute('data-kind') === 'send' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' &&
       !document.getElementById('ccQuestion') && /g\\.page\\/r\\//.test((document.getElementById('runText')||{}).textContent||''); })()`, 20000),
     await js(`(document.querySelector('#todayRunPg .run')||{}).innerText||''`));
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','messages-open'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
@@ -488,9 +488,13 @@ for (const n of [1, 3, 4, 5, 6]) {
         reason: 'Fixture cleanup — browser/follow-up-queue' } });
     }
   }
-  for (const f of (await call('/api/operator/messages?type=DAY_AFTER')).data.items || []) {
-    await call('/api/operator/comms', { body: { order_id: f.order_id, type: f.type === 'THANK_YOU' ? 'THANK_YOU_SENT' : 'REVIEW_REQUEST_SENT',
-      body_text: 'fixture cleanup', confirm_sent: true } });
+  /* Twice: a thank-you sent in other words leaves step 3, the referral ask, owed on its own (referral-followup-1). */
+  for (let pass = 0; pass < 2; pass++) {
+    for (const f of (await call('/api/operator/messages?type=DAY_AFTER')).data.items || []) {
+      await call('/api/operator/comms', { body: { order_id: f.order_id,
+        type: f.type === 'THANK_YOU' ? 'THANK_YOU_SENT' : (f.type === 'REFERRAL_ASK' ? 'REFERRAL_ASK_SENT' : 'REVIEW_REQUEST_SENT'),
+        body_text: 'fixture cleanup', confirm_sent: true } });
+    }
   }
   const now = await call('/api/operator/messages?type=DAY_AFTER');
   ok('the queue empties once everyone is dealt with', now.data.items.length === 0, now.data.items.length);

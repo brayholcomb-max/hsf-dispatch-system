@@ -251,5 +251,81 @@ console.log('\n== the words, with nothing to go on ==');
      /this is High School Firewood\./.test(b) && !/Bray|Lyle/.test(b), b);
 }
 
+console.log('\n== step 3 of 3, ask for referrals (referral-followup-1, owner 2026-10-20) ==');
+{
+  const { raw, db } = world();
+  const b = driver(raw, 'Bowman Jolliffe');
+  const note = (sid, payload) => ins(raw, 'completion_events', { event_id: 'ev_note' + (++seq), route_stop_id: sid, event_type: 'NOTE',
+    event_payload_json: JSON.stringify({ kind: 'REFERRAL_ASK', ...payload }), client_created_at: YESTERDAY + 'T17:35:00.000Z', server_received_at: YESTERDAY + 'T17:35:00.000Z' });
+
+  /* Marked "They left a review": the thank-you is the ask. */
+  const o = order(raw, { name: 'Kara Kline' });
+  delivered(raw, o, b);
+  comm(raw, o, FOLLOW_UP_SENT, YESTERDAY + 'T20:00:00.000Z');
+  comm(raw, o, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  let f = await stateOf(db, raw, o);
+  eq('a known review: the thank-you step, and its words are the referral ask', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.THANK_YOU, 'DUE', true]);
+  eq('  the owner\'s words, signed by Bray', f.text, "Hi Kara, this is Bray with High School Firewood. Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463.");
+  ok('  no discount and nothing about the driver', !/discount|free|\$|Bowman|driver/i.test(f.text), f.text);
+  eq('  no names question before the ask', f.referral.names_open, false);
+  comm(raw, o, 'THANK_YOU_SENT', TODAY + 'T09:30:00.000Z');
+  comm(raw, o, 'REFERRAL_ASK_SENT', TODAY + 'T09:30:00.000Z');
+  f = await stateOf(db, raw, o);
+  eq('asked: nothing more is owed, and the card asks Who did you share it with?', [f.step, f.referral.stage, f.referral.names_open], [null, 'ASKED', true]);
+
+  /* The same customer (same phone) on another delivery this season: thanked, not asked again. */
+  const again = order(raw, { name: 'Kara Kline' });
+  raw.prepare('UPDATE orders SET phone = ? WHERE id = ?').run(rowOf(raw, o).phone.replace(/[^0-9]/g, ''), again);
+  delivered(raw, again, b);
+  comm(raw, again, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T10:00:00.000Z', 'RECORDED');
+  f = await stateOf(db, raw, again);
+  eq('the same phone again this season: only thanked', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.THANK_YOU, 'ASKED_THIS_SEASON', false]);
+  ok('  in the plain thank-you words', /Thank you so much for taking the time to leave us a review/.test(f.text), f.text);
+  /* ... and next season, asked again. */
+  f = await stateOf(db, raw, again, '2027-09-20');
+  eq('  next season (from July) the ask is offered again', f.referral.stage, 'DUE');
+
+  /* Thanked before step 3 existed (or from the reviews screen): step 3 on its own, within the window. */
+  const old = order(raw, { name: 'Lena Lark' });
+  delivered(raw, old, b);
+  comm(raw, old, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  comm(raw, old, 'THANK_YOU_SENT', TODAY + 'T08:05:00.000Z');
+  f = await stateOf(db, raw, old);
+  eq('thanked, never asked: REFERRAL_ASK, the ask alone', [f.step, f.referral.ask_in_text], [STEPS.REFERRAL_ASK, true]);
+  ok('  the same words', /^Hi Ms\. Lark, this is Bray with High School Firewood\. Thank you so much for the review!/.test(f.text), f.text);
+  f = await stateOf(db, raw, old, addDays(YESTERDAY, WINDOW_DAYS + 2));
+  eq('  past the follow-up window it is not offered', [f.step, f.hold], [null, 'EXPIRED']);
+
+  /* A poor review: no cheerful thank-you, no ask. */
+  const poor = order(raw, { name: 'Pete Poor' });
+  delivered(raw, poor, b);
+  ins(raw, 'review_events', { id: 'rev_poor', source: 'GOOGLE', rating: 2, review_date: TODAY, imported_at: ts });
+  ins(raw, 'review_matches', { id: 'rm_poor', review_event_id: 'rev_poor', order_id: poor, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: ts });
+  f = await stateOf(db, raw, poor);
+  ok('a 2-star review is never asked for referrals', f.step !== STEPS.REFERRAL_ASK && !f.referral.ask_in_text && f.referral.stage !== 'DUE', f.referral);
+
+  /* The driver at the door. */
+  const yes = order(raw, { name: 'Yolanda Yes' });
+  note(delivered(raw, yes, b), { answer: 'YES', sent: true, asked: true });
+  f = await stateOf(db, raw, yes);
+  eq('door yes: said once, and straight to the names question (the check-in is still step 1)',
+    [f.step, f.referral.stage, f.referral.door_words, f.referral.names_open], [STEPS.FOLLOW_UP, 'DOOR_YES', 'Asked at the door: said yes.', true]);
+  const no = order(raw, { name: 'Nina No' });
+  note(delivered(raw, no, b), { answer: 'NO', sent: false, asked: true });
+  comm(raw, no, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  f = await stateOf(db, raw, no);
+  eq('door no: said once, no names question, and the thank-you does not ask',
+    [f.step, f.referral.door_words, f.referral.names_open, f.referral.ask_in_text], [STEPS.THANK_YOU, 'Asked at the door: said no.', false, false]);
+  const away = order(raw, { name: 'Abby Away' });
+  note(delivered(raw, away, b), { answer: 'YES', sent: true, asked: false });
+  f = await stateOf(db, raw, away);
+  eq('nobody home, the driver texted our information: counted as asked, no names question',
+    [f.referral.stage, f.referral.door_words, f.referral.names_open], ['DOOR_TEXTED', 'The driver texted our information (nobody was home).', false]);
+
+  /* The queue counts step 3. */
+  const q = await followUpQueue(db, { today: TODAY, actor: 'BRAY' });
+  ok('the queue counts referral asks on their own', q.by_step.REFERRAL_ASK === 1 && q.items.some((i) => i.order_id === old && i.step === STEPS.REFERRAL_ASK), q.by_step);
+}
+
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);
 process.exit(failures ? 1 : 0);

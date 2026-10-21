@@ -546,7 +546,7 @@ export async function handledLine(db, ev, f = {}, { now = Date.now() } = {}) {
       const left = q ? q.items.filter((i) => DAY_AFTER_TYPES.has(i.type)).length : null;
       if (left === 0) {
         const c = await db.prepare(`SELECT actor_id, occurred_at FROM communication_events
-                                     WHERE type IN ('FOLLOW_UP_SENT','FOLLOW_UP_SKIPPED','REVIEW_REQUEST_SENT','REVIEW_NOT_NOW','REVIEW_ALREADY_REVIEWED','THANK_YOU_SENT')
+                                     WHERE type IN ('FOLLOW_UP_SENT','FOLLOW_UP_SKIPPED','REVIEW_REQUEST_SENT','REVIEW_NOT_NOW','REVIEW_ALREADY_REVIEWED','THANK_YOU_SENT','REFERRAL_ASK_SENT')
                                      ORDER BY occurred_at DESC LIMIT 1`).first().catch(() => null);
         return c ? done('every day-after text was sent or skipped', c.actor_id, c.occurred_at)
           : { open: false, line: 'Already handled: every day-after text was sent or skipped.', by: null, at: null };

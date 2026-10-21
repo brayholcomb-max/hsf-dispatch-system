@@ -3908,6 +3908,18 @@ a.btn-text { display: inline-flex; align-items: center; }
 .cc-name--inline { display: inline-flex; align-items: center; min-height: 2.75rem; vertical-align: middle; }
 .cc-name--inline::after { content: none; }
 
+/* STEP 3, WHO DID YOU SHARE IT WITH? (referral-followup-1, owner 2026-10-20): the names a customer gave, and the form. */
+.cc-door { margin: 0.5rem 0.25rem 0.25rem; }
+.cc-names { margin: 1rem 0 0.5rem; padding-top: 0.25rem; border-top: 0.0625rem solid var(--ds-line); }
+.cc-leads { list-style: none; margin: 0 0.25rem 0.5rem; padding: 0; }
+.cc-lead { padding: 0.5rem 0; border-bottom: 0.0625rem solid var(--ds-line); font-size: 1.0625rem; color: var(--ds-ink); overflow-wrap: anywhere; }
+.cc-lead:last-child { border-bottom: 0; }
+.cc-nm-row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; margin: 0 0.25rem 0.75rem; }
+.cc-nm-l { flex: 1 1 10rem; min-width: 0; display: flex; flex-direction: column; gap: 0.25rem; font-size: 1rem; color: var(--ds-muted); }
+.cc-nm-in { width: 100%; min-height: 3rem; padding: 0.5rem 0.75rem; font: inherit; font-size: 1.1875rem; color: var(--ds-ink);
+  background: #fff; border: 0.0625rem solid var(--ds-line); border-radius: 0.75rem; box-sizing: border-box; }
+.cc-nm-in:focus { outline: 0.1875rem solid var(--ds-red); outline-offset: 0.0625rem; }
+
 /* ---------- DRIVERS: statistics and profit by day (driver-stats-1). rem only: 320 wide and 200% text hold. ---------- */
 .dst-link { margin-bottom: 1rem; }
 .dst-seg { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1rem; }

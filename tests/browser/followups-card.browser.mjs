@@ -13,7 +13,7 @@
  *   - SKIP ALL OLDER THAN 7 DAYS asks first and records skips (nothing is ever sent);
  *   - NOW does not repeat it.
  *   - THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the page carries the phone (big, tap to call) with Copy
- *     number, the address, what was delivered and when, the driver; "Step 1 of 2: check in"; and a step-2 page asks
+ *     number, the address, what was delivered and when, the driver; "Step 1 of 3: check in"; and a step-2 page asks
  *     "How did they answer?" first, Happy bringing up the review request with the Google link.
  * Screenshots: followups-today-390, followups-page-390 (tests/browser/artifacts).
  *
@@ -58,7 +58,7 @@ const D1 = addDays(BUSINESS_TODAY, -1), D4 = addDays(BUSINESS_TODAY, -4), D10 = 
 {
   const pre = (await call('/api/operator/messages?type=DAY_AFTER')).data.items || [];
   for (const it of pre) {
-    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT'], ['REFERRAL_ASK_SENT', 'SENT']]) {
       sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
            VALUES (${lit('ce_fcpre_' + type + it.order_id)}, ${lit(it.order_id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)},
                    datetime('now'), datetime('now'));`);
@@ -201,7 +201,7 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('  Copy number copies it', await waitFor(`(window.__copied||[]).indexOf(${JSON.stringify(card.tel)}) !== -1`, 5000), await js(`JSON.stringify(window.__copied)`));
   ok('  the facts: address, delivered (what and when), driver', /Cardcheck Rd, Cumming/.test(card.facts.Address || '') && /Sophomore|SOPHOMORE/i.test(card.facts.Delivered || '') &&
     /^(Silas|Conrad) Cardcheck/.test(card.facts.Driver || ''), card.facts);
-  eq('  the step label', card.step, 'Step 1 of 2: check in');
+  eq('  the step label', card.step, 'Step 1 of 3: check in');
   eq('  the words are the suggested text', card.label, 'Suggested text');
   ok('  Copy text is beside Text', await js(`!!document.querySelector('#todayRunPg .pg-actions [data-act="run-copy"]')`));
   await lyle.screenshot('followups-page-390');
@@ -260,8 +260,8 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
     /* A STEP-2 PAGE ASKS FIRST (follow-up-card-1): the check-in went out, so how did they answer? Happy brings up the review request. */
     await waitFor(`(document.querySelector('#todayRunPg .run')||{getAttribute:function(){return 'loading';}}).getAttribute('data-kind') !== 'loading'`, 15000);
     if (/^REVIEW_REQUEST:/.test(p.key || '')) {
-      ok('  a step-2 page: "Step 2 of 2: ask for a review", How did they answer?, no Text yet',
-        await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' && !!document.getElementById('ccQuestion') && !document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000),
+      ok('  a step-2 page: "Step 2 of 3: ask for a review", How did they answer?, no Text yet',
+        await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' && !!document.getElementById('ccQuestion') && !document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000),
         await js(`document.querySelector('#todayRunPg .run').outerHTML.slice(0, 900)`));
       await js(`document.querySelector('#todayRunPg [data-act="cc-happy"]').click(); 1`);
       ok('  Happy brings up the review request, with the Google link', await waitFor(`((document.getElementById('runText')||{}).textContent||'').indexOf('https://g.page/r/') !== -1 && !!document.querySelector('#todayRunPg [data-act="run-text"]')`, 15000));

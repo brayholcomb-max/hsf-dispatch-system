@@ -10,7 +10,7 @@
  * Measured at 390, 320 and 200% text, with a hit-test on every button (nothing may sit on one, and nothing
  * may sit under the bottom tab bar).
  * THE CUSTOMER CARD (follow-up-card-1, owner 2026-10-19): the same day-after as two steps on one customer's card, with
- * the phone and Copy number: Step 1 of 2 (check in) -> Copy text -> Did you send it? -> I sent it; Step 2 of 2 asks
+ * the phone and Copy number: Step 1 of 3 (check in) -> Copy text -> Did you send it? -> I sent it; Step 2 of 3 asks
  * How did they answer? first; Happy brings up the review request (Google link), Problem opens a case, No answer yet
  * holds it until tomorrow. Measured at 390, 320 and 200% text.
  *
@@ -58,7 +58,7 @@ const WEEKDAY2 = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Frida
 {
   const pre = (await call('/api/operator/messages?type=DAY_AFTER')).data.items || [];
   for (const it of pre) {
-    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT']]) {
+    for (const [type, status] of [['FOLLOW_UP_SKIPPED', 'SKIPPED'], ['REVIEW_REQUEST_SENT', 'SENT'], ['THANK_YOU_SENT', 'SENT'], ['REFERRAL_ASK_SENT', 'SENT']]) {
       sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
            VALUES (${lit('ce_pre_' + type + it.order_id)}, ${lit(it.order_id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(status)},
                    datetime('now'), datetime('now'));`);
@@ -264,6 +264,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   const header = () => js(`(document.getElementById('daHead')||{}).innerText||''`);
   const step = () => js(`(document.getElementById('daBody')||{}).getAttribute && document.getElementById('daBody').getAttribute('data-da-step')`);
   const done = new Set([NANCY]);
+  let patAsk = false;
   const handled = {};
   for (let guard = 0; guard < 14; guard++) {
     await wait(500);   /* a person reads the next screen; the app also ignores an identical tap inside 350 ms */
@@ -294,12 +295,18 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
       await click('da-reviewed');
       ok('ALREADY REVIEWED stops the request and a THANK-YOU is next for Pat', await waitFor(`document.querySelector('#daBody[data-da-step="THANK_YOU"][data-da-order="${PAT}"]')`, 20000));
       const t = await js(`document.getElementById('daText').innerText`);
-      eq('  the existing reviewer thank-you words', t, 'Hi Pat, this is Bray with High School Firewood. Thank you so much for taking the time to leave us a review. We really appreciate your support of our business and our high school crew!');
+      /* Step 3 (referral-followup-1): the season's first thank-you is the referral ask; if this phone was already asked this
+         season (an earlier suite in the same database), the plain thank-you. Both are the owner's words, exactly. */
+      ok('  the thank-you is step 3, the referral ask (or the plain thank-you if already asked this season)',
+        t === "Hi Pat, this is Bray with High School Firewood. Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463." ||
+        t === 'Hi Pat, this is Bray with High School Firewood. Thank you so much for taking the time to leave us a review. We really appreciate your support of our business and our high school crew!', t);
+      patAsk = /share our information/.test(t);
       eq('  the actions are TEXT IT and I SENT IT', (JSON.parse(await js(MEASURE))).buttons.map((b) => b.text).slice(0, 2), ['TEXT IT', 'I SENT IT']);
       await bray.screenshot('da-sheet-thankyou-390');
     } else if (name === 'Pat' && s === 'THANK_YOU') {
       await click('da-sent');
       ok('the thank-you is recorded once and Pat is finished', await advanced({ order: PAT, step: 'THANK_YOU' }) && (await comm(PAT)).filter((e) => e.type === 'THANK_YOU_SENT').length === 1);
+      eq('  and the referral ask is recorded with it exactly when its words were the ask', (await typesOf(PAT)).includes('REFERRAL_ASK_SENT'), patAsk);
       eq('  and no review request was ever recorded for Pat', (await typesOf(PAT)).includes('REVIEW_REQUEST_SENT'), false);
       done.add(PAT);
     } else if (name === 'Ivy' && s === 'FOLLOW_UP') {
@@ -402,7 +409,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   }
 
   /* ---- THE CUSTOMER CARD (follow-up-card-1): the two steps on one customer's card ---- */
-  console.log('\n== the customer card: Step 1 of 2, then How did they answer?, Happy -> the review ask ==');
+  console.log('\n== the customer card: Step 1 of 3, then How did they answer?, Happy -> the review ask ==');
   const HANK = fixture('H', { name: 'Hank Cardfield', day: D1 });
   const JUNE = fixture('J', { name: 'June Noanswer', day: D1 });
   const KIT = fixture('K', { name: 'Kit Problemson', day: D1 });
@@ -435,7 +442,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   let cc = JSON.parse(await js(CARD));
   eq('  the sheet is titled with the full name', cc.title, 'Hank Cardfield');
   eq('  the phone, big', cc.tel, '555-036-1072');
-  eq('  Step 1 of 2: check in', [cc.step, cc.label], ['FOLLOW_UP', 'Step 1 of 2: check in']);
+  eq('  Step 1 of 3: check in', [cc.step, cc.label], ['FOLLOW_UP', 'Step 1 of 3: check in']);
   ok('  the suggested text is the check-in, signed by Bray', /^Hi (Mr\. Cardfield|Hank), this is Bray with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(cc.text), cc.text);
   ok('  Copy number, Copy text and Text Hank are there', ['Copy number', 'Copy text', 'Text Hank'].every((w) => cc.buttons.some((b) => b.text === w)), cc.buttons.map((b) => b.text));
   await tapCard('cc-copy-num');
@@ -445,8 +452,8 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('Copy text copies the words and asks Did you send it?', await waitFor(`window.__copied.indexOf(${JSON.stringify(cc.text)}) !== -1 && document.getElementById('ccCard').getAttribute('data-phase') === 'ask'`, 5000));
   eq('  nothing was recorded by copying', (await typesOf(HANK)).filter((x) => /_SENT$/.test(x)).length, 0);
   await tapCard('cc-sent');
-  ok('I sent it records the check-in and the card moves to Step 2 of 2, asking how they answered first',
-    await waitFor(`(function(){ var c=document.getElementById('ccCard'); return c && c.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 2: ask for a review' && !!document.getElementById('ccQuestion'); })()`, 20000),
+  ok('I sent it records the check-in and the card moves to Step 2 of 3, asking how they answered first',
+    await waitFor(`(function(){ var c=document.getElementById('ccCard'); return c && c.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' && !!document.getElementById('ccQuestion'); })()`, 20000),
     JSON.parse(await js(CARD)));
   {
     const sent = (await comm(HANK)).filter((e) => e.type === 'FOLLOW_UP_SENT');
@@ -461,7 +468,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('Happy brings up the review request with the Google link', await waitFor(`((document.getElementById('ccText')||{}).textContent||'').indexOf('https://g.page/r/CfjM3MezTkQxEBM/review') !== -1 && document.getElementById('ccCard').getAttribute('data-kind') === 'send'`, 20000),
     JSON.parse(await js(CARD)));
   ok('  what they said is recorded (ALL_GOOD), nothing sent', (await typesOf(HANK)).includes('FOLLOW_UP_ALL_GOOD') && !(await typesOf(HANK)).includes('REVIEW_REQUEST_SENT'), await typesOf(HANK));
-  eq('  still Step 2 of 2', await js(`(document.getElementById('ccStep')||{}).textContent`), 'Step 2 of 2: ask for a review');
+  eq('  still Step 2 of 3', await js(`(document.getElementById('ccStep')||{}).textContent`), 'Step 2 of 3: ask for a review');
   await bray.screenshot('cc-review-ask-390');
   await tapCard('cc-copy-text');
   await waitFor(`document.getElementById('ccCard').getAttribute('data-phase') === 'ask'`, 5000);

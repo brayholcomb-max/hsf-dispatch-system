@@ -201,6 +201,18 @@ console.log('\n== only older ones owed: the card is the older line alone ==');
   ok('  a thank-you is never skipped in bulk: a review just arrived for it', one.older.skippable.every((s) => s.order_id !== 'o3'), one.older.skippable);
 }
 
+console.log('\n== step 3, the referral ask, is one of the card\'s follow-ups (referral-followup-1) ==');
+{
+  const items = [
+    { key: 'REFERRAL_ASK:o4', type: 'REFERRAL_ASK', order_id: 'o4', delivery_date: '2026-10-17', display_name: 'E F', phone: '5550170004', referral_ask: true },
+    { key: 'FOLLOW_UP:o5', type: 'FOLLOW_UP', order_id: 'o5', delivery_date: '2026-10-17', display_name: 'G H', phone: '5550170005' }
+  ];
+  const c = dayAfterCard(items, { today: '2026-10-18' });
+  eq('both are owed and both are yesterday\'s', [c.owed, c.rows.length], [2, 2]);
+  eq('  the step words', c.rows.map((r) => r.step_words).sort(), ['Check-in', 'Referral ask']);
+  ok('  the row keeps referral_ask, so I sent it records the ask', c.rows.find((r) => r.order_id === 'o4').referral_ask === true);
+}
+
 console.log('\n== at 11:55 PM Eastern (gate 1acba1d9): "yesterday" is Georgia\'s yesterday, not UTC\'s ==');
 {
   /* Sunday 10/18 at 11:55 PM EDT is already Monday 10/19 in UTC. The card asked with no as_of, the way the phone asks,

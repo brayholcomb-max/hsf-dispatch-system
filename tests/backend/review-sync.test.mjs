@@ -343,7 +343,10 @@ ok('TODAY raises no THANK_REVIEWER card for it any more',
   (todayR.data.obligations || []).map((o) => o.type));
 const dayAfter = await call('/api/operator/messages?type=DAY_AFTER');
 const thankItem = dueB && (dayAfter.data.items || []).find((i) => i.type === 'THANK_YOU' && i.review_event_id === dueB.review_event_id);
-ok('the thank-you is a day-after item instead, once, with the owner\u2019s wording', !!thankItem && /Thank you so much for taking the time to leave us a review/.test(thankItem.draft || ''),
+/* Step 3 (referral-followup-1): the first thank-you of the season is the owner's referral ask; a customer already asked
+   this season gets the plain thank-you. Either is the owner's wording. */
+ok('the thank-you is a day-after item instead, once, with the owner\u2019s wording', !!thankItem &&
+  /Thank you so much for taking the time to leave us a review|Thank you so much for the review! Would you be willing to share our information/.test(thankItem.draft || ''),
   (dayAfter.data.items || []).map((i) => i.type));
 const matchOb = (todayR.data.obligations || []).find((o) => o.type === 'MATCH_REVIEWER');
 ok('and a MATCH_REVIEWER obligation for the unknown one', !!matchOb);
