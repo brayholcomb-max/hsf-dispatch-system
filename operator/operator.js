@@ -8269,9 +8269,11 @@
         block: !m.hasPlan || m.unassigned.length > 0 });
     });
     m.needTruck.forEach(function (d) {
+      /* truck-pick-1: PICK THE TRUCK opens that driver's trucks, one button each (the availability sheet lost its
+         truck buttons in 5.0H.81D, so this used to lead nowhere a truck could be picked). */
       out.push({ key: 'trk-' + d.driver_id, title: wsFirst(d.driver_name) + ' has more than one truck',
         says: 'Pick which one is coming. Until then he gets no deliveries.',
-        act: 'open-availability', id: null, label: 'PICK THE TRUCK',
+        act: 'day-truck-open', id: d.driver_id, label: 'PICK THE TRUCK',
         block: !m.hasPlan || m.unassigned.length > 0 });
     });
     /* BIGGEST FIRST, IN HSF'S OWN WORDS (migration finding). The plan carries a
@@ -8482,7 +8484,9 @@
            own tap on his phone and Lyle's here plan the same, so they read the same; only the words in brackets differ. */
         (d.truck_choices && d.truck_id && !d.needs_truck_choice
           ? '<span class="avl-daytruck" data-day-truck="' + esc(d.driver_id) + '" data-chosen-by="' + esc(d.truck_chosen_by || '') + '">' +
-              esc(d.truck_described_as || 'Truck') + (d.truck_chosen_words ? ' (' + esc(d.truck_chosen_words) + ')' : '') + '</span>'
+              esc(d.truck_described_as || 'Truck') + (d.truck_chosen_words ? ' (' + esc(d.truck_chosen_words) + ')' : '') +
+              ' <button type="button" class="btn btn--quiet btn--sm avl-daytruck-change" data-act="day-truck-open" data-id="' +
+                esc(d.driver_id) + '">CHANGE</button></span>'
           : '') +
         (d.ride_along ? '<span class="pill pill--warn avl-ride" data-ride-along="' + esc(d.driver_id) + '">' +
           esc(d.ride_along) + '</span>' : '') + '</li>';
@@ -11554,18 +11558,19 @@
         if (board.drivers[i].driver_id === driverId) row = board.drivers[i];
       }
     }
+    /* truck-pick-1: the buttons live on a sheet with its own CLEAR, so a tap is always a choice (it no longer
+       toggles: tapping the truck already chosen leaves it chosen, and undo is the CLEAR button). */
     var already = row && row.truck_id === truckId;
-    var body = already
-      ? { date: state.routeDate, driver_id: driverId, clear: true }
-      : { date: state.routeDate, driver_id: driverId, truck_id: truckId };
+    if (already) { closeSheet(); return Promise.resolve(); }
+    var body = { date: state.routeDate, driver_id: driverId, truck_id: truckId };
     return api('/operator/day-truck', { method: 'POST', body: body })
       .then(function (res) {
+        closeSheet();
         /* The truck changes what fits, so the plan is no longer about this day
            either. Everything reloads together, for the same reason the date
            does. */
         refreshDay('a truck was chosen');
-        toast(already ? 'Cleared — pick a truck before you plan'
-          : (res && res.switched ? 'Recorded — plan the day again' : 'Recorded'));
+        toast(res && res.switched ? 'Recorded. Plan the day again.' : 'Recorded');
       })
       .catch(function (err) {
         /* A SWITCH DURING A LIVE DAY NEEDS ONE MORE FACT (5.0H.59, Phase 2A).
@@ -11579,6 +11584,49 @@
         if (e && e.needs_wood_answer) return askAboutTheWood(driverId, truckId, e);
         toast(err.message);
       });
+  }
+
+  /* UNDO (truck-pick-1): the day goes back to asking which truck, and he gets no deliveries until somebody says. */
+  function clearDayTruck(driverId) {
+    return api('/operator/day-truck', { method: 'POST', body: { date: state.routeDate, driver_id: driverId, clear: true } })
+      .then(function () {
+        closeSheet();
+        refreshDay('a truck choice was cleared');
+        toast('Cleared. Pick a truck before you plan.');
+      })
+      .catch(function (err) { toast(err.message); });
+  }
+
+  /* PICK THE TRUCK (truck-pick-1). One task: which of this driver's trucks is coming on this day. One button per
+     truck; when a truck is already chosen it is marked, with "(Lowell chose)" when the driver picked it on his phone,
+     and CLEAR THE CHOICE undoes it. */
+  function openDayTruckSheet(driverId) {
+    var board = state.board;
+    var d = board && (board.drivers || []).find(function (x) { return x.driver_id === driverId; });
+    if (!d || !d.truck_choices) return toast('Load the day first');
+    var first = String(d.driver_name || 'the driver').split(' ')[0];
+    var chosen = d.truck_choices.filter(function (c) { return c.chosen; })[0] || null;
+    openSheet({
+      title: 'Which truck is ' + first + ' bringing?',
+      subtitle: satDateWords(board.delivery_date || state.routeDate),
+      okLabel: null,
+      staticActions: true,
+      body:
+        (chosen
+          ? '<p class="sub" data-day-truck-now="' + esc(driverId) + '">Now: ' + esc(chosen.described_as) +
+              (d.truck_chosen_words ? ' (' + esc(d.truck_chosen_words) + ')' : '') + '</p>'
+          : '<p class="sub">Nobody has said yet. Until somebody does, he gets no deliveries.</p>') +
+        '<div class="trkpick-list" data-day-truck-sheet="' + esc(driverId) + '">' +
+          d.truck_choices.map(function (c) {
+            return '<button type="button" class="btn trkpick-opt' + (c.chosen ? ' is-on' : '') + '" data-act="truck-pick"' +
+              ' data-driver="' + esc(driverId) + '" data-truck="' + esc(c.id) + '" aria-pressed="' + (c.chosen ? 'true' : 'false') + '">' +
+              esc(c.described_as) + '</button>';
+          }).join('') +
+        '</div>' +
+        (chosen
+          ? '<button type="button" class="btn btn--quiet" data-act="truck-clear" data-driver="' + esc(driverId) + '">CLEAR THE CHOICE</button>'
+          : '')
+    });
   }
 
   /* Three answers, and the difference between them matters more than the
@@ -12414,6 +12462,8 @@
     if (act === 'truck-pick') {
       return setDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-truck'));
     }
+    if (act === 'day-truck-open') return openDayTruckSheet(id);
+    if (act === 'truck-clear') return clearDayTruck(t.getAttribute('data-driver'));
     if (act === 'ask-truck') return openAskTruckSheet(t.getAttribute('data-driver'));
     if (act === 'copy-ask-truck') {
       var box = el('askTruckText');
