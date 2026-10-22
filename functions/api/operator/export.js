@@ -229,7 +229,17 @@ const ENTITIES = {
      the day's closed-out expense line; a backup that lacked them would read a confident zero for a paid day. */
   driver_cash_handovers: 'SELECT * FROM driver_cash_handovers ORDER BY delivery_date, created_at, id',
   day_closeout_drivers: 'SELECT * FROM day_closeout_drivers ORDER BY delivery_date, driver_id',
-  day_closeouts: 'SELECT * FROM day_closeouts ORDER BY delivery_date'
+  day_closeouts: 'SELECT * FROM day_closeouts ORDER BY delivery_date',
+  /* books-rhythm-1 (0108): CLOSE THE BOOKS. The notes on a revenue row and a pay text, a settlement agreed after delivery
+     (the original charge, what was received, the refund and why), and "I sent the money" per driver per close. Money
+     history: a backup or an audit that lacked them would read a confident zero for a closed, paid range. */
+  books_order_notes: 'SELECT * FROM books_order_notes ORDER BY updated_at, order_id',
+  books_pay_notes: 'SELECT * FROM books_pay_notes ORDER BY to_date, driver_id',
+  revenue_settlements: 'SELECT * FROM revenue_settlements ORDER BY created_at, id',
+  books_payouts: 'SELECT * FROM books_payouts ORDER BY to_date, created_at, id',
+  /* schedule-calendar-1 (0107): the last plan offered for a day, kept for the SCHEDULE calendar after the plan artifact is
+     pruned. A picture of an offer, never an input to approval or planning; exported so "what was offered" can be read. */
+  calendar_plan_snapshots: 'SELECT * FROM calendar_plan_snapshots ORDER BY delivery_date, data_mode'
 };
 
 function toCsv(rows) {
