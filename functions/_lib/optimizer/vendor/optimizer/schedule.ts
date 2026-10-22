@@ -326,7 +326,9 @@ function activeDrivers(sol: Solution, input: OptInput, violations: Violation[]):
     out.push({
       driverIndex: d,
       loads,
-      firstLoadAtBarn: pointById(input, loads[0].loadPointId).isHomeBase,
+      /* A SECOND PART OF A DAY (HSF schedule-calendar-1) starts after the driver's break: its first load is an
+         afternoon load at the barn, queued like any reload, never part of the pooled morning session. */
+      firstLoadAtBarn: pointById(input, loads[0].loadPointId).isHomeBase && !driver.soloFirstLoad,
     });
   }
 

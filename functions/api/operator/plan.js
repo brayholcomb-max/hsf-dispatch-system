@@ -508,6 +508,7 @@ export const onRequestGet = handler(async (context) => {
     const manualTimed = manualAssignments.map((a) => ({
       driver_id: a.driver_id, starts_at_barn: a.starts_at_barn || null, finishes: a.finishes || null,
       paid_minutes: a.paid_minutes ?? null, load_segments: a.load_segments || null, times_basis: a.times_basis || null,
+      ...(Array.isArray(a.parts) ? { parts: a.parts } : {}),
       stops: a.stops.map((st) => ({ order_id: st.order_id, planned_arrival_min: st.planned_arrival_min,
         planned_departure_min: st.planned_departure_min, ...(st.visit ? { visit: st.visit } : {}) }))
     }));
@@ -774,6 +775,7 @@ export const onRequestGet = handler(async (context) => {
         const canonical = repaired.assignments.map((a) => ({
           driver_id: a.driver_id,
           starts_at_barn: a.starts_at_barn || null,
+          ...(Array.isArray(a.parts) ? { parts: a.parts } : {}),
           stops: a.stops.map((st) => {
             const sent = st.fixed ? (sentTimes.get(String(st.order_id)) || {}) : {};
             return { order_id: st.order_id,
@@ -1200,6 +1202,8 @@ export const onRequestGet = handler(async (context) => {
     finishes: a.finishes || null,
     paid_minutes: a.paid_minutes === undefined ? null : a.paid_minutes,
     load_segments: a.load_segments || null,
+    /* A two-window driver's two parts (schedule-calendar-1), frozen by approval. */
+    ...(Array.isArray(a.parts) ? { parts: a.parts } : {}),
     stops: a.stops.map((st) => ({
       order_id: st.order_id,
       planned_arrival_min: st.planned_arrival_min === undefined ? null : st.planned_arrival_min,

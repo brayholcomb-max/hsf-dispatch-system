@@ -107,6 +107,10 @@ export async function issuePlanArtifact(db, {
     load_segments: Array.isArray(a.load_segments) ? a.load_segments : null,
     /* Where the times came from, when that is not the planner's own plan (replan-after-drop-1). */
     ...(a.times_basis ? { times_basis: String(a.times_basis) } : {}),
+    /* A TWO-WINDOW DAY (schedule-calendar-1): the two parts of one driver's day, computed by the server's planner
+       (foldParts), so approval freezes the break where the plan put it. Absent on every ordinary day. */
+    ...(Array.isArray(a.parts) && a.parts.length ? { parts: a.parts.map((p) => ({ part: num(p.part), starts_at_barn: p.starts_at_barn || null,
+      finishes: p.finishes || null, paid_minutes: num(p.paid_minutes), first_stop: num(p.first_stop), stops: num(p.stops) })) } : {}),
     stops: (a.stops || []).map((s) => ({
       order_id: String(s.order_id),
       planned_arrival_min: num(s.planned_arrival_min),

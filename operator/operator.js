@@ -3654,7 +3654,12 @@
     if (r) {
       var sp = calRouteSpan(r);
       if (sp.a !== null) {
-        out += '<span class="cd-rt cd-rt--' + (r.kind === 'DRAFT' ? 'draft' : 'sent') + '" data-start="' + sp.a + '" data-end="' + sp.b + '" style="' + cdSpan(sp.a, sp.b, g) + '"></span>';
+        /* Two parts (a driver with a break) are two spans, with the break plain between them. */
+        var spans = r.parts && r.break ? r.parts.filter(function (x) { return calHas(x.start_min) && calHas(x.end_min); }).map(function (x) { return [x.start_min, x.end_min, x.part]; })
+          : [[sp.a, sp.b, 1]];
+        spans.forEach(function (x) {
+          out += '<span class="cd-rt cd-rt--' + (r.kind === 'DRAFT' ? 'draft' : 'sent') + '" data-part="' + x[2] + '" data-start="' + x[0] + '" data-end="' + x[1] + '" style="' + cdSpan(x[0], x[1], g) + '"></span>';
+        });
         (r.loads || []).forEach(function (ld) {
           if (!calHas(ld.start_min) || !calHas(ld.end_min) || ld.end_min <= ld.start_min) return;
           out += '<span class="cd-ld' + (r.kind === 'DRAFT' ? ' cd-ld--draft' : '') + '" data-load="' + esc(String(ld.n)) + '" style="' + cdSpan(ld.start_min, ld.end_min, g) + '"></span>';
@@ -3678,8 +3683,17 @@
     var stops = (r.stops || []).slice();
     if (sp.a !== null) rows.push(barnRow(sp.a, 'Barn' + (loads.length > 1 ? ', load 1' : '')));
     shownLoad[1] = true;
+    var brk = r.break || null, brkShown = false;
     stops.forEach(function (s) {
       var k = s.load || 1;
+      /* THE BREAK (a driver with two windows): back at the barn, the break, then the next load. */
+      if (brk && !brkShown && s.part === 2) {
+        brkShown = true; shownLoad[k] = true;
+        rows.push(barnRow(brk.from_min, 'Back at the barn'));
+        rows.push('<li class="cd-row cd-row--break" data-break-until="' + brk.until_min + '"><span class="cd-t">' + esc(calClock(brk.from_min)) +
+          '</span><span class="cd-sb">Break until ' + esc(calClock(brk.until_min)) + '</span></li>');
+        rows.push(barnRow(brk.until_min, 'Barn, load ' + k));
+      }
       if (!shownLoad[k]) {
         shownLoad[k] = true;
         var ld = loads.filter(function (x) { return x.n === k; })[0];
@@ -3711,7 +3725,9 @@
         (r && r.kind === 'DRAFT' ? '<span class="cd-pill cd-pill--draft">Draft, not sent</span>' : '') +
         (r ? '<button type="button" class="cd-rlink" data-act="go-routes" data-date="' + esc(day.date) + '"' +
             ' aria-label="' + esc(l.driver_name + '’s route: open the day') + '">' +
-            esc((r.kind === 'DRAFT' ? 'Plan' : 'Route') + (sp && sp.a !== null ? ' ' + calClock(sp.a) + '–' + calClock(sp.b) : '')) + ' ›</button>' : '') +
+            esc((r.kind === 'DRAFT' ? 'Plan' : 'Route') + (r.parts && r.break
+              ? ' ' + r.parts.map(function (x) { return calClock(x.start_min) + '–' + calClock(x.end_min); }).join(', ')
+              : (sp && sp.a !== null ? ' ' + calClock(sp.a) + '–' + calClock(sp.b) : ''))) + ' ›</button>' : '') +
       '</div>' +
       '<p class="cd-hours">' + esc(hours) + '</p>' +
       (l.note ? '<p class="cd-note">“' + esc(l.note) + '”</p>' : '') +
@@ -3794,11 +3810,16 @@
     if (sp.a === null) return '';
     var a = sp.a, b = sp.b;
     var who = l.driver_name || 'Driver';
-    var html = '<button type="button" class="cal-rt cal-rt--' + (draft ? 'draft' : 'sent') + '" data-act="go-routes" data-date="' + esc(day.date) + '"' +
-      ' data-driver="' + esc(l.driver_id) + '" data-start="' + a + '" data-end="' + b + '" style="' + calPos(a, b, g) + '"' +
-      ' aria-label="' + esc(who + (draft ? ', draft route, not sent: ' : ', route sent: barn ') + calClock(a) + ' to back about ' + calClock(b) + '. Open the day.') + '">' +
-      (r.untimed ? '<span class="cal-rt-n">' + esc(r.untimed + (r.untimed === 1 ? ' stop' : ' stops') + ' not timed') + '</span>' : '') +
-    '</button>' +
+    var spans = r.parts && r.break ? r.parts.filter(function (x) { return calHas(x.start_min) && calHas(x.end_min); }).map(function (x) { return [x.start_min, x.end_min]; })
+      : [[a, b]];
+    var html = spans.map(function (x, i) {
+      return '<button type="button" class="cal-rt cal-rt--' + (draft ? 'draft' : 'sent') + '" data-act="go-routes" data-date="' + esc(day.date) + '"' +
+        ' data-driver="' + esc(l.driver_id) + '" data-part="' + (i + 1) + '" data-start="' + x[0] + '" data-end="' + x[1] + '" style="' + calPos(x[0], x[1], g) + '"' +
+        ' aria-label="' + esc(who + (draft ? ', draft route, not sent: ' : ', route sent: barn ') + calClock(x[0]) + ' to back about ' + calClock(x[1]) +
+          (spans.length > 1 ? (i ? ', after the break' : ', before the break') : '') + '. Open the day.') + '">' +
+        (i === 0 && r.untimed ? '<span class="cal-rt-n">' + esc(r.untimed + (r.untimed === 1 ? ' stop' : ' stops') + ' not timed') + '</span>' : '') +
+      '</button>';
+    }).join('') +
     '<div class="cal-rt-tag' + (draft ? ' cal-rt-tag--draft' : '') + '" style="' + calPos(a, Math.min(b, a + 20), g) + '" aria-hidden="true"><span class="cal-rt-l">' +
       esc(draft ? 'Draft' : calClock(a)) + '</span></div>';
     (r.loads || []).forEach(function (ld) {

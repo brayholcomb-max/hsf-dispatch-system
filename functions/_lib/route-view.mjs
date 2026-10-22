@@ -151,6 +151,8 @@ export function routeView(plan, opts = {}) {
       location: seg.load_point_name ||
         (seg.starts_at === 'BARN RELOAD' ? 'THE BARN' : (seg.starts_at || 'THE BARN')),
       load_point_id: seg.load_point_id || null,
+      part: seg.part || null,
+      break_until: seg.break_until || null,
       at_home_base: seg.at_home_base === undefined ? true : !!seg.at_home_base,
       loading_starts: seg.loading_starts || null,
       leaves: seg.leaves_barn || null,
@@ -166,7 +168,9 @@ export function routeView(plan, opts = {}) {
          wood has to be there waiting. Same two times, different sentence,
          because they describe different obligations — one is the driver's and
          the other is the owner's. */
-      reload_line: !seg.is_reload || !seg.loading_starts || !seg.leaves_barn ? null
+      /* After a two-window driver's break (schedule-calendar-1): the break, then the load. */
+      reload_line: seg.break_until ? 'Break until ' + seg.break_until + (seg.leaves_barn ? ' · leaves ' + seg.leaves_barn : '')
+        : !seg.is_reload || !seg.loading_starts || !seg.leaves_barn ? null
         : (seg.at_home_base === false
             ? 'Driver there ' + seg.loading_starts + ' · leaves ' + seg.leaves_barn
             : 'Back ' + seg.loading_starts + ' · leaves ' + seg.leaves_barn),

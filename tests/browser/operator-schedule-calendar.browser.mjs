@@ -148,8 +148,10 @@ ok('  the day after says it is short', !!(C2.summary && C2.summary.short), C2.su
   const bea = laneOf(C0, 'Bea') || {};
   eq('Bea: 8 to 2 (must leave), then a second window 3 to 6', [bea.window && bea.window.start_min, bea.window && bea.window.end_min,
     bea.window && bea.window.end_is_hard, bea.second_window && bea.second_window.start_min, bea.second_window && bea.second_window.end_min], [480, 840, true, 900, 1080]);
-  ok('  the planner never puts her in the gap or after it: her route (if she has one) is back by 2 PM',
-    !bea.route || (bea.route.end_min !== null && bea.route.end_min <= 840), bea.route && [bea.route.start_min, bea.route.end_min]);
+  ok('  the planner never puts her in the break (2 to 3 PM); when she works after it, her route is in two parts',
+    !bea.route || (bea.route.stops.every((x) => (x.end_min ?? x.start_min) <= 840 || x.start_min >= 900) &&
+      (bea.route.stops.some((x) => x.start_min >= 900) ? !!bea.route.break && bea.route.parts.length === 2 : true)),
+    bea.route && [bea.route.parts, bea.route.stops.map((x) => [x.start_min, x.end_min])]);
 }
 
 const chrome = await Chrome.launch(ART);
@@ -359,7 +361,9 @@ try {
         rlink: d.querySelector('.cd-rlink') ? d.querySelector('.cd-rlink').innerText : null,
         stops: [].map.call(d.querySelectorAll('.cd-stop'), function (s) { return { id: s.getAttribute('data-id'), t: s.querySelector('.cd-t').innerText,
           who: s.querySelector('.cd-who').innerText, right: s.getBoundingClientRect().right }; }),
-        barns: [].map.call(d.querySelectorAll('.cd-row--barn'), function (s) { return s.innerText.replace(/\\s+/g, ' ').trim(); }) };
+        barns: [].map.call(d.querySelectorAll('.cd-row--barn'), function (s) { return s.innerText.replace(/\\s+/g, ' ').trim(); }),
+        brk: (d.querySelector('.cd-row--break') || {}).innerText || null,
+        rtParts: bar.querySelectorAll('.cd-rt').length };
     });
     var sun = cd.querySelector('.cd-bar .cd-sun');
     return JSON.stringify({ from: from, to: to, rows: rows, title: cd.querySelector('.cd-title').innerText, sum: cd.querySelector('.cd-sum').innerText,
@@ -393,6 +397,8 @@ try {
         if (!/^\d{1,2}(:\d\d)? (AM|PM) Barn/.test(r.barns[0] || '') || !/Back at the barn$/.test(r.barns[r.barns.length - 1] || '')) bad.push(['barn rows', l.first_name, r.barns]);
       }
       if (r.stops.some((s) => s.right > r.barR + 1)) bad.push(['stop past the bar', l.first_name]);
+      /* A driver with a break: two route spans on his bar and the break in his list. */
+      if (l.route && l.route.break && (r.rtParts !== 2 || !/Break until/.test(r.brk || ''))) bad.push(['break', l.first_name, r.rtParts, r.brk]);
     }
     ok(label + ': every window, gap, route and stop is where and when the server says', bad.length === 0, bad.slice(0, 5));
   }

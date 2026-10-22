@@ -101,8 +101,15 @@ function routeBlocks({ plan, stops }) {
   const ends = [clockMin(p.finishes), ...loads.map((l) => l.end_min), ...timed.map((s) => s.end_min ?? s.start_min)].filter((x) => x !== null);
   const start = clockMin(p.starts_at_barn) ?? (starts.length ? Math.min(...starts) : null);
   const end = clockMin(p.finishes) ?? (ends.length ? Math.max(...ends) : null);
+  /* A TWO-WINDOW DAY (schedule-calendar-1): the two parts as planned and the break between them. Each stop says
+     which part it is in, by its time. */
+  const parts = Array.isArray(p.parts) && p.parts.length > 1
+    ? p.parts.map((x) => ({ part: num(x.part), start_min: clockMin(x.starts_at_barn), end_min: clockMin(x.finishes) })) : null;
+  const brk = parts && parts[0].end_min !== null && parts[1].start_min !== null
+    ? { from_min: parts[0].end_min, until_min: parts[1].start_min, from_words: minWords(parts[0].end_min), until_words: minWords(parts[1].start_min) } : null;
+  if (brk) for (const st of stops) st.part = st.start_min !== null && st.start_min >= brk.until_min ? 2 : 1;
   return { start_min: start, end_min: end, start_words: minWords(start), end_words: minWords(end), loads,
-    untimed: stops.length - timed.length };
+    untimed: stops.length - timed.length, ...(parts ? { parts, break: brk } : {}) };
 }
 
 /** The extra reads, all at once: the plans offered, hand-made drafts, the stored staffing answers, and whether each

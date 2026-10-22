@@ -146,6 +146,8 @@ export async function dayRoom(db, date, { nowMin = null, sentOrderIds = new Set(
   const optDrivers = opt.drivers.map((d) => {
     let w = null;
     try { w = effectiveWindow(rowOf.get(d.driverId) || null); } catch { w = null; }
+    /* A two-window driver's second part (schedule-calendar-1) has its own end, or none. */
+    if (d.partOf) return { ...d, endGiven: !!d.availableEndIsHard };
     return { ...d, endGiven: !!(w && w.end_min !== null && w.end_min !== undefined) };
   });
   const unplanned = planDrivers.filter((d) => !planned.has(d.id));
