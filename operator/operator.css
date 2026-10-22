@@ -3959,3 +3959,158 @@ a.btn-text { display: inline-flex; align-items: center; }
 .dst-how { margin-top: 0.75rem; font-size: 0.9375rem; color: var(--ds-muted); }
 .dst-how summary { min-height: 2.75rem; display: flex; align-items: center; cursor: pointer; color: var(--ds-ink); font-weight: 600; }
 @media (max-width: 22rem) { .dst-fig { grid-template-columns: minmax(0, 1fr); } .dst-fig dd { text-align: left; } }
+
+/* SCHEDULE AS A CALENDAR (schedule-calendar-1, owner 2026-10-22). The week as a time grid, 7 AM to 8 PM. rem throughout,
+   so 200% text scales the whole grid; nothing is ever wider than its column (min-width: 0 and clipped text), so the
+   page never scrolls sideways. Four colors: the hours (blue), the routes (ink), the sunset and a short day (amber),
+   and white; hatching, dashes and a solid edge say MAYBE, Draft and Must leave by without needing color. */
+.cal {
+  --cal-h: 3.25rem; --cal-blue: #1d4ed8; --cal-blue-bg: #dbeafe; --cal-ink: #1e293b; --cal-ink-2: #475569; --cal-amber: #b45309;
+  padding: 0.75rem; overflow: hidden;
+}
+.sch-listhead { margin: 1.25rem 0 0.625rem; }
+.cal-key { display: flex; flex-wrap: wrap; gap: 0.25rem 0.875rem; margin: 0 0 0.625rem; font-size: 0.8125rem; color: var(--muted); }
+.cal-k { display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; }
+.cal-k::before { content: ''; flex: 0 0 auto; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem; }
+.cal-k--yes::before { background: var(--cal-blue-bg); border-left: 0.1875rem solid var(--cal-blue); }
+.cal-k--maybe::before { background: repeating-linear-gradient(135deg, var(--cal-blue-bg) 0 0.1875rem, #fff 0.1875rem 0.375rem); border: 0.0625rem dashed var(--cal-blue); }
+.cal-k--hard::before { background: var(--cal-blue-bg); border-bottom: 0.25rem solid var(--cal-ink); }
+.cal-k--sent::before { background: var(--cal-ink); }
+.cal-k--draft::before { background: #fff; border: 0.125rem dashed var(--cal-ink); }
+.cal-k--sun::before { height: 0; border-top: 0.1875rem dashed var(--cal-amber); border-radius: 0; }
+
+.cal-nav { display: none; align-items: center; gap: 0.25rem; margin: 0 0 0.625rem; }
+.cal--one .cal-nav { display: flex; }
+.cal-arrow {
+  appearance: none; flex: 0 0 auto; width: 2.5rem; min-height: 2.75rem; border: 0.0625rem solid var(--line); border-radius: 0.625rem;
+  background: #fff; color: var(--ink); font: inherit; font-size: 1.5rem; line-height: 1; cursor: pointer;
+}
+.cal-picks { display: flex; flex-wrap: wrap; gap: 0.1875rem; flex: 1 1 auto; min-width: 0; }
+.cal-pick {
+  appearance: none; flex: 1 1 1.875rem; min-width: 1.875rem; min-height: 2.75rem; padding: 0.25rem 0.125rem; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: #fff; color: var(--ink); font: inherit; line-height: 1.15;
+}
+.cal-pick span { font-size: 0.6875rem; font-weight: 700; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-pick strong { font-size: 0.9375rem; }
+.cal-pick--on { background: var(--cal-ink); border-color: var(--cal-ink); color: #fff; }
+.cal-pick--on span { color: #fff; }
+.cal-pick--short { box-shadow: inset 0 -0.1875rem 0 var(--cal-amber); }
+.cal-pick--today strong { text-decoration: underline; text-underline-offset: 0.1875rem; }
+
+.cal-grid {
+  display: grid; grid-template-columns: 2.5rem var(--cal-cols); grid-template-rows: auto auto auto;
+  column-gap: 0.25rem; min-width: 0;
+}
+.cal--one .cal-grid { grid-template-columns: 2.5rem minmax(0, 1fr); }
+.cal-cell { grid-column: var(--c); min-width: 0; }
+.cal--one .cal-cell { grid-column: 2; }
+.cal--one .cal-off { display: none; }
+.cal-dh { grid-row: 1; padding: 0.375rem 0.375rem 0.5rem; border-radius: 0.5rem 0.5rem 0 0; background: #f8fafc; overflow-wrap: anywhere; }
+.cal-dh--today { background: #eef2ff; }
+.cal-dh p { margin: 0; }
+.cal-dname { font-size: 0.9375rem; }
+.cal-dname span { color: var(--muted); font-weight: 600; }
+.cal-dline { font-size: 0.75rem; color: var(--muted); line-height: 1.3; }
+.cal-short {
+  margin-top: 0.25rem !important; font-size: 0.75rem; font-weight: 800; color: var(--cal-amber); line-height: 1.25;
+  border-left: 0.1875rem solid var(--cal-amber); padding-left: 0.3125rem;
+}
+.cal-mid { grid-row: 2; position: relative; }
+/* More drivers than fit: the right edge fades, so the lanes past it are plainly there to scroll to. */
+.cal-mid--more::after {
+  content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 1.25rem; pointer-events: none; z-index: 6;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.95));
+}
+.cal-xs { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.cal-xin { min-width: calc(var(--n) * 2.5rem + (var(--n) - 1) * 0.125rem); }
+.cal-lh {
+  display: flex; align-items: center; gap: 0.125rem; height: 1.75rem; box-sizing: border-box;
+  border-bottom: 0.0625rem solid var(--line);
+}
+.cal-ln {
+  flex: 1 1 0; min-width: 0; font-size: 0.75rem; font-weight: 800; text-align: center; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-ln--none { font-weight: 600; color: var(--muted); }
+.cal-axis { grid-column: 1; grid-row: 2; position: relative; margin-top: 1.75rem; }
+.cal-hr {
+  position: absolute; left: 0; right: 0.25rem; transform: translateY(-0.4375rem); text-align: right;
+  font-size: 0.6875rem; color: var(--muted); white-space: nowrap; overflow: hidden;
+}
+.cal-body {
+  position: relative; overflow: hidden;
+  background-image: repeating-linear-gradient(to bottom, var(--line) 0, var(--line) 0.0625rem, transparent 0.0625rem, transparent var(--cal-h));
+  border-bottom: 0.0625rem solid var(--line);
+}
+.cal-lanes { position: absolute; inset: 0; display: flex; gap: 0.125rem; }
+.cal-lane { position: relative; flex: 1 1 0; min-width: 0; }
+.cal-lane + .cal-lane { box-shadow: -0.0625rem 0 0 #eef0f3; }
+.cal-hit {
+  appearance: none; position: absolute; inset: 0; z-index: 0; width: 100%; padding: 0; border: 0; margin: 0;
+  background: transparent; cursor: pointer;
+}
+.cal-hit:hover, .cal-hit:focus-visible { background: rgba(29, 78, 216, 0.06); outline: none; }
+.cal-av {
+  position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; overflow: hidden;
+  background: var(--cal-blue-bg); border-left: 0.1875rem solid var(--cal-blue); border-radius: 0.25rem;
+  padding: 0.125rem min(0.25rem, 6%); display: flex; flex-direction: column;
+}
+.cal-av--maybe {
+  background: repeating-linear-gradient(135deg, var(--cal-blue-bg) 0 0.375rem, #fff 0.375rem 0.75rem);
+  border-left-style: dashed;
+}
+.cal-av--hard { border-bottom: 0.3125rem solid var(--cal-ink); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.cal-av--est { border-bottom: 0.125rem dashed var(--cal-blue); }
+.cal-av--open { -webkit-mask-image: linear-gradient(to bottom, #000 85%, transparent); mask-image: linear-gradient(to bottom, #000 85%, transparent); }
+.cal-av-l, .cal-av-n, .cal-av-end, .cal-rt-l, .cal-rt-n, .cal-ld-l, .cal-st-who, .cal-st-what {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-av-l { font-size: 0.6875rem; font-weight: 800; color: var(--cal-blue); }
+.cal-av-n { font-size: 0.6875rem; color: var(--ink); white-space: normal; max-height: 2.6em; }
+.cal-av-end { margin-top: auto; font-size: 0.6875rem; font-weight: 800; color: var(--cal-ink); }
+.cal-rt {
+  appearance: none; position: absolute; left: min(0.0625rem, 3%); right: min(0.0625rem, 3%); z-index: 2; margin: 0; cursor: pointer; min-width: 0;
+  padding: 0.125rem min(0.1875rem, 5%); border: 0.125rem solid var(--cal-ink); border-radius: 0.375rem; background: var(--cal-ink); color: #fff;
+  font: inherit; text-align: left; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden;
+}
+.cal-rt--draft { background: #fff; color: var(--cal-ink); border-style: dashed; }
+.cal-rt-tag {
+  position: absolute; left: min(0.0625rem, 3%); right: min(0.0625rem, 3%); z-index: 4; pointer-events: none; overflow: hidden;
+  padding: 0.0625rem min(0.25rem, 6%); color: #fff; height: auto !important; max-height: 1.25rem;
+}
+.cal-rt-tag--draft { color: var(--cal-ink); }
+.cal-rt-l { font-size: 0.6875rem; font-weight: 800; letter-spacing: 0.02em; line-height: 1.2; }
+.cal-rt-n { font-size: 0.6875rem; }
+.cal-ld {
+  position: absolute; left: min(0.1875rem, 6%); right: min(0.1875rem, 6%); z-index: 3; pointer-events: none; overflow: hidden;
+  background: var(--cal-ink-2); border-radius: 0.25rem; padding: 0 min(0.1875rem, 5%);
+}
+.cal-ld--draft { background: #f1f5f9; border: 0.0625rem dashed var(--cal-ink-2); }
+.cal-ld-l { font-size: 0.625rem; font-weight: 800; color: #fff; line-height: 1.3; }
+.cal-ld--draft .cal-ld-l { color: var(--cal-ink); }
+.cal-st {
+  appearance: none; position: absolute; left: min(0.3125rem, 9%); right: min(0.3125rem, 9%); z-index: 4; margin: 0; cursor: pointer; overflow: hidden;
+  min-width: 0; min-height: 1.25rem; padding: 0.0625rem min(0.1875rem, 5%); border: 0; border-left: 0.1875rem solid var(--cal-ink); border-radius: 0.25rem;
+  background: #fff; color: var(--cal-ink); font: inherit; text-align: left; display: flex; flex-direction: column;
+  box-shadow: 0 0.0625rem 0.125rem rgba(15, 23, 42, 0.25);
+}
+.cal-st--draft { border-left-style: dashed; box-shadow: 0 0 0 0.0625rem var(--cal-ink-2) inset; }
+.cal-st--done .cal-st-who { color: var(--muted); }
+.cal-st-who { font-size: 0.75rem; font-weight: 800; line-height: 1.2; }
+.cal-st-what { font-size: 0.6875rem; color: var(--muted); line-height: 1.2; }
+.cal-rt:focus-visible, .cal-st:focus-visible, .cal-hit:focus-visible, .cal-pick:focus-visible, .cal-arrow:focus-visible {
+  outline: 0.1875rem solid var(--cal-amber); outline-offset: 0.0625rem;
+}
+.cal-sun {
+  position: absolute; left: 0; right: 0; z-index: 5; pointer-events: none; height: 0;
+  border-top: 0.1875rem dashed var(--cal-amber);
+}
+.cal-sun span {
+  position: absolute; left: 0.125rem; top: 0.125rem; max-width: calc(100% - 0.25rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.625rem; font-weight: 800; color: var(--cal-amber); background: rgba(255, 255, 255, 0.92); padding: 0 0.1875rem; border-radius: 0.1875rem;
+}
+.cal-foot { grid-row: 3; }
+.cal-cant { margin: 0.25rem 0 0; font-size: 0.75rem; color: var(--muted); overflow-wrap: anywhere; }
+.cal-cant span { font-weight: 800; }
+.rowcard--focus { box-shadow: 0 0 0 0.1875rem #1d4ed8; border-radius: 0.625rem; }

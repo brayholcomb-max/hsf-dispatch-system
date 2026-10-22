@@ -59,7 +59,11 @@ export class Chrome {
        only a shard narrows its own sweep to its tag. Unset (every serial round) the profile is named
        exactly as before. */
     const tag = /^s[1-9]\d?$/.test(process.env.HSF_CHROME_TAG || '') ? process.env.HSF_CHROME_TAG + '-' : '';
-    const profile = mkdtempSync(join(tmpdir(), 'hsf-chrome-' + tag));
+    /* A HELPER WORKING BESIDE A GATE ROUND names its own browsers (schedule-calendar-1): HSF_CHROME_PREFIX=hsf-cal- keeps
+       them outside every `hsf-chrome-` sweep and leak check, and keeps those sweeps away from them. Unset, unchanged. */
+    const prefix = /^hsf-[a-z0-9]+-$/.test(process.env.HSF_CHROME_PREFIX || '') && process.env.HSF_CHROME_PREFIX !== 'hsf-chrome-'
+      ? process.env.HSF_CHROME_PREFIX : 'hsf-chrome-';
+    const profile = mkdtempSync(join(tmpdir(), prefix + tag));
     /* A CHEAPER BROWSER, NOT A WEAKER TEST (5.0H.66).
      *
      * Every flag here removes something a headless test browser has no use for.

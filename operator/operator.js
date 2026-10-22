@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.131.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.133.0';
 
   var state = {
     screen: 'today',
@@ -3375,9 +3375,12 @@
         '<h1 class="dayhead-title" id="schedTitle">Schedule</h1>' +
         '<div class="dayhead-tools"><span class="sub sch-updated" id="schedUpdated"></span></div>' +
       '</div>' +
+      /* THE WEEK AS A CALENDAR (schedule-calendar-1) above the day-by-day list, which keeps every detail it had. */
+      '<div id="schedCal">' + (state.schedData ? schedCalHtml(state.schedData) : '') + '</div>' +
+      '<h2 class="sch-listhead" id="schedListHead">Day by day</h2>' +
       '<div id="schedList">' + (state.schedData ? schedDaysHtml(state.schedData) :
         '<section class="card"><p class="empty">Loading the schedule…</p></section>') + '</div>';
-    if (state.schedData) paintSchedUpdated();
+    if (state.schedData) { paintSchedUpdated(); calApplyMode(); }
     loadSchedule();
   }
   function ensureSchedTicker() {
@@ -3398,6 +3401,7 @@
       if (seq !== schedSeq || state.screen !== 'schedule' || !el('schedList')) return;
       state.schedData = d;
       state.schedAt = Date.now();
+      paintSchedCal(d);
       el('schedList').innerHTML = schedDaysHtml(d);
       schedGoogleToday(d);
       paintSchedUpdated();
@@ -3555,6 +3559,283 @@
     t.setAttribute('aria-expanded', body.hidden ? 'false' : 'true');
     var ch = t.querySelector('.sch-chev'); if (ch) ch.textContent = body.hidden ? '▸' : '▾';
   }
+
+  /* =========================================================================
+     SCHEDULE AS A CALENDAR (schedule-calendar-1, owner 2026-10-22)
+
+     "Like Google Calendar or Outlook": the next seven days, today first, as a time grid from 7 AM to 8 PM, so the owner
+     SEES who can work when and what is booked. A laptop shows the week, one column per day; a phone (or big text) shows
+     one day at a time with arrows, a row of days and a swipe. Each day: a lane per driver who answered, his hours as a
+     soft block (a hard end is a solid edge, MAYBE is hatched), his route on top as a solid block from the barn to the
+     expected return with each load and stop inside it, a plan nobody approved dashed and labelled Draft, and the sunset.
+     The head of a day says its orders, Juniors, money, who said YES, and when it is short the staffing engine's own
+     words. NO answers are a small "Can't work" line.
+
+     ONLY LOOKING, LIKE THE LIST BELOW IT. A stop opens the order sheet, a route opens the day, an empty part of a lane
+     opens the existing Who is driving sheet at that driver. Every fact is the server's (GET /operator/schedule,
+     calendar per day); nothing here works out a time. Four colors at most: the hours (blue), the routes (ink), the
+     sunset and a short day (amber), and white. Patterns and edges carry the meaning too, so it reads without color.
+     ========================================================================= */
+  var CAL_FROM = 420, CAL_TO = 1200;
+  function calLanes(day) { return (day && day.calendar && day.calendar.lanes) || []; }
+  /* "7:30 AM" -> "7:30", "1:00 PM" -> "1 PM": the short clock a narrow block has room for. */
+  function calClock(min) {
+    if (min === null || min === undefined || !isFinite(min)) return '';
+    var h = Math.floor(min / 60) % 24, m = Math.round(min % 60);
+    return ((h % 12) || 12) + (m ? ':' + (m < 10 ? '0' : '') + m : '') + ' ' + (h >= 12 ? 'PM' : 'AM');
+  }
+  /* The grid every day shares, 7 AM to 8 PM, widened to the hour when something real falls outside it. */
+  function calBounds(days) {
+    var from = CAL_FROM, to = CAL_TO;
+    days.forEach(function (day) {
+      var c = day.calendar || {};
+      if (isFinite(c.from_min)) from = Math.min(from, c.from_min);
+      if (isFinite(c.to_min)) to = Math.max(to, c.to_min);
+      /* The sunset is always on the grid: a spring or summer evening runs past 8, so the grid does too. */
+      if (c.sunset_min !== null && c.sunset_min !== undefined && isFinite(c.sunset_min)) to = Math.max(to, Math.ceil((c.sunset_min + 15) / 60) * 60);
+      calLanes(day).forEach(function (l) {
+        var r = l.route;
+        if (r && isFinite(r.start_min) && r.start_min !== null) from = Math.min(from, Math.floor(r.start_min / 60) * 60);
+        if (r && isFinite(r.end_min) && r.end_min !== null) to = Math.max(to, Math.ceil(r.end_min / 60) * 60);
+      });
+    });
+    return { from: Math.max(300, from), to: Math.min(1440, to) };
+  }
+  function calPos(a, b, g) {
+    var top = Math.max(g.from, Math.min(g.to, a)), bot = Math.max(top, Math.min(g.to, b));
+    return 'top:calc(var(--cal-h) * ' + ((top - g.from) / 60).toFixed(3) + ');height:calc(var(--cal-h) * ' + ((bot - top) / 60).toFixed(3) + ')';
+  }
+  function calShortDay(day) {
+    var w = String(day.day_words || day.date).split(', ');
+    return { dow: (w[0] || '').slice(0, 3), num: (String(w[1] || '').split(' ')[1] || String(day.date).slice(8).replace(/^0/, '')),
+      full: day.day_words || day.date };
+  }
+  function calAvailHtml(l, g) {
+    var w = l.window;
+    if (!w || (l.answer !== 'CAN_DRIVE' && l.answer !== 'MAYBE')) return '';
+    var a = w.start_min !== null && w.start_min !== undefined ? w.start_min : g.from;
+    var open = w.end_min === null || w.end_min === undefined;
+    var b = open ? g.to : w.end_min;
+    var cls = 'cal-av cal-av--' + (l.answer === 'MAYBE' ? 'maybe' : 'yes') +
+      (w.end_is_hard ? ' cal-av--hard' : (w.end_estimate ? ' cal-av--est' : ' cal-av--open')) +
+      (w.start_min === null || w.start_min === undefined ? ' cal-av--from-top' : '');
+    var label = l.answer === 'MAYBE' ? 'Maybe' : (w.whole_day ? 'All day' : (w.start_min !== null && w.start_min !== undefined ? calClock(w.start_min) : 'Can drive'));
+    return '<div class="' + cls + '" style="' + calPos(a, b, g) + '" data-start="' + esc(String(w.start_min)) + '" data-end="' + esc(String(w.end_min)) +
+        '" data-hard="' + (w.end_is_hard ? '1' : '0') + '" aria-hidden="true">' +
+      '<span class="cal-av-l">' + esc(label) + '</span>' +
+      (l.note ? '<span class="cal-av-n">' + esc(l.note) + '</span>' : '') +
+      (w.end_is_hard ? '<span class="cal-av-end">by ' + esc(calClock(w.end_min)) + '</span>' : '') +
+    '</div>';
+  }
+  function calRouteHtml(l, day, g) {
+    var r = l.route;
+    if (!r) return '';
+    var draft = r.kind === 'DRAFT';
+    var stops = r.stops || [];
+    var timed = stops.filter(function (s) { return s.start_min !== null && s.start_min !== undefined; });
+    var a = r.start_min !== null && r.start_min !== undefined ? r.start_min : (timed[0] ? timed[0].start_min : null);
+    var b = r.end_min !== null && r.end_min !== undefined ? r.end_min : (timed.length ? (timed[timed.length - 1].end_min || timed[timed.length - 1].start_min + 30) : null);
+    if (a === null) return '';
+    if (b === null || b <= a) b = a + 30;
+    var who = l.driver_name || 'Driver';
+    var label = (draft ? 'Draft' : calClock(a));
+    var html = '<button type="button" class="cal-rt cal-rt--' + (draft ? 'draft' : 'sent') + '" data-act="go-routes" data-date="' + esc(day.date) + '"' +
+      ' data-driver="' + esc(l.driver_id) + '" data-start="' + a + '" data-end="' + b + '" style="' + calPos(a, b, g) + '"' +
+      ' aria-label="' + esc(who + (draft ? ', draft route, not sent: ' : ', route sent: barn ') + calClock(a) + ' to back about ' + calClock(b) + '. Open the day.') + '">' +
+      (r.untimed ? '<span class="cal-rt-n">' + esc(r.untimed + (r.untimed === 1 ? ' stop' : ' stops') + ' not timed') + '</span>' : '') +
+    '</button>' +
+    /* The route's own words ride above its loads, so the barn time or "Draft" is never hidden under Load 1. */
+    '<div class="cal-rt-tag' + (draft ? ' cal-rt-tag--draft' : '') + '" style="' + calPos(a, Math.min(b, a + 20), g) + '" aria-hidden="true"><span class="cal-rt-l">' + esc(label) + '</span></div>';
+    (r.loads || []).forEach(function (ld) {
+      if (ld.start_min === null || ld.end_min === null || ld.end_min <= ld.start_min) return;
+      html += '<div class="cal-ld' + (draft ? ' cal-ld--draft' : '') + '" data-load="' + esc(String(ld.n)) + '" style="' + calPos(ld.start_min, ld.end_min, g) + '" aria-hidden="true">' +
+        (ld.reload || ld.n > 1 ? '<span class="cal-ld-l">' + esc(ld.label || ('Load ' + ld.n)) + '</span>' : '') + '</div>';
+    });
+    timed.forEach(function (s) {
+      var e = s.end_min && s.end_min > s.start_min ? s.end_min : s.start_min + 30;
+      var done = s.status === 'DONE';
+      html += '<button type="button" class="cal-st' + (draft ? ' cal-st--draft' : '') + (done ? ' cal-st--done' : '') + '" data-act="order-edit" data-id="' + esc(s.order_id) + '"' +
+        ' data-start="' + s.start_min + '" data-end="' + e + '" style="' + calPos(s.start_min, e, g) + '"' +
+        ' aria-label="' + esc(s.customer_name + (s.package_words ? ', ' + s.package_words : '') + ', ' + calClock(s.start_min) + (draft ? ', draft' : '') + (done ? ', done' : '') + '. Open the order.') + '">' +
+        '<span class="cal-st-who">' + (done ? '✓ ' : '') + esc(s.customer_name) + '</span>' +
+        (s.package_words ? '<span class="cal-st-what">' + esc(s.package_words) + '</span>' : '') +
+      '</button>';
+    });
+    return html;
+  }
+  function calDayCells(day, col, g, sel) {
+    var c = day.calendar || {};
+    var sum = c.summary || { orders: day.deliveries || 0, revenue_words: day.money_words, drivers_yes: (day.said_yes || []).length };
+    var lanes = calLanes(day);
+    var sd = calShortDay(day);
+    var off = day.date !== sel ? ' cal-off' : '';
+    var at = ' style="--c:' + col + '" data-date="' + esc(day.date) + '"';
+    var counts = [sum.orders + (sum.orders === 1 ? ' order' : ' orders'), sum.juniors_words].filter(Boolean).join(' · ');
+    var head = '<div class="cal-cell cal-dh' + off + (day.is_today ? ' cal-dh--today' : '') + '"' + at + '>' +
+      '<p class="cal-dname"><strong>' + esc(day.is_today ? 'Today' : sd.dow) + '</strong> <span>' + esc(day.is_today ? sd.dow + ' ' + sd.num : sd.num) + '</span></p>' +
+      '<p class="cal-dline">' + esc(counts) + '</p>' +
+      '<p class="cal-dline">' + esc((sum.revenue_words || '$0') + ' · ' + sum.drivers_yes + ' said YES') + '</p>' +
+      (sum.short ? '<p class="cal-short" data-more="' + esc(String(sum.short.more)) + '">' + esc(sum.short.words) + '</p>' : '') +
+    '</div>';
+    var names = lanes.length ? lanes.map(function (l) {
+      return '<span class="cal-ln" data-driver="' + esc(l.driver_id) + '" title="' + esc(l.driver_name) + '">' + esc(l.first_name || l.driver_name) + '</span>';
+    }).join('') : '<span class="cal-ln cal-ln--none">No answers yet</span>';
+    var lanesHtml = lanes.map(function (l) {
+      var w = l.window;
+      var says = l.answer === 'CAN_DRIVE' ? 'can drive' + (w && w.words ? ', ' + w.words : '') : (l.answer === 'MAYBE' ? 'maybe' + (w && w.words && !/not given/.test(w.words) ? ', ' + w.words : '') : 'no answer on file');
+      return '<div class="cal-lane" data-driver="' + esc(l.driver_id) + '">' +
+        '<button type="button" class="cal-hit" data-cal="lane" data-date="' + esc(day.date) + '" data-driver="' + esc(l.driver_id) + '"' +
+          ' title="' + esc(l.driver_name + ': ' + says + (l.note ? '. "' + l.note + '"' : '')) + '"' +
+          ' aria-label="' + esc(l.driver_name + ', ' + sd.full + ': ' + says + '. Change his answer or hours.') + '"></button>' +
+        calAvailHtml(l, g) + calRouteHtml(l, day, g) +
+      '</div>';
+    }).join('');
+    var sunset = c.sunset_min !== null && c.sunset_min !== undefined && c.sunset_min > g.from && c.sunset_min < g.to
+      ? '<div class="cal-sun" data-min="' + c.sunset_min + '" style="top:calc(var(--cal-h) * ' + ((c.sunset_min - g.from) / 60).toFixed(3) + ')" aria-hidden="true">' +
+          '<span>Sunset ' + esc(calClock(c.sunset_min)) + '</span></div>' : '';
+    var body = '<div class="cal-body" data-date="' + esc(day.date) + '" style="height:calc(var(--cal-h) * ' + ((g.to - g.from) / 60) + ')">' +
+      '<div class="cal-lanes">' + (lanesHtml || '<div class="cal-lane cal-lane--empty"></div>') + '</div>' + sunset + '</div>';
+    var cant = (c.cant_work || []).map(function (x) { return x.first_name || x.driver_name; });
+    var foot = '<div class="cal-cell cal-foot' + off + '"' + at + '>' +
+      (cant.length ? '<p class="cal-cant"><span>Can’t work:</span> ' + esc(cant.join(', ')) + '</p>' : '') + '</div>';
+    /* THE NAMES AND THE LANES SCROLL TOGETHER, inside the day, when there are more drivers than fit at a readable width
+       (a phone at 200% text): the page itself never scrolls sideways. */
+    return head + '<div class="cal-cell cal-mid' + off + '"' + at + '><div class="cal-xs"><div class="cal-xin" style="--n:' + Math.max(1, lanes.length) + '">' +
+      '<div class="cal-lh">' + names + '</div>' + body + '</div></div></div>' + foot;
+  }
+  function schedCalHtml(d) {
+    var days = (d && d.schedule) || [];
+    if (!days.length) return '';
+    var sel = state.schedCalDay;
+    if (!days.some(function (x) { return x.date === sel; })) sel = days[0].date;
+    state.schedCalDay = sel;
+    var g = calBounds(days);
+    var cols = days.map(function (day) { return 'minmax(0, ' + Math.max(1.6, calLanes(day).length) + 'fr)'; }).join(' ');
+    var axis = '';
+    for (var m = g.from; m <= g.to; m += 60) {
+      /* "7 AM", then bare hours, "12 PM", then bare hours: narrow enough for 200% text on a phone. */
+      var hr = Math.floor(m / 60) % 24;
+      var hl = (m === g.from || hr === 12) ? calClock(m) : String((hr % 12) || 12);
+      axis += '<span class="cal-hr" style="top:calc(var(--cal-h) * ' + ((m - g.from) / 60) + ')">' + esc(hl) + '</span>';
+    }
+    var picks = days.map(function (day) {
+      var sd = calShortDay(day), on = day.date === sel;
+      var short = day.calendar && day.calendar.summary && day.calendar.summary.short;
+      return '<button type="button" class="cal-pick' + (on ? ' cal-pick--on' : '') + (short ? ' cal-pick--short' : '') + (day.is_today ? ' cal-pick--today' : '') +
+        '" data-cal="day" data-date="' + esc(day.date) + '"' +
+        ' aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc((day.is_today ? 'Today, ' : '') + sd.full + (short ? ', ' + short.words : '')) + '">' +
+        '<span>' + esc(sd.dow) + '</span><strong>' + esc(sd.num) + '</strong></button>';
+    }).join('');
+    return '<section class="card cal" data-from="' + g.from + '" data-to="' + g.to + '" data-sel="' + esc(sel) + '">' +
+      '<div class="cal-key" aria-hidden="true">' +
+        '<span class="cal-k cal-k--yes">Can work</span><span class="cal-k cal-k--maybe">Maybe</span>' +
+        '<span class="cal-k cal-k--hard">Must leave by</span><span class="cal-k cal-k--sent">Sent route</span>' +
+        '<span class="cal-k cal-k--draft">Draft</span><span class="cal-k cal-k--sun">Sunset</span></div>' +
+      '<div class="cal-nav">' +
+        '<button type="button" class="cal-arrow" data-cal="prev" aria-label="The day before">‹</button>' +
+        '<div class="cal-picks" role="group" aria-label="Which day">' + picks + '</div>' +
+        '<button type="button" class="cal-arrow" data-cal="next" aria-label="The next day">›</button>' +
+      '</div>' +
+      '<div class="cal-grid" id="schedCalGrid" style="--cal-cols:' + cols + '">' +
+        '<div class="cal-axis" style="height:calc(var(--cal-h) * ' + ((g.to - g.from) / 60) + ')" aria-hidden="true">' + axis + '</div>' +
+        days.map(function (day, i) { return calDayCells(day, i + 2, g, sel); }).join('') +
+      '</div></section>';
+  }
+  /* A WEEK WHEN THERE IS ROOM FOR ONE, ONE DAY OTHERWISE: by the width in text sizes, so 200% text on a laptop gets the
+     phone's one day at a time rather than seven unreadable slivers. */
+  function calApplyMode() {
+    var cal = document.querySelector('#schedCal .cal');
+    if (!cal) return;
+    var rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    var one = (cal.clientWidth || innerWidth) / rem < 56;
+    cal.classList.toggle('cal--one', one);
+    cal.setAttribute('data-mode', one ? 'day' : 'week');
+    calMarkScroll();
+  }
+  function calMarkScroll() {
+    [].forEach.call(document.querySelectorAll('#schedCal .cal-mid'), function (m) {
+      var x = m.querySelector('.cal-xs');
+      m.classList.toggle('cal-mid--more', !!x && x.scrollWidth > x.clientWidth + 1 && x.scrollLeft + x.clientWidth < x.scrollWidth - 1);
+    });
+  }
+  document.addEventListener('scroll', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('cal-xs')) calMarkScroll();
+  }, true);
+  function calSelect(date) {
+    var cal = document.querySelector('#schedCal .cal');
+    if (!cal || !date) return;
+    state.schedCalDay = date;
+    cal.setAttribute('data-sel', date);
+    [].forEach.call(cal.querySelectorAll('.cal-cell[data-date]'), function (n) { n.classList.toggle('cal-off', n.getAttribute('data-date') !== date); });
+    calMarkScroll();
+    [].forEach.call(cal.querySelectorAll('.cal-pick'), function (b) {
+      var on = b.getAttribute('data-date') === date;
+      b.classList.toggle('cal-pick--on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+  function calStep(by) {
+    var days = ((state.schedData || {}).schedule || []).map(function (x) { return x.date; });
+    var i = days.indexOf(state.schedCalDay) + by;
+    if (i >= 0 && i < days.length) calSelect(days[i]);
+  }
+  function paintSchedCal(d) {
+    var host = el('schedCal');
+    if (!host) return;
+    host.innerHTML = schedCalHtml(d);
+    calApplyMode();
+  }
+  /* AN EMPTY PART OF A LANE: the existing Who is driving sheet for that day, opened at that driver with his hours. */
+  function calOpenAnswers(date, driverId) {
+    adoptRouteDate(date);
+    state.availFocus = driverId;
+    return loadBoard().then(function (board) {
+      if (!board || state.screen !== 'schedule') return;
+      openAvailabilitySheet();
+      calFocusAnswer(driverId);
+      /* Read the week again as soon as the sheet closes, so a changed answer shows. */
+      schedLastAsk = 0;
+    }).catch(function (err) { toast('Could not load the drivers: ' + err.message); });
+  }
+  function calFocusAnswer(driverId) {
+    var b = document.querySelector('#sheetBody [data-act="avail-set"][data-driver="' + driverId + '"]');
+    var row = b && b.closest('.rowcard');
+    if (!row) return;
+    var fold = row.parentNode && row.parentNode.closest && row.parentNode.closest('details');
+    if (fold) fold.open = true;
+    row.classList.add('rowcard--focus');
+    row.setAttribute('data-focus', '1');
+    var lim = row.querySelector('details.avl-limited');
+    if (lim) lim.open = true;
+    try { row.scrollIntoView({ block: 'center' }); } catch (e) { row.scrollIntoView(); }
+  }
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest && e.target.closest('[data-cal]');
+    if (!t || !t.closest('#schedCal')) return;
+    var what = t.getAttribute('data-cal');
+    if (what === 'day') return calSelect(t.getAttribute('data-date'));
+    if (what === 'prev') return calStep(-1);
+    if (what === 'next') return calStep(1);
+    if (what === 'lane') return calOpenAnswers(t.getAttribute('data-date'), t.getAttribute('data-driver'));
+  });
+  /* A SWIPE moves one day, when one day is what is shown. */
+  (function () {
+    var x0 = null, y0 = null;
+    document.addEventListener('touchstart', function (e) {
+      var g = e.target.closest && e.target.closest('#schedCal .cal--one .cal-grid');
+      if (!g || !e.touches || e.touches.length !== 1) { x0 = null; return; }
+      /* Inside lanes that scroll sideways, a sideways swipe scrolls them; the arrows still change the day. */
+      var xs = e.target.closest('.cal-xs');
+      if (xs && xs.scrollWidth > xs.clientWidth + 1) { x0 = null; return; }
+      x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    }, { passive: true });
+    document.addEventListener('touchend', function (e) {
+      if (x0 === null || !e.changedTouches || !e.changedTouches.length) return;
+      var dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 48 && Math.abs(dx) > 1.5 * Math.abs(dy)) calStep(dx < 0 ? 1 : -1);
+    }, { passive: true });
+  })();
+  window.addEventListener('resize', function () { if (state.screen === 'schedule') calApplyMode(); });
 
   /* "10:42 AM" on the business clock (HSFBusinessDate.clock gives Georgia's HH:MM): the one policy,
      never a second spelling of the timezone here. */
