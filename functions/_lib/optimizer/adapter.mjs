@@ -515,6 +515,17 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     };
   }).filter(Boolean);
 
+  /* A SECOND WINDOW IS A SECOND SHIFT (schedule-calendar-1, migration 0107; owner 2026-10-22: "tryouts 12 to 2:30").
+     The engine has no break inside a driver's day, so the window after the gap is planned as its own vehicle: the
+     same driver, the same truck, starting at the barn when the second window opens and back by its end. The first
+     window already ends at its stated must-leave-by (hard, no grace), so nothing is planned in the gap, and the one
+     barn bay still loads one truck at a time across both. recommendPlan folds the two back into ONE driver's day in
+     two parts. Only a CAN DRIVE whose first window has a stated end and whose second starts at or after it. */
+  for (const d of optDrivers.slice()) {
+    const two = secondShiftOf(availByDriver.get(d.driverId), d, a);
+    if (two) optDrivers.push(two);
+  }
+
   /* ONE ORDER, SEVERAL TRIPS BY THE SAME DRIVER (order-split-trips-1). An order bigger than the
      biggest truck driving today cannot go in one load, and it used to be left unassigned for that
      reason alone. It is divided here into portions of whole packages that each fit that truck (see
@@ -590,6 +601,24 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       for (const A of allVisits(x.orderIdA)) for (const B of allVisits(x.orderIdB)) out.push({ ...x, orderIdA: A, orderIdB: B });
       return out;
     });
+  }
+
+  /* A DRIVER DECISION ON A TWO-WINDOW DAY (schedule-calendar-1). A pin names the driver (a referral, the owner's
+     choice), never a part of his day: a customer whose promise only the second window can keep is held on the second
+     part, everything else on the first, so a pin can never force an afternoon promise into the morning. */
+  {
+    const partTwoOf = new Map(optDrivers.filter((d) => d.partOf).map((d) => [d.partOf, d]));
+    if (partTwoOf.size && Array.isArray(driverPins) && driverPins.length) {
+      const fits = (ivs, d) => ivs.some((iv) => iv.start < d.availableEnd && iv.end > d.availableStart);
+      driverPins = driverPins.map((p) => {
+        const two = p && partTwoOf.get(p.driverId);
+        if (!two) return p;
+        const base = optDrivers.find((d) => d.driverId === p.driverId);
+        const st = stops.find((x) => x.orderId === p.orderId);
+        const ivs = st && (st.hardIntervals || (Number.isFinite(st.hardStart) && Number.isFinite(st.hardEnd) ? [{ start: st.hardStart, end: st.hardEnd }] : null));
+        return ivs && ivs.length && base && !fits(ivs, base) && fits(ivs, two) ? { ...p, driverId: two.driverId } : p;
+      });
+    }
   }
 
   const barn = {
@@ -977,6 +1006,70 @@ export function solveOnce(input, solveOpts) {
   return result;
 }
 
+/* THE SECOND SHIFT OF A TWO-WINDOW DAY (schedule-calendar-1). Its planner id is `<driver>#p2`; it never leaves
+   recommendPlan under that id. */
+export const PART_TWO_SUFFIX = '#p2';
+const hhmmMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+export function secondShiftOf(av, d, a) {
+  if (!av || !d || String(av.response || '') !== 'YES') return null;
+  const s = hhmmMin(av.second_start), e = hhmmMin(av.second_end);
+  if (s === null || !d.availableEndIsHard || !Number.isFinite(d.availableEnd) || s < d.availableEnd) return null;
+  if (e !== null && e <= s) return null;
+  const latest = a && Number.isFinite(a.dayLatestReturnMin) ? a.dayLatestReturnMin : 19 * 60;
+  return { ...d, driverId: d.driverId + PART_TWO_SUFFIX, partOf: d.driverId, part: 2,
+    availableStart: s, availableEnd: e !== null ? e : Math.max(latest, s), availableEndIsHard: e !== null, ownerRequired: false,
+    /* His afternoon load is his own, at the barn when he gets back: never part of the pooled morning loading. */
+    soloFirstLoad: true };
+}
+
+/* ONE DRIVER, TWO PARTS: the second shift's assignment folded into the first (or standing alone, under the
+   driver's own id, when the first part has nothing). Loads and stops continue the first part's numbering; the
+   second part's first load is a return to the barn after the break, and says until when. Paid minutes are the two
+   parts' own, so the gap is never paid time. */
+export function foldParts(assignments) {
+  const twos = assignments.filter((x) => x.part_of);
+  if (!twos.length) return assignments;
+  const out = assignments.filter((x) => !x.part_of);
+  for (const p2 of twos) {
+    const id = p2.part_of;
+    const i = out.findIndex((x) => x.driver_id === id);
+    const clean = { ...p2, driver_id: id };
+    delete clean.part_of; delete clean.part;
+    if (i === -1) {
+      out.push({ ...clean, parts: [{ part: 2, starts_at_barn: p2.starts_at_barn, finishes: p2.finishes, paid_minutes: p2.paid_minutes,
+        first_stop: 1, stops: (p2.stops || []).length }],
+        stops: (p2.stops || []).map((st) => ({ ...st, part: 2 })),
+        load_segments: (p2.load_segments || []).map((sg) => ({ ...sg, part: 2 })) });
+      continue;
+    }
+    const p1 = out[i];
+    const n1 = (p1.load_segments || []).length || Math.max(0, ...(p1.stops || []).map((st) => Number(st.load_index) || 1));
+    const k1 = (p1.stops || []).length;
+    const stops2 = (p2.stops || []).map((st, j) => ({ ...st, part: 2, load_index: (Number(st.load_index) || 1) + n1, stop_sequence: k1 + j + 1 }));
+    const segs2 = (p2.load_segments || []).map((sg, j) => ({ ...sg, part: 2, segment: (Number(sg.segment) || j + 1) + n1,
+      label: 'LOAD ' + ((Number(sg.segment) || j + 1) + n1), is_reload: true, starts_at: j === 0 ? 'BARN RELOAD' : sg.starts_at,
+      ...(j === 0 ? { break_from: p1.finishes || null, break_until: p2.starts_at_barn || sg.loading_starts || null } : {}) }));
+    const sum = (k) => (Number.isFinite(p1[k]) || Number.isFinite(p2[k])) ? (Number(p1[k]) || 0) + (Number(p2[k]) || 0) : null;
+    out[i] = {
+      ...p1,
+      loads: (p1.loads || 0) + (p2.loads || 0),
+      reloads: Math.max(0, (p1.loads || 0) + (p2.loads || 0) - 1),
+      finishes: p2.finishes || p1.finishes,
+      paid_minutes: sum('paid_minutes'),
+      waiting_minutes: sum('waiting_minutes'),
+      load_segments: [...(p1.load_segments || []).map((sg) => ({ ...sg, part: 1 })), ...segs2],
+      barn_events: [...(p1.barn_events || []), ...(p2.barn_events || []).map((e) => ({ ...e, load_index: (Number(e.load_index) || 1) + n1 }))],
+      total_junior_equivalents: round3((Number(p1.total_junior_equivalents) || 0) + (Number(p2.total_junior_equivalents) || 0)),
+      stops: [...(p1.stops || []).map((st) => ({ ...st, part: 1 })), ...stops2],
+      parts: [
+        { part: 1, starts_at_barn: p1.starts_at_barn, finishes: p1.finishes, paid_minutes: p1.paid_minutes, first_stop: 1, stops: k1 },
+        { part: 2, starts_at_barn: p2.starts_at_barn, finishes: p2.finishes, paid_minutes: p2.paid_minutes, first_stop: k1 + 1, stops: stops2.length }
+      ]
+    };
+  }
+  return out;
+}
+
 /* ---------------------------------------------------------------------------
    Run the engine and translate the solution back into HSF terms.
    --------------------------------------------------------------------------- */
@@ -1003,6 +1096,52 @@ export function recommendPlan(input, opts = {}) {
       input = kept.input;
       solution = kept.solution;
       evaluation = evaluate(solution, input, true);
+    }
+  }
+
+  /* A SECOND OPINION FOR A TWO-WINDOW DAY (schedule-calendar-1). The search moves one stop at a time, so it can
+     miss the plan where a morning customer moves into the first part to make room for a promised afternoon one in
+     the second (measured: 3 of 4 delivered instead of 4 of 4). When a day with a second part leaves a customer out
+     whose promise only a second part's window can keep, the day is solved once more with that customer on that
+     part, and the better of the two plans (fewer left out, then the lower cost) is kept. Never runs on a day with no
+     second window. */
+  if (input.drivers.some((d) => d.partOf) && (solution.unassigned || []).length) {
+    const overlaps = (iv, d) => iv.start < d.availableEnd && iv.end > d.availableStart;
+    const pins = [];
+    /* The customers left out, and the promised ones the second parts already carry: both are held on a second part
+       whose window alone keeps their promise, so the search has to find room for the rest elsewhere. */
+    const onPart = [];
+    (solution.driverLoads || []).forEach((loads, di) => {
+      if (!input.drivers[di] || !input.drivers[di].partOf) return;
+      for (const l of loads || []) for (const si of (l.stops || [])) onPart.push(si);
+    });
+    const partOfStop = new Map();
+    (solution.driverLoads || []).forEach((loads, di) => {
+      const dv = input.drivers[di];
+      if (!dv || !dv.partOf) return;
+      for (const l of loads || []) for (const si of (l.stops || [])) partOfStop.set(si, dv);
+    });
+    for (const si of [...solution.unassigned, ...onPart]) {
+      const st = input.stops[si];
+      const ivs = st && (st.hardIntervals || (Number.isFinite(st.hardStart) && Number.isFinite(st.hardEnd) ? [{ start: st.hardStart, end: st.hardEnd }] : null));
+      /* A customer with no promise on a second part is offered to the first part instead, so the afternoon is
+         left for the promises only it can keep. */
+      if ((!ivs || !ivs.length) && partOfStop.has(si)) { pins.push({ orderId: st.orderId, driverId: partOfStop.get(si).partOf }); continue; }
+      if (!ivs || !ivs.length) continue;
+      const part = input.drivers.find((d) => d.partOf && ivs.some((iv) => overlaps(iv, d)) &&
+        !ivs.some((iv) => overlaps(iv, input.drivers.find((x) => x.driverId === d.partOf) || { availableStart: 0, availableEnd: 0 })));
+      if (part) pins.push({ orderId: st.orderId, driverId: part.driverId });
+    }
+    if (pins.length) {
+      const altInput = { ...input, driverPins: [...(input.driverPins || []), ...pins] };
+      const alt = solveOnce(altInput, { seed: opts.seed !== undefined ? opts.seed : input.assumptions.optimizerSeed,
+        restarts: opts.restarts, maxPasses: opts.maxPasses });
+      const altEval = alt.evaluation || evaluate(alt.solution, altInput, true);
+      const left = (sol) => (sol.unassigned || []).length;
+      if (altEval && altEval.feasible !== false && (left(alt.solution) < left(solution) ||
+          (left(alt.solution) === left(solution) && Number(altEval.score) < Number(evaluation.score)))) {
+        solution = alt.solution; evaluation = altEval; input = altInput;
+      }
     }
   }
 
@@ -1208,6 +1347,7 @@ export function recommendPlan(input, opts = {}) {
     });
 
     assignments.push({
+      ...(driver.partOf ? { part_of: driver.partOf, part: driver.part } : {}),
       barn_events: barnEvents,
       driver_id: driver.driverId,
       driver_name: driver.driverName,
@@ -1229,6 +1369,12 @@ export function recommendPlan(input, opts = {}) {
       stops
     });
   });
+
+  /* A two-window driver's second shift becomes the second part of his one day (schedule-calendar-1). */
+  {
+    const folded = foldParts(assignments);
+    if (folded !== assignments) { assignments.length = 0; assignments.push(...folded); }
+  }
 
   const unassignedSeen = new Set();
   const unassigned = (solution.unassigned || []).map((idx) => {
@@ -1326,11 +1472,11 @@ export function recommendPlan(input, opts = {}) {
       out_by_priced: !!input.ownerOutPenalize,
       late_loads: ((evaluation && evaluation.ownerLateLoads) || []).map((l) => {
         const dr = input.drivers[l.driverIndex] || {};
-        return { driver_id: dr.driverId || null, driver_name: dr.driverName || null, load_index: l.loadIndex,
+        return { driver_id: dr.partOf || dr.driverId || null, driver_name: dr.driverName || null, load_index: l.loadIndex,
           is_reload: l.loadIndex > 1, loading_starts: clockFromMinutes(l.loadStart), loading_ends: clockFromMinutes(l.loadEnd),
           loading_ends_min: Math.round(l.loadEnd), minutes_late: Math.round(l.minutesLate) };
       }),
-      required: input.drivers.filter((d) => d.ownerRequired).map((d) => d.driverId),
+      required: input.drivers.filter((d) => d.ownerRequired && !d.partOf).map((d) => d.driverId),
       idle: crew.idle,
       moved_for_crew: crew.moved
     },

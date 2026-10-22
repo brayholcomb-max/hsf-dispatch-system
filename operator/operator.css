@@ -3240,7 +3240,12 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 [data-lands] { scroll-margin-top: 6rem; }
 .roster-grid tr.row--focus { outline: 0.1875rem solid var(--brand); outline-offset: -0.1875rem; scroll-margin-top: 6rem; }
 .prow.prow--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
-.rowcard.rowcard--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
+.rowcard.avl-second { margin: 0 0 0.625rem; }
+.avl-second summary { cursor: pointer; font-size: 0.875rem; font-weight: 700; color: var(--ink); min-height: 2.75rem; display: flex; align-items: center; }
+.avl-fld { display: block; margin: 0 0 0.625rem; }
+.avl-fld span { display: block; font-size: 0.875rem; color: var(--muted); margin-bottom: 0.25rem; }
+.avl-fld input[type="time"] { display: block; width: 100%; box-sizing: border-box; }
+.rowcard--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; border-radius: 0.5rem; scroll-margin-top: 6rem; }
 .exc-phone { overflow-wrap: anywhere; }
 .dr-do { margin-top: 0.5rem; }
 
@@ -3296,7 +3301,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .dp-text { margin: 0 0 0.5rem; padding: 0.625rem; background: var(--surface-2, #f4f5f7); border-radius: 8px; white-space: pre-wrap; word-break: break-word;
   font-family: inherit; font-size: 0.9375rem; line-height: 1.45; }
 /* THE DRIVER GROUP TEXT AND LYLE'S TEXT (owner-review-train-3). rem throughout: large text scales the sheet. */
-.dp-pill { display: inline-block; margin-left: 0.375rem; padding: 0.125rem 0.5rem; border-radius: 999px; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.02em; vertical-align: middle; }
+.dp-pill { display: inline-block; margin-left: 0.375rem; padding: 0.125rem 0.5rem; border-radius: 62.5rem; font-size: 0.75rem; font-weight: 800; letter-spacing: 0.02em; vertical-align: middle; }
 .dp-pill--ok { background: #dcfce7; color: #14532d; }
 .dp-pill--quiet { background: var(--surface-2, #f4f5f7); color: var(--muted, #5b6472); }
 .dp-pill--bad { background: #fee2e2; color: #991b1b; }
@@ -3988,8 +3993,7 @@ a.btn-text { display: inline-flex; align-items: center; }
 .exc-folded { margin: 0.5rem 0 0; padding: 0.5rem 0 0; border-top: 0.0625rem solid var(--line, #e3e7ec); overflow-wrap: anywhere; }
 .exc-folded .exc-who { font-size: 1rem; font-weight: 700; margin: 0 0 0.25rem; }
 .exc-folded .exc-what, .exc-folded .exc-why { font-size: 0.9375rem; margin: 0 0 0.25rem; }
-/* =========================================================================
-   THE MAP, MADE TO LOOK LIKE A MAP (map-visual-1, owner 2026-10-22). Four map colours (ink #16181d, barn red #8b1e1e,
+/* ==================================================================   THE MAP, MADE TO LOOK LIKE A MAP (map-visual-1, owner 2026-10-22). Four map colours (ink #16181d, barn red #8b1e1e,
    grey #9ca3af, white) plus the driver colours. Sizes in rem so 200% text grows them with everything else.
    ========================================================================= */
 .mapv-type { margin: 0.625rem; min-height: 2.75rem; padding: 0 1rem; border: 0; border-radius: 99rem; cursor: pointer;
@@ -4011,3 +4015,245 @@ a.btn-text { display: inline-flex; align-items: center; }
 .rmap-key i.rmap-key-barn, .smap-key i.smap-key-barn { background: #8b1e1e; }
 .mk--barn { background: #8b1e1e; box-shadow: 0 0 0 0.0625rem #8b1e1e; border-radius: 0.25rem; }
 .mk--order { width: 1.375rem; height: 0; border: 0; border-top: 0.1875rem dashed #4b5563; border-radius: 0; background: none; }
+/* SCHEDULE AS A CALENDAR (schedule-calendar-1, owner 2026-10-22). One day is the design (a phone, 390 wide, and 200%
+   text); a laptop's week grid is the second view. rem throughout, widths in percent, nothing wider than the screen and
+   no sideways scrolling in the day view. Four colors: the hours (blue), the routes (ink), the sunset and what needs
+   attention (amber), and white; hatching, dashes and a solid edge say MAYBE, Draft and Must leave by without color. */
+.cal {
+  --cal-h: 3.25rem; --cal-blue: #1d4ed8; --cal-blue-bg: #dbeafe; --cal-ink: #1e293b; --cal-ink-2: #475569; --cal-amber: #b45309;
+  padding: 0.75rem; overflow: hidden;
+}
+.sch-listhead { margin: 1.25rem 0 0.625rem; }
+.cal--day .cal-week, .cal--week .cal-dayv, .cal--week .cal-picks { display: none; }
+.cal-top { display: none; justify-content: flex-end; margin: 0 0 0.5rem; }
+.cal--wide .cal-top { display: flex; }
+.cal-views { display: inline-flex; border: 0.0625rem solid var(--line); border-radius: 0.625rem; overflow: hidden; }
+.cal-view {
+  appearance: none; border: 0; background: #fff; color: var(--ink); font: inherit; font-size: 0.875rem; font-weight: 700;
+  padding: 0.5rem 0.875rem; min-height: 2.75rem; cursor: pointer;
+}
+.cal-view + .cal-view { border-left: 0.0625rem solid var(--line); }
+.cal-view--on { background: var(--cal-ink); color: #fff; }
+
+/* THE DAY BUTTONS: big, in rows, a dot when the day needs attention. */
+.cal-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(4rem, 1fr)); gap: 0.375rem; margin: 0 0 0.75rem; }
+.cal-pick {
+  appearance: none; position: relative; min-height: 2.75rem; padding: 0.375rem 0.5rem; cursor: pointer;
+  border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: #fff; color: var(--ink);
+  font: inherit; font-size: 0.9375rem; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere;
+}
+.cal-pick--on { background: var(--cal-ink); border-color: var(--cal-ink); color: #fff; }
+.cal-dot {
+  position: absolute; top: 0.3125rem; right: 0.3125rem; width: 0.5625rem; height: 0.5625rem; border-radius: 50%;
+  background: var(--cal-amber); box-shadow: 0 0 0 0.125rem #fff;
+}
+.cal-arrow {
+  appearance: none; flex: 0 0 auto; width: 2.75rem; min-height: 2.75rem; border: 0.0625rem solid var(--line); border-radius: 0.625rem;
+  background: #fff; color: var(--ink); font: inherit; font-size: 1.5rem; line-height: 1; cursor: pointer;
+}
+.cal-arrow:disabled { opacity: 0.35; cursor: default; }
+
+/* ONE DAY. */
+.cd.cal-off { display: none; }
+.cd-head { display: flex; align-items: center; gap: 0.5rem; }
+.cd-headtext { flex: 1 1 auto; min-width: 0; text-align: center; }
+.cd-title { margin: 0; font-size: 1.125rem; letter-spacing: 0; text-transform: none; overflow-wrap: anywhere; }
+.cd-sum { margin: 0.125rem 0 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+.cd-probs { list-style: none; margin: 0.75rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.cd-prob {
+  font-size: 0.9375rem; font-weight: 700; color: #92400e; background: #fffbeb; border-left: 0.25rem solid var(--cal-amber);
+  border-radius: 0.375rem; padding: 0.375rem 0.625rem; overflow-wrap: anywhere;
+}
+.cd-prob--quiet { color: var(--muted); background: #f8fafc; border-left-color: var(--line); font-weight: 600; }
+.cd-plink { appearance: none; border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; text-decoration: underline; text-underline-offset: 0.125rem; }
+.cd-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0.75rem 0 0.25rem; }
+.cd-acts .btn + .btn { margin-left: 0; }
+.cd-next { flex: 1 1 12rem; min-height: 2.75rem; }
+.cd-open { min-height: 2.75rem; }
+.cd-ruler { position: relative; height: 1.25rem; margin: 0.875rem 0 0.25rem; border-bottom: 0.0625rem solid var(--line); }
+.cd-tick { position: absolute; bottom: 0.125rem; transform: translateX(-50%); font-size: 0.6875rem; color: var(--muted); white-space: nowrap; }
+.cd-tick:first-child { transform: none; }
+.cd-tick--end { transform: translateX(-100%); }
+.cd-drivers { list-style: none; margin: 0; padding: 0; }
+.cd-drv { padding: 0.75rem 0; border-bottom: 0.0625rem solid var(--line); min-width: 0; }
+.cd-drv:last-child { border-bottom: 0; }
+.cd-dh { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.cd-name { font-size: 1.0625rem; overflow-wrap: anywhere; min-width: 0; }
+.cd-pill {
+  font-size: 0.75rem; font-weight: 800; padding: 0.125rem 0.5rem; border-radius: 62.5rem;
+  border: 0.125rem dashed var(--cal-ink); color: var(--cal-ink); background: #fff;
+}
+.cd-rlink {
+  appearance: none; margin-left: auto; border: 0; background: none; padding: 0.25rem 0; min-height: 2rem; cursor: pointer;
+  font: inherit; font-size: 0.875rem; font-weight: 700; color: var(--cal-ink); overflow-wrap: anywhere; text-align: right;
+}
+.cd-hours { margin: 0.125rem 0 0; font-size: 0.9375rem; color: var(--ink); overflow-wrap: anywhere; }
+.cd-note { margin: 0.125rem 0 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+/* The slim time bar: his window(s), his route over them, the sunset. A tap is his answer and hours. */
+.cd-bar {
+  appearance: none; display: block; position: relative; width: 100%; height: 1.5rem; margin: 0.5rem 0 0.25rem; padding: 0; cursor: pointer;
+  border: 0.0625rem solid var(--line); border-radius: 0.375rem; overflow: hidden; font: inherit;
+  background: repeating-linear-gradient(to right, #fff 0, #fff calc(100% / var(--hours, 13) - 0.0625rem), #eef0f3 calc(100% / var(--hours, 13) - 0.0625rem), #eef0f3 calc(100% / var(--hours, 13)));
+}
+.cd-bar:focus-visible { outline: 0.1875rem solid var(--cal-amber); outline-offset: 0.0625rem; }
+.cd-av { position: absolute; top: 0; bottom: 0; background: var(--cal-blue-bg); border-left: 0.1875rem solid var(--cal-blue); }
+.cd-av--maybe { background: repeating-linear-gradient(135deg, var(--cal-blue-bg) 0 0.3125rem, #fff 0.3125rem 0.625rem); border-left-style: dashed; }
+.cd-av--hard { border-right: 0.3125rem solid var(--cal-ink); }
+.cd-av--est { border-right: 0.125rem dashed var(--cal-blue); }
+.cd-av--open { -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent); }
+.cd-rt { position: absolute; top: 0.3125rem; bottom: 0.3125rem; border-radius: 0.25rem; background: var(--cal-ink); }
+.cd-rt--draft { background: #fff; border: 0.125rem dashed var(--cal-ink); top: 0.25rem; bottom: 0.25rem; }
+.cd-ld { position: absolute; top: 0.5rem; bottom: 0.5rem; background: var(--cal-ink-2); border-left: 0.125rem solid #fff; }
+.cd-ld--draft { background: #e2e8f0; border-left-color: var(--cal-ink); }
+.cd-sun { position: absolute; top: 0; bottom: 0; width: 0; border-left: 0.1875rem dashed var(--cal-amber); }
+.cd-stops { list-style: none; margin: 0.25rem 0 0; padding: 0; }
+.cd-stops li + li { border-top: 0.0625rem solid #f1f2f4; }
+.cd-row, .cd-stop { display: flex; align-items: baseline; gap: 0.625rem; min-width: 0; }
+.cd-row { padding: 0.375rem 0; font-size: 0.875rem; color: var(--muted); font-weight: 700; }
+.cd-row--break { color: var(--ink); background: repeating-linear-gradient(135deg, #f8fafc 0 0.375rem, #fff 0.375rem 0.75rem); }
+.cd-stop {
+  appearance: none; width: 100%; border: 0; background: none; margin: 0; padding: 0.5rem 0; cursor: pointer;
+  font: inherit; color: var(--ink); text-align: left; min-height: 2.75rem;
+}
+.cd-t { flex: 0 0 5.25rem; font-size: 0.875rem; font-weight: 700; color: var(--ink); white-space: nowrap; }
+.cd-row .cd-t { color: var(--muted); }
+.cd-sb { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
+.cd-who { font-size: 1rem; font-weight: 800; overflow-wrap: anywhere; }
+.cd-what { font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
+.cd-stop--done .cd-who { color: var(--muted); }
+/* BIG TEXT ON A PHONE: the head stacks (the day, then the arrows), times sit above their stops, fewer ruler ticks. */
+.cal--tight .cd-head { flex-wrap: wrap; justify-content: space-between; }
+.cal--tight .cd-headtext { order: -1; flex: 1 1 100%; }
+.cal--tight .cd-row, .cal--tight .cd-stop { flex-direction: column; align-items: stretch; gap: 0; }
+.cal--tight .cd-t { flex: none; }
+.cal--tight .cd-tick--minor { display: none; }
+.cd-sunline { margin: 0.5rem 0 0; font-size: 0.8125rem; font-weight: 700; color: var(--cal-amber); }
+
+.cal-key { display: flex; flex-wrap: wrap; gap: 0.25rem 0.875rem; margin: 0.75rem 0 0; font-size: 0.8125rem; color: var(--muted); }
+.cal-k { display: inline-flex; align-items: center; gap: 0.375rem; min-width: 0; }
+.cal-k::before { content: ''; flex: 0 0 auto; width: 0.875rem; height: 0.875rem; border-radius: 0.1875rem; }
+.cal-k--yes::before { background: var(--cal-blue-bg); border-left: 0.1875rem solid var(--cal-blue); }
+.cal-k--maybe::before { background: repeating-linear-gradient(135deg, var(--cal-blue-bg) 0 0.1875rem, #fff 0.1875rem 0.375rem); border: 0.0625rem dashed var(--cal-blue); }
+.cal-k--hard::before { background: var(--cal-blue-bg); border-right: 0.25rem solid var(--cal-ink); }
+.cal-k--sent::before { background: var(--cal-ink); }
+.cal-k--draft::before { background: #fff; border: 0.125rem dashed var(--cal-ink); }
+.cal-k--sun::before { width: 0; height: 0.875rem; border-left: 0.1875rem dashed var(--cal-amber); border-radius: 0; }
+.cal-cant { margin: 0.5rem 0 0; font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.cal-cant span { font-weight: 800; }
+
+/* THE WEEK (a laptop). */
+.cal-grid {
+  display: grid; grid-template-columns: 2.5rem var(--cal-cols); grid-template-rows: auto auto auto;
+  column-gap: 0.25rem; min-width: 0;
+}
+.cal-cell { grid-column: var(--c); min-width: 0; }
+.cal-dh {
+  grid-row: 1; padding: 0.375rem 0.375rem 0.5rem; border-radius: 0.5rem 0.5rem 0 0; background: #f8fafc; overflow-wrap: anywhere;
+  appearance: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; display: flex; flex-direction: column; align-items: stretch;
+}
+.cal-dh--today { background: #eef2ff; }
+.cal-dname { font-size: 0.9375rem; display: block; }
+.cal-dname span { color: var(--muted); font-weight: 600; }
+.cal-dline { display: block; font-size: 0.75rem; color: var(--muted); line-height: 1.3; }
+.cal-short {
+  display: block; margin-top: 0.25rem; font-size: 0.75rem; font-weight: 800; color: var(--cal-amber); line-height: 1.25;
+  border-left: 0.1875rem solid var(--cal-amber); padding-left: 0.3125rem;
+}
+.cal-mid { grid-row: 2; position: relative; }
+/* More drivers than fit: the right edge fades, so the lanes past it are plainly there to scroll to. */
+.cal-mid--more::after {
+  content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 1.25rem; pointer-events: none; z-index: 6;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.95));
+}
+.cal-xs { overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.cal-xin { min-width: calc(var(--n) * 2.5rem + (var(--n) - 1) * 0.125rem); }
+.cal-lh {
+  display: flex; align-items: center; gap: 0.125rem; height: 1.75rem; box-sizing: border-box;
+  border-bottom: 0.0625rem solid var(--line);
+}
+.cal-ln {
+  flex: 1 1 0; min-width: 0; font-size: 0.75rem; font-weight: 800; text-align: center; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-ln--none { font-weight: 600; color: var(--muted); }
+.cal-axis { grid-column: 1; grid-row: 2; position: relative; margin-top: 1.75rem; }
+.cal-hr {
+  position: absolute; left: 0; right: 0.25rem; transform: translateY(-0.4375rem); text-align: right;
+  font-size: 0.6875rem; color: var(--muted); white-space: nowrap; overflow: hidden;
+}
+.cal-body {
+  position: relative; overflow: hidden;
+  background-image: repeating-linear-gradient(to bottom, var(--line) 0, var(--line) 0.0625rem, transparent 0.0625rem, transparent var(--cal-h));
+  border-bottom: 0.0625rem solid var(--line);
+}
+.cal-lanes { position: absolute; inset: 0; display: flex; gap: 0.125rem; }
+.cal-lane { position: relative; flex: 1 1 0; min-width: 0; }
+.cal-lane + .cal-lane { box-shadow: -0.0625rem 0 0 #eef0f3; }
+.cal-hit {
+  appearance: none; position: absolute; inset: 0; z-index: 0; width: 100%; padding: 0; border: 0; margin: 0;
+  background: transparent; cursor: pointer;
+}
+.cal-hit:hover, .cal-hit:focus-visible { background: rgba(29, 78, 216, 0.06); outline: none; }
+.cal-av {
+  position: absolute; left: 0; right: 0; z-index: 1; pointer-events: none; overflow: hidden;
+  background: var(--cal-blue-bg); border-left: 0.1875rem solid var(--cal-blue); border-radius: 0.25rem;
+  padding: 0.125rem min(0.25rem, 6%); display: flex; flex-direction: column;
+}
+.cal-av--maybe {
+  background: repeating-linear-gradient(135deg, var(--cal-blue-bg) 0 0.375rem, #fff 0.375rem 0.75rem);
+  border-left-style: dashed;
+}
+.cal-av--hard { border-bottom: 0.3125rem solid var(--cal-ink); border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.cal-av--est { border-bottom: 0.125rem dashed var(--cal-blue); }
+.cal-av--open { -webkit-mask-image: linear-gradient(to bottom, #000 85%, transparent); mask-image: linear-gradient(to bottom, #000 85%, transparent); }
+.cal-av-l, .cal-av-n, .cal-av-end, .cal-rt-l, .cal-rt-n, .cal-ld-l, .cal-st-who, .cal-st-what {
+  display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.cal-av-l { font-size: 0.6875rem; font-weight: 800; color: var(--cal-blue); }
+.cal-av-n { font-size: 0.6875rem; color: var(--ink); white-space: normal; max-height: 2.6em; }
+.cal-av-end { margin-top: auto; font-size: 0.6875rem; font-weight: 800; color: var(--cal-ink); }
+.cal-rt {
+  appearance: none; position: absolute; left: min(0.0625rem, 3%); right: min(0.0625rem, 3%); z-index: 2; margin: 0; cursor: pointer; min-width: 0;
+  padding: 0.125rem min(0.1875rem, 5%); border: 0.125rem solid var(--cal-ink); border-radius: 0.375rem; background: var(--cal-ink); color: #fff;
+  font: inherit; text-align: left; display: flex; flex-direction: column; justify-content: flex-start; overflow: hidden;
+}
+.cal-rt--draft { background: #fff; color: var(--cal-ink); border-style: dashed; }
+.cal-rt-tag {
+  position: absolute; left: min(0.0625rem, 3%); right: min(0.0625rem, 3%); z-index: 4; pointer-events: none; overflow: hidden;
+  padding: 0.0625rem min(0.25rem, 6%); color: #fff; height: auto !important; max-height: 1.25rem;
+}
+.cal-rt-tag--draft { color: var(--cal-ink); }
+.cal-rt-l { font-size: 0.6875rem; font-weight: 800; letter-spacing: 0.02em; line-height: 1.2; }
+.cal-rt-n { font-size: 0.6875rem; }
+.cal-ld {
+  position: absolute; left: min(0.1875rem, 6%); right: min(0.1875rem, 6%); z-index: 3; pointer-events: none; overflow: hidden;
+  background: var(--cal-ink-2); border-radius: 0.25rem; padding: 0 min(0.1875rem, 5%);
+}
+.cal-ld--draft { background: #f1f5f9; border: 0.0625rem dashed var(--cal-ink-2); }
+.cal-ld-l { font-size: 0.625rem; font-weight: 800; color: #fff; line-height: 1.3; }
+.cal-ld--draft .cal-ld-l { color: var(--cal-ink); }
+.cal-st {
+  appearance: none; position: absolute; left: min(0.3125rem, 9%); right: min(0.3125rem, 9%); z-index: 4; margin: 0; cursor: pointer; overflow: hidden;
+  min-width: 0; min-height: 1.25rem; padding: 0.0625rem min(0.1875rem, 5%); border: 0; border-left: 0.1875rem solid var(--cal-ink); border-radius: 0.25rem;
+  background: #fff; color: var(--cal-ink); font: inherit; text-align: left; display: flex; flex-direction: column;
+  box-shadow: 0 0.0625rem 0.125rem rgba(15, 23, 42, 0.25);
+}
+.cal-st--draft { border-left-style: dashed; box-shadow: 0 0 0 0.0625rem var(--cal-ink-2) inset; }
+.cal-st--done .cal-st-who { color: var(--muted); }
+.cal-st-who { font-size: 0.75rem; font-weight: 800; line-height: 1.2; }
+.cal-st-what { font-size: 0.6875rem; color: var(--muted); line-height: 1.2; }
+.cal-rt:focus-visible, .cal-st:focus-visible, .cal-hit:focus-visible, .cal-pick:focus-visible, .cal-arrow:focus-visible {
+  outline: 0.1875rem solid var(--cal-amber); outline-offset: 0.0625rem;
+}
+.cal-sun {
+  position: absolute; left: 0; right: 0; z-index: 5; pointer-events: none; height: 0;
+  border-top: 0.1875rem dashed var(--cal-amber);
+}
+.cal-sun span {
+  position: absolute; left: 0.125rem; top: 0.125rem; max-width: calc(100% - 0.25rem); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 0.625rem; font-weight: 800; color: var(--cal-amber); background: rgba(255, 255, 255, 0.92); padding: 0 0.1875rem; border-radius: 0.1875rem;
+}
+.cal-foot { grid-row: 3; }
+.cal-short--quiet { color: var(--muted); border-left-color: var(--line); font-weight: 700; }
+.cal-week .cal-cant { margin: 0.25rem 0 0; font-size: 0.75rem; }
+.rowcard--focus { box-shadow: 0 0 0 0.1875rem #1d4ed8; border-radius: 0.625rem; }

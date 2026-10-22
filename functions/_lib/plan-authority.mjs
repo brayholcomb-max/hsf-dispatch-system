@@ -107,6 +107,10 @@ export async function issuePlanArtifact(db, {
     load_segments: Array.isArray(a.load_segments) ? a.load_segments : null,
     /* Where the times came from, when that is not the planner's own plan (replan-after-drop-1). */
     ...(a.times_basis ? { times_basis: String(a.times_basis) } : {}),
+    /* A TWO-WINDOW DAY (schedule-calendar-1): the two parts of one driver's day, computed by the server's planner
+       (foldParts), so approval freezes the break where the plan put it. Absent on every ordinary day. */
+    ...(Array.isArray(a.parts) && a.parts.length ? { parts: a.parts.map((p) => ({ part: num(p.part), starts_at_barn: p.starts_at_barn || null,
+      finishes: p.finishes || null, paid_minutes: num(p.paid_minutes), first_stop: num(p.first_stop), stops: num(p.stops) })) } : {}),
     stops: (a.stops || []).map((s) => ({
       order_id: String(s.order_id),
       planned_arrival_min: num(s.planned_arrival_min),
@@ -136,6 +140,16 @@ export async function issuePlanArtifact(db, {
     await currentRevision(db, date, dataMode),
     await currentDateRevision(db, date, dataMode),
     standardsRev ?? null, travelBasis || null, ts, expires).run();
+
+  /* THE LAST PLAN OFFERED, FOR SCHEDULE'S CALENDAR (schedule-calendar-1, migration 0107). The artifact above is pruned an
+     hour after it expires; this picture of the offer stays until the day is approved or has passed, so a draft never
+     vanishes from the calendar. Read by nothing else, and a failure here never costs the plan. */
+  await db.prepare(
+    `INSERT INTO calendar_plan_snapshots (delivery_date, data_mode, source, plan_id, assignments_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(delivery_date, data_mode) DO UPDATE SET source = excluded.source, plan_id = excluded.plan_id,
+       assignments_json = excluded.assignments_json, created_at = excluded.created_at`
+  ).bind(date, dataMode, source || null, planId || null, JSON.stringify(canonical), ts).run().catch(() => null);
 
   return { token, expires_at: expires, fingerprint: assignmentsFingerprint(canonical) };
 }

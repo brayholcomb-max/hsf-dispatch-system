@@ -64,6 +64,9 @@ export interface OptDriver {
   truckId: string;
   capacityJuniors: number;
   availableStart: number;
+  /** HSF schedule-calendar-1: the second part of a two-window driver's day. Its first load is queued at the barn
+   *  like a reload instead of joining the pooled morning session. Absent for every ordinary driver. */
+  soloFirstLoad?: boolean;
   availableEnd: number;
   /* True only when the driver actually committed to that finish time. An
      estimated end is costed, not enforced — see schedule.ts. */

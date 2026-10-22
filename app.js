@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.25.0';
+  var APP_BUILD = 'Driver build 4.25.1';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -5888,6 +5888,17 @@
      reload", which was wrong on any day with a reload. COUNT or NO COUNT and
      the one total target now arrive with the approved route (barn events),
      derived once on the server; the phone does no arithmetic of its own. */
+  /* A BREAK BEFORE THIS LOAD (schedule-calendar-1): a driver with two windows ("tryouts 12 to 2:30") comes back
+     after his break for the next load. From the approved route; null on every ordinary day. */
+  function breakBefore(n) {
+    var list = routeShape().breaks;
+    if (!list || !list.length) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].before_load) === Number(n)) return list[i];
+    }
+    return null;
+  }
+
   function barnEventFor(n) {
     var list = routeShape().barnEvents;
     if (!list || !list.length) return null;
@@ -6085,6 +6096,9 @@
                   '<div class="card-head"><h3>BACK TO THE BARN</h3>' +
                     '<span class="pill' + (loadConfirmed(band) ? ' pill--ok' : ' pill--brand') + '">' +
                     (loadConfirmed(band) ? 'Reloaded' : 'Reload') + '</span></div>' +
+                  (breakBefore(band)
+                    ? '<p class="small" data-break-until="' + esc(breakBefore(band).until) + '"><strong>Break until ' + esc(breakBefore(band).until) + '.</strong> ' +
+                        'Be back at the barn by then for load ' + band + '.</p>' : '') +
                   '<p class="small mb0">Load ' + lastBand + ' is finished and the truck is empty. ' +
                     'Drive back and load ' + band + ' of ' + loadCount() + '.' +
                     (function () {

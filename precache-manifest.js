@@ -89,8 +89,10 @@
    v87: 4.25.0 - truck-pick-1 (owner 2026-10-21): a driver with two or more trucks is asked "Which truck are you
    bringing <day>?" on the Prepare card and Start today, one button per truck; "A different truck" is the typed truck
    form, which now also puts that truck on his list; the card shows "Truck: ..." with Change afterwards.
+   v88: 4.25.1 - schedule-calendar-1 (owner 2026-10-22): a driver with two windows ("tryouts 12 to 2:30") sees the
+   break on his route: "Break until 2:30 PM. Be back at the barn by then for load 3." before the load after it.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v87';
+self.HSF_CACHE = 'hsf-driver-v88';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

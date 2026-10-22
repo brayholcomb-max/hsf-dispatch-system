@@ -94,6 +94,13 @@ function plannedPair(stop) {
    Deliberately includes the CURRENT route and stop state: a plan computed when
    a driver had no route is not the same plan once somebody has hand-built one
    for them. */
+/* The stop position where a two-window driver's second part begins (0-based), or -1 (schedule-calendar-1). */
+export function breakIndexOf(a) {
+  const p = a && Array.isArray(a.parts) && a.parts.length > 1 ? a.parts[1] : null;
+  const k = p ? Number(p.first_stop) - 1 : -1;
+  return Number.isInteger(k) && k > 0 ? k : -1;
+}
+
 export async function computeInputHash(db, date) {
   const parts = [];
   /* EVERY INPUT IS READ AT ONCE (OCP1). The reads are independent and the hash is assembled below in
@@ -119,6 +126,7 @@ export async function computeInputHash(db, date) {
     avail: quiet(db.prepare(
         /* ST1: end_is_hard and the accepted offer (its window) bind the planner, so they are input. */
         `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id, a.end_basis,
+                a.second_start, a.second_end,
                 (SELECT o.window_start || '-' || o.window_end FROM driver_outreach o
                   WHERE o.id = a.commit_offer_id) AS accepted_window
            FROM driver_availability a WHERE a.delivery_date = ? ORDER BY a.driver_id`
@@ -210,7 +218,9 @@ export async function computeInputHash(db, date) {
        so a row with neither hashes exactly as it always did and no open plan is invalidated by this. */
     const binds = (Number(a.end_is_hard) ? '|hard' : '') +
       (String(a.end_basis || '') === 'STATED' && a.estimated_end ? '|stated' : '') +
-      (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '');
+      (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '') +
+      /* A second window plans a second part of the day (0107): present only when there is one. */
+      (a.second_start ? '|second:' + a.second_start + '-' + (a.second_end || '') : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
       (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);
   }
@@ -659,13 +669,14 @@ export async function preflight(db, { date, assignments, manual = false }) {
       continue;
     }
 
+    const pfBreak = breakIndexOf(a);
     const packed = packLoads(
-      mineStops.map((x) => (x.visit
+      mineStops.map((x, k) => ({ ...(x.visit
         ? { id: stopKey(x), je: Number(x.visit.je) || 0,
             pieces: piecesFor({ items: x.visit.items || null }, pfStd) }
         : { id: x.o.id, je: pfJe(x.o),
             pieces: piecesFor({ items: pfItems.get(x.o.id) || null, package: x.o.package,
-              custom_pieces: x.o.custom_pieces }, pfStd) })), capacityOf(truck));
+              custom_pieces: x.o.custom_pieces }, pfStd) }), ...(k === pfBreak ? { breakBefore: true } : {}) })), capacityOf(truck));
     /* A split order's trips together carry the whole order — no more, no less. */
     for (const o of mine) {
       const trips = mineStops.filter((x) => x.o.id === o.id && x.visit);
@@ -1053,6 +1064,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
         package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null }, std);
       return { id: oid, je, pieces };
     });
+    /* A TWO-WINDOW DAY: no load spans the driver's break (schedule-calendar-1). */
+    const breakAt = breakIndexOf(a);
+    if (breakAt > 0 && bandItems[breakAt]) bandItems[breakAt] = { ...bandItems[breakAt], breakBefore: true };
     const banded = packLoads(bandItems, bandCapacity);
 
     /* A DEPARTURE THAT HAPPENED IS HISTORY (5.0H.81F, Stage C2).
@@ -1368,9 +1382,19 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       /* ESTIMATED_FOR_HAND_ORDER when the Operator arranged the order and HSF only timed it
          (replan-after-drop-1); absent for the planner's own plans. */
       ...(a.times_basis ? { times_basis: a.times_basis } : {}),
+      /* A TWO-WINDOW DAY (schedule-calendar-1): the two parts as planned, and the break between them, with the
+         load the driver comes back for after it. Absent on every ordinary day. */
+      ...(Array.isArray(a.parts) && a.parts.length > 1 ? {
+        parts: a.parts.map((p) => ({ part: p.part, starts_at_barn: p.starts_at_barn || null, finishes: p.finishes || null,
+          paid_minutes: p.paid_minutes ?? null })),
+        breaks: [{ from: a.parts[0].finishes || null, until: a.parts[1].starts_at_barn || null,
+          before_load: banded && banded.breakAt ? banded.breakAt : null }]
+      } : {}),
       load_segments: Array.isArray(a.load_segments)
         ? a.load_segments.map((seg) => ({
             segment: seg.segment, label: seg.label, is_reload: !!seg.is_reload,
+            ...(seg.part ? { part: seg.part } : {}),
+            ...(seg.break_until ? { break_from: seg.break_from || null, break_until: seg.break_until } : {}),
             loading_starts: seg.loading_starts || null,
             leaves_barn: seg.leaves_barn || null,
             back_at_barn: seg.back_at_barn || null,

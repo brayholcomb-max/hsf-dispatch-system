@@ -59,11 +59,11 @@ export class Chrome {
        only a shard narrows its own sweep to its tag. Unset (every serial round) the profile is named
        exactly as before. */
     const tag = /^s[1-9]\d?$/.test(process.env.HSF_CHROME_TAG || '') ? process.env.HSF_CHROME_TAG + '-' : '';
-    /* A DEVELOPMENT RUN BESIDE A GATE (books-rhythm-1): HSF_CHROME_PROFILE_PREFIX names this run's browsers something
-       other than the harness signature (e.g. "hsf-books-"), so a release gate running on the same Mac never counts them
-       as its own leaked browsers, and its sweep never kills them. Unset, the profile is named exactly as before. */
-    const prefix = /^hsf-[a-z0-9]+-$/.test(process.env.HSF_CHROME_PROFILE_PREFIX || '') && process.env.HSF_CHROME_PROFILE_PREFIX !== 'hsf-chrome-'
-      ? process.env.HSF_CHROME_PROFILE_PREFIX : 'hsf-chrome-';
+    /* A DEVELOPMENT RUN BESIDE A GATE (books-rhythm-1, schedule-calendar-1): HSF_CHROME_PROFILE_PREFIX (or HSF_CHROME_PREFIX)
+       names this run's browsers something other than the harness signature (e.g. "hsf-books-"), so a release gate on the
+       same Mac never counts them as its own leaked browsers, and its sweep never kills them. Unset, unchanged. */
+    const want = process.env.HSF_CHROME_PROFILE_PREFIX || process.env.HSF_CHROME_PREFIX || '';
+    const prefix = /^hsf-[a-z0-9]+-$/.test(want) && want !== 'hsf-chrome-' ? want : 'hsf-chrome-';
     const profile = mkdtempSync(join(tmpdir(), prefix + tag));
     /* A CHEAPER BROWSER, NOT A WEAKER TEST (5.0H.66).
      *

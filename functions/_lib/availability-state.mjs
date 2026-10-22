@@ -76,8 +76,14 @@ export function windowOfRow(row) {
   const w = effectiveWindow(row);
   const hardEnd = w.end_is_hard && w.end ? w.end : null;
   const start = row.requested_start || null;
+  /* A SECOND WINDOW (0107, schedule-calendar-1): "7 to 12, then from 2:30". Only after a stated first end, and only
+     starting at or after it; the key is present only when there is one, so a one-window answer reads exactly as before.
+     The planner reads the first window only (see the migration). */
+  const s2 = mins(row.second_start), e2 = mins(row.second_end);
+  const second = hardEnd && s2 !== null && s2 >= mins(hardEnd) && (e2 === null || e2 > s2)
+    ? { start: row.second_start, end: e2 !== null ? row.second_end : null } : null;
   return { whole_day: r === 'YES' && !start && !hardEnd, start: start || null, end: hardEnd, end_is_hard: !!hardEnd,
-    end_estimate: !hardEnd && row.estimated_end && r === 'YES' ? row.estimated_end : null };
+    end_estimate: !hardEnd && row.estimated_end && r === 'YES' ? row.estimated_end : null, ...(second ? { second } : {}) };
 }
 
 const LEGACY_SOURCE = { DRIVER_APP: 'DRIVER_APP', GROUP_CHAT: 'IMPORTED_MESSAGE', DIRECT: 'OWNER', CALL: 'OWNER', OWNER: 'OWNER',
@@ -282,6 +288,13 @@ export async function recordAnswer(db, { date, driverId, state, window = null, t
       .bind(row.requested_start, row.estimated_end, row.end_is_hard, row.end_basis, row.response,
         row.responded_at, row.source, row.note, row.soft_level, row.commit_offer_id, row.asked_at, row.response_text,
         row.response_source, row.override, row.override_reason, row.override_prior, ts, prev.id).run();
+  }
+
+  /* A SECOND WINDOW (0107) only follows a stated first end: a NO, or an answer with no hard end, removes it. */
+  if (state === 'CANNOT_DRIVE' || !(row.estimated_end && Number(row.end_is_hard))) {
+    await db.prepare(`UPDATE driver_availability SET second_start = NULL, second_end = NULL
+                       WHERE delivery_date = ? AND driver_id = ? AND (second_start IS NOT NULL OR second_end IS NOT NULL)`)
+      .bind(date, driverId).run().catch(() => null);
   }
 
   /* The ask this answers is answered. (Asks that were never recorded stay as they were.) */

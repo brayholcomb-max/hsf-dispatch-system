@@ -436,6 +436,9 @@ export function routeShapeFromRemote(remote) {
       deliveries: Number(e.deliveries) || 0,
       count_target_pieces: e.count_target_pieces == null ? null : Number(e.count_target_pieces)
     })) : null,
+    /* A break between two parts of the day, as approved (schedule-calendar-1): [{ until, before_load }]. */
+    breaks: Array.isArray(r.breaks) ? r.breaks.filter((b) => b && b.until).map((b) => ({
+      from: b.from || null, until: String(b.until), before_load: b.before_load == null ? null : Number(b.before_load) })) : [],
     stopOrderBasis: r.stop_order_basis || 'CAPACITY AND WORKLOAD SUGGESTION, NOT ROAD ORDER',
     routeVersion: r.version == null ? null : Number(r.version),
     routeId: r.route_id || '',

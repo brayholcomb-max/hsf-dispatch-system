@@ -33,6 +33,21 @@ import { repairFinalLoad, deriveBarnEvents, countFits } from './optimizer/vendor
    events (COUNT / NO COUNT, target, inventory) come from that one derivation. */
 export function packLoads(items, capacity) {
   const list = Array.isArray(items) ? items : [];
+  /* A BREAK IN THE DAY (schedule-calendar-1): an item marked `breakBefore` starts a new load after a two-window
+     driver's gap. The truck comes home before the break, so no load ever spans it: each part is packed on its
+     own (the same walk and final-load repair) and the bands continue across. Absent on every ordinary day. */
+  const cut = list.findIndex((it, i) => i > 0 && it && it.breakBefore);
+  if (cut > 0) {
+    const a = packLoads(list.slice(0, cut), capacity);
+    const b = packLoads(list.slice(cut), capacity);
+    const bands = new Map(a.bands);
+    for (const [id, n] of b.bands) bands.set(id, n + a.loads);
+    const loads = a.loads + b.loads;
+    return { loads, reloads: Math.max(0, loads - 1), bands, perLoad: [...a.perLoad, ...b.perLoad],
+      oversized: [...a.oversized, ...b.oversized], capacity_known: a.capacity_known && b.capacity_known,
+      barnEvents: [...(a.barnEvents || []), ...(b.barnEvents || []).map((e) => ({ ...e, load_index: (Number(e.load_index) || 1) + a.loads }))],
+      countTargetFits: a.countTargetFits && b.countTargetFits, breakAt: a.loads + 1 };
+  }
   const bands = new Map();
   const oversized = [];
   const band = (it) => ({ id: it.id, je: Number(it.je) || 0,

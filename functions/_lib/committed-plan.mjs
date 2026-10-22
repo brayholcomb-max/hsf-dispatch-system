@@ -370,6 +370,7 @@ export async function repairSignals(db, date, committed) {
   const pre = driverIds.length ? {
     said: qp(db.prepare(
       `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis, a.commit_offer_id,
+              a.second_start, a.second_end,
               o.window_start AS accepted_start, o.window_end AS accepted_end
          FROM driver_availability a LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id AND o.kind = 'WORK_OFFER'
         WHERE a.delivery_date = ? AND a.driver_id IN (${marksAll})`
@@ -435,10 +436,36 @@ export async function repairSignals(db, date, committed) {
      * this could break. */
     /* ST1: every limit the planner keeps — a hard tick, an accepted offer (+ grace), an end a person
        entered (+ grace) — read through the one function that defines them. */
+    /* A TWO-WINDOW DAY (schedule-calendar-1, 0107): the day's last binding end is the second window's (none
+       when it gave none), and no stop may sit in the break between the two. */
+    const hh = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+    const breakByDriver = new Map();
     const endByDriver = new Map(results
-      .map((r) => [r.driver_id, effectiveWindow(r)])
+      .map((r) => {
+        const w = effectiveWindow(r);
+        const s2 = hh(r.second_start), e2 = hh(r.second_end);
+        if (w.end_is_hard && w.end_min !== null && s2 !== null && s2 >= w.end_min && String(r.response || 'YES') === 'YES') {
+          breakByDriver.set(r.driver_id, { from: w.end_min, until: s2 });
+          return [r.driver_id, { end_is_hard: e2 !== null, end_min: e2 }];
+        }
+        return [r.driver_id, w];
+      })
       .filter(([, w]) => w.end_is_hard && w.end_min !== null)
       .map(([id, w]) => [id, w.end_min]));
+    for (const a of committed.assignments) {
+      const br = breakByDriver.get(a.driver_id);
+      if (!br) continue;
+      const inGap = (a.stops || []).filter((s) => String(s.status).toUpperCase() === 'PENDING' &&
+        Number.isFinite(s.planned_arrival_min) && (s.planned_departure_min ?? s.planned_arrival_min) > br.from && s.planned_arrival_min < br.until);
+      if (inGap.length) {
+        reasons.push({
+          kind: 'DRIVER_HARD_END_EXCEEDED', driver_id: a.driver_id,
+          what: (a.driver_name || 'A driver') + '’s sent route has ' + (inGap.length === 1 ? 'a stop' : inGap.length + ' stops') +
+            ' in his break (' + minutesToHHMM(br.from) + ' to ' + minutesToHHMM(br.until) + ')',
+          who: [a.driver_name || a.driver_id]
+        });
+      }
+    }
     if (endByDriver.size) {
       for (const a of committed.assignments) {
         const hardEnd = endByDriver.get(a.driver_id);

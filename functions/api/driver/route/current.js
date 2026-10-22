@@ -52,6 +52,13 @@ export function barnStartOf(plannedScheduleJson) {
   return { starts_at_barn: clock, starts_at_barn_min: h * 60 + Number(m[2]) };
 }
 
+export function breaksOf(plannedScheduleJson) {
+  let p = null;
+  try { p = plannedScheduleJson ? JSON.parse(plannedScheduleJson) : null; } catch { p = null; }
+  return (p && Array.isArray(p.breaks) ? p.breaks : []).filter((b) => b && b.until).map((b) => ({
+    from: b.from || null, until: String(b.until), before_load: Number.isFinite(Number(b.before_load)) && b.before_load !== null ? Number(b.before_load) : null }));
+}
+
 const newDownloadId = () => newId('dl');
 
 /* THE ROUTE A DRIVER SHOULD BE WORKING (livefix-2, 2026-10-11).
@@ -318,6 +325,9 @@ export const onRequestGet = handler(async (context) => {
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       /* When he is due at the barn, as approved (release-c-1). */
       ...barnStartOf(route.planned_schedule_json),
+      /* A TWO-WINDOW DAY (schedule-calendar-1): the break between the two parts, as approved, and the load he comes
+         back for after it. Empty on every ordinary day. */
+      breaks: breaksOf(route.planned_schedule_json),
       /* COUNT OR NO COUNT, AS APPROVED (5.0H.81E). Frozen with the load bands at
          approval, from the one derivation. The phone never works it out; a
          route approved before this pass carries null, which means unknown. */

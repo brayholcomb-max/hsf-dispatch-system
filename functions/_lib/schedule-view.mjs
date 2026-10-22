@@ -36,6 +36,7 @@ import { windowWords } from './availability-words.mjs';
 import { loadActivityModel } from './where-trucks.mjs';
 import { activityAt } from './location-activity.mjs';
 import { homeBasePoint } from './home-base.mjs';
+import { calendarReads, dayCalendar } from './schedule-calendar.mjs';
 
 export const SCHEDULE_DEFAULT_DAYS = 7;
 export const SCHEDULE_MAX_DAYS = 21;
@@ -157,14 +158,15 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
 
   /* 1. THE SENT ROUTES AND THEIR STOPS. */
   const { results: routes = [] } = await db.prepare(
-    `SELECT r.id, r.route_date, r.driver_id, r.planned_schedule_json,
+    `SELECT r.id, r.route_date, r.driver_id, r.planned_schedule_json, r.approved_at,
             d.display_name AS driver_name, d.phone AS driver_phone
        FROM routes r JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date BETWEEN ? AND ? AND ${SENT_ROUTE}
       ORDER BY r.route_date, d.display_name`).bind(start, end).all();
   const { results: stopRows = [] } = await db.prepare(
     `SELECT s.id AS stop_id, s.route_id, s.stop_sequence, s.status, s.finalized_amount_cents,
-            s.operational_snapshot_json, s.planned_arrival_min, o.geocode_lat AS lat, o.geocode_lng AS lng, ${ORDER_COLS}
+            s.operational_snapshot_json, s.planned_arrival_min, s.planned_departure_min, s.load_index,
+            o.geocode_lat AS lat, o.geocode_lng AS lng, ${ORDER_COLS}
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -185,16 +187,23 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
                            AND ${SENT_ROUTE} AND UPPER(COALESCE(s.status, '')) != 'CANCELED')
       ORDER BY day, o.created_at`).bind(start, end).all();
 
-  /* 3. WHO SAID YES, with the window of the work offer each accepted (the same read the planner makes). */
-  const { results: yesRows = [] } = await db.prepare(
+  /* 3. WHO SAID YES, with the window of the work offer each accepted (the same read the planner makes). Every answer
+     is read (schedule-calendar-1: MAYBE and NO are drawn too); the list below keeps only the YES rows, as before. */
+  const { results: answerRows = [] } = await db.prepare(
     `SELECT a.*, w.window_start AS accepted_start, w.window_end AS accepted_end,
             d.display_name AS driver_name, d.phone AS driver_phone
        FROM driver_availability a
        JOIN drivers d ON d.id = a.driver_id
        LEFT JOIN driver_outreach w ON w.id = a.commit_offer_id AND w.kind = 'WORK_OFFER'
-      WHERE a.delivery_date BETWEEN ? AND ? AND a.response = 'YES'
+      WHERE a.delivery_date BETWEEN ? AND ? AND a.response IN ('YES', 'MAYBE', 'NO')
         AND d.active = 1 AND d.practice_session_id IS NULL
       ORDER BY a.delivery_date, d.display_name`).bind(start, end).all();
+  const yesRows = answerRows.filter((a) => a.response === 'YES');
+  const answersByDay = new Map();
+  for (const a of answerRows) {
+    if (!answersByDay.has(a.delivery_date)) answersByDay.set(a.delivery_date, []);
+    answersByDay.get(a.delivery_date).push(a);
+  }
 
   const items = await itemsByOrder(db, stopRows.map((s) => s.order_id).concat(booked.map((o) => o.order_id)));
 
@@ -238,9 +247,15 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
   /* ROOM FOR N MORE (schedule-capacity-1): each day from the planner's own inputs (day-room.mjs), all at once. */
   const sentOrderIds = new Set(stopRows.map((s) => s.order_id));
   const dates = Array.from({ length: n }, (_, i) => addDays(start, i));
-  const rooms = await Promise.all(dates.map((date) => dayRoom(db, date, {
-    nowMin: date === today ? businessMinutes(now) : null, sentOrderIds }).catch(() => null)));
+  /* THE CALENDAR'S OWN READS (schedule-calendar-1) and the barn, started with the rooms so they go together. */
+  const [rooms, calReads, home] = await Promise.all([
+    Promise.all(dates.map((date) => dayRoom(db, date, {
+      nowMin: date === today ? businessMinutes(now) : null, sentOrderIds }).catch(() => null))),
+    calendarReads(db, { start, end, dates, today }).catch(() => null),
+    homeBasePoint(db).catch(() => null)
+  ]);
   const roomByDate = new Map(dates.map((d, i) => [d, rooms[i]]));
+  const barnPoint = home && typeof home.latitude === 'number' ? { lat: home.latitude, lng: home.longitude } : null;
   /* A SENT DAY THAT CARRIES EVERY ORDER IS PLANNED, NEVER "OVER" (schedule-capacity-2, live 10/20): the approved routes
      are the proof the day fits, and they beat an estimate. Its room is said quietly beside "Routes sent"; the orders that
      "do not fit" are not offered for moving. A sent day with an order on no route keeps the estimate. */
@@ -340,7 +355,7 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
       cents = bookedHere.reduce((t, o) => t + (o.amount_cents || 0), 0);
     }
     const state = sent ? 'SENT' : (bookedHere.length ? 'NOT_SENT' : 'NOTHING');
-    out.push({
+    const dayOut = {
       date,
       day_words: dayWords(date),
       is_today: isToday,
@@ -357,11 +372,22 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
       money_words: moneyWords(cents),
       room: roomWords(roomByDate.get(date)),
       could_move: couldMove.get(date) || []
-    });
+    };
+    /* THE DAY AS A CALENDAR (schedule-calendar-1): lanes of who can work when, routes on top, the day's head, sunset. */
+    try {
+      const lines = new Map(bookedHere.map((o) => [o.order_id, o]));
+      dayOut.calendar = dayCalendar({ date, today, day: dayOut, availRows: answersByDay.get(date) || [],
+        sentRoutes: dayRoutes, sentStopsByRoute: stopsByRoute,
+        orderLineOf: (id) => lines.get(id) || null,
+        artifact: calReads ? calReads.newestArtifact.get(date) || null : null,
+        draftRows: calReads ? calReads.draftRows.get(date) || [] : [],
+        staffing: calReads ? calReads.staffingByDate.get(date) || null : null,
+        room: roomByDate.get(date) || null, barn: barnPoint, textsOwed: calReads ? calReads.textsOwed.get(date) || 0 : 0 });
+    } catch { dayOut.calendar = null; }
+    out.push(dayOut);
   }
   /* THE BARN, for the route maps (operator-map-1): the home base's point when it has one on file. */
-  const home = await homeBasePoint(db).catch(() => null);
-  const barn = home && typeof home.latitude === 'number' ? { lat: home.latitude, lng: home.longitude } : null;
+  const barn = barnPoint;
   return { from: start, days: n, today, refresh_seconds: SCHEDULE_REFRESH_SECONDS, barn, schedule: out };
 }
 
