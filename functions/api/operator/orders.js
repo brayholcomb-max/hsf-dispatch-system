@@ -18,6 +18,8 @@ import { raise, raiseStatement } from '../../_lib/obligations.mjs';
 import { quoteNewOrder } from '../../_lib/distance-on-arrival.mjs';
 import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { dollarStringFromCents } from '../../_lib/db.mjs';
+import { customerTotalView } from '../../_lib/price-truth.mjs';
+import { pendingFeeCents, woodLabel } from '../../_lib/customer-total.mjs';
 import { recoveryPlanning } from '../../_lib/back-office.mjs';
 import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } from '../../_lib/no-package.mjs';
 
@@ -497,11 +499,21 @@ export const onRequestGet = handler(async (context) => {
     const priced = await canonicalPricing(db, o, std);
     const ack = ackByOrder.get(o.id) || null;
     const digits = String(o.phone || '').replace(/\D/g, '');
+    /* WHAT THE CUSTOMER PAYS (fee-total-display-1): the row prints the customer total (wood + an accepted
+       long-distance fee) and one small line, from price-truth's one rule. `amount_due_*` keeps meaning the wood. */
+    const total = customerTotalView(o, {
+      product: priced.amount_due_cents === null || priced.amount_due_cents === undefined ? undefined : priced.amount_due_cents,
+      pendingFeeCents: await pendingFeeCents(db, o), label: woodLabel(o.items, o.package) });
     out.push({
       ...o,
       amount_due_cents: priced.amount_due_cents,
       amount_due_display: priced.amount_due_display,
       amount_basis: priced.basis,
+      customer_amount_cents: total.customer_amount_cents,
+      customer_amount_display: priced.amount_due_display === '' || priced.amount_due_display === undefined
+        ? priced.amount_due_display : total.customer_amount_display,
+      fee_state: total.fee_state,
+      fee_line: total.fee_line,
       needs_review: !!o.review_count,
       /* The ACTIVE tab reads this, never its own idea of a status word. */
       is_active: Number(o.is_active) === 1,

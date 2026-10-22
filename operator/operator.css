@@ -346,6 +346,9 @@ body { padding-bottom: 84px; }          /* room for the fixed nav */
 }
 .pricebox strong { font-size: 1.375rem; }
 .pricebox span { color: var(--muted); font-size: 0.8125rem; display: block; margin-top: 2px; }
+/* What the total is made of (fee-total-display-1): "$109 Sophomore + $25 long-distance fee". */
+.pricebox .pricebox-fee { color: inherit; font-weight: 600; overflow-wrap: anywhere; }
+.pricebox span[hidden] { display: none; }
 
 /* =============================================================
    5.0H.2 — SAFE AREAS.

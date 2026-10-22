@@ -75,6 +75,68 @@ export function customerAmountFor(order, { product } = {}) {
   };
 }
 
+/* THE CUSTOMER TOTAL, AS A PERSON READS IT (fee-total-display-1, Lyle 2026-10-22).
+ *
+ * THE DEFECT. The money path already charged wood + accepted fee (above), but the Operator's order sheet header,
+ * the ORDERS rows and an unsent day's route view printed the WOOD ("$109.00") for a customer who had said yes to a
+ * $25 long-distance fee. Lyle: "the app is still not showing the trip charge in the total". A driver or an owner
+ * reading $109 collects $109.
+ *
+ * THE RULE, for every screen that prints one order's amount: the figure is customerAmountFor (never a second sum),
+ * with one small line saying what it is made of.
+ *
+ *   ACCEPTED   "$134.00" with "$109 Sophomore + $25 long-distance fee"
+ *   PENDING    the wood only ("$109.00") with "+ $25 fee if they say yes": a proposal is not a charge
+ *   otherwise  the figure, no line (local, waived, a make-good)
+ *
+ * `frozenCents` is a stop's frozen customer amount (a sent day): the figure is that frozen number, and the line
+ * splits it by the order's accepted fee. `pendingFeeCents` comes from the fee sheet's own figure (customer-total.mjs). */
+export const PENDING_FEE_STATES = ['AWAITING_DISTANCE_FEE_APPROVAL', 'MANUAL_QUOTE_REQUIRED'];
+
+/* 10900 -> "$109", 10627 -> "$106.27", 205763 -> "$2,057.63". */
+export function shortMoney(cents) {
+  const c = num(cents);
+  if (c === null) return '';
+  const abs = Math.abs(Math.round(c));
+  const whole = String(Math.floor(abs / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const rest = abs % 100;
+  return (c < 0 ? '-' : '') + '$' + whole + (rest ? '.' + String(rest).padStart(2, '0') : '');
+}
+
+export function customerTotalView(order, { product, frozenCents, pendingFeeCents = null, label = null } = {}) {
+  const amt = customerAmountFor(order || {}, product === undefined ? {} : { product });
+  let customer = amt.customer_amount_cents;
+  let surcharge = amt.surcharge_cents;
+  let wood = amt.product_cents;
+  const frozen = num(frozenCents);
+  if (frozen !== null) {
+    customer = frozen;
+    surcharge = surcharge > 0 && frozen >= surcharge ? surcharge : 0;
+    wood = frozen - surcharge;
+  }
+  const state = String((order && order.distance_state) || '').toUpperCase();
+  const pending = !amt.complimentary && surcharge === 0 && PENDING_FEE_STATES.includes(state);
+  const pendingFee = pending ? num(pendingFeeCents) : null;
+  const feeState = surcharge > 0 ? 'ACCEPTED' : (pending ? 'PENDING' : null);
+  let line = null;
+  if (feeState === 'ACCEPTED' && wood !== null) {
+    line = shortMoney(wood) + (label ? ' ' + label : '') + ' + ' + shortMoney(surcharge) + ' long-distance fee';
+  } else if (feeState === 'PENDING') {
+    line = pendingFee !== null && pendingFee > 0 ? '+ ' + shortMoney(pendingFee) + ' fee if they say yes'
+      : 'Long-distance fee not decided yet';
+  }
+  return {
+    product_cents: wood,
+    surcharge_cents: surcharge,
+    customer_amount_cents: customer,
+    customer_amount_display: customer === null ? null : (customer < 0 ? '-' : '') +
+      Math.floor(Math.abs(customer) / 100) + '.' + String(Math.abs(customer) % 100).padStart(2, '0'),
+    fee_state: feeState,
+    pending_fee_cents: pendingFee,
+    fee_line: line
+  };
+}
+
 export async function orderPriceRow(db, orderId) {
   return db.prepare(
     `SELECT o.id, ${PRICE_ORDER_COLUMNS}, o.amount_override_reason, o.order_status, o.data_mode,

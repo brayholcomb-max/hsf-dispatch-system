@@ -21,6 +21,7 @@
  * Nothing here reads the database, and nothing here decides anything. Give it a
  * plan and it hands back the same day in the words a person uses.
  */
+import { customerTotalView } from './price-truth.mjs';
 
 /* TWO CLOCKS, NAMED APART AND NEVER MIXED (Part 16).
  *
@@ -98,13 +99,23 @@ export function routeView(plan, opts = {}) {
     const stops = Array.isArray(a.stops) ? a.stops.slice() : [];
     stops.sort((x, y) => (x.stop_sequence || 0) - (y.stop_sequence || 0));
 
-    const revenue = stops.reduce(
-      (n, s) => n + (Number(s.amount_due_cents) || 0), 0);
     const serviceMinutes = stops.reduce(
       (n, s) => n + (Number(s.service_minutes) || 0), 0);
 
     const viewStop = (s) => {
       const kept = keepsPromise(s);
+      /* WHAT THE CUSTOMER PAYS, NOT WHAT THE WOOD COSTS (fee-total-display-1, Lyle 2026-10-22). The plan's
+         stop carries the wood (a draft) or the frozen customer amount (a sent day); with the order's price
+         row the caller hands in (`opts.prices`, customer-total.mjs) the figure becomes price-truth's customer
+         amount and says what it is made of. An earlier trip of a split order collects nothing and stays $0. */
+      const raw = s.amount_due_cents === null || s.amount_due_cents === undefined ? null : Number(s.amount_due_cents);
+      const p = opts.prices && typeof opts.prices.get === 'function' ? opts.prices.get(s.order_id) : null;
+      const t = p && p.order && raw !== null && !(s.visit && s.visit.final === false)
+        ? customerTotalView(p.order, opts.frozen
+            ? { frozenCents: raw, pendingFeeCents: p.pending_fee_cents, label: p.label }
+            : { product: raw, pendingFeeCents: p.pending_fee_cents, label: p.label })
+        : null;
+      const amount = t ? t.customer_amount_cents : raw;
       return {
         order_id: s.order_id,
         stop_sequence: s.stop_sequence,
@@ -114,9 +125,14 @@ export function routeView(plan, opts = {}) {
            truck and the person reading the screen say the same thing. */
         package_label: s.package_label || null,
         junior_equivalent: s.junior_equivalent,
-        amount_due_cents: s.amount_due_cents === null || s.amount_due_cents === undefined
-          ? null : Number(s.amount_due_cents),
-        amount_display: money(s.amount_due_cents),
+        amount_due_cents: amount,
+        amount_display: money(amount),
+        customer_amount_cents: amount,
+        product_amount_cents: t ? t.product_cents : amount,
+        surcharge_cents: t ? t.surcharge_cents : 0,
+        fee_state: t ? t.fee_state : null,
+        pending_fee_cents: t ? t.pending_fee_cents : null,
+        fee_line: t ? t.fee_line : null,
         /* The customer's own words for the promise, verbatim. */
         committed: !!s.committed,
         time_commitment: s.time_commitment || null,
@@ -187,6 +203,7 @@ export function routeView(plan, opts = {}) {
        rather than an empty card. */
     const placed = segments.reduce((n, s) => n + s.stops.length, 0);
     const flat = stops.map(viewStop);
+    const revenue = flat.reduce((n, s) => n + (Number(s.amount_due_cents) || 0), 0);
 
     return {
       driver_id: a.driver_id,

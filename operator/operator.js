@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.131.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.136.0';
 
   var state = {
     screen: 'today',
@@ -1405,7 +1405,9 @@
           (o.no_package ? '<span class="pill pill--bad" data-no-package>NO PACKAGE CHOSEN</span>' : '') +
         '</div>' +
         '<p class="sub">' + esc([o.package || (o.no_package ? 'NO PACKAGE CHOSEN' : 'PACKAGE?'), o.service || 'SERVICE?'].join(' · ')) +
-          (o.amount_due_display ? ' · $' + esc(o.amount_due_display) : '') + '</p>' +
+          (o.customer_amount_display ? ' · $' + esc(o.customer_amount_display)
+            : (o.amount_due_display ? ' · $' + esc(o.amount_due_display) : '')) + '</p>' +
+        (o.fee_line ? '<p class="sub" data-fee-line>' + esc(o.fee_line) + '</p>' : '') +
         (timing ? '<p class="sub">Requested: ' + esc(timing) + '</p>' : '') +
         '<p class="sub">' + esc(o.address || '—') + '</p>' +
         '<details class="det"><summary>DETAILS</summary><dl>' +
@@ -6806,7 +6808,9 @@
 
   function orderRowCard(o) {
     var when = o.planned_date || o.requested_date || '';
-    var money = o.amount_due_display ? '$' + o.amount_due_display : '';
+    /* The customer total with an accepted fee, and the line saying so (fee-total-display-1). */
+    var money = o.customer_amount_display ? '$' + o.customer_amount_display
+      : (o.amount_due_display ? '$' + o.amount_due_display : '');
     /* A MAKE-GOOD SAYS SO ON THE DELIVERY (5.0H.76). Since the promise is no
        longer a second card, this is the only place it can say it — and a free
        delivery with nothing marking it reads as a pricing bug. */
@@ -6832,6 +6836,8 @@
          o.order_status && o.order_status !== 'NEW' ? String(o.order_status).toLowerCase() : '']
           .filter(Boolean).map(esc).join(' · ') +
       '</p>' +
+      (o.fee_line && !o.is_service_recovery_fulfilment
+        ? '<p class="rowcard-meta" data-fee-line data-fee-state="' + esc(o.fee_state || '') + '">' + esc(o.fee_line) + '</p>' : '') +
       /* WHEN THE CUSTOMER WANTS IT, ON THE SCREEN WHERE ORDERS LIVE
          (5.0H.23, Part 9).
 
@@ -6904,6 +6910,23 @@
     'EXPLICIT OVERRIDE': 'Price set by hand'
   };
   function priceBasisWords(code) { return PRICE_BASIS_WORDS[String(code || '')] || ''; }
+
+  /* The one line under an order's total that says what it is made of (fee-total-display-1): the server's
+     words from price-truth ("$109 Sophomore + $25 long-distance fee", "+ $25 fee if they say yes"). Always
+     present in the header so a live re-price can fill or empty it. */
+  function priceFeeLineHtml(t) {
+    var line = t && t.fee_line ? t.fee_line : '';
+    return '<span id="priceFee" class="pricebox-fee" data-fee-line data-fee-state="' + esc((t && t.fee_state) || '') + '"' +
+      (line ? '' : ' hidden') + '>' + esc(line) + '</span>';
+  }
+  function paintPriceFee(t) {
+    var node = document.getElementById('priceFee');
+    if (!node) return;
+    var line = t && t.fee_line ? t.fee_line : '';
+    node.textContent = line;
+    node.setAttribute('data-fee-state', (t && t.fee_state) || '');
+    if (line) node.removeAttribute('hidden'); else node.setAttribute('hidden', '');
+  }
 
   /* An order with a CUSTOM line and no piece count has no price yet, whatever $0 says. */
   function customLineUncounted(items) {
@@ -7031,7 +7054,9 @@
         }
         api('/operator/price', { method: 'POST', body: {
           items: items, service: opts.service ? opts.service() : null,
-          amount_override_cents: opts.override ? opts.override() : null
+          amount_override_cents: opts.override ? opts.override() : null,
+          /* An existing order asks with its id, so the answer carries the customer total with the fee. */
+          order_id: opts.orderId || undefined
         } }).then(function (r) {
           (r.lines || []).forEach(function (l, i) {
             /* Map priced lines back onto the editable rows, skipping rows with
@@ -7070,6 +7095,7 @@
             var tNow = document.getElementById('priceNow');
             var tWhy = document.getElementById('priceBasis');
             if (tNow) tNow.textContent = 'Not priced yet';
+            paintPriceFee(null);
             if (tWhy) tWhy.textContent = 'Fill my space — quantity TBD until the driver counts it.';
             var tBox = document.getElementById('priceBox');
             if (tBox) tBox.classList.add('pricebox--unpriced');
@@ -7087,12 +7113,14 @@
             var fNow = document.getElementById('priceNow');
             var fWhy = document.getElementById('priceBasis');
             if (fNow) fNow.textContent = opts.finalDisplay ? '$' + opts.finalDisplay : 'Final price TBD';
+            paintPriceFee(null);
             if (fWhy) fWhy.textContent = opts.finalDisplay ? 'Final price, from the driver\u2019s actual count.'
               : 'Fill my space \u2014 set by the driver\u2019s actual count.';
             var fBox = document.getElementById('priceBox');
             if (fBox) fBox.classList.toggle('pricebox--unpriced', !opts.finalDisplay);
             return;
           }
+          var ctot = r.customer_total || null;
           box.innerHTML =
             '<div class="pkgtotal-row"><span>Packages</span><strong>$' +
               esc(dollars(r.additive_base_cents)) + '</strong></div>' +
@@ -7103,8 +7131,14 @@
             (r.basis === 'EXPLICIT OVERRIDE'
               ? '<div class="pkgtotal-row pkgtotal-row--adj"><span>Overridden</span><strong>manual</strong></div>'
               : '') +
+            (ctot && ctot.fee_state === 'ACCEPTED'
+              ? '<div class="pkgtotal-row pkgtotal-row--adj" data-fee-row><span>Long-distance fee (agreed)</span><strong>+$' +
+                  esc(dollars(ctot.surcharge_cents)) + '</strong></div>'
+              : '') +
             '<div class="pkgtotal-row pkgtotal-row--due"><span>Customer pays</span><strong>$' +
-              esc(r.amount_due_display || '—') + '</strong></div>' +
+              esc((ctot && ctot.customer_amount_display) || r.amount_due_display || '—') + '</strong></div>' +
+            (ctot && ctot.fee_state === 'PENDING' && ctot.fee_line
+              ? '<p class="sub" data-fee-pending>' + esc(ctot.fee_line) + '</p>' : '') +
             '<p class="sub">' + esc(r.summary || '') + ' · ' +
               esc(String(r.junior_equivalents)) + ' junior-equivalents of load' +
               (priceBasisWords(r.basis) ? ' · ' + esc(priceBasisWords(r.basis)) : '') + '</p>';
@@ -7112,8 +7146,9 @@
              beside the real figure. */
           var now = document.getElementById('priceNow');
           var why = document.getElementById('priceBasis');
-          if (now) now.textContent = '$' + (r.amount_due_display || '—');
+          if (now) now.textContent = '$' + ((ctot && ctot.customer_amount_display) || r.amount_due_display || '—');
           if (why) why.textContent = priceBasisWords(r.basis);
+          paintPriceFee(ctot);
           var pbox = document.getElementById('priceBox');
           if (pbox) pbox.classList.remove('pricebox--unpriced');
         }).catch(function () {
@@ -7552,9 +7587,14 @@
               '<span id="priceBasis">Fill my space — quantity TBD until the driver counts it. ' +
                 'Enter an estimated piece count below to plan the load.</span>' +
             '</div>'
+          /* WHAT THE CUSTOMER PAYS (fee-total-display-1, Lyle 10/22): the wood plus an accepted long-distance
+             fee, from the server's price-truth figure, with one small line saying what it is made of. A fee
+             not answered yet is never added: the line says "+ $25 fee if they say yes". */
           : '<div class="pricebox" id="priceBox">' +
-              '<strong id="priceNow">$' + esc(d.pricing.amount_due_display || '—') + '</strong>' +
+              '<strong id="priceNow">$' + esc((d.customer_total && d.customer_total.customer_amount_display) ||
+                d.pricing.amount_due_display || '—') + '</strong>' +
               '<span id="priceBasis">' + esc(priceBasisWords(d.pricing.basis)) + '</span>' +
+              priceFeeLineHtml(d.customer_total) +
             '</div>') +
         (finished ? '<p class="note-inline"><strong>This job is finished.</strong> ' +
           'Changing it is a correction: the original delivery record is kept and your reason is logged.</p>' : '') +
@@ -7767,6 +7807,7 @@
          the top keeps showing what this order is SAVED at, so the Operator can
          always see what changed against what is on file. */
       var editor = LineEditor(sheet.querySelector('#o_lines'), d.items, {
+        orderId: o.id,
         fillMode: o.fill_mode,
         finalDisplay: ct && ct.final_price_display ? ct.final_price_display : null,
         service: function () { return val('o_service'); },

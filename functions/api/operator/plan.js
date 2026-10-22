@@ -23,6 +23,7 @@ import { recommend as recommendDeferral, serveAllFeasible, laborCentsFor }
 import { OBJECTIVE } from '../../_lib/priority.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { routeView } from '../../_lib/route-view.mjs';
+import { customerTotalInputs } from '../../_lib/customer-total.mjs';
 import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
 import { repairPlan } from '../../_lib/repair-plan.mjs';
 import { rollingRepair } from '../../_lib/rolling-dispatch.mjs';
@@ -44,6 +45,7 @@ import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_l
 import { crewReport } from '../../_lib/crew-intent.mjs';
 import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
 import { timeHandArrangement, HAND_ORDER_BASIS } from '../../_lib/manual-times.mjs';
+const planOrderIds = (p) => ((p && p.assignments) || []).flatMap((a) => (a.stops || []).map((st) => st.order_id));
 
 
 /* WHAT THE PLAN DID NOT KNOW.
@@ -845,7 +847,9 @@ export const onRequestGet = handler(async (context) => {
     if (approvedState.approved && !wantsReplan) {
       const sent = await committedPlan(db, date);
       if (sent) {
-        sent.route_view = routeView(sent, { date, travel_basis: sent.travel_basis });
+        /* The frozen customer amount, with what it is made of (fee-total-display-1). */
+        sent.route_view = routeView(sent, { date, travel_basis: sent.travel_basis, frozen: true,
+          prices: await customerTotalInputs(db, planOrderIds(sent)).catch(() => null) });
         const late = await uncommittedOrders(db, date);
         return ok({
           delivery_date: date,
@@ -1101,7 +1105,10 @@ export const onRequestGet = handler(async (context) => {
      reads the SAME structure rather than each deriving its own. A component
      that lays out route_view cannot disagree with the plan, because it has
      nothing of its own to disagree with. */
-  plan.route_view = routeView(plan, { date, travel_basis: plan.travel_basis });
+  /* WHAT EACH CUSTOMER PAYS (fee-total-display-1, Lyle 2026-10-22): the wood the planner carries plus an
+     accepted long-distance fee, from price-truth, never the wood alone. */
+  plan.route_view = routeView(plan, { date, travel_basis: plan.travel_basis,
+    prices: await customerTotalInputs(db, planOrderIds(plan)).catch(() => null) });
   /* Stated so a screen or a test can tell which question was being answered,
      without having to infer it from whether anybody was left out. */
   plan.objective_mode = objectiveUsed;

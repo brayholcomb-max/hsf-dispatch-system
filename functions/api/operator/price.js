@@ -15,6 +15,8 @@ import { dollarStringFromCents, centsFromDollarString, overrideCentsFromInput } 
 import { getActiveStandards, priceStop } from '../../_lib/standards.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 import { normalizeItems, priceItems, itemsJuniorEquivalents, itemsSummary } from '../../_lib/order-items.mjs';
+import { customerTotalView, PRICE_ORDER_COLUMNS } from '../../_lib/price-truth.mjs';
+import { pendingFeeCents, woodLabel } from '../../_lib/customer-total.mjs';
 
 /* POST — the same question for a WHOLE SET of package lines.
 
@@ -66,10 +68,24 @@ export const onRequestPost = handler(async (context) => {
     junior_equivalent: Math.round(juniorEquivalent(l.package, std, l.custom_pieces) * 1000) / 1000
   }));
 
+  /* AN EXISTING ORDER'S SHEET ASKS WITH ITS ID (fee-total-display-1): the answer then also carries what the
+     customer pays for these lines, the accepted long-distance fee included, from price-truth's one rule. The
+     header of the order sheet prints that, never the wood alone. Nothing is saved. */
+  let customerTotal = null;
+  if (body.order_id) {
+    const order = await db.prepare(`SELECT o.id, o.package, o.custom_pieces, ${PRICE_ORDER_COLUMNS} FROM orders o WHERE o.id = ?`)
+      .bind(String(body.order_id)).first().catch(() => null);
+    if (order && priced.amount_due_cents !== null && priced.amount_due_cents !== undefined && !quantityTbd) {
+      customerTotal = customerTotalView(order, { product: priced.amount_due_cents,
+        pendingFeeCents: await pendingFeeCents(db, order), label: woodLabel(n.items, order.package) });
+    }
+  }
+
   return ok({
     standards_rev: std.rev,
     items: n.items,
     summary: itemsSummary(n.items),
+    customer_total: customerTotal,
     ...priced,
     lines,
     amount_due_display: priced.amount_due_cents === null || priced.amount_due_cents === undefined

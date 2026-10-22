@@ -15,7 +15,8 @@ import { handler, ok, badRequest, notFound, fail, readJson, testControlsEnabled 
 import { requireOperator } from '../../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, auditStatement,
          overrideCentsFromInput } from '../../../_lib/db.mjs';
-import { pendingStopRefreezeStatements } from '../../../_lib/price-truth.mjs';
+import { pendingStopRefreezeStatements, customerTotalView } from '../../../_lib/price-truth.mjs';
+import { pendingFeeCents, woodLabel } from '../../../_lib/customer-total.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../../_lib/standards.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
@@ -171,7 +172,16 @@ export const onRequestGet = handler(async (context) => {
         (SELECT payment_method FROM revenue_entries WHERE order_id = ?1 AND status != 'VOID' AND payment_method IS NOT NULL
           ORDER BY rowid DESC LIMIT 1)) AS how`).bind(order.id).first().catch(() => null);
   const paidHow = paidRow && paidRow.how ? String(paidRow.how).toUpperCase() : null;
+  /* WHAT THE CUSTOMER PAYS (fee-total-display-1, Lyle 2026-10-22). The sheet's header printed `pricing` (the
+     wood) and a customer who had said yes to a $25 long-distance fee read $109 instead of $134. The total and
+     its breakdown come from price-truth's one rule; the wood figure is the same one `pricing` shows. */
+  const customerTotal = customerTotalView(order, {
+    product: pricingView.amount_due_cents === null || pricingView.amount_due_cents === undefined
+      ? undefined : pricingView.amount_due_cents,
+    pendingFeeCents: await pendingFeeCents(db, order),
+    label: woodLabel(sheetItems, order.package) });
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,
     paid_how: paidHow, reviews_page: REVIEW_LINK.replace(/\/review$/, ''),
     no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
     no_package_fill_hint: noPackage && fillHint(order),
