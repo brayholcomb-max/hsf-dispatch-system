@@ -6,7 +6,8 @@
  *
  * So this exists, and it is deliberately tiny. It has one job, one binding, and no routes: every fifteen
  * minutes, bring the Operator event feed up to date and send any fresh alert that is waiting
- * (operator-events.mjs), and raise and send the drivers' own day-before alerts (driver-notify.mjs).
+ * (operator-events.mjs), and raise and send the drivers' own day-before alerts (driver-notify.mjs). It also reads new
+ * Google reviews (google-reviews-feed.mjs, review-feed-1) when the GBP_* secrets are set.
  * This cron is the heartbeat that notices a staffing shortage or a stalled order sync
  * on a day nobody opens the app.
  *
@@ -36,6 +37,7 @@ import { syncOrderSyncHealth } from '../../functions/_lib/obligations.mjs';
 import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
 import { runLocationRetention } from '../../functions/_lib/location-retention.mjs';
 import { driverAlertsTick } from '../../functions/_lib/driver-notify.mjs';
+import { syncGoogleReviews } from '../../functions/_lib/google-reviews-feed.mjs';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -104,6 +106,15 @@ export async function run(env, { now = Date.now() } = {}) {
      by quiet hours, or raised where no signing key was bound). Each to that driver only (driver-notify.mjs). */
   const drivers = await driverAlertsTick(db, env, { now })
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  /* NEW GOOGLE REVIEWS (review-feed-1): read the HSF profile's reviews, store each once, and match the new ones to a
+     customer delivered to in the 30 days before (google-reviews-feed.mjs). Never more often than every 15 minutes (it
+     refuses a pass inside 14 minutes of the last). Without the three GBP_* secrets it is one line, "not connected", and
+     writes nothing. Counts only in the log line, never a reviewer or a customer. */
+  const reviews = await syncGoogleReviews(db, env, { now, trigger: 'CRON' })
+    .then((r) => (r.connected === false ? { connected: false }
+      : { ok: r.ok, skipped: r.skipped || null, fetched: r.fetched, new: r.new, updated: r.updated, deleted: r.deleted,
+          sure: r.sure, unsure: r.unsure, none: r.none, bonuses: r.bonuses, error: r.error || null }))
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
   return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, order_sync: orderSync, alerts, day_after: dayAfter,
-           location_retention: locationRetention, drivers, sent: 0 };
+           location_retention: locationRetention, drivers, reviews, sent: 0 };
 }
