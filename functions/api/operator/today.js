@@ -1543,7 +1543,10 @@ export const onRequestGet = handler(async (context) => {
     /* THE ONE BOOKS CARD IS NEVER CUT (books-rhythm-1). It stands for the day-after reviews it folded, which NEVER_CUT
        keeps on TODAY; there is exactly one, so it does not join that set (today-cap-invariant keeps it small) but is
        rescued here the same way. */
-    .concat(actionable.slice(LIMIT).filter((n) => n.type === 'BOOKS_TO_CLOSE').slice(0, 1));
+    .concat(actionable.slice(LIMIT).filter((n) => n.type === 'BOOKS_TO_CLOSE').slice(0, 1))
+    /* Still worst-first (release-k-1): the three rescued sets are joined, and the books card takes the severity of what it
+       folds, so a HARD one must not land after a WARN rescued card. Stable: same-severity cards keep their order. */
+    .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
 
   const PROMISE_LIMIT = 25;
   const shown = promises.slice(0, PROMISE_LIMIT)

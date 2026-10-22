@@ -428,6 +428,11 @@ console.log('\n== PART T: TODAY shows what needs someone, the books as one card 
   eq('at most ' + TODAY_LIMIT + ' on TODAY (the books card counts as one); the rest wait, in order, not lost',
     [visible.length + 1, needs.filter((n) => n.folded_under === 'LATER').length, out.folded], [TODAY_LIMIT, 6, { BOOKS: 6, ELSEWHERE: 2, LATER: 6 }]);
   ok('  an urgent card is never folded', !needs.find((n) => n.type === 'ROUTE_NOT_STARTED').folded_under);
+  eq('  a books card standing for WARN cards only is a WARN', out.booksCard.severity, 'WARN');
+  /* release-k-1 gate: TODAY puts the card where its first folded card was, and the list is worst-first. */
+  const hardDay = mk([['OBLIGATION_DAY_REVIEW', { obligation_type: 'DAY_REVIEW', entity_id: WED, severity: 'HARD' }], ['EMPLOYEE_OWED']]);
+  eq('  and one that folds a HARD day review is HARD, so it never sorts a routine card above an urgent one',
+    presentToday(hardDay, { today: '2026-10-22', summary }).booksCard.severity, 'HARD');
   const shown = presentToday(mk([['OBLIGATION_MATCH_REVIEWER', { obligation_type: 'MATCH_REVIEWER' }]]), { today: '2026-10-22', reviewsVisible: true });
   eq('  with the feed connected (or a recent review to match) review matching stays', shown.folded.ELSEWHERE, 0);
 }

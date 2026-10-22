@@ -19,6 +19,8 @@ import { addDays } from './business-date.mjs';
 import { storedStaffing } from './staffing-refresh.mjs';
 
 export const TODAY_LIMIT = 10;
+/* The same worst-first ranking as TODAY (today.js SEVERITY_RANK). */
+const SEVERITY_RANK = { CRITICAL: 0, HARD: 1, WARN: 2, INFO: 3 };
 export const RECENT_REVIEW_DAYS = 14;
 export const BOOKS_TYPES = new Set(['OBLIGATION_DAY_REVIEW', 'EMPLOYEE_OWED', 'PAY_HOURS_NEEDED', 'PAYMENT_NEEDS_VERIFICATION',
   'OBLIGATION_VERIFY_PAYMENT', 'OBLIGATION_FOLLOW_UP_UNPAID', 'TIP_LOOKS_WRONG', 'TIP_BALANCE_OPEN', 'RETURN_TIME_REQUIRED',
@@ -48,8 +50,12 @@ export function presentToday(needs, { today, summary = null, entryDay = new Map(
       if (day === null ? true : (open.has(day) || day < today)) inBooks.push(n);
     }
     for (const n of inBooks) { n.folded_under = 'BOOKS'; folded.BOOKS += 1; }
+    /* THE CARD IS AS HARD AS THE WORST CARD IT STANDS FOR (release-k-1 gate, 0f3eb08 round 1). TODAY puts it where its
+       first folded card was, and the list is ranked worst-first: a WARN card standing in front of the HARD day-review
+       it folded broke "nothing urgent hides below something routine" (durable-state) in the gate's crowded database. */
+    const worst = inBooks.reduce((s, n) => ((SEVERITY_RANK[n.severity] ?? 9) < SEVERITY_RANK[s] ? n.severity : s), 'WARN');
     booksCard = {
-      severity: 'WARN', type: 'BOOKS_TO_CLOSE', title: booksCardTitle(summary),
+      severity: worst, type: 'BOOKS_TO_CLOSE', title: booksCardTitle(summary),
       detail: (summary.days === 1 ? 'One delivery day' : summary.days + ' delivery days') + ' to close: money in, hours, reviews, then the pay texts and your sheet rows.' +
         (summary.hours_missing ? ' ' + summary.hours_missing + (summary.hours_missing === 1 ? ' driver-day needs' : ' driver-days need') + ' hours from you first.' : ''),
       recommended_action: 'Open CLOSE THE BOOKS.',
