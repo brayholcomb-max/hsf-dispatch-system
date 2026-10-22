@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.137.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.140.0';
 
   var state = {
     screen: 'today',
@@ -3316,7 +3316,8 @@
     el('main').innerHTML =
       '<div class="dayhead sch-head-bar">' +
         '<h1 class="dayhead-title" id="schedTitle">Schedule</h1>' +
-        '<div class="dayhead-tools"><span class="sub sch-updated" id="schedUpdated"></span></div>' +
+        '<div class="dayhead-tools"><span class="sub sch-updated" id="schedUpdated"></span>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="crew-week" id="crewWeekBtn">CREW TEXT</button></div>' +
       '</div>' +
       '<div id="schedList">' + (state.schedData ? schedDaysHtml(state.schedData) :
         '<section class="card"><p class="empty">Loading the schedule…</p></section>') + '</div>';
@@ -5576,7 +5577,13 @@
       /* THE CUSTOMER TEXTS HAVE PATHS OF THEIR OWN (operator-redesign-1): a confirmation is Orders to answer, one per
          page; a day-before text is on the day's plan. They are not cards in Other things as well. */
       state.todayMsgNeeds = (d.needs_you || []).filter(function (n) { return !!TODAY_TEXT_PATH[n.type]; });
+      /* PUT AWAY, NOT LOST (books-rhythm-1): folded into the books card, living on their own screens (review matching,
+         a group text for a day that is not short), or waiting behind "more" (today-present.mjs). */
+      var laterNeeds = (d.needs_you || []).filter(function (n) { return n.folded_under === 'LATER' && !n.urgent; });
+      state.todayLater = laterNeeds;
       var real = (d.needs_you || []).filter(function (n) {
+        if (n.folded_under === 'BOOKS' || n.folded_under === 'ELSEWHERE') return false;
+        if (n.folded_under === 'LATER') return false;
         return n.severity !== 'INFO' && !n.urgent && foldedNeeds.indexOf(n) < 0 && !TODAY_TEXT_PATH[n.type]; });
       var cycleLeads = !!(dayCard && dayCard.action);
       var quietIfLed = function (html) { return cycleLeads ? demotePrimary(html) : html; };
@@ -5646,7 +5653,12 @@
           moneyOnes.reduce(function (a, m) { return a.concat(m.card_keys || []); }, [])));
       }
 
-      var n = others.length + (moneyOnes.length ? 1 : 0);
+      if (laterNeeds.length) {
+        cardList.push(exceptionCard(laterNeeds.length + (laterNeeds.length === 1 ? ' more thing can wait' : ' more things can wait'),
+          'Nothing here is for today or tomorrow. They are kept, in order, one tap away.', '',
+          '<div class="rowcard-actions"><button type="button" class="btn btn--quiet" data-main="1" data-act="today-later">SHOW THEM</button></div>').replace('<div class="exc"', '<div class="exc exc--later"'));
+      }
+      var n = others.length + (moneyOnes.length ? 1 : 0) + (laterNeeds.length ? 1 : 0);
       var sat = d.saturday;
 
       /* THE DAY CARD, OR ITS ONE LINE (today-focus-1). With an action for this person it is the
@@ -6050,8 +6062,31 @@
     return /<\/div>\s*$/.test(html) ? html.replace(/<\/div>\s*$/, menu + '</div>') : html + menu;
   }
 
+  /* WHAT CAN WAIT (books-rhythm-1): TODAY shows ten things; the rest are one tap away, in the order TODAY ranked them, each
+     card with its own buttons. */
+  function openLaterSheet() {
+    var list = state.todayLater || [];
+    openSheet({ title: list.length + (list.length === 1 ? ' thing that can wait' : ' things that can wait'), subtitle: 'Not for today or tomorrow. Nothing here was dropped.',
+      okLabel: null, cancelLabel: 'CLOSE', staticActions: true,
+      body: list.length ? '<div class="today-later-list">' + list.map(function (x) { return todayExceptionHtml(x); }).join('') + '</div>' : '<p class="empty">Nothing is waiting.</p>' });
+  }
+  /* BOOKS TO CLOSE (books-rhythm-1): one card for the open days' back-office cards. They are drawn inside it, quiet, so
+     every one of them is still a tap away; the main button opens CLOSE THE BOOKS for those days. */
+  function booksCardHtml(nx) {
+    var b = nx.books || {};
+    var inside = nx.inside && nx.inside.length ? nx.inside
+      : ((state.todayData && state.todayData.needs_you) || []).filter(function (n) { return n.folded_under === 'BOOKS'; });
+    /* Drawn as .exc-folded, not .exc: a card inside the books card is not a page of Other things of its own. */
+    var folded = inside.map(function (n) { return demotePrimary(todayExceptionHtml(n)).replace(/class="exc"/, 'class="exc-folded"'); }).join('');
+    return exceptionCard(esc(nx.title), esc(nx.detail || ''), '',
+      '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-main="1" data-act="books-open" data-from="' + esc(b.from || '') +
+        '" data-to="' + esc(b.to || '') + '">CLOSE THE BOOKS</button></div>' +
+      (inside.length ? '<details class="books-inside"><summary class="btn btn--quiet btn--sm">One at a time (' + inside.length + ')</summary>' + folded + '</details>' : ''),
+      nx.card_keys).replace('<div class="exc"', '<div class="exc exc--books"');
+  }
   function todayExceptionHtmlInner(nx) {
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
+    if (nx.type === 'BOOKS_TO_CLOSE') return booksCardHtml(nx);
     var actions = '';
     /* A CARD THAT BLOCKS OR DEMANDS ACTION OPENS WHAT IT IS ABOUT (operator-dead-ends-1, 5.0H.106.6).
        See deadEndActions: the types it knows are decided there, before the chain below, so a card
@@ -6383,7 +6418,7 @@
    * is the other owner's), he is told so and taken where the feed would have gone. */
   var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
     'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1,
-    'go-reorders': 1, 'fee-text-open': 1, 'fee-orders': 1, 'day-packet': 1 };
+    'go-reorders': 1, 'fee-text-open': 1, 'fee-orders': 1, 'day-packet': 1, 'books-open': 1, 'today-later': 1 };
   function focusAskedCard() {
     var f = state.focusCard;
     if (!f || state.screen !== 'today') return;
@@ -11970,6 +12005,13 @@
     if (act === 'cash-confirm') return cashHandoverConfirm(t.getAttribute('data-driver'), t.getAttribute('data-date'));
     if (act === 'cash-different') return cashHandoverDifferent(t.getAttribute('data-driver'), t.getAttribute('data-date'), t.getAttribute('data-first') || 'him');
     if (/^co-/.test(act) && coAct(act, t)) return;
+    /* CLOSE THE BOOKS and the crew text (books-rhythm-1). */
+    if (act === 'books-open') return booksOpen(t.getAttribute('data-from') || null, t.getAttribute('data-to') || null);
+    if (/^bk-/.test(act) && bkAct(act, t)) return;
+    if (act === 'today-later') return openLaterSheet();
+    if (act === 'crew-week') return crewWeekSheet();
+    if (act === 'crew-copy') { var ct = el('crewText'); if (ct) copyText(ct.value, 'Copied. Paste it into the group text.'); return; }
+    if (act === 'crew-copy-to') { if (state.crewWeek) copyText(state.crewWeek.recipients.join(', '), 'Copied the names.'); return; }
     if (act === 'distance-open') return openDistanceSheet(id);
     if (act === 'fee-text-open') return openFeeTextSheet(id);
     if (act === 'fee-outcome') return recordFeeOutcome(id, t.getAttribute('data-outcome'));
@@ -14493,6 +14535,9 @@
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
       /* DRIVERS (driver-stats-1): the ranked drivers and profit by day, one tap from MONEY. */
+      /* CLOSE THE BOOKS (books-rhythm-1): the owner's every-few-days rhythm, one tap from MONEY. */
+      '<div class="card lrows bk-link"><button type="button" class="lrow lrow--tap" data-act="books-open" id="moneyBooks">' +
+        '<span class="lrow-l lrow-l--ink">Close the books</span><span class="sub bk-hint" id="moneyBooksHint"></span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
       '<div class="card lrows dst-link"><button type="button" class="lrow lrow--tap" data-act="dstats-open" id="moneyDriverStats">' +
         '<span class="lrow-l lrow-l--ink">Drivers and profit by day</span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
       '<details class="money-details" id="moneyDetails"><summary>Details: drivers, pay, expenses and the season</summary>' +
@@ -14530,6 +14575,10 @@
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
     loadRevenue();
+    api('/operator/books?summary=1').then(function (r) {
+      var h = el('moneyBooksHint'), sm = r && r.summary;
+      if (h && sm) h.textContent = sm.days ? sm.title.replace(/^Books to close: /, '') : 'nothing open';
+    }).catch(function () { /* the link still opens the books */ });
     loadDayMoney(moneyDate());
     loadDayEconomics();
     loadMoney(moneyDate());
@@ -16916,6 +16965,381 @@
       return true;
     }
     return false;
+  }
+
+  /* ---------- CLOSE THE BOOKS (books-rhythm-1, Operator 5.0H.132.0; owner 2026-10-22) ----------
+     A run of delivery days at once (Thu-Mon), one task per screen: MONEY IN, HOURS, REVIEWS, the RESULT (the pay table with
+     one text per driver, every revenue row for the "2026" tab, one expense line per day) and SENT ("I sent the money").
+     The server works everything out (/api/operator/books); this only shows it and sends what a person says. Nothing is
+     guessed: a driver whose start or end nobody knows has no pay text until somebody types the time. */
+  var BK_STEPS = [['money', 'MONEY IN'], ['hours', 'HOURS'], ['reviews', 'REVIEWS'], ['result', 'PAY & SHEET'], ['sent', 'SENT']];
+  var bkState = { from: null, to: null, data: null, step: 'money', busy: false };
+  function bkDayWords(iso) {
+    var dt = new Date(iso + 'T12:00:00');
+    return isNaN(dt) ? iso : dt.toLocaleDateString(undefined, { weekday: 'long', month: 'numeric', day: 'numeric' });
+  }
+  function booksOpen(from, to, step) {
+    bkState = { from: from || null, to: to || null, data: null, step: step || 'money', busy: false };
+    openSheet({ title: 'Close the books', subtitle: 'Money in, hours, reviews, then the pay texts and your sheet rows', okLabel: null, cancelLabel: 'CLOSE', staticActions: true,
+      body: '<p class="sub">Loading the days…</p>' });
+    return bkLoad().catch(function (err) { var b = el('sheetBody'); if (b) b.innerHTML = '<p class="err">Could not open the books: ' + esc(err.message) + '</p>'; });
+  }
+  function bkLoad() {
+    var q = '/operator/books' + (bkState.from && bkState.to ? '?from=' + encodeURIComponent(bkState.from) + '&to=' + encodeURIComponent(bkState.to) : '');
+    return api(q).then(function (r) { bkState.data = r.books; bkState.from = r.books.from; bkState.to = r.books.to; bkPaint(); });
+  }
+  function bkSay(body, doneWords) {
+    if (bkState.busy) return Promise.resolve();
+    bkState.busy = true;
+    body.from = bkState.from; body.to = bkState.to;
+    return api('/operator/books', { method: 'POST', body: body }).then(function (r) {
+      bkState.busy = false;
+      if (r.books) bkState.data = r.books;
+      bkPaint();
+      if (doneWords) toast(typeof doneWords === 'function' ? doneWords(r) : doneWords);
+      return r;
+    }).catch(function (err) { bkState.busy = false; toast((err && err.message) || 'That did not save.'); });
+  }
+  /* The close-out's own endpoints (cash handed in, a review picked or pasted), then the books again. */
+  function bkVia(path, body, doneWords) {
+    if (bkState.busy) return Promise.resolve();
+    bkState.busy = true;
+    return api(path, { method: 'POST', body: body }).then(function () {
+      bkState.busy = false; if (doneWords) toast(doneWords); return bkLoad();
+    }).catch(function (err) { bkState.busy = false; toast((err && err.message) || 'That did not save.'); });
+  }
+  function bkStepBad(d, step) {
+    if (step === 'money') return (d.money || []).some(function (m) { return (m.checks || []).some(function (c) { return c.blocking; }); });
+    if (step === 'hours') return (d.hours || []).some(function (h) { return h.missing.length || h.needs_ok; });
+    if (step === 'reviews') return (d.reviews.open || []).some(function (o) { return !o.deferred; });
+    if (step === 'result') return (d.pay || []).some(function (p) { return p.blocked.length; });
+    return false;
+  }
+  function bkTrack(d) {
+    return '<nav class="co-track" aria-label="Close the books steps">' + BK_STEPS.map(function (s) {
+      var bad = bkStepBad(d, s[0]);
+      return '<button type="button" class="co-dot' + (bkState.step === s[0] ? ' is-now' : '') + (bad ? ' is-bad' : '') + '" data-act="bk-step" data-id="' + s[0] + '" data-step="' + s[0] + '"' +
+        (bkState.step === s[0] ? ' aria-current="step"' : '') + '>' + s[1] + (bad ? ' <span class="co-bang" aria-label="needs you">!</span>' : '') + '</button>';
+    }).join('') + '</nav>';
+  }
+  function bkNext(step) {
+    var i = 0; BK_STEPS.forEach(function (s, k) { if (s[0] === step) i = k; });
+    var prev = BK_STEPS[i - 1], next = BK_STEPS[i + 1];
+    return '<div class="co-nav">' +
+      (prev ? '<button type="button" class="btn btn--quiet" data-act="bk-step" data-id="' + prev[0] + '" data-step="' + prev[0] + '">BACK</button>' : '') +
+      (next ? '<button type="button" class="btn btn--primary" data-act="bk-step" data-id="' + next[0] + '" data-step="' + next[0] + '">NEXT: ' + next[1] + '</button>' : '') + '</div>';
+  }
+  function bkRangeHtml(d) {
+    var days = d.days || [];
+    return '<div class="bk-range"><p class="sub">' + (days.length
+        ? esc(days.length === 1 ? bkDayWords(days[0].date) : bkDayWords(days[0].date) + ' to ' + bkDayWords(days[days.length - 1].date)) +
+          ' · ' + days.length + (days.length === 1 ? ' day' : ' days')
+        : 'No delivery days are open.') + '</p>' +
+      '<details class="co-edit"><summary class="btn btn--quiet btn--sm">OTHER DAYS</summary>' +
+        '<label class="field"><span>From</span><input id="bk_from" type="date" value="' + esc(d.from || '') + '"></label>' +
+        '<label class="field"><span>To</span><input id="bk_to" type="date" value="' + esc(d.to || '') + '"></label>' +
+        '<button type="button" class="btn" data-act="bk-range">SHOW THESE DAYS</button></details></div>';
+  }
+
+  /* 1. MONEY IN */
+  function bkMoneyRowHtml(r, date) {
+    var id = esc(r.route_stop_id);
+    var how = (r.how || []).map(function (h) { return esc(h.words) + (h.cents ? ' ' + coWhole(h.cents) : ''); }).join(' + ') || esc(r.method_words);
+    var st = r.state === 'NOT_CHECKED' ? ' <strong class="err">not checked</strong>' : r.state === 'NOT_PAID' ? ' <strong class="err">not paid</strong>'
+      : r.state === 'PART_PAID' ? ' <strong class="err">part paid</strong>' : r.state === 'SETTLED' ? ' <strong>settled</strong>' : r.state === 'WRITTEN_OFF' ? ' <strong>written off</strong>' : '';
+    var body = '<div class="co-line">due ' + coWhole(r.due_cents) + ' · ' + (r.state === 'NOT_CHECKED' ? 'reported ' + coWhole(r.reported_cents) : 'paid ' + coWhole(Math.min(r.received_cents - r.tip_held_cents, r.due_cents))) + ' by ' + how + st + '</div>';
+    if (r.tip_cents) body += '<div class="co-line">tip ' + coWhole(r.tip_cents) + (r.tip_held_cents ? ' <span class="sub">(came to HSF, passed on to him)</span>' : ' <span class="sub">(he kept it)</span>') + '</div>';
+    if (r.settled) body += '<p class="note-inline">Settled at ' + coWhole(r.settled.agreed_cents) + ', was ' + coWhole(r.settled.original_amount_cents) + ': ' + esc(r.settled.reason) + '</p>';
+    var acts = '';
+    if (r.state === 'NOT_CHECKED') {
+      acts += '<div class="bk-pair">' + fieldHtml('bk_seen_' + id, 'Seen in ' + (r.method_words || 'the account') + ' ($)', ((r.reported_cents || 0) / 100).toFixed(2), { inputmode: 'decimal' }) +
+        fieldHtml('bk_tip_' + id, 'Tip in it ($)', r.tip_cents ? (r.tip_cents / 100).toFixed(2) : '0', { inputmode: 'decimal' }) + '</div>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--primary btn--sm" data-act="bk-seen" data-stop="' + id + '">I SEE IT IN THE ACCOUNT</button></div>';
+    }
+    if (r.state === 'NOT_PAID' || r.state === 'PART_PAID') {
+      acts += '<details class="co-edit"><summary class="btn btn--quiet btn--sm">THEY PAID</summary>' +
+        fieldHtml('bk_paid_' + id, 'Amount paid ($)', ((r.due_cents - Math.min(r.received_cents, r.due_cents)) / 100).toFixed(2), { inputmode: 'decimal' }) +
+        '<label class="field"><span>How</span><select id="bk_paidhow_' + id + '"><option value="CASH">Cash</option><option value="VENMO">Venmo</option><option value="ZELLE">Zelle</option><option value="CHECK">Check</option></select></label>' +
+        '<button type="button" class="btn" data-act="bk-collected" data-stop="' + id + '">RECORD IT</button></details>';
+    }
+    if (r.can_settle) {
+      acts += '<details class="co-edit" data-settle="' + id + '"><summary class="btn btn--quiet btn--sm">SETTLE AS AGREED</summary>' +
+        '<p class="sub">For when you and the customer agreed on a different amount after the delivery. The original charge and your reason are kept.</p>' +
+        '<label class="field"><span>Why</span><select id="bk_kind_' + id + '"><option value="REFUND_GIVEN">Refund given</option><option value="FEE_REFIGURED">Fee re-figured</option><option value="OTHER">Other</option></select></label>' +
+        fieldHtml('bk_refund_' + id, 'Refund HSF gave ($, if any)', '', { inputmode: 'decimal' }) +
+        fieldHtml('bk_agreed_' + id, 'Agreed amount HSF keeps ($)', (r.received_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
+        fieldHtml('bk_reason_' + id, 'What was agreed', '', { placeholder: '2 of 3 Juniors delivered' }) +
+        '<button type="button" class="btn" data-act="bk-settle" data-stop="' + id + '" data-entry="' + esc(r.revenue_entry_id || '') + '">SETTLE IT</button></details>';
+    }
+    acts += '<details class="co-edit"><summary class="btn btn--quiet btn--sm">' + (r.note ? 'NOTE: ' + esc(r.note) : 'NOTE FOR THE SHEET') + '</summary>' +
+      fieldHtml('bk_note_' + esc(r.order_id), 'Note in the Details column', r.note || '', { placeholder: '$20 fee not charged (app error)' }) +
+      '<button type="button" class="btn" data-act="bk-note" data-order="' + esc(r.order_id) + '">SAVE</button></details>';
+    return '<li class="co-cust bk-cust" data-stop="' + id + '" data-state="' + esc(r.state) + '"><strong>' + esc(r.name) + '</strong> <span class="sub">' + esc(r.order) + ' · ' + esc(r.driver_name) + '</span>' +
+      body + acts + '</li>';
+  }
+  function bkMoneyHtml(d) {
+    var html = (d.money || []).map(function (m) {
+      var cash = (m.cash || []).filter(function (c) { return c.state === 'WAITING' || c.state === 'MISMATCH'; }).map(function (c) {
+        return '<div class="note note--warn" data-cash="' + esc(c.driver_id) + '"><strong>' + esc(c.first_name) + ': ' + coMoney(c.expected_back_cents) + ' cash ' +
+          (c.state === 'MISMATCH' ? 'expected, ' + coMoney(c.handed_cents) + ' handed in' : 'not confirmed handed in') + '</strong>' +
+          '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="bk-cash" data-date="' + esc(m.date) + '" data-driver="' + esc(c.driver_id) + '">' +
+          'CONFIRM ' + coWhole(c.expected_back_cents) + ' HANDED IN</button></div></div>';
+      }).join('');
+      var checks = (m.checks || []).filter(function (c) { return c.blocking && !/^CASH_/.test(c.kind) && c.kind !== 'PAYMENT_NOT_VERIFIED'; })
+        .map(function (c) { return '<p class="note-inline" data-check="' + esc(c.kind) + '">' + esc(c.text) + '</p>'; }).join('');
+      return '<section class="bk-day" data-date="' + esc(m.date) + '"><h3 class="h">' + esc(bkDayWords(m.date)) + (m.closed ? ' <span class="co-ok">✓ closed</span>' : '') + '</h3>' +
+        cash + checks + '<ul class="co-list">' + (m.rows.map(function (r) { return bkMoneyRowHtml(r, m.date); }).join('') || '<li class="empty">No deliveries.</li>') + '</ul></section>';
+    }).join('');
+    return (html || '<p class="empty">Nothing to close.</p>') + bkNext('money');
+  }
+
+  /* 2. HOURS: every driver-day on one screen, prefilled, one SAVE. */
+  function bkHoursHtml(d) {
+    var rows = (d.hours || []).map(function (h, i) {
+      var key = esc(h.date + '|' + h.driver_id);
+      var miss = h.missing.length ? '<p class="err bk-ask"><strong>Ask him: ' + (h.missing.indexOf('start') >= 0 ? 'what time was he told to be at the barn?' : 'what time did he finish?') + '</strong></p>' : '';
+      var src = h.start_words ? '<span class="sub">start from ' + esc(h.start_words) + '</span>' : '';
+      var endSrc = h.end_confirmed ? '<span class="co-ok">✓ end confirmed</span>' : (h.proposed_words ? '<span class="sub">end from ' + esc(h.proposed_words) + '</span>' : '');
+      var money = h.minutes === null ? '<strong class="err">hours not known</strong>' : '<strong>' + esc(String(Math.round(h.minutes / 15) / 4)) + ' h = ' + coWhole(h.labor_cents) + '</strong>';
+      return '<div class="bk-hrow" data-row="' + key + '" data-i="' + i + '">' +
+        '<p class="bk-hwho"><strong>' + esc(h.driver_name) + '</strong> <span class="sub">' + esc(h.weekday) + ' ' + esc(h.short_date) + '</span> ' + money + '</p>' +
+        (h.locked ? '<p class="sub">Paid already. ' + esc(h.start_clock || '') + (h.end_clock ? ' to ' + esc(h.end_clock) : '') + '</p>'
+          : h.hours_kind === 'TYPED' ? '<p class="sub">Hours you typed earlier stand.</p>'
+          : '<div class="bk-pair">' +
+              '<label class="field"><span>Told start</span><input id="bk_s_' + i + '" value="' + esc(h.start_clock || '') + '" data-was="' + esc(h.start_clock || '') + '" placeholder="7:00 AM"></label>' +
+              '<label class="field"><span>Official end</span><input id="bk_e_' + i + '" value="' + esc(h.end_clock || '') + '" data-was="' + esc(h.end_clock || '') + '" placeholder="2:45 PM"></label>' +
+            '</div>' + '<p class="bk-src">' + src + ' ' + endSrc + '</p>' + miss +
+            '<details class="co-edit"><summary class="btn btn--quiet btn--sm">' + (h.gas_cents ? 'GAS ' + coWhole(h.gas_cents) : 'GAS') + '</summary>' +
+              '<label class="field"><span>Gas you are giving him ($)</span><input id="bk_g_' + i + '" inputmode="decimal" value="' + (h.gas_cents ? (h.gas_cents / 100).toFixed(2) : '') + '" data-was="' + (h.gas_cents ? (h.gas_cents / 100).toFixed(2) : '') + '"></label></details>') +
+        '</div>';
+    }).join('');
+    return (rows ? '<p class="sub">Pay runs from the time he was told to the official end, to the nearest quarter hour. Change any time that is wrong, then save.</p>' + rows +
+      '<div class="rowcard-actions"><button type="button" class="btn btn--primary btn--big" data-act="bk-hours">SAVE THESE HOURS</button></div>'
+      : '<p class="empty">No hours to check.</p>') + bkNext('hours');
+  }
+
+  /* 3. REVIEWS */
+  function bkReviewsHtml(d) {
+    var r = d.reviews || { rows: [], open: [], stops: [] };
+    var counts = (r.rows || []).map(function (x) {
+      return '<li>' + esc(x.customer_name) + ' <span class="sub">→ ' + esc(x.driver_name) + '</span> ' + (x.counts ? coWhole(x.cents) : '<span class="sub">paid with another pay</span>') + '</li>';
+    }).join('');
+    var stopOpts = (r.stops || []).map(function (s) { return '<option value="' + esc(s.route_stop_id) + '">' + esc(s.customer_name) + ' (' + esc(s.driver_name) + ', ' + esc(s.date.slice(5).replace('-', '/')) + ')</option>'; }).join('');
+    var open = (r.open || []).map(function (o) {
+      var opts = (o.choices || []).map(function (c) { return '<option value="' + esc(c.route_stop_id) + '">' + esc(c.customer_name) + ' (' + esc(c.route_date) + ', ' + esc(c.driver_name || '') + ')</option>'; }).join('');
+      return '<li class="co-rev" data-match="' + esc(o.match_id) + '"><strong>' + esc(o.reviewer_name) + '</strong> <span class="sub">' + (o.rating === null ? 'no star count' : o.rating + ' stars') + (o.deferred ? ' · later' : '') + '</span>' +
+        '<label class="field"><span>Which customer?</span><select id="bk_pick_' + esc(o.match_id) + '"><option value="">Pick a customer</option>' + opts + '</select></label>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="bk-review-pick" data-match="' + esc(o.match_id) + '">MATCH</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="bk-review-later" data-match="' + esc(o.match_id) + '">LATER</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="bk-review-reject" data-match="' + esc(o.match_id) + '">NOT A CUSTOMER</button></div></li>';
+    }).join('');
+    return '<h3 class="h">5-star reviews in these days</h3><ul class="co-list" data-bk-reviews="1">' + (counts || '<li class="empty">None matched yet.</li>') + '</ul>' +
+      (open ? '<h3 class="h">Not matched yet</h3><ul class="co-list">' + open + '</ul>' : '') +
+      '<details class="co-edit" id="bkAddReview"><summary class="btn btn--quiet btn--sm">ADD A REVIEW BY NAME</summary>' +
+        fieldHtml('bk_rev_name', 'Reviewer’s name on Google', '', { placeholder: 'Rick Bensworth' }) +
+        '<label class="field"><span>Which delivery</span><select id="bk_rev_stop"><option value="">Pick the delivery</option>' + stopOpts + '</select></label>' +
+        '<button type="button" class="btn" data-act="bk-add-review">ADD IT ($5 to that driver)</button></details>' +
+      '<details class="co-edit"><summary class="btn btn--quiet btn--sm">PASTE GOOGLE’S LIST</summary>' +
+        '<label class="field"><span>Paste the reviews</span><textarea id="bk_paste" rows="5"></textarea></label>' +
+        '<button type="button" class="btn" data-act="bk-paste">READ THEM</button></details>' + bkNext('reviews');
+  }
+
+  /* 4. THE RESULT: the pay table, the texts, the sheet rows, the expense lines. */
+  function bkResultHtml(d) {
+    var pays = d.pay || [];
+    var table = '<table class="bk-table"><thead><tr><th>Driver</th><th>Owed</th></tr></thead><tbody>' + pays.map(function (p) {
+      var parts = [];
+      if (p.labor_cents) parts.push('hours ' + coWhole(p.labor_cents));
+      if (p.tips_cents) parts.push('tips ' + coWhole(p.tips_cents));
+      if (p.review_cents) parts.push('reviews ' + coWhole(p.review_cents));
+      if (p.referral_cents) parts.push('referrals ' + coWhole(p.referral_cents));
+      if (p.gas_cents) parts.push('gas ' + coWhole(p.gas_cents));
+      return '<tr data-driver="' + esc(p.driver_id) + '"><td><strong>' + esc(p.full_name) + '</strong><span class="sub bk-parts">' + esc(parts.join(' + ') || (p.state === 'PAID' ? 'paid' : 'nothing')) + '</span></td>' +
+        '<td>' + (p.blocked.length ? '<strong class="err">needs hours</strong>' : p.state === 'PAID' ? '<span class="co-ok">✓ paid</span>' : '<strong>' + coWhole(p.total_cents) + '</strong>') + '</td></tr>';
+    }).join('') + '</tbody></table>';
+    var texts = pays.filter(function (p) { return p.text || p.blocked.length; }).map(function (p) {
+      if (p.blocked.length) {
+        return '<section class="card co-card" data-driver="' + esc(p.driver_id) + '"><h3>' + esc(p.full_name) + '</h3>' +
+          p.blocked.map(function (b) { return '<p class="err"><strong>' + esc(b.words) + '</strong></p>'; }).join('') +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="bk-step" data-id="hours" data-step="hours">GO TO HOURS</button></section>';
+      }
+      return '<section class="card co-card" data-driver="' + esc(p.driver_id) + '"><h3>' + esc(p.full_name) + ' <span class="sub">' + coWhole(p.total_cents) + '</span></h3>' +
+        '<textarea class="co-text bk-text" id="bk_text_' + esc(p.driver_id) + '" rows="8" readonly>' + esc(p.text) + '</textarea>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="bk-copy-pay" data-driver="' + esc(p.driver_id) + '">COPY ' + esc(p.first_name.toUpperCase()) + '’S TEXT</button></div>' +
+        '<details class="co-edit"><summary class="btn btn--quiet btn--sm">' + (p.note ? 'CHANGE THE LAST LINE' : 'ADD A LAST LINE') + '</summary>' +
+          fieldHtml('bk_pn_' + esc(p.driver_id), 'Last line of his text', p.note || '', { placeholder: 'Great job!' }) +
+          '<button type="button" class="btn" data-act="bk-pay-note" data-driver="' + esc(p.driver_id) + '">SAVE</button></details></section>';
+    }).join('');
+    var rows = d.revenue_rows || [], lines = d.expense_lines || [];
+    return '<h3 class="h">Pay</h3>' + table + texts +
+      '<h3 class="h">Revenue rows <span class="sub">(' + rows.length + ', for the 2026 tab)</span></h3>' +
+      '<pre class="bk-copy" id="bkRevenue">' + esc(d.copy.revenue || '') + '</pre>' +
+      (rows.length ? '<div class="rowcard-actions"><button type="button" class="btn" data-act="bk-copy-revenue">COPY ALL ' + rows.length + ' ROWS</button></div>' : '') +
+      '<h3 class="h">Expense lines</h3>' +
+      '<pre class="bk-copy" id="bkExpenses">' + esc(d.copy.expenses || '') + '</pre>' +
+      (lines.some(function (e) { return !e.complete; }) ? '<p class="note-inline">A day with hours still missing is not complete yet.</p>' : '') +
+      (lines.length ? '<div class="rowcard-actions"><button type="button" class="btn" data-act="bk-copy-expenses">COPY ALL EXPENSE LINES</button></div>' : '') + bkNext('result');
+  }
+
+  /* 5. SENT */
+  function bkSentHtml(d) {
+    var pays = (d.pay || []).filter(function (p) { return p.total_cents > 0 || p.blocked.length || p.state === 'PAID'; });
+    var cards = pays.map(function (p) {
+      if (p.state === 'PAID') return '<section class="card co-card" data-driver="' + esc(p.driver_id) + '"><h3>' + esc(p.full_name) + '</h3><p class="co-ok">✓ Paid' +
+        (p.paid_days[0] && p.paid_days[0].paid_method ? ' by ' + esc(String(p.paid_days[0].paid_method).toLowerCase()) : '') + '</p></section>';
+      if (p.blocked.length) return '<section class="card co-card" data-driver="' + esc(p.driver_id) + '"><h3>' + esc(p.full_name) + '</h3><p class="err"><strong>' + esc(p.blocked[0].words) + '</strong></p></section>';
+      return '<section class="card co-card" data-driver="' + esc(p.driver_id) + '"><h3>' + esc(p.full_name) + '</h3>' +
+        '<div class="bk-pair"><label class="field"><span>How you sent it</span><select id="bk_m_' + esc(p.driver_id) + '"><option value="VENMO">Venmo</option><option value="ZELLE">Zelle</option></select></label>' +
+        fieldHtml('bk_a_' + esc(p.driver_id), 'Amount ($)', (p.total_cents / 100).toFixed(2), { inputmode: 'decimal' }) + '</div>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="bk-sent" data-driver="' + esc(p.driver_id) + '">I SENT ' + esc(p.first_name.toUpperCase()) + ' ' + coWhole(p.total_cents) + '</button></div>' +
+        /* ONE-TIME BACKFILL: money Bray sent by hand before the app knew, so nothing is paid twice. */
+        '<details class="co-edit" data-byhand="' + esc(p.driver_id) + '"><summary class="btn btn--quiet btn--sm">ALREADY PAID BY HAND</summary>' +
+          '<label class="field"><span>Paid on</span><input id="bk_hd_' + esc(p.driver_id) + '" type="date" value="' + esc(HSFBusinessDate.today()) + '"></label>' +
+          '<label class="field"><span>What you paid</span><select id="bk_hs_' + esc(p.driver_id) + '"><option value="ALL">All of this</option>' +
+            (p.review_cents ? '<option value="REVIEWS">Only the review bonuses (' + coWhole(p.review_cents) + ')</option>' : '') + '</select></label>' +
+          '<button type="button" class="btn" data-act="bk-byhand" data-driver="' + esc(p.driver_id) + '">RECORD IT AS PAID</button></details></section>';
+    }).join('');
+    var days = (d.days || []).map(function (x) { return '<li>' + esc(bkDayWords(x.date)) + ': ' + (x.closed ? '<span class="co-ok">✓ closed</span>' : 'open') + '</li>'; }).join('');
+    return (cards || '<p class="empty">Nobody is owed in these days.</p>') +
+      '<h3 class="h">The days</h3><ul class="co-list" data-bk-days="1">' + days + '</ul>' +
+      ((d.days || []).some(function (x) { return !x.closed; }) ? '<div class="rowcard-actions"><button type="button" class="btn" data-act="bk-close">CLOSE EVERY DAY THAT IS DONE</button></div>' : '') +
+      '<div class="co-nav"><button type="button" class="btn btn--quiet" data-act="bk-step" data-id="result" data-step="result">BACK</button></div>';
+  }
+
+  function bkPaint() {
+    var d = bkState.data, body = el('sheetBody');
+    if (!d || !body) return;
+    var s = bkState.step;
+    var inner = s === 'hours' ? bkHoursHtml(d) : s === 'reviews' ? bkReviewsHtml(d) : s === 'result' ? bkResultHtml(d) : s === 'sent' ? bkSentHtml(d) : bkMoneyHtml(d);
+    body.innerHTML = '<div class="bk" data-from="' + esc(d.from || '') + '" data-to="' + esc(d.to || '') + '">' + bkRangeHtml(d) + bkTrack(d) +
+      '<div class="co-step bk-step" data-step="' + s + '">' + inner + '</div></div>';
+    var sheet = body.closest ? body.closest('.sheet') : null;
+    if (sheet && sheet.scrollTo) sheet.scrollTo(0, 0);
+  }
+
+  function bkAct(act, t) {
+    var d = bkState.data;
+    var stop = t.getAttribute('data-stop'), driver = t.getAttribute('data-driver');
+    if (act === 'bk-step') { bkState.step = t.getAttribute('data-step'); bkPaint(); return true; }
+    if (act === 'bk-range') {
+      var f = val('bk_from'), to = val('bk_to');
+      if (!f || !to) { toast('Pick both days.'); return true; }
+      bkState.from = f; bkState.to = to; bkLoad().catch(function (e) { toast(e.message); }); return true;
+    }
+    if (act === 'bk-seen') {
+      var seen = coCents(val('bk_seen_' + stop)), tip = coCents(val('bk_tip_' + stop) || '0');
+      if (seen === null) { toast('Type what you saw, like 316.'); return true; }
+      bkSay({ action: 'money_in', route_stop_id: stop, seen_cents: seen, tip_cents: tip || 0 }, 'Recorded.'); return true;
+    }
+    if (act === 'bk-collected') {
+      var amt = coCents(val('bk_paid_' + stop));
+      if (amt === null) { toast('Type the amount, like 295.'); return true; }
+      bkVia('/operator/money', { route_stop_id: stop, action: 'UNPAID_RESOLVED', resolution: 'COLLECTED', amount_cents: amt, method: val('bk_paidhow_' + stop) || 'CASH' }, 'Recorded.');
+      return true;
+    }
+    if (act === 'bk-settle') {
+      var reason = val('bk_reason_' + stop), agreed = coCents(val('bk_agreed_' + stop)), refund = coCents(val('bk_refund_' + stop) || '0');
+      if (!reason) { toast('Say what was agreed. It goes in the books.'); return true; }
+      if (agreed === null) { toast('Type the agreed amount, like 785.'); return true; }
+      bkSay({ action: 'settle', route_stop_id: stop, revenue_entry_id: t.getAttribute('data-entry') || null, kind: val('bk_kind_' + stop), reason: reason,
+        agreed_cents: agreed, refund_cents: refund || 0 }, 'Settled. The original charge and the reason are kept.');
+      return true;
+    }
+    if (act === 'bk-note') { var o = t.getAttribute('data-order'); bkSay({ action: 'order_note', order_id: o, note: val('bk_note_' + o) }, 'Saved.'); return true; }
+    if (act === 'bk-cash') {
+      bkVia('/operator/day-closeout', { action: 'handover', date: t.getAttribute('data-date'), driver_id: driver, write_key: 'hov-' + driver + '-' + Date.now().toString(36) }, 'Recorded. Lyle has the cash.');
+      return true;
+    }
+    if (act === 'bk-hours') {
+      var rows = [];
+      (d.hours || []).forEach(function (h, i) {
+        if (h.locked || h.hours_kind === 'TYPED') return;
+        var sEl = el('bk_s_' + i), eEl = el('bk_e_' + i), gEl = el('bk_g_' + i);
+        if (!sEl || !eEl) return;
+        var row = { date: h.date, driver_id: h.driver_id };
+        var s = sEl.value.trim(), e = eEl.value.trim();
+        if (s && s !== sEl.getAttribute('data-was')) row.start = s;
+        if (e && e !== eEl.getAttribute('data-was')) row.end = e;
+        else if (e && !h.end_confirmed) row.confirm_end = true;
+        if (gEl && gEl.value.trim() !== (gEl.getAttribute('data-was') || '')) row.gas_cents = coCents(gEl.value.trim() || '0') || 0;
+        if (row.start || row.end || row.confirm_end || row.gas_cents !== undefined) rows.push(row);
+      });
+      if (!rows.length) { toast('Nothing changed.'); bkState.step = 'reviews'; bkPaint(); return true; }
+      bkSay({ action: 'hours', rows: rows }, 'Hours saved.').then(function (r) { if (r && !bkStepBad(bkState.data, 'hours')) { bkState.step = 'reviews'; bkPaint(); } });
+      return true;
+    }
+    if (act === 'bk-review-pick') {
+      var m = t.getAttribute('data-match'), pick = val('bk_pick_' + m);
+      if (!pick) { toast('Pick which customer it was.'); return true; }
+      bkVia('/operator/day-closeout', { action: 'review_pick', match_id: m, route_stop_id: pick }, 'Matched.'); return true;
+    }
+    if (act === 'bk-review-later') { bkVia('/operator/day-closeout', { action: 'review_later', match_id: t.getAttribute('data-match') }, 'It stays on the list.'); return true; }
+    if (act === 'bk-review-reject') { bkVia('/operator/day-closeout', { action: 'review_reject', match_id: t.getAttribute('data-match') }, 'Closed. Not one of ours.'); return true; }
+    if (act === 'bk-add-review') {
+      var nm = val('bk_rev_name'), st = val('bk_rev_stop');
+      if (!nm || !st) { toast('Type the name and pick the delivery.'); return true; }
+      bkSay({ action: 'add_review', route_stop_id: st, reviewer_name: nm }, function (r) { return r && r.review && r.review.bonus_created ? 'Added. $5 to that driver.' : 'Added.'; });
+      return true;
+    }
+    if (act === 'bk-paste') {
+      var text = val('bk_paste');
+      if (!text || text.length < 5) { toast('Paste Google’s review list first.'); return true; }
+      bkVia('/operator/day-closeout', { action: 'paste_reviews', text: text }, 'Read the reviews.'); return true;
+    }
+    if (act === 'bk-copy-pay') {
+      var p = (d.pay || []).filter(function (x) { return x.driver_id === driver; })[0];
+      if (p && p.text) copyText(p.text, 'Copied ' + p.first_name + '’s text. Paste it into Messages.');
+      return true;
+    }
+    if (act === 'bk-pay-note') { bkSay({ action: 'pay_note', driver_id: driver, note: val('bk_pn_' + driver) }, 'Saved.'); return true; }
+    if (act === 'bk-copy-revenue') { copyText(d.copy.revenue, 'Copied ' + (d.revenue_rows || []).length + ' rows. Paste them into the 2026 tab.'); return true; }
+    if (act === 'bk-copy-expenses') { copyText(d.copy.expenses, 'Copied the expense lines.'); return true; }
+    if (act === 'bk-sent') {
+      var pp = (d.pay || []).filter(function (x) { return x.driver_id === driver; })[0];
+      if (!pp) return true;
+      var how = val('bk_m_' + driver) || 'VENMO', a = coCents(val('bk_a_' + driver));
+      if (a === null) { toast('Type the amount you sent.'); return true; }
+      openConfirm({ title: 'You sent ' + pp.first_name + ' ' + coWhole(a) + '?', body: 'By ' + (how === 'ZELLE' ? 'Zelle' : 'Venmo') + '. This marks him paid for these days and closes every day that is done.',
+        confirmLabel: 'YES, I SENT IT' }, function () {
+        return bkSay({ action: 'sent', driver_id: driver, method: how, amount_cents: a, write_key: 'books-' + driver + '-' + Date.now().toString(36) }, function (r) {
+          var s = r && r.sent; return pp.first_name + ' is marked paid.' + (s && s.closed && s.closed.length ? ' ' + s.closed.length + (s.closed.length === 1 ? ' day' : ' days') + ' closed.' : ''); })
+          .then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+      });
+      return true;
+    }
+    if (act === 'bk-byhand') {
+      var hd = val('bk_hd_' + driver), hs = val('bk_hs_' + driver) || 'ALL', hm = val('bk_m_' + driver) || 'VENMO';
+      if (!hd) { toast('Which day did you pay him?'); return true; }
+      bkSay({ action: 'paid_by_hand', driver_id: driver, paid_on: hd, scope: hs, method: hm }, 'Recorded as paid on ' + hd + '. It will not be paid again.')
+        .then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+      return true;
+    }
+    if (act === 'bk-close') {
+      bkSay({ action: 'close' }, function (r) { var c = r && r.close; return c ? (c.closed.length ? c.closed.length + ' closed.' : 'Nothing could close yet.') + (c.still_open.length ? ' ' + c.still_open[0].why : '') : 'Done.'; })
+        .then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
+      return true;
+    }
+    return false;
+  }
+
+  /* THE ROUGH PLAN FOR THE CREW (books-rhythm-1): the owner's group text for the next week or so, from the routes and the
+     recorded answers, with the recipients as full names. HSF sends nothing; COPY copies the words as they are. */
+  function crewWeekSheet() {
+    openSheet({ title: 'Crew text', subtitle: 'The rough plan for the next week or so', okLabel: null, cancelLabel: 'CLOSE', staticActions: true,
+      body: '<p class="sub">Writing it…</p>' });
+    return api('/operator/crew-week').then(function (r) {
+      var c = r.crew, b = el('sheetBody');
+      if (!b) return;
+      state.crewWeek = c;
+      b.innerHTML = c.text
+        ? '<p class="sub">Send to: <strong id="crewTo">' + esc(c.recipients.join(', ')) + '</strong></p>' +
+          '<textarea class="co-text bk-text" id="crewText" rows="14">' + esc(c.text) + '</textarea>' +
+          '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="crew-copy">COPY THE TEXT</button>' +
+          '<button type="button" class="btn btn--quiet" data-act="crew-copy-to">COPY THE NAMES</button></div>' +
+          (c.left_out && c.left_out.length ? '<p class="sub">Left out: ' + esc(c.left_out.map(function (x) { return x.name + ' (' + x.why + ')'; }).join('; ')) + '</p>' : '') +
+          '<p class="sub">Only people with a route or a yes on record are listed. Change anything before you copy it.</p>'
+        : '<p class="empty">Nothing is planned or booked for the next week or so.</p>';
+    }).catch(function (err) { var b = el('sheetBody'); if (b) b.innerHTML = '<p class="err">Could not write it: ' + esc(err.message) + '</p>'; });
   }
 
   /* LYLE'S CASH CARD: CONFIRM takes the amount the card names; DIFFERENT AMOUNT asks for the number. One tap, then the card is gone. */

@@ -225,6 +225,8 @@ const AREA_BY_TYPE = {
   OBLIGATION_FOLLOW_UP_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   EMPLOYEE_OWED: AREAS.FINANCIAL_BACK_OFFICE,
   PAY_HOURS_NEEDED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* books-rhythm-1: the one "Books to close" card that stands for the open days' back-office cards. */
+  BOOKS_TO_CLOSE: AREAS.FINANCIAL_BACK_OFFICE,
   /* timekeeping-1: a day finished with no return to the barn (pay is a floor until somebody says), and unpaid days
      whose amount depends on when pay starts. Both are pay questions. */
   RETURN_TIME_REQUIRED: AREAS.FINANCIAL_BACK_OFFICE,

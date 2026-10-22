@@ -395,9 +395,18 @@ await checkIdentity('BRAY');
     if(!b) return null; if(b.closest('.today-off') || b.closest('[hidden]')) return 'HIDDEN'; return 1; })()`);
   if (card === 'HIDDEN') { await openMore(); await moreAt(await moreIndexOf(nocarSel));
     card = await js(`(function(){ var b=document.querySelector(${JSON.stringify(nocarSel)}); return b && !b.closest('.today-off') && !b.closest('[hidden]') ? 1 : null; })()`); }
+  /* TEN THINGS ON TODAY (books-rhythm-1, owner 2026-10-22: "at most the things that need someone today/tomorrow"). On the
+     gate's crowded database a truck question for a far-future day ranks past the first ten, so it is behind "N more things
+     can wait", one tap away in its own sheet with the same button. Reachable from TODAY is what this proves. */
+  let inLater = false;
+  if (!card) {
+    await js(`(function(){ var b=document.querySelector('#main .exc--later [data-act="today-later"]'); if(b) b.click(); return 1; })()`);
+    inLater = await waitFor(`document.querySelector('#opSheet [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]')`, 10000);
+    if (inLater) card = 1;
+  }
   ok('Bray: the truckless driver is on his TODAY and the button opens that driver’s truck, not the list', !!card);
   if (card) {
-    await js(`document.querySelector('#main [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]').click()`);
+    await js(`document.querySelector('${inLater ? '#opSheet' : '#main'} [data-main="1"][data-act="fix-truck"][data-id=${JSON.stringify(NOCAR)}]').click()`);
     ok('   it opens his truck sheet', await waitFor(`/TFOCUS NOCAR/i.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000));
   }
 }
