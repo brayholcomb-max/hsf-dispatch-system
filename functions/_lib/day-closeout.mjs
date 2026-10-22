@@ -45,8 +45,14 @@ import { openDeviationsOn } from './custom-count-review.mjs';
 import { businessInstant, businessClock, businessDate, addDays, dayOfWeek } from './business-date.mjs';
 import { newId, nowIso, audit } from './db.mjs';
 
-export const CATEGORY = Object.freeze({ LABOR: 'DELIVERY_LABOR', REVIEW: 'REVIEW_INCENTIVE', REFERRAL: 'REFERRAL_BONUS' });
-export const CATEGORY_WORDS = Object.freeze({ DELIVERY_LABOR: 'delivery labor', REVIEW_INCENTIVE: 'review incentive', REFERRAL_BONUS: 'referral bonus' });
+export const CATEGORY = Object.freeze({ LABOR: 'DELIVERY_LABOR', REVIEW: 'REVIEW_INCENTIVE', REFERRAL: 'REFERRAL_BONUS', GAS: 'GAS' });
+export const CATEGORY_WORDS = Object.freeze({ DELIVERY_LABOR: 'delivery labor', REVIEW_INCENTIVE: 'review incentive', REFERRAL_BONUS: 'referral bonus', GAS: 'gas' });
+/* HOURS ARE PAID TO THE NEAREST QUARTER HOUR (owner 2026-10-22, books-rhythm-1): "Tue 4:00-7:15 = $52". Hours worked out
+   from the told start and the official end are rounded to the nearest 15 minutes (7.5 minutes rounds up) for every day from
+   PAY_QUARTER_HOUR_FROM. 10/10 and 10/11 were paid to the minute out of a chat before the rule ($123.73 for 7:00 AM to
+   2:44 PM), and those reconstructions stay as they were paid. Hours a person typed are his statement and are not rounded. */
+export const PAY_QUARTER_HOUR_FROM = '2026-10-12';
+export const roundQuarterHour = (minutes) => (minutes === null || minutes === undefined ? null : Math.round(Number(minutes) / 15) * 15);
 /* How far from the day a driver's other unpaid days can be and still ride in the same text. */
 export const ALSO_OWED_DAYS = 7;
 const MIN_CREDIBLE_MINUTES = 15;
@@ -111,6 +117,7 @@ export function driverText(firstName, days, { rate = 1600 } = {}) {
     if (d.review_cents > 0) parts.push(textMoney(d.review_cents) + ' (review incentive, ' + listWords(d.review_names) + ')');
     if (d.referral_cents > 0) parts.push(textMoney(d.referral_cents) + ' (referral bonus, ' + listWords(d.referral_names) + ')');
     if (d.tip_owed_cents > 0) parts.push(textMoney(d.tip_owed_cents) + ' tip' + (d.tip_words ? ' (' + d.tip_words + ')' : ''));
+    if (d.gas_cents > 0 && d.paid_state !== 'PAID') parts.push(textMoney(d.gas_cents) + ' (gas)');
     return parts;
   };
   const total = live.reduce((n, d) => n + d.total_with_tip_cents, 0);
@@ -145,7 +152,7 @@ async function bonusRows(db, driverIds) {
   if (!driverIds.length) return [];
   const iq = driverIds.map(() => '?').join(',');
   const { results = [] } = await db.prepare(
-    `SELECT b.id AS bonus_id, b.driver_id, b.amount_cents, b.status, b.compensation_id, m.id AS match_id, m.confidence,
+    `SELECT b.id AS bonus_id, b.driver_id, b.amount_cents, b.status, b.compensation_id, m.id AS match_id, m.confidence, m.order_id,
             e.reviewer_name, e.rating, e.review_date, o.customer_name, r.route_date, s.id AS route_stop_id
        FROM driver_bonuses b
        JOIN review_matches m ON m.id = b.review_match_id
@@ -175,8 +182,8 @@ async function closedDates(db, dates) {
 /* Everything the close-out screen shows for one delivery day, derived now. Writes nothing (apart from erasing review text older
    than 30 days, which is housekeeping). `include`: the other days to ride in each driver's text (undefined = every unpaid day
    within a week; an array of dates = only those). */
-export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(), include = undefined } = {}) {
-  await purgeReviewText(db, { now }).catch(() => null);
+export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(), include = undefined, purge = true } = {}) {
+  if (purge) await purgeReviewText(db, { now }).catch(() => null);
   const byDriver = await moneyByDriver(db, date);
   const dm = await dayMoney(db, date, { byDriver, sender });
   const [rate, policy, heldByDriver, heldByDelivery, handovers, coRows, settled, closedRow] = await Promise.all([
@@ -343,7 +350,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       const live = minutesBetween(startAt, endUsed);
       if (locked) { minutes = ledgerMinutes; hoursKind = 'RECORDED'; }
       else if (typed && typed.work_source !== 'APP_DERIVED') { minutes = Number(typed.work_minutes); hoursKind = 'TYPED'; }
-      else { minutes = live; hoursKind = live === null ? 'UNKNOWN' : 'TIMES'; }
+      else { minutes = live !== null && date >= PAY_QUARTER_HOUR_FROM ? roundQuarterHour(live) : live; hoursKind = live === null ? 'UNKNOWN' : 'TIMES'; }
     } else if (ledger.length) {
       minutes = ledger.reduce((n, l) => n + Number(l.work_minutes || 0), 0); hoursKind = 'TYPED';
     }
@@ -355,12 +362,17 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
 
     /* review incentives (named), by the delivery's day */
     const compIds = new Set(comps.map((l) => l.comp_id));
+    /* A BONUS IS PAID EXACTLY ONCE (books-rhythm-1). One the owner already paid outside the pay ledger (PAID with no pay
+       record: "already paid by hand", or sent with CLOSE THE BOOKS for a day that was already paid) never counts again,
+       on its own day or riding late on a later one. */
     const reviewRows = bonusesAll.filter((b) => b.driver_id === driverId && b.route_date && (
-      b.route_date === date || (b.route_date < date && closedSet.has(b.route_date) && !b.compensation_id) || compIds.has(b.compensation_id)));
+      b.route_date === date || (b.route_date < date && closedSet.has(b.route_date) && !b.compensation_id && b.status === 'EARNED') || compIds.has(b.compensation_id)));
     const reviewItems = reviewRows.map((b) => {
       const stampedElsewhere = b.compensation_id && !compIds.has(b.compensation_id);
-      return { bonus_id: b.bonus_id, match_id: b.match_id, customer_name: b.customer_name || b.reviewer_name, reviewer_name: b.reviewer_name,
-        cents: Number(b.amount_cents) || 0, counts: !stampedElsewhere, late: b.route_date !== date, route_date: b.route_date };
+      const paidOutside = b.status === 'PAID' && !b.compensation_id;
+      return { bonus_id: b.bonus_id, match_id: b.match_id, order_id: b.order_id || null, customer_name: b.customer_name || b.reviewer_name, reviewer_name: b.reviewer_name,
+        cents: Number(b.amount_cents) || 0, counts: !stampedElsewhere && !paidOutside, late: b.route_date !== date, route_date: b.route_date,
+        status: b.status, compensation_id: b.compensation_id || null, paid_outside: paidOutside };
     });
     const reviewCents = reviewItems.filter((r) => r.counts).reduce((n, r) => n + r.cents, 0);
 
@@ -392,6 +404,8 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     }
 
     const payTotal = (labor || 0) + adjustment + reviewCents + referralCents;
+    /* Gas Bray passes on for the day (0108): sent with the pay, its own expense category, never in the wage record. */
+    const gas = row && row.gas_cents ? Math.max(0, Number(row.gas_cents)) : 0;
     const paidCents = comps.reduce((n, l) => n + Number(l.paid_cents || 0), 0);
     const owedCents = comps.reduce((n, l) => n + Number(l.owed_cents || 0), 0);
     const payRemaining = locked ? Math.max(0, owedCents - paidCents) : payTotal;
@@ -416,7 +430,8 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       referral_cents: referralCents, referral_items: referralItems, referral_names: referralItems.filter((r) => r.counts).map((r) => lastOf(r.customer_name)).sort(),
       tips_recorded_cents: split.recorded_cents, tips_kept_cents: split.kept_by_driver_cents, tip_hsf_holds_cents: split.hsf_holds_cents,
       tip_paid_cents: tipPaid, tip_owed_cents: tipOwed, tip_words: tipWords,
-      pay_total_cents: payTotal, pay_remaining_cents: payRemaining, total_with_tip_cents: payTotal + tipOwed,
+      gas_cents: gas,
+      pay_total_cents: payTotal, pay_remaining_cents: payRemaining, total_with_tip_cents: payTotal + tipOwed + (payState === 'PAID' ? 0 : gas),
       comp_ids: comps.map((l) => l.comp_id), locked, paid_state: payState, paid_word: paidWords, paid_at: paidAt, paid_method: paidMethod,
       paid_cents: paidCents, owed_cents: owedCents,
       ledger_differs: locked && payTotal !== owedCents
@@ -457,7 +472,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     const self = { ...d };
     d.text_days = [self, ...also.filter((a) => (includeSet ? includeSet.has(a.date) : true))].sort((x, y) => x.date.localeCompare(y.date));
     d.text = driverText(d.first_name, d.text_days, { rate });
-    d.to_send_cents = d.text_days.reduce((n, x) => n + (x === self ? d.pay_remaining_cents + d.tip_owed_cents : x.pay_remaining_cents), 0);
+    d.to_send_cents = d.text_days.reduce((n, x) => n + (x === self ? d.pay_remaining_cents + d.tip_owed_cents + (d.paid_state === 'PAID' ? 0 : d.gas_cents) : x.pay_remaining_cents), 0);
     d.total_text_cents = d.text_days.reduce((n, x) => n + x.total_with_tip_cents, 0);
     d.included_dates = d.text_days.filter((x) => x.date !== date).map((x) => x.date);
   }
@@ -472,13 +487,14 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
   const parts = (lines) => [
     { category: CATEGORY.LABOR, cents: lines.reduce((n, d) => n + d.labor_cents + d.adjustment_cents, 0) },
     { category: CATEGORY.REVIEW, cents: lines.reduce((n, d) => n + d.review_cents, 0) },
-    { category: CATEGORY.REFERRAL, cents: lines.reduce((n, d) => n + d.referral_cents, 0) }
+    { category: CATEGORY.REFERRAL, cents: lines.reduce((n, d) => n + d.referral_cents, 0) },
+    { category: CATEGORY.GAS, cents: lines.reduce((n, d) => n + (d.gas_cents || 0), 0) }
   ];
   const expenseDates = new Map();
   expenseDates.set(date, parts(driverLines));
   for (const d of driverLines) for (const x of d.text_days) {
     if (x.date === date) continue;
-    const cur = expenseDates.get(x.date) || [{ category: CATEGORY.LABOR, cents: 0 }, { category: CATEGORY.REVIEW, cents: 0 }, { category: CATEGORY.REFERRAL, cents: 0 }];
+    const cur = expenseDates.get(x.date) || [{ category: CATEGORY.LABOR, cents: 0 }, { category: CATEGORY.REVIEW, cents: 0 }, { category: CATEGORY.REFERRAL, cents: 0 }, { category: CATEGORY.GAS, cents: 0 }];
     cur[0].cents += x.labor_cents + x.adjustment_cents;
     expenseDates.set(x.date, cur);
   }
@@ -559,6 +575,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       revenue_cents: revenue, tips_cents: customers.reduce((n, c) => n + c.tip_cents, 0), cash_with_lyle_cents: cashWithLyle,
       labor_cents: driverLines.reduce((n, d) => n + d.labor_cents + d.adjustment_cents, 0),
       review_cents: driverLines.reduce((n, d) => n + d.review_cents, 0), referral_cents: driverLines.reduce((n, d) => n + d.referral_cents, 0),
+      gas_cents: driverLines.reduce((n, d) => n + (d.gas_cents || 0), 0),
       tips_to_send_cents: driverLines.reduce((n, d) => n + d.tip_owed_cents, 0),
       to_send_cents: driverLines.reduce((n, d) => n + d.to_send_cents, 0)
     }
@@ -771,10 +788,12 @@ export async function ledgerExpenseParts(db, date) {
     const b = await db.prepare(`SELECT COALESCE(SUM(amount_cents), 0) AS c FROM driver_referral_bonuses WHERE compensation_id IN (${q}) AND status <> 'VOID'`).bind(...ids).first();
     review = Number(a && a.c) || 0; referral = Number(b && b.c) || 0;
   }
+  const gasRow = await db.prepare(`SELECT COALESCE(SUM(gas_cents), 0) AS c FROM day_closeout_drivers WHERE delivery_date = ? AND gas_cents > 0`).bind(date).first().catch(() => null);
   return [
     { category: CATEGORY.LABOR, cents: comps.reduce((n, c) => n + Number(c.base_cents || 0) + Number(c.adjustment_cents || 0), 0) },
     { category: CATEGORY.REVIEW, cents: review },
-    { category: CATEGORY.REFERRAL, cents: referral }
+    { category: CATEGORY.REFERRAL, cents: referral },
+    { category: CATEGORY.GAS, cents: Number(gasRow && gasRow.c) || 0 }
   ];
 }
 

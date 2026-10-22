@@ -46,6 +46,9 @@ import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
 import { testNowMs } from '../../_lib/send-check.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 import { RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
+import { readBooksSummary, storeBooksSummary, openBookDays } from '../../_lib/books.mjs';
+import { presentToday, presentReads } from '../../_lib/today-present.mjs';
+import { feedConfig } from '../../_lib/google-reviews-feed.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -112,6 +115,18 @@ export const onRequestGet = handler(async (context) => {
   /* WHAT CHANGED is recorded after the response, once the staffing answer has had its chance to
      move — never while Lyle waits (operator-events.mjs). */
   eventsInBackground(context, rawDb, { after: staffingJob });
+  /* THE BOOKS CARD (books-rhythm-1): the open days and what is owed, read beside everything else, and only for a viewer
+     whose TODAY carries the back office (Bray, or a view of everything). Lyle's TODAY never asks. */
+  const booksWanted = viewAll || identity !== OWNERS.LYLE;
+  /* Kept, not worked out on every load (books.mjs): the kept answer for today, or (first load of the day) worked out here. */
+  let booksFromCache = false;
+  /* The kept answer is used only while the open days are the same days (one cheap read, batched with the others): a day
+     that just became owed, or was closed somewhere else, is worked out again here rather than shown one load late. */
+  const booksP = booksWanted
+    ? quiet(Promise.all([readBooksSummary(db, { today: businessToday() }), openBookDays(db, { today: businessToday() })]).then(([s, open]) => {
+        if (s && JSON.stringify(s.dates || []) === JSON.stringify(open)) { booksFromCache = true; return s; }
+        return storeBooksSummary(db, { today: businessToday() }); }).catch(() => null))
+    : Promise.resolve(null);
 
   /* ---- PHASE 2: every read the cards are made from, started together ---- */
   const bizToday = businessToday();
@@ -1335,6 +1350,26 @@ export const onRequestGet = handler(async (context) => {
   const folded = day && day.cycle ? foldDayCards(needs, { date: day.cycle.date, obligations, viewDate: date }) : [];
   const isFolded = (n) => n.folded_under === 'DAY_CARD';
 
+  /* BOOKS, AND WHAT IS NOT FOR TODAY (books-rhythm-1, today-present.mjs). The back-office cards about the open days become
+     one "Books to close" card; review matching while nothing recent needs it, and a group-text card for a day that is not
+     short, live on their own screens; past the first ten, the rest can wait. Tagged, never removed: every card is still in
+     needs_you, and the screen draws the folded ones inside the books card or behind "more". */
+  const presentStarted = Date.now();
+  const booksSum = await booksP;
+  const reads = await presentReads(db, needs, { today: businessToday(), feedConnected: !!feedConfig(context.env).connected })
+    .catch(() => ({ entryDay: new Map(), reviewsVisible: true, shortDays: null }));
+  const otherThing = (n) => n.severity !== 'INFO' && n.type !== 'PROMISE_AT_RISK' && !/^CUSTOMER_MESSAGE_/.test(String(n.type || '')) &&
+    n.type !== 'DRIVER_PHONE_NEEDS_APPROVAL' && n.type !== 'OPERATOR_PHONE_NEEDS_APPROVAL';
+  const presented = presentToday(needs, { today: businessToday(), summary: booksSum, entryDay: reads.entryDay,
+    reviewsVisible: reads.reviewsVisible, shortDays: reads.shortDays, isOtherThing: otherThing });
+  if (presented.booksCard) {
+    const card = assignOwnership([presented.booksCard])[0];
+    const at = needs.findIndex((n) => n.folded_under === 'BOOKS');
+    if (at >= 0) needs.splice(at, 0, card); else needs.push(card);
+  }
+  const presentMs = Date.now() - presentStarted;
+  const offToday = (n) => n.folded_under === 'BOOKS' || n.folded_under === 'ELSEWHERE';
+
   /* A list of two hundred things is the same as no list. The worst items are
      returned in full and the rest are counted, so the screen stays a place you
      can act from rather than a wall to scroll past. */
@@ -1500,7 +1535,11 @@ export const onRequestGet = handler(async (context) => {
   const rescuedPhones = actionable.slice(LIMIT)
     .filter((n) => NEVER_CUT.has(n.type))
     .slice(0, RESCUE_LIMIT)
-    .concat(actionable.slice(LIMIT).filter(dayUnfinished).slice(0, DAY_UNFINISHED_LIMIT));
+    .concat(actionable.slice(LIMIT).filter(dayUnfinished).slice(0, DAY_UNFINISHED_LIMIT))
+    /* THE ONE BOOKS CARD IS NEVER CUT (books-rhythm-1). It stands for the day-after reviews it folded, which NEVER_CUT
+       keeps on TODAY; there is exactly one, so it does not join that set (today-cap-invariant keeps it small) but is
+       rescued here the same way. */
+    .concat(actionable.slice(LIMIT).filter((n) => n.type === 'BOOKS_TO_CLOSE').slice(0, 1));
 
   const PROMISE_LIMIT = 25;
   const shown = promises.slice(0, PROMISE_LIMIT)
@@ -1569,7 +1608,8 @@ export const onRequestGet = handler(async (context) => {
     return daysAway >= -4 && daysAway <= 21;
   };
 
-  const decisions = promises.concat(approvals, actionable).filter(isCurrentWork);
+  /* A card folded into the books card is that card's one decision; a card that lives on another screen is not TODAY's. */
+  const decisions = promises.concat(approvals, actionable).filter(isCurrentWork).filter((n) => !offToday(n));
   const moneyJobs = decisions.filter(isMoneyJob);
   /* Everything folded under the day card is ONE decision: the card's own action (OS1-C). */
   const dayJobs = decisions.filter((n) => isFolded(n) && !isMoneyJob(n));
@@ -1721,6 +1761,10 @@ export const onRequestGet = handler(async (context) => {
     cycle_also: day ? day.also : null
   };
 
+  /* The kept books summary is brought up to date beside the response, on the plain binding, for the next load. */
+  if (booksFromCache && typeof context.waitUntil === 'function') {
+    context.waitUntil(storeBooksSummary(rawDb, { today: businessToday() }).catch(() => null));
+  }
   return ok({
     date,
     saturday,
@@ -1746,6 +1790,10 @@ export const onRequestGet = handler(async (context) => {
     /* Said out loud rather than quietly dropped: how many lower-ranked customer cards are
        standing behind a more important one about the same customer (CL1). */
     customer_cards_behind: hiddenByConcern,
+    /* WHAT TODAY PUT AWAY (books-rhythm-1): folded into the books card, living on their own screens, or waiting behind
+       "more". Counted, never dropped. */
+    today_folded: presented.folded,
+    today_limit: 10,
     other_owner_areas: [...new Set(forOther.map((n) => n.area))],
     needs_more: hidden,
     /* Per-band, so the screen can say which kind of thing is hidden rather than
@@ -1784,6 +1832,7 @@ export const onRequestGet = handler(async (context) => {
       d1_batches: db.stats.batches,
       d1_batch_fallbacks: db.stats.fallbacks,
       server_ms: Date.now() - startedMs,
+      present_ms: presentMs,
       ...(db.stats.trace ? { trace: db.stats.trace } : {})
     }
   });

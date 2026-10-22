@@ -3959,3 +3959,31 @@ a.btn-text { display: inline-flex; align-items: center; }
 .dst-how { margin-top: 0.75rem; font-size: 0.9375rem; color: var(--ds-muted); }
 .dst-how summary { min-height: 2.75rem; display: flex; align-items: center; cursor: pointer; color: var(--ds-ink); font-weight: 600; }
 @media (max-width: 22rem) { .dst-fig { grid-template-columns: minmax(0, 1fr); } .dst-fig dd { text-align: left; } }
+
+/* CLOSE THE BOOKS (books-rhythm-1, Operator 5.0H.132.0). Rem only: the phone's text size is the owner's. */
+.bk-range { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin: 0 0 0.5rem; }
+.bk-range .sub { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.bk-day { margin: 0 0 1rem; }
+.bk-day > h3 { margin: 0.5rem 0 0.25rem; font-size: 1.125rem; overflow-wrap: anywhere; }
+.bk-pair { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
+.bk-pair > .field { flex: 1 1 9rem; min-width: 0; }
+.bk-hrow { padding: 0.625rem 0; border-bottom: 0.0625rem solid var(--line, #e3e7ec); overflow-wrap: anywhere; }
+.bk-hwho { margin: 0 0 0.25rem; font-size: 1rem; }
+.bk-src { margin: 0; font-size: 0.875rem; overflow-wrap: anywhere; }
+.bk-ask { margin: 0.25rem 0; }
+.bk-table { width: 100%; border-collapse: collapse; margin: 0 0 0.75rem; table-layout: fixed; }
+.bk-table th, .bk-table td { text-align: left; padding: 0.5rem 0.25rem; border-bottom: 0.0625rem solid var(--line, #e3e7ec); vertical-align: top;
+  font-size: 1rem; overflow-wrap: anywhere; }
+.bk-table th:last-child, .bk-table td:last-child { text-align: right; width: 7rem; }
+.bk-parts { display: block; font-size: 0.875rem; }
+.bk-text { min-height: 10rem; }
+.bk-copy { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; margin: 0.25rem 0 0.5rem; padding: 0.5rem; font-size: 0.875rem;
+  line-height: 1.45; background: #f6f8fa; border: 0.0625rem solid var(--line, #d5dae1); border-radius: 0.5rem; max-height: 18rem; overflow-y: auto;
+  user-select: text; -webkit-user-select: text; }
+.bk-hint { margin-left: auto; padding-right: 0.25rem; font-size: 0.875rem; overflow-wrap: anywhere; min-width: 0; text-align: right; }
+.exc--books .books-inside { display: block; margin-top: 0.5rem; }
+.exc--books .books-inside > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; min-height: 2.75rem; }
+.exc--books .books-inside > summary::-webkit-details-marker { display: none; }
+.exc-folded { margin: 0.5rem 0 0; padding: 0.5rem 0 0; border-top: 0.0625rem solid var(--line, #e3e7ec); overflow-wrap: anywhere; }
+.exc-folded .exc-who { font-size: 1rem; font-weight: 700; margin: 0 0 0.25rem; }
+.exc-folded .exc-what, .exc-folded .exc-why { font-size: 0.9375rem; margin: 0 0 0.25rem; }
