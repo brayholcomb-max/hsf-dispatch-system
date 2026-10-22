@@ -222,6 +222,10 @@ if (!KEYED) {
   ok('  it opens as the street map (roadmap), not satellite', facts.type === 'roadmap' && J(await js(`window.__hsfMapTypes()`)) === J(['roadmap']), { facts, types: await js(`window.__hsfMapTypes()`) });
   ok('two drivers placed, six stops, the barn', counts && counts.drivers === 2 && counts.stops === 6 && counts.barn === (wt.barn ? 1 : 0), { counts, barn: wt.barn });
   ok('  stops told apart: one next per driver, Gunnar’s first delivered, the rest later', counts.next === 2 && counts.done === 1 && counts.later === 3, counts);
+  /* map-markers-1: every marker is one of the kit's SVG pictures; Owen, quiet for 50 minutes, is NOT HEARD FROM. */
+  const kitImgs = await js(`[].filter.call(document.querySelectorAll('#nowMap img'), function (i) { return /^data:image\\/svg\\+xml/.test(i.getAttribute('src') || ''); }).length`);
+  ok('  the markers are the kit’s pictures (barn, six stops, two badges, two pills), and Owen is “not heard from”',
+    kitImgs >= 10 + (wt.barn ? 1 : 0) && counts.quiet === 1 && facts.quiet === 1, { kitImgs, counts, facts });
   const pins = await js(`(function(){ var t = [].map.call(document.querySelectorAll('#nowMap [title]'), function (e) { return e.getAttribute('title'); });
     return { stops: t.filter(function (x) { return /^\\d+\\. /.test(x); }), drivers: t.filter(function (x) { return /^(Gunnar|Owen) · /.test(x); }), barn: t.indexOf('The barn') !== -1 }; })()`);
   const uniq = (a) => Array.from(new Set(a));
@@ -263,6 +267,10 @@ if (!KEYED) {
   ok('after a reload NOW opens on satellite, its button pressed', await waitFor(`/^google;/.test(document.body.getAttribute('data-hsf-livemap') || '') && window.__hsfMapTypes().join() === 'hybrid' &&
     (document.querySelector('#nowMap .mapv-type') || {}).getAttribute && document.querySelector('#nowMap .mapv-type').getAttribute('aria-pressed') === 'true'`, 30000),
     { types: await js(`window.__hsfMapTypes && window.__hsfMapTypes()`), live: await js(`document.body.getAttribute('data-hsf-livemap')`) });
+  /* The whole day on satellite, fitted again by the reload (the tapped-stop bubble above had panned the first shot). */
+  await js(`window.scrollTo(0, 0); 1`);
+  await wait(2500);
+  await shot('satellite-now-390-fitted');
 
   console.log('\n== 3. 390, 320 and 200% text ==');
   const geo = () => js(`(function(){ var c = document.getElementById('nowMapCard').getBoundingClientRect(), b = document.querySelector('#nowMap .mapv-type'), m = document.getElementById('nowMap').getBoundingClientRect();

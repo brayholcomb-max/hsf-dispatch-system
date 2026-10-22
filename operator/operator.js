@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.140.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.141.0';
 
   var state = {
     screen: 'today',
@@ -4171,7 +4171,8 @@
     nowMap.gen++;
     clearShapes(nowMap.shapes);
     var bounds = new gm.LatLngBounds();
-    var counts = { drivers: 0, stops: 0, barn: 0, next: 0, later: 0, done: 0 };
+    var counts = { drivers: 0, stops: 0, barn: 0, next: 0, later: 0, done: 0, late: 0, quiet: 0 };
+    var sides = pillSides(model, nowMap.map, host);
     if (model.barn) {
       nowMap.shapes.push(barnMarker(gm, nowMap.map, model.barn));
       bounds.extend(model.barn); counts.barn = 1;
@@ -4180,15 +4181,17 @@
       if (dv.trail && dv.trail.length > 1) {
         nowMap.shapes.push(new gm.Polyline({ map: nowMap.map, clickable: false, zIndex: 2,
           path: dv.trail.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
-          strokeColor: dv.pos && !dv.pos.current ? MAP_DONE : dv.colour, strokeOpacity: oneDriver ? 0.85 : 0.45, strokeWeight: oneDriver ? 4 : 3 }));
+          strokeColor: dv.pos && !dv.pos.current ? KIT_QUIET : dv.colour, strokeOpacity: oneDriver ? 0.85 : 0.45, strokeWeight: oneDriver ? 4 : 3 }));
       }
       stopKinds(dv.stops).forEach(function (sk) {
         nowMap.shapes.push(stopMarker(gm, nowMap.map, sk.st, dv.colour, sk.kind));
         bounds.extend({ lat: sk.st.lat, lng: sk.st.lng }); counts.stops++; counts[sk.kind]++;
+        if (sk.kind === 'next' && sk.st.late) counts.late++;
       });
       if (dv.pos) {
-        driverMarkers(gm, nowMap.map, dv, function () { focusNowRow(dv.id); }).forEach(function (m) { nowMap.shapes.push(m); });
+        driverMarkers(gm, nowMap.map, dv, function () { focusNowRow(dv.id); }, sides[dv.id]).forEach(function (m) { nowMap.shapes.push(m); });
         bounds.extend({ lat: dv.pos.lat, lng: dv.pos.lng }); counts.drivers++;
+        if (!dv.pos.current) counts.quiet++;
       }
     });
     window.__hsfNowMapCounts = counts;
@@ -4243,13 +4246,20 @@
         (lines[dv.id] || []).forEach(function (enc) {
           var path = null;
           try { path = gm.geometry.encoding.decodePath(enc); } catch (e) { path = null; }
-          if (path && path.length > 1) { roadLine(gm, map, path, dv.colour, shapes, 4); drew++; }
+          if (path && path.length > 1) { roadLine(gm, map, path, dv.colour, shapes, 3); drew++; }
         });
       }
       if (drew) { out.roads += drew; return; }
-      var pts = (model.barn ? [model.barn] : []).concat(dv.stops.slice().sort(function (a, b) { return a.n - b.n; })
-        .map(function (s) { return { lat: s.lat, lng: s.lng }; }));
-      if (pts.length > 1) { orderLine(gm, map, pts, dv.colour, shapes, 3); out.dashed++; }
+      /* map-markers-1: on the live map (NOW) completed legs are not drawn. The order starts from his last delivered
+         stop (the barn before the first), through the stops still to do; a driver with nothing left has no line.
+         A day looked back on (SCHEDULE, the plan page) keeps its whole order. */
+      var sorted = dv.stops.slice().sort(function (a, b) { return a.n - b.n; });
+      var lastDone = -1;
+      if (model.live) sorted.forEach(function (s, i) { if (s.done) lastDone = i; });
+      var start = lastDone >= 0 ? [sorted[lastDone]] : (model.barn ? [model.barn] : []);
+      var pts = start.concat(sorted.filter(function (s, i) { return i > lastDone && !s.done; }))
+        .map(function (s) { return { lat: s.lat, lng: s.lng }; });
+      if (pts.length > 1) { orderLine(gm, map, pts, dv.colour, shapes, 5); out.dashed++; }
     });
     return out;
   }
@@ -4349,13 +4359,16 @@
     var b = d && d.barn;
     var lanes = mapLanes((d && d.drivers) || drivers);
     return {
+      live: true,
       barn: b && mapNum(b.lat) !== null && mapNum(b.lng) !== null ? { lat: b.lat, lng: b.lng } : null,
       drivers: (drivers || []).map(function (dv, i) {
         var p = dv.position;
         return {
           id: dv.driver_id, first: wsFirst(dv.driver_name), colour: lanes[dv.driver_id], truck: dv.truck || '',
           stops: (dv.stops_map || []).filter(function (s) { return mapNum(s.lat) !== null && mapNum(s.lng) !== null; })
-            .map(function (s) { return { n: s.n, lat: s.lat, lng: s.lng, done: !!s.done, name: s.name || 'Customer', time: s.planned || '' }; }),
+            .map(function (s) { return { n: s.n, lat: s.lat, lng: s.lng, done: !!s.done, name: s.name || 'Customer', time: s.planned || '',
+              /* map-markers-1: his next stop, when his live ETA runs 10+ min past the plan (STOP · LATE). */
+              late: !s.done && dv.next && dv.next.stop_number === s.n ? nextLateMinutes(dv.next) : 0 }; }),
           pos: p && mapNum(p.lat) !== null && mapNum(p.lng) !== null
             ? { lat: p.lat, lng: p.lng, current: !!p.current, at: p.at, heading: mapNum(p.heading) } : null,
           trail: dv.trail || [], says: (dv.seen && dv.seen.says) || ''
@@ -4382,7 +4395,8 @@
     (model.drivers || []).forEach(function (d) { stops += d.stops.length; if (d.pos) people++; });
     return { stops: stops, people: people, any: stops + people > 0 };
   }
-  var MAP_DONE = '#9ca3af';
+  /* Delivered (map-markers-1 kit: STOP · DONE). */
+  var MAP_DONE = '#6E6860';
   /* THE PLAIN DRAWING. `opts.people` adds each driver where his phone last was: a name tag with how old it is. */
   function routeMapSvg(model, opts) {
     opts = opts || {};
@@ -4412,7 +4426,7 @@
         stops += '<g class="rmap-stop' + (s.done ? ' rmap-stop--done' : '') + '" data-act="map-stop" data-driver="' + esc(d.id) +
             '" data-cap="' + esc(cap) + '" tabindex="0" aria-label="' + esc(cap) + '">' +
           '<circle cx="' + c.x + '" cy="' + c.y + '" r="11" fill="' + (s.done ? MAP_DONE : d.colour) + '" stroke="#fff" stroke-width="2"/>' +
-          '<text x="' + c.x + '" y="' + (Number(c.y) + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">' + esc(String(s.n)) + '</text></g>';
+          '<text x="' + c.x + '" y="' + (Number(c.y) + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="' + (s.done ? '#fff' : laneInk(d.colour)) + '">' + esc(String(s.n)) + '</text></g>';
       });
       if (opts.people && d.pos) {
         var c = xy(d.pos);
@@ -4425,7 +4439,7 @@
           '<rect x="' + x.toFixed(1) + '" y="' + (Number(c.y) - 30).toFixed(1) + '" width="' + w.toFixed(1) + '" height="20" rx="10" fill="' +
             (d.pos.current ? d.colour : '#fff') + '" stroke="' + d.colour + '" stroke-width="2"/>' +
           '<text x="' + (x + w / 2).toFixed(1) + '" y="' + (Number(c.y) - 16).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="' +
-            (d.pos.current ? '#fff' : d.colour) + '">' + esc(tag) + '</text></g>';
+            (d.pos.current ? laneInk(d.colour) : laneText(d.colour)) + '">' + esc(tag) + '</text></g>';
       }
     });
     var barn = '';
@@ -10011,9 +10025,14 @@
      plan; it never chooses it. See _lib/route-geometry.mjs.
      --------------------------------------------------------------------------- */
   /* Blue first: the app's red is REVIEW & SEND and "plan misses this", so a
-     red route beside a blue one read as the route with a problem. */
-  var LANES = ['#1d4ed8', '#047857', '#a16207', '#6d28d9', '#be185d', '#b91c1c',
-               '#0f766e', '#c2410c'];
+     red route beside a blue one read as the route with a problem.
+     map-markers-1: the marker kit's driver palette first (Okabe-Ito hues spread in lightness, distinct in grey too:
+     blue, green, purple, sky), then four more for a big Saturday. Never a driver colour: barn red #B5122B (barn and
+     alerts), amber #E2A93B (late), grey #8C867D (not heard from). LANE_INK is the ink a number takes on each. */
+  var LANES = ['#1D6FD6', '#009E73', '#8E3B8A', '#56B4E9', '#CC79A7', '#0B3D91',
+               '#7A4A1E', '#4B5D16'];
+  var LANE_INK = ['#FFFFFF', '#FFFFFF', '#FFFFFF', '#161412', '#161412', '#FFFFFF',
+                  '#FFFFFF', '#FFFFFF'];
   var gmapsLoading = null;
   /* ONE COLOUR PER DRIVER ON EVERY SCREEN (map-visual-1). Colours used to follow each screen's own driver order, and
      NOW orders its trucks by who needs looking at first, so a driver could be blue on NOW, green on SCHEDULE and change
@@ -10067,7 +10086,7 @@
      screen visit and redrawn in place on refresh, so a refresh, a satellite toggle or a re-attached SCHEDULE day costs
      nothing. Satellite is the same Dynamic Maps load, not another SKU. No new request is made per position or per poll.
      ========================================================================= */
-  var MAP_INK = '#16181d', MAP_BARN = '#8b1e1e', MAP_WHITE = '#ffffff';
+  var MAP_INK = '#16181d', MAP_BARN = '#B5122B', MAP_WHITE = '#ffffff';
   var MAP_TYPE_KEY = 'hsf-op-map-type';
   var MAP_NOKEY_WORDS = 'Plain drawing: no street map is set up here.';
   var MAP_REFUSED_WORDS = 'Street map unavailable. Plain drawing instead.';
@@ -10163,15 +10182,88 @@
   function mapvFacts(c, r) {
     return 'type=' + mapTypePref() + ';barn=' + (c.barn || 0) + ';drivers=' + (c.drivers || 0) + ';stops=' + (c.stops || 0) +
       ';next=' + (c.next || 0) + ';later=' + (c.later || 0) + ';done=' + (c.done || 0) +
+      ';late=' + (c.late || 0) + ';quiet=' + (c.quiet || 0) +
       ';roads=' + ((r && r.roads) || 0) + ';dashed=' + ((r && r.dashed) || 0);
   }
 
-  /* THE BARN: a barn shape in barn red with BARN on it, its foot on the barn's point. */
+  /* =========================================================================
+     THE MARKER KIT (map-markers-1; Claude Design "HSF OPERATOR · MAP MARKERS", 2026-10-22).
+
+     Every marker on a Google map in the Operator is one small SVG picture drawn to the kit's own numbers, in three
+     layers: a dark outer edge (#161412 at 45%, 1 px), a 3 px white halo, then the fill. That stack reads on the cream
+     street map and on the dark satellite photo alike.
+       BARN            barn red barn with loft and door, foot on the barn's point, always on top
+       STOP · NEXT     the only big one, one per driver: disc in his colour, ring, a black NEXT tag
+       STOP · LATE     his next stop when his live ETA is 10+ min past the plan: an amber diamond, red "+12 MIN" tag
+       STOP · LATER    small ring in his colour, cream core, the number
+       STOP · DONE     small and quiet: grey disc with a check, no number, no colour
+       DRIVER · LIVE   his initial on his colour, a wedge the way he is driving (live and moving only), and a black
+                       pill: first name, truck, "updated 4 min ago"
+       DRIVER · NOT HEARD FROM  grey badge, a red "!", no wedge, and a red pill "LAST SEEN 25 MIN AGO"
+     Z-order, bottom to top: road lines, order lines, DONE, LATER, LATE, NEXT, drivers, driver labels, BARN.
+     Anything under 44 px is drawn on a 44 px transparent square, so it is still a thumb-sized target.
+     Every pin keeps its title (what a screen reader and the suites read) and its tap, exactly as before.
+     The kit's fonts (Anton, Archivo) are not loaded by the app; a picture on the map cannot load fonts anyway, so the
+     names fall back to the phone's own condensed bold (DIN Condensed on an iPhone) and system sans.
+     ========================================================================= */
+  var KIT_INK = '#161412', KIT_CREAM = '#F5EFE4', KIT_RED = '#B5122B', KIT_AMBER = '#E2A93B', KIT_QUIET = '#8C867D';
+  var KIT_HEAD = "Anton,'DIN Condensed','Avenir Next Condensed',Impact,'Roboto Condensed','Arial Narrow',sans-serif";
+  var KIT_BODY = "Archivo,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+  var KIT_EDGE = 'fill="' + KIT_INK + '" fill-opacity=".45"';
+  var kitIconCache = {}, kitIconCount = 0, kitCtx = null;
+  function kitEsc(s) {
+    return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function kitText(x, y, words, o) {
+    return '<text x="' + x + '" y="' + y + '"' + (o.mid ? ' text-anchor="middle"' : '') + ' font-family="' + (o.head ? KIT_HEAD : KIT_BODY) +
+      '" font-weight="' + (o.w || (o.head ? 700 : 600)) + '" font-size="' + o.size + '" fill="' + o.fill + '"' +
+      (o.op ? ' fill-opacity="' + o.op + '"' : '') + (o.track ? ' letter-spacing="' + o.track + '"' : '') + '>' + words + '</text>';
+  }
+  /* How wide a word will be, measured in the same fonts the picture asks for. */
+  function kitTextW(words, size, head, weight, track) {
+    var s = String(words || '');
+    try {
+      if (!kitCtx) kitCtx = document.createElement('canvas').getContext('2d');
+      kitCtx.font = (weight || (head ? 700 : 600)) + ' ' + size + 'px ' + (head ? KIT_HEAD : KIT_BODY);
+      return Math.ceil(kitCtx.measureText(s).width + (track || 0) * s.length);
+    } catch (e) { return Math.ceil(s.length * (size * (head ? 0.5 : 0.66) + (track || 0))); }
+  }
+  /* One SVG picture as a Google marker icon. `vb` is [x, y, w, h] around the marker's point (0, 0); the point sits on
+     the map position unless `at` names another point of the picture (the barn stands on its foot). */
+  function kitIcon(gm, vb, body, at) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + vb[2] + '" height="' + vb[3] + '" viewBox="' + vb.join(' ') + '">' + body + '</svg>';
+    var url = kitIconCache[svg];
+    if (!url) {
+      if (kitIconCount > 400) { kitIconCache = {}; kitIconCount = 0; }
+      url = kitIconCache[svg] = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+      kitIconCount++;
+    }
+    var ax = (at ? at[0] : 0) - vb[0], ay = (at ? at[1] : 0) - vb[1];
+    return { url: url, size: new gm.Size(vb[2], vb[3]), scaledSize: new gm.Size(vb[2], vb[3]), anchor: new gm.Point(ax, ay) };
+  }
+  /* The ink a number takes on a driver's colour (dark on the light ones). */
+  function laneInk(colour) {
+    var i = LANES.indexOf(colour);
+    return i >= 0 ? LANE_INK[i] : MAP_WHITE;
+  }
+  /* A driver's colour used AS text on white: itself when it is dark enough to read, ink when it is a light one. */
+  function laneText(colour) { return String(laneInk(colour)).toLowerCase() === '#ffffff' ? colour : KIT_INK; }
+
+  /* THE BARN: 32 x 36, its foot on the barn's point, on a 56 px target. */
+  var KIT_BARN_PTS = '-16,18 -16,-2 -11,-12 0,-18 11,-12 16,-2 16,18';
   function barnMarker(gm, map, pos) {
-    return new gm.Marker({ map: map, position: pos, title: 'The barn', zIndex: 50, optimized: false,
-      label: { text: 'BARN', color: MAP_WHITE, fontSize: '9px', fontWeight: '800' },
-      icon: { path: 'M -16,0 L -16,-15 L -10,-23 L 0,-28 L 10,-23 L 16,-15 L 16,0 Z', fillColor: MAP_BARN, fillOpacity: 1,
-              strokeColor: MAP_WHITE, strokeWeight: 2, scale: 1, anchor: new gm.Point(0, 0), labelOrigin: new gm.Point(0, -10) } });
+    var p = KIT_BARN_PTS;
+    var body = '<polygon points="' + p + '" fill="none" stroke="' + KIT_INK + '" stroke-opacity=".45" stroke-width="9" stroke-linejoin="round"/>' +
+      '<polygon points="' + p + '" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="round"/>' +
+      '<polygon points="' + p + '" fill="' + MAP_BARN + '"/>' +
+      '<line x1="-16" y1="-2" x2="16" y2="-2" stroke="#FFFFFF" stroke-width="1.5"/>' +
+      '<rect x="-3.5" y="-10" width="7" height="6" fill="' + KIT_AMBER + '"/>' +
+      '<rect x="-6" y="5" width="12" height="13" fill="none" stroke="#FFFFFF" stroke-width="2"/>' +
+      '<path d="M-6 5 L6 18 M6 5 L-6 18" stroke="#FFFFFF" stroke-width="1.5"/>';
+    var mk = new gm.Marker({ map: map, position: pos, title: 'The barn', zIndex: 1000, optimized: false,
+      icon: kitIcon(gm, [-28, -28, 56, 56], body, [0, 18]) });
+    mk.__mapvKind = 'barn';
+    return mk;
   }
   /* Which stop is next: the first one not delivered, in his order. The rest are later, or done. */
   function stopKinds(stops) {
@@ -10197,40 +10289,93 @@
     map.__hsfInfo.open({ anchor: marker, map: map });
     var m = document.body; if (m) m.setAttribute('data-hsf-mapinfo', words);
   }
+  /* The four stop pictures, to the kit's numbers. */
+  function stopIcon(gm, st, colour, kind) {
+    var n = kitEsc(st.n);
+    if (kind === 'done') {
+      return kitIcon(gm, [-22, -22, 44, 44], '<circle r="8" ' + KIT_EDGE + '/><circle r="7" fill="#FFFFFF"/><circle r="5.5" fill="' + MAP_DONE + '"/>' +
+        '<path d="M-2.5 0 L-0.7 2 L2.8 -2" fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>');
+    }
+    if (kind === 'next' && st.late) {
+      var tag = '+' + st.late + ' MIN';
+      var tw = Math.max(52, kitTextW(tag, 9.5, false, 800) + 14);
+      var sq = '<rect x="-11" y="-11" width="22" height="22" rx="3" transform="rotate(45)" ';
+      return kitIcon(gm, [-22, -22, 48 + tw, 44],
+        sq + 'fill="none" stroke="' + KIT_INK + '" stroke-opacity=".45" stroke-width="9" stroke-linejoin="round"/>' +
+        sq + 'fill="#FFFFFF" stroke="#FFFFFF" stroke-width="6" stroke-linejoin="round"/>' +
+        sq + 'fill="' + KIT_AMBER + '"/>' +
+        kitText(0, 5.5, n, { head: true, size: 15, fill: KIT_INK, mid: true }) +
+        '<rect x="22" y="-9" width="' + tw + '" height="18" rx="4" fill="' + KIT_RED + '" stroke="#FFFFFF" stroke-width="1.5"/>' +
+        kitText(22 + tw / 2, 3.5, kitEsc(tag), { size: 9.5, w: 800, fill: '#FFFFFF', mid: true }));
+    }
+    if (kind === 'next') {
+      return kitIcon(gm, [-28, -50, 56, 78],
+        '<circle r="26" fill="' + colour + '" fill-opacity=".22" stroke="' + colour + '" stroke-width="2"/>' +
+        '<circle r="22" ' + KIT_EDGE + '/><circle r="21" fill="#FFFFFF"/><circle r="18" fill="' + colour + '"/>' +
+        kitText(0, 8, n, { head: true, size: String(st.n).length > 1 ? 19 : 22, fill: laneInk(colour), mid: true }) +
+        '<rect x="-17" y="-48" width="34" height="14" rx="3" fill="' + KIT_INK + '" stroke="#FFFFFF" stroke-width="1.5"/>' +
+        kitText(0, -38, 'NEXT', { size: 8.5, w: 800, fill: KIT_CREAM, mid: true, track: 0.6 }));
+    }
+    return kitIcon(gm, [-22, -22, 44, 44],
+      '<circle r="14" ' + KIT_EDGE + '/><circle r="13" fill="#FFFFFF"/><circle r="11" fill="' + colour + '"/><circle r="8.5" fill="' + KIT_CREAM + '"/>' +
+      kitText(0, 4.5, n, { head: true, size: String(st.n).length > 1 ? 10.5 : 12, fill: KIT_INK, mid: true }));
+  }
   function stopMarker(gm, map, st, colour, kind) {
     var words = stopWords(st, kind);
-    var icon, label, z;
-    if (kind === 'done') {
-      icon = { path: gm.SymbolPath.CIRCLE, scale: 9, fillColor: MAP_DONE, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 2 };
-      label = { text: String(st.n), color: MAP_WHITE, fontSize: '10px', fontWeight: '700' };
-      z = 10;
-    } else if (kind === 'next') {
-      icon = { path: gm.SymbolPath.CIRCLE, scale: 14, fillColor: colour, fillOpacity: 1, strokeColor: MAP_INK, strokeWeight: 4 };
-      label = { text: String(st.n), color: MAP_WHITE, fontSize: '13px', fontWeight: '800' };
-      z = 200;
-    } else {
-      icon = { path: gm.SymbolPath.CIRCLE, scale: 12, fillColor: MAP_WHITE, fillOpacity: 1, strokeColor: colour, strokeWeight: 3 };
-      label = { text: String(st.n), color: colour, fontSize: '12px', fontWeight: '800' };
-      z = 20 + Math.max(0, 99 - Number(st.n || 0));
-    }
+    var z = kind === 'done' ? 10 : kind === 'next' ? (st.late ? 150 : 200) : 20 + Math.max(0, 99 - Number(st.n || 0));
     /* optimized: false keeps each pin a real element with its title: crisp, tappable, and readable by a screen reader. */
-    var mk = new gm.Marker({ map: map, position: { lat: st.lat, lng: st.lng }, zIndex: z, title: words, label: label, icon: icon, optimized: false });
+    var mk = new gm.Marker({ map: map, position: { lat: st.lat, lng: st.lng }, zIndex: z, title: words, icon: stopIcon(gm, st, colour, kind), optimized: false });
     mk.__mapvKind = kind;
+    if (st.late) mk.__mapvLate = st.late;
     mk.addListener('click', function () { mapInfo(gm, map, mk, words); });
     return mk;
   }
-  /* A small white chip under the driver: how old his position is. */
-  function ageChipIcon(gm, words) {
-    var a = Math.max(14, String(words || '').length * 3.3);
-    return { path: 'M ' + (-a) + ',-9 L ' + a + ',-9 A 9,9 0 0 1 ' + a + ',9 L ' + (-a) + ',9 A 9,9 0 0 1 ' + (-a) + ',-9 Z',
-      fillColor: MAP_WHITE, fillOpacity: 1, strokeColor: MAP_DONE, strokeWeight: 1, scale: 1,
-      anchor: new gm.Point(0, -24), labelOrigin: new gm.Point(0, 0) };
+  /* "updated 4 min ago" / "LAST SEEN 25 MIN AGO": how old his position is, in the pill's second line. */
+  function driverAgeLine(age, stale) {
+    var clockish = /\d:\d\d/.test(age);
+    var words = stale ? 'last seen ' + (clockish ? 'at ' : '') + age : 'updated ' + (clockish ? 'at ' : '') + age;
+    return stale ? words.toUpperCase() : words;
   }
-  /* THE DRIVER: where he is (a dot, or an arrow the way he is driving), his tag above, the age chip below. Grey when
-     the position is not current, so an old place never reads as now. */
-  function driverMarkers(gm, map, dv, onTap) {
+  /* THE DRIVER'S BADGE: his initial on his colour, the wedge pointing the way he drives. Grey with a red "!" when he
+     has not been heard from. */
+  function driverBadgeIcon(gm, dv, stale, arrow) {
+    var initial = kitEsc(String(dv.first || '?').charAt(0).toUpperCase());
+    var wedge = 'd="M0 -29 L-8 -17 L8 -17 Z"', rot = arrow ? ' transform="rotate(' + Math.round(dv.pos.heading) + ')"' : '';
+    var body = (arrow ? '<g' + rot + '><path ' + wedge + ' fill="none" stroke="' + KIT_INK + '" stroke-opacity=".45" stroke-width="5" stroke-linejoin="round"/></g>' : '') +
+      '<circle r="21" ' + KIT_EDGE + '/><circle r="20" fill="#FFFFFF"/>' +
+      (arrow ? '<g' + rot + '><path ' + wedge + ' fill="' + dv.colour + '" stroke="#FFFFFF" stroke-width="2.5" stroke-linejoin="round"/></g>' : '') +
+      '<circle r="17" fill="' + (stale ? KIT_QUIET : dv.colour) + '"/>' +
+      kitText(0, 7, initial, { head: true, size: 20, fill: stale ? '#FFFFFF' : laneInk(dv.colour), mid: true }) +
+      (stale ? '<circle cx="13" cy="-13" r="8" fill="' + KIT_RED + '" stroke="#FFFFFF" stroke-width="2"/>' +
+        kitText(13, -9, '!', { head: true, size: 11, fill: '#FFFFFF', mid: true }) : '');
+    return kitIcon(gm, [-33, -33, 66, 66], body);
+  }
+  /* THE DRIVER'S PILL, 26 px to one side of his badge: name and truck over how old his position is. */
+  function driverPillKitIcon(gm, dv, stale, age, side, dy) {
+    dy = Number(dy) || 0;
+    var name = String(dv.first || '').toUpperCase(), truck = dv.truck || '';
+    var nameW = kitTextW(name, 14, true), truckW = truck ? 5 + kitTextW(truck, 10, false, 600) : 0;
+    var timeW = stale ? kitTextW(age, 9.5, false, 800, 0.3) : kitTextW(age, 10, false, 500);
+    var w = stale ? Math.max(10 + nameW + truckW, 10 + timeW) + 10 : Math.max(20 + nameW + truckW, 7 + timeW) + 10;
+    w = Math.max(stale ? 100 : 80, Math.ceil(w));
+    var x0 = side === 'left' ? -26 - w : 26;
+    var line1 = kitEsc(name) + (truck ? '<tspan dx="5" font-family="' + KIT_BODY + '" font-weight="600" font-size="10">' + kitEsc(truck) + '</tspan>' : '');
+    var body = '<rect x="' + x0 + '" y="-18" width="' + w + '" height="36" rx="6" fill="' + (stale ? KIT_RED : KIT_INK) + '" stroke="#FFFFFF" stroke-width="2"/>' +
+      (stale
+        ? kitText(x0 + 10, -1, line1, { head: true, size: 14, fill: '#FFFFFF' }) +
+          kitText(x0 + 10, 12, kitEsc(age), { size: 9.5, w: 800, fill: '#FFFFFF', track: 0.3 })
+        : '<circle cx="' + (x0 + 11) + '" cy="-5" r="4" fill="' + dv.colour + '" stroke="#FFFFFF" stroke-width="1"/>' +
+          kitText(x0 + 20, -1, line1, { head: true, size: 14, fill: KIT_CREAM }) +
+          kitText(x0 + 7, 12, kitEsc(age), { size: 10, w: 500, fill: KIT_CREAM, op: 0.75 }));
+    if (dy) body = '<g transform="translate(0 ' + dy + ')">' + body + '</g>';
+    return kitIcon(gm, [x0 - 2, -20 + dy, w + 4, 40], body);
+  }
+  /* THE DRIVER: his badge on his position, his pill beside it. The title keeps the words the screen reader and the
+     suites read ("Gunnar · F-150 · 4 min ago", "Owen · Silverado · last seen 50 min ago"). A driver whose position is
+     not current is the kit's NOT HEARD FROM: grey, no wedge, red pill, pinned where he was last seen. */
+  function driverMarkers(gm, map, dv, onTap, place) {
+    place = place || {};
     var stale = !dv.pos.current;
-    var colour = stale ? MAP_DONE : dv.colour;
     var at = { lat: dv.pos.lat, lng: dv.pos.lng };
     var name = dv.first + (dv.truck ? ' · ' + dv.truck : '');
     var age = posAgeWords(dv.pos.at);
@@ -10238,31 +10383,34 @@
     var title = name + ' · ' + chip + (dv.says ? ' – ' + dv.says : '');
     var arrow = !stale && typeof dv.pos.heading === 'number';
     var out = [
-      new gm.Marker({ map: map, position: at, zIndex: 300, title: title, optimized: false, icon: arrow
-        ? { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 6, rotation: dv.pos.heading, fillColor: colour, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 2 }
-        : { path: gm.SymbolPath.CIRCLE, scale: 8, fillColor: colour, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 3 } }),
-      new gm.Marker({ map: map, position: at, zIndex: 302, title: title, optimized: false,
-        label: { text: name, color: MAP_WHITE, fontSize: '13px', fontWeight: '800' }, icon: driverPillIcon(gm, name, colour, false) }),
-      new gm.Marker({ map: map, position: at, zIndex: 301, title: title, optimized: false,
-        label: { text: chip, color: MAP_INK, fontSize: '11px', fontWeight: '700' }, icon: ageChipIcon(gm, chip) })
+      new gm.Marker({ map: map, position: at, zIndex: 300, title: title, optimized: false, icon: driverBadgeIcon(gm, dv, stale, arrow) }),
+      new gm.Marker({ map: map, position: at, zIndex: 400, title: title, optimized: false,
+        icon: driverPillKitIcon(gm, dv, stale, driverAgeLine(age, stale), place.side === 'left' ? 'left' : 'right', place.dy) })
     ];
     out[0].__mapvDriver = dv.id;
+    out[0].__mapvKind = stale ? 'driver-quiet' : 'driver-live';
     out.forEach(function (m) { m.addListener('click', function () { mapInfo(gm, map, out[0], title); if (onTap) onTap(); }); });
     return out;
   }
-  /* A ROAD: the driver's colour over a white casing, so it reads on the street map and on the satellite photo. */
+  /* A ROAD: three strokes, round caps and joins: a dark edge (11), a white halo (8), his colour (5), so it reads on the
+     street map and on the satellite photo. */
   function roadLine(gm, map, path, colour, shapes, z) {
-    var casing = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: MAP_WHITE, strokeOpacity: 0.85, strokeWeight: 8, zIndex: (z || 0) });
+    var edge = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: KIT_INK, strokeOpacity: 0.35, strokeWeight: 11, zIndex: (z || 0) });
+    edge.__mapv = 'edge';
+    shapes.push(edge);
+    var casing = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: MAP_WHITE, strokeOpacity: 1, strokeWeight: 8, zIndex: (z || 0) });
     casing.__mapv = 'casing';
     shapes.push(casing);
-    var line = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: colour, strokeOpacity: 0.95, strokeWeight: 5, zIndex: (z || 0) + 1 });
+    var line = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: colour, strokeOpacity: 1, strokeWeight: 5, zIndex: (z || 0) + 1 });
     shapes.push(line);
     return line;
   }
-  /* THE ORDER, NOT A ROAD: short dashes in his colour between his stops, so nobody reads it as the way to drive. */
+  /* THE ORDER, NOT A ROAD: 6 px dashes with 8 px gaps in his colour (3) over white (6), so nobody reads it as the way to
+     drive. One line, two dash layers. */
   function orderLine(gm, map, path, colour, shapes, z) {
+    var dash = function (c, wt) { return { icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: c, strokeWeight: wt, scale: 3 }, offset: '0', repeat: '14px' }; };
     var l = new gm.Polyline({ map: map, path: path, clickable: false, strokeOpacity: 0, zIndex: z || 0,
-      icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: colour, strokeWeight: 3, scale: 3 }, offset: '0', repeat: '14px' }] });
+      icons: [dash(MAP_WHITE, 6), dash(colour, 3)] });
     l.__mapv = 'order';
     shapes.push(l);
     return l;
@@ -10271,10 +10419,55 @@
   function shapeEmphasis(sh, on) {
     if (sh.__mapv === 'order') {
       var ic = (sh.get('icons') || []).map(function (x) { var i = {}; Object.keys(x.icon).forEach(function (k) { i[k] = x.icon[k]; });
-        i.strokeOpacity = on ? 0.9 : 0.15; return { icon: i, offset: x.offset, repeat: x.repeat }; });
+        i.strokeOpacity = on ? 1 : 0.15; return { icon: i, offset: x.offset, repeat: x.repeat }; });
       sh.setOptions({ icons: ic });
-    } else if (sh.getPath) sh.setOptions({ strokeOpacity: on ? (sh.__mapv === 'casing' ? 0.85 : 0.85) : (sh.__mapv === 'casing' ? 0.1 : 0.15) });
-    else if (sh.setOptions) sh.setOptions({ opacity: on ? 1 : 0.25 });
+    } else if (sh.getPath) {
+      sh.setOptions({ strokeOpacity: sh.__mapv === 'edge' ? (on ? 0.35 : 0.04) : sh.__mapv === 'casing' ? (on ? 1 : 0.1) : (on ? 1 : 0.15) });
+    } else if (sh.setOptions) sh.setOptions({ opacity: on ? 1 : 0.25 });
+  }
+  /* Which side of his badge a driver's pill goes: toward the middle of what is on the map, so it stays on screen. */
+  /* Two pills that would sit on each other (facing drivers close together on screen) are moved apart, the northern
+     one up and the southern one down, by 20 px each: still beside the badge, never over the other pill. The screen
+     positions are estimated from what the map is showing (its bounds and size), or from the model before the first fit. */
+  function pillSides(model, map, host) {
+    var lo = Infinity, hi = -Infinity, s = Infinity, n = -Infinity, out = {};
+    var see = function (p) { if (p && typeof p.lng === 'number') { lo = Math.min(lo, p.lng); hi = Math.max(hi, p.lng); s = Math.min(s, p.lat); n = Math.max(n, p.lat); } };
+    var b = null;
+    try { b = map && map.getBounds && map.getBounds(); b = b && b.toJSON ? b.toJSON() : null; } catch (e) { b = null; }
+    if (b && b.east > b.west && b.north > b.south) { lo = b.west; hi = b.east; s = b.south; n = b.north; }
+    else { see(model.barn); (model.drivers || []).forEach(function (d) { see(d.pos); d.stops.forEach(see); }); }
+    var W = (host && host.clientWidth) || 340, H = (host && host.clientHeight) || 272;
+    var spanX = Math.max(hi - lo, 1e-6), spanY = Math.max(n - s, 1e-6), mid = (lo + hi) / 2;
+    var ds = (model.drivers || []).filter(function (d) { return d.pos; }).map(function (d) {
+      return { id: d.id, x: (d.pos.lng - lo) / spanX * W, y: (n - d.pos.lat) / spanY * H, side: d.pos.lng > mid ? 'left' : 'right', dy: 0 };
+    });
+    ds.forEach(function (a) {
+      ds.forEach(function (c) {
+        if (a === c || a.side !== 'right' || c.side !== 'left' || c.x < a.x) return;
+        /* a's pill runs right toward c, c's runs left toward a: each pill is about 150 px plus the 26 px gap. */
+        if (c.x - a.x < 360 && Math.abs(c.y - a.y) < 40) {
+          var up = a.y <= c.y ? a : c, down = up === a ? c : a;
+          up.dy = -20; down.dy = 20;
+        }
+      });
+    });
+    ds.forEach(function (d) { out[d.id] = { side: d.side, dy: d.dy }; });
+    return out;
+  }
+  /* HIS NEXT STOP IS LATE when his phone's live ETA is 10 or more minutes past the plan's time for it (the same
+     10-minute line the TODAY card uses). Nothing is said without both times. */
+  function clockMinutes(t) {
+    var m = /(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m?\b/i.exec(String(t || ''));
+    if (!m) return null;
+    var h = Number(m[1]) % 12 + (/p/i.test(m[3]) ? 12 : 0);
+    return h * 60 + Number(m[2] || 0);
+  }
+  function nextLateMinutes(next) {
+    if (!next || !next.eta || !next.planned) return 0;
+    var a = clockMinutes(next.eta), p = clockMinutes(next.planned);
+    if (a === null || p === null) return 0;
+    var d = a - p;
+    return d >= 10 && d <= 600 ? d : 0;
   }
   /* THE KEY UNDER A GOOGLE MAP: who is which colour, the barn, delivered, and (only when drawn) what a dashed line is. */
   function mapLegendHtml(model, opts) {
@@ -10345,7 +10538,7 @@
       return '<g class="smap-stop' + (p.done ? ' smap-stop--done' : '') + '" data-driver="' + esc(p.driver) + '">' +
         '<title>' + esc(p.n + '. ' + p.name) + '</title>' +
         '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) + '" r="10" fill="' + p.colour + '" stroke="#fff" stroke-width="2"/>' +
-        '<text x="' + c.x.toFixed(1) + '" y="' + (c.y + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="#fff">' +
+        '<text x="' + c.x.toFixed(1) + '" y="' + (c.y + 4).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="700" fill="' + laneInk(p.colour) + '">' +
           esc(String(p.n)) + '</text></g>';
     }).join('');
     var barn = '';
@@ -10632,7 +10825,8 @@
             zIndex: done ? 40
               : 70 + (99 - Number(s.seq)) + (s.status === 'NEXT' ? 100 : 0) + (current ? 300 : 0),
             title: s.customer_name + (current ? ' — happening now' : ''),
-            label: { text: String(s.seq), color: (done || current) ? '#ffffff' : colour,
+            /* map-markers-1: a light driver colour (sky) takes dark ink, never white or itself on white. */
+            label: { text: String(s.seq), color: (done || current) ? laneInk(colour) : laneText(colour),
                      fontWeight: '800', fontSize: '12px' },
             icon: {
               path: gm.SymbolPath.CIRCLE,
@@ -10689,7 +10883,7 @@
         var dot = new gm.Marker({
           position: lp, map: gmap, zIndex: 200 + di,
           title: d.driver_name + ' — ' + (d.live.says || ''),
-          label: { text: first, color: d.live.stale ? colour : '#ffffff',
+          label: { text: first, color: d.live.stale ? laneText(colour) : laneInk(colour),
                    fontWeight: '800', fontSize: '12px' },
           icon: driverPillIcon(gm, first, colour, d.live.stale),
           opacity: d.live.stale ? 0.85 : 1
@@ -10706,7 +10900,8 @@
     if (data.barn && data.barn.lat !== null) {
       var bp = new gm.LatLng(data.barn.lat, data.barn.lng);
       all.extend(bp);
-      barnMarker(gm, gmap, bp).setZIndex(90);
+      /* map-markers-1: the kit's barn, on top of everything (its own z-order). */
+      barnMarker(gm, gmap, bp);
     }
 
     state.mapShapes = perDriver;
@@ -10759,7 +10954,7 @@
     Object.keys(perDriver).forEach(function (id) {
       perDriver[id].shapes.forEach(function (sh) {
         /* A road's white casing is part of its line; a dashed order line is not a road and is counted apart. */
-        if (sh.__mapv === 'casing') return;
+        if (sh.__mapv === 'casing' || sh.__mapv === 'edge') return;
         if (sh.__mapv === 'order') { dashed += 1; return; }
         if (sh.getPath) lines += 1; else pins += 1; });
     });

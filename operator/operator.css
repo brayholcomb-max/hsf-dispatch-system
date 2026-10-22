@@ -3993,7 +3993,7 @@ a.btn-text { display: inline-flex; align-items: center; }
 .exc-folded { margin: 0.5rem 0 0; padding: 0.5rem 0 0; border-top: 0.0625rem solid var(--line, #e3e7ec); overflow-wrap: anywhere; }
 .exc-folded .exc-who { font-size: 1rem; font-weight: 700; margin: 0 0 0.25rem; }
 .exc-folded .exc-what, .exc-folded .exc-why { font-size: 0.9375rem; margin: 0 0 0.25rem; }
-/* ==================================================================   THE MAP, MADE TO LOOK LIKE A MAP (map-visual-1, owner 2026-10-22). Four map colours (ink #16181d, barn red #8b1e1e,
+/* ==================================================================   THE MAP, MADE TO LOOK LIKE A MAP (map-visual-1, owner 2026-10-22). Four map colours (ink #16181d, barn red #B5122B since map-markers-1,
    grey #9ca3af, white) plus the driver colours. Sizes in rem so 200% text grows them with everything else.
    ========================================================================= */
 .mapv-type { margin: 0.625rem; min-height: 2.75rem; padding: 0 1rem; border: 0; border-radius: 99rem; cursor: pointer;
@@ -4012,8 +4012,8 @@ a.btn-text { display: inline-flex; align-items: center; }
 .mapv-info { font: 600 1rem/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #16181d;
   max-width: 15rem; overflow-wrap: anywhere; padding: 0.125rem 0.25rem 0.25rem 0; }
 .daymap-google { height: 17rem; max-height: 55vh; }
-.rmap-key i.rmap-key-barn, .smap-key i.smap-key-barn { background: #8b1e1e; }
-.mk--barn { background: #8b1e1e; box-shadow: 0 0 0 0.0625rem #8b1e1e; border-radius: 0.25rem; }
+.rmap-key i.rmap-key-barn, .smap-key i.smap-key-barn { background: #B5122B; }
+.mk--barn { background: #B5122B; box-shadow: 0 0 0 0.0625rem #B5122B; border-radius: 0.25rem; }
 .mk--order { width: 1.375rem; height: 0; border: 0; border-top: 0.1875rem dashed #4b5563; border-radius: 0; background: none; }
 /* SCHEDULE AS A CALENDAR (schedule-calendar-1, owner 2026-10-22). One day is the design (a phone, 390 wide, and 200%
    text); a laptop's week grid is the second view. rem throughout, widths in percent, nothing wider than the screen and
