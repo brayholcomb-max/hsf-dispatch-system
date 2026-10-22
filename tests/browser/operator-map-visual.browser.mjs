@@ -175,7 +175,7 @@ async function open(c, label) {
   await js(`(function(){var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
-      document.getElementById('deviceLabel').value=${J(label)}+' '+Date.now();document.getElementById('newPin').value='3131';
+      document.getElementById('deviceLabel').value=${J(label)}+' '+Date.now();
       document.getElementById('secretInput').value=${J(OP)};document.getElementById('enrollBtn').click();}
     var p=document.getElementById('pinCard'); if(p&&!p.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();}
     return 1;})()`);

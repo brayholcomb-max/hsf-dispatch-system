@@ -5,7 +5,7 @@
  * business ceiling, not the sky. This is the standard sunrise equation (the NOAA / Meeus approximation, good to a
  * minute or two at Georgia's latitude), for the barn's own point when HSF has one on file and Cumming otherwise.
  *
- * Pure. No database, no network. The answer is a minute of HSF's business day (America/New_York), via the one
+ * Pure. No database, no network. The answer is a minute of HSF's business day (Georgia time), via the one
  * timezone policy in business-date.mjs, so it is right across the daylight-saving change. */
 import { businessMinutes } from './business-date.mjs';
 

@@ -222,6 +222,11 @@ const REACH = `(function(){
     var c = ctrls[i];
     if (c.type === 'hidden') continue;
     if (c.tagName !== 'SUMMARY' && c.closest('details:not([open])')) continue;
+    /* A <summary> is reachable when ITS details is closed, but not when that details sits inside another closed one
+       (schedule-calendar-1: "Add a second window" lives inside the closed "Limited hours" fold; a person opens the
+       outer fold first, and then it is measured like any other control). */
+    if (c.tagName === 'SUMMARY' && c.parentElement && c.parentElement.parentElement &&
+        c.parentElement.parentElement.closest('details:not([open])')) continue;
     var r0 = c.getBoundingClientRect();
     if (r0.width < 1 || r0.height < 1) continue;
     var inBar = !!bar && bar.contains(c);

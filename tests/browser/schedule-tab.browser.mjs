@@ -126,8 +126,11 @@ try {
   const body = await js(`document.querySelector('.sch-day[data-date="${TOMORROW}"] .sch-body').innerText`);
   ok('  with the order in it, its town and its amount', body.includes(NAME) && /Cumming/.test(body) && /\$\d/.test(body), body.slice(0, 400));
   ok('  and no button that changes anything', await js(`[].every.call(document.querySelectorAll('#main [data-act]'), function (b) {
-    /* sch-move (schedule-capacity-1) opens the move-to-a-day sheet; nothing changes until I SENT IT there. */
-    return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop', 'go-routes'].indexOf(b.getAttribute('data-act')) !== -1; })`));
+    /* sch-move (schedule-capacity-1) opens the move-to-a-day sheet; nothing changes until I SENT IT there.
+       crew-week (books-rhythm-1, CREW TEXT in the header) opens the crew text sheet: a GET and two copy buttons. */
+    return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop', 'go-routes', 'crew-week'].indexOf(b.getAttribute('data-act')) !== -1; })`),
+    await js(`[].map.call(document.querySelectorAll('#main [data-act]'), function (b) { return b.getAttribute('data-act'); })
+      .filter(function (a) { return ['sch-toggle', 'order-edit', 'sch-move', 'map-stop', 'go-routes', 'crew-week'].indexOf(a) === -1; })`));
   await chrome.screenshot('schedule-tomorrow-390');
   {
     const m = JSON.parse(await js(LAYOUT));
