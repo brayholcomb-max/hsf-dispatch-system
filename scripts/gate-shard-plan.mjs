@@ -58,7 +58,8 @@ export const STICKY_GROUPS = [
   { id: 'map-port-8799',
     why: 'these suites bring up their own wrangler on 8799 (the map key\'s only allowed port); two ' +
          'shards must never race for it',
-    test: (s) => s.name === 'browser/operator-map-usable' || s.name === 'browser/csp-does-not-break-the-app' }
+    test: (s) => s.name === 'browser/operator-map-usable' || s.name === 'browser/csp-does-not-break-the-app' ||
+      s.name === 'browser/operator-map-visual' }
 ];
 
 export const shardTag = (k) => 's' + k;

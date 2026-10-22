@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.131.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.135.0';
 
   var state = {
     screen: 'today',
@@ -3101,6 +3101,7 @@
       /* THE MAP FIRST (operator-map-1, owner 2026-10-19: "good visuals of the routes and of where the guys are"): where
          each driver is and his stops; the problem banners and the rows below it, as they were. */
       '<section class="card livemap" id="nowMapCard" hidden><div class="livemap-body" id="nowMap"></div>' +
+        '<div class="mapv-key" id="nowMapKey" hidden></div>' +
         '<p class="sub livemap-line" id="nowMapLine" hidden></p></section>' +
       (drv ? '' : '<div id="nowProblems"></div>') +
 
@@ -3536,13 +3537,28 @@
     if (!days.length) return '<section class="card"><p class="empty">Nothing booked.</p></section>';
     return days.map(schedDayHtml).join('');
   }
-  /* TODAY'S ROUTES ON A REAL STREET MAP (operator-parity-1): the other days stay plain drawings (seven street maps would
-     be slow to load); today's sent day is the one Lyle watches. */
+  /* THE WEEK'S SENT DAYS ON A REAL STREET MAP (operator-parity-1; map-visual-1, owner 2026-10-22 "I want it to be visual").
+     Today's sent day is drawn at once; any other sent day becomes a street map only when it is opened and on screen, so
+     seven days never cost seven map loads up front. Each day's map is kept (dayGmaps) and re-attached on every refresh.
+     Without a key every day keeps its plain drawing, which says so in one quiet line. */
+  var schedMapWatch = [];
   function schedGoogleToday(d) {
-    var day = ((d && d.schedule) || []).filter(function (x) { return x.is_today && x.state === 'SENT'; })[0];
-    if (!day) return;
-    googleDayMap(document.querySelector('.sch-map[data-sch-map="' + day.date + '"]'), dayMapModel(day, d.barn),
-      { basemap: d.basemap, key: 'sched:' + day.date, date: day.date, sent: true });
+    schedMapWatch.forEach(function (io) { io.disconnect(); });
+    schedMapWatch = [];
+    ((d && d.schedule) || []).filter(function (x) { return x.state === 'SENT'; }).forEach(function (day) {
+      var slot = document.querySelector('.sch-map[data-sch-map="' + day.date + '"]');
+      if (!slot) return;
+      var go = function () {
+        googleDayMap(slot, dayMapModel(day, d.barn), { basemap: d.basemap, key: 'sched:' + day.date, date: day.date, sent: true });
+      };
+      if (day.is_today || !googleOk(d.basemap) || dayGmaps['sched:' + day.date]) { go(); return; }
+      if (!window.IntersectionObserver) return;
+      var io = new IntersectionObserver(function (seen) {
+        if (seen.some(function (e) { return e.isIntersecting; })) { io.disconnect(); go(); }
+      });
+      io.observe(slot);
+      schedMapWatch.push(io);
+    });
   }
   function schedToggle(t) {
     var date = t.getAttribute('data-date');
@@ -3704,53 +3720,44 @@
     paintNowMap(d, drivers, !!drv);
   }
 
-  /* THE STREET MAP ON NOW (operator-map-1): each driver as a name tag with how old his position is (hollow when it is
-     not current), his trail faintly, his stops numbered in his colour (grey once delivered), and the barn. A tap on a
-     driver brings his row up. Fitted once; after that Lyle's own panning stands, and each refresh redraws in place. */
+  /* THE STREET MAP ON NOW (operator-map-1, map-visual-1): each driver as a coloured tag, "<first name> · <truck>", over a
+     dot (an arrow pointing the way he is driving while his phone is live and the truck is moving) with a small "4 min
+     ago" chip under it; grey once his position is not current. His trail faintly, his stops numbered in his order (the
+     next one filled and ringed, later ones hollow in his colour, delivered ones small and grey), and the barn. A tap on
+     a driver brings his row up; a tap on a stop names the customer. Fitted once; after that Lyle's own panning stands,
+     and each refresh redraws in place. Returns this draw's number, so a late answer for an older draw is ignored. */
   function drawNowMap(gm, model, oneDriver) {
     var host = el('nowMap');
-    if (!host) return;
+    if (!host) return 0;
     if (!nowMap || nowMap.host !== host) {
-      nowMap = { host: host, map: new gm.Map(host, { zoom: 11, center: { lat: 34.2, lng: -84.14 },
-        mapTypeControl: false, streetViewControl: false, fullscreenControl: false, gestureHandling: 'greedy' }),
-        shapes: [], fitted: false };
+      nowMap = { host: host, map: newGmap(gm, host), shapes: [], fitted: false, gen: 0 };
     }
-    nowMap.shapes.forEach(function (sh) { sh.setMap(null); });
-    nowMap.shapes = [];
+    nowMap.gen++;
+    clearShapes(nowMap.shapes);
     var bounds = new gm.LatLngBounds();
-    var counts = { drivers: 0, stops: 0, barn: 0 };
+    var counts = { drivers: 0, stops: 0, barn: 0, next: 0, later: 0, done: 0 };
     if (model.barn) {
-      nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: model.barn, title: 'The barn', zIndex: 5,
-        label: { text: 'B', color: '#ffffff', fontSize: '12px', fontWeight: '800' },
-        icon: { path: 'M -10,-10 L 10,-10 L 10,10 L -10,10 Z', fillColor: '#16181d', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2, scale: 1 } }));
+      nowMap.shapes.push(barnMarker(gm, nowMap.map, model.barn));
       bounds.extend(model.barn); counts.barn = 1;
     }
     (model.drivers || []).forEach(function (dv) {
       if (dv.trail && dv.trail.length > 1) {
-        nowMap.shapes.push(new gm.Polyline({ map: nowMap.map, path: dv.trail.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
-          strokeColor: dv.colour, strokeOpacity: oneDriver ? 0.85 : 0.35, strokeWeight: oneDriver ? 4 : 3 }));
+        nowMap.shapes.push(new gm.Polyline({ map: nowMap.map, clickable: false, zIndex: 2,
+          path: dv.trail.map(function (p) { return { lat: p.lat, lng: p.lng }; }),
+          strokeColor: dv.pos && !dv.pos.current ? MAP_DONE : dv.colour, strokeOpacity: oneDriver ? 0.85 : 0.45, strokeWeight: oneDriver ? 4 : 3 }));
       }
-      dv.stops.forEach(function (st) {
-        nowMap.shapes.push(new gm.Marker({ map: nowMap.map, position: { lat: st.lat, lng: st.lng }, zIndex: st.done ? 1 : 3,
-          title: st.n + '. ' + st.name + (st.time ? ' \u00b7 about ' + st.time : '') + (st.done ? ' \u00b7 delivered' : ''),
-          label: { text: String(st.n), color: '#ffffff', fontSize: '11px', fontWeight: '700' },
-          icon: { path: gm.SymbolPath.CIRCLE, scale: 11, fillColor: st.done ? MAP_DONE : dv.colour, fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2 } }));
-        bounds.extend({ lat: st.lat, lng: st.lng }); counts.stops++;
+      stopKinds(dv.stops).forEach(function (sk) {
+        nowMap.shapes.push(stopMarker(gm, nowMap.map, sk.st, dv.colour, sk.kind));
+        bounds.extend({ lat: sk.st.lat, lng: sk.st.lng }); counts.stops++; counts[sk.kind]++;
       });
       if (dv.pos) {
-        var tag = dv.first + ' \u00b7 ' + posAgeWords(dv.pos.at);
-        var stale = !dv.pos.current;
-        var mk = new gm.Marker({ map: nowMap.map, position: { lat: dv.pos.lat, lng: dv.pos.lng }, zIndex: 10,
-          title: tag + (dv.says ? ' \u2013 ' + dv.says : ''),
-          label: { text: tag, color: stale ? dv.colour : '#ffffff', fontSize: '12px', fontWeight: '700' },
-          icon: driverPillIcon(gm, tag, dv.colour, stale), opacity: stale ? 0.9 : 1 });
-        mk.addListener('click', (function (id) { return function () { focusNowRow(id); }; })(dv.id));
-        nowMap.shapes.push(mk);
+        driverMarkers(gm, nowMap.map, dv, function () { focusNowRow(dv.id); }).forEach(function (m) { nowMap.shapes.push(m); });
         bounds.extend({ lat: dv.pos.lat, lng: dv.pos.lng }); counts.drivers++;
       }
     });
     window.__hsfNowMapCounts = counts;
-    if (!nowMap.fitted && !bounds.isEmpty()) { nowMap.map.fitBounds(bounds, 40); nowMap.fitted = true; }
+    if (!nowMap.fitted && !bounds.isEmpty()) { fitMap(gm, nowMap.map, bounds, counts.stops + counts.drivers + counts.barn); nowMap.fitted = true; }
+    return nowMap.gen;
   }
 
   /* =========================================================================
@@ -3786,82 +3793,110 @@
     routeLinesCache[date] = { at: Date.now(), p: p };
     return p;
   }
-  function drawRouteLines(gm, map, model, lines, shapes) {
-    if (!gm || !gm.geometry || !gm.geometry.encoding || !lines) return 0;
-    var n = 0;
+  /* A DAY'S ROUTES ON THE MAP (map-visual-1). A driver whose sent route has Google's road geometry gets it, drawn along
+     the real roads in his colour over a white casing so it reads on satellite too. A driver without it gets a thin
+     DASHED line from the barn through his stops in order: the order, said honestly, never a road (the key under the map
+     says "Dashed: order only, not the road"). Returns { roads: road lines drawn, dashed: drivers drawn dashed }. */
+  function drawDayRoutes(gm, map, model, lines, shapes) {
+    var out = { roads: 0, dashed: 0 };
+    if (!gm) return out;
+    var canDecode = !!(gm.geometry && gm.geometry.encoding);
     (model.drivers || []).forEach(function (dv) {
-      (lines[dv.id] || []).forEach(function (enc) {
-        var path = null;
-        try { path = gm.geometry.encoding.decodePath(enc); } catch (e) { path = null; }
-        if (path && path.length > 1) {
-          shapes.push(new gm.Polyline({ map: map, path: path, strokeColor: dv.colour, strokeOpacity: 0.8, strokeWeight: 4, zIndex: 0 }));
-          n++;
-        }
-      });
+      var drew = 0;
+      if (canDecode && lines) {
+        (lines[dv.id] || []).forEach(function (enc) {
+          var path = null;
+          try { path = gm.geometry.encoding.decodePath(enc); } catch (e) { path = null; }
+          if (path && path.length > 1) { roadLine(gm, map, path, dv.colour, shapes, 4); drew++; }
+        });
+      }
+      if (drew) { out.roads += drew; return; }
+      var pts = (model.barn ? [model.barn] : []).concat(dv.stops.slice().sort(function (a, b) { return a.n - b.n; })
+        .map(function (s) { return { lat: s.lat, lng: s.lng }; }));
+      if (pts.length > 1) { orderLine(gm, map, pts, dv.colour, shapes, 3); out.dashed++; }
     });
-    return n;
+    return out;
   }
-  /* THE BARN AND THE NUMBERED STOPS on a Google map, fitted to them (shared by the plan page and SCHEDULE's today). */
+  /* THE BARN AND THE NUMBERED STOPS on a Google map (shared by the plan page and SCHEDULE). Returns what was placed. */
   function drawDayMarkers(gm, map, model, shapes) {
-    var bounds = new gm.LatLngBounds(), k = 0;
-    if (model.barn) {
-      shapes.push(new gm.Marker({ map: map, position: model.barn, title: 'The barn', zIndex: 5,
-        label: { text: 'B', color: '#ffffff', fontSize: '12px', fontWeight: '800' },
-        icon: { path: 'M -10,-10 L 10,-10 L 10,10 L -10,10 Z', fillColor: '#16181d', fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2, scale: 1 } }));
-      bounds.extend(model.barn); k++;
-    }
+    var bounds = new gm.LatLngBounds();
+    var c = { barn: 0, stops: 0, next: 0, later: 0, done: 0, n: 0 };
+    if (model.barn) { shapes.push(barnMarker(gm, map, model.barn)); bounds.extend(model.barn); c.barn = 1; c.n++; }
     (model.drivers || []).forEach(function (dv) {
-      dv.stops.forEach(function (st) {
-        shapes.push(new gm.Marker({ map: map, position: { lat: st.lat, lng: st.lng }, zIndex: st.done ? 1 : 3,
-          title: st.n + '. ' + st.name + (st.time ? ' \u00b7 about ' + st.time : '') + (st.done ? ' \u00b7 delivered' : ''),
-          label: { text: String(st.n), color: '#ffffff', fontSize: '11px', fontWeight: '700' },
-          icon: { path: gm.SymbolPath.CIRCLE, scale: 11, fillColor: st.done ? MAP_DONE : dv.colour, fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2 } }));
-        bounds.extend({ lat: st.lat, lng: st.lng }); k++;
+      stopKinds(dv.stops).forEach(function (sk) {
+        shapes.push(stopMarker(gm, map, sk.st, dv.colour, sk.kind));
+        bounds.extend({ lat: sk.st.lat, lng: sk.st.lng }); c.stops++; c[sk.kind]++; c.n++;
       });
     });
-    if (k > 1) map.fitBounds(bounds, 40); else if (k === 1) { map.setCenter(bounds.getCenter()); map.setZoom(12); }
+    c.bounds = bounds;
+    return c;
   }
-  /* A DAY'S MAP ON A REAL STREET MAP (operator-parity-1, owner 2026-10-20 "highly visual"): the plain drawing in `slot`
-     is replaced by a Google map of the same day (barn, numbered stops in each driver's colour, and the sent routes' road
-     lines), with the browser key the server hands over. One map per slot key, kept and re-attached when the screen
-     repaints, so a refresh never rebuilds it. If Google cannot load, the plain drawing stays. */
+  /* A DAY'S MAP ON A REAL STREET MAP (operator-parity-1, owner 2026-10-20 "highly visual"; map-visual-1): the plain
+     drawing in `slot` is replaced by a Google map of the same day (barn, numbered stops in each driver's colour, the
+     sent routes along the roads, a key under it), with the browser key the server hands over. One map per slot key,
+     kept and re-attached when the screen repaints, so a refresh never builds (or pays for) a new one, and the camera is
+     only moved when the day's stops change. Without a key the plain drawing stays and says so in one quiet line; if
+     Google refuses the key the plain drawing comes back with that line. */
   var dayGmaps = {};
   function googleDayMap(slot, model, opts) {
     opts = opts || {};
     var bm = opts.basemap;
-    if (!slot || !bm || bm.mode !== 'GOOGLE' || !bm.browser_key || state.nowMapRefused || !mapPlaced(model).any) return;
+    if (!slot || !mapPlaced(model).any) return;
+    if (!googleOk(bm) || state.nowMapRefused) {
+      mapWhy(slot, state.nowMapRefused ? MAP_REFUSED_WORDS : MAP_NOKEY_WORDS);
+      slot.setAttribute('data-map', 'static');
+      return;
+    }
     var key = opts.key || 'day';
-    var have = dayGmaps[key];
+    var fallBack = function (entry) {
+      delete dayGmaps[key];
+      var s = (entry && entry.slot) || slot;
+      if (s.isConnected) { s.innerHTML = (entry && entry.stat) || s.innerHTML; mapWhy(s, MAP_REFUSED_WORDS); s.setAttribute('data-map', 'static'); }
+    };
     var attach = function (entry) {
       if (!slot.isConnected) return;
-      slot.innerHTML = '';
-      slot.appendChild(entry.box);
+      /* The plain drawing this slot was painted with, kept to come back to if Google refuses later. */
+      if (entry.wrap.parentNode !== slot) { entry.stat = slot.innerHTML; slot.innerHTML = ''; slot.appendChild(entry.wrap); }
+      entry.slot = slot;
+      registerGmap(entry.map);
+      clearShapes(entry.shapes);
+      var gen = ++entry.gen;
+      var c = drawDayMarkers(entry.gm, entry.map, model, entry.shapes);
+      var fitKey = mapStopsKey(model);
+      if (entry.fitKey !== fitKey) { fitMap(entry.gm, entry.map, c.bounds, c.n); entry.fitKey = fitKey; }
+      entry.key.innerHTML = mapLegendHtml(model, {});
       slot.setAttribute('data-map', 'google');
-      entry.shapes.forEach(function (sh) { sh.setMap(null); });
-      entry.shapes = [];
-      drawDayMarkers(entry.gm, entry.map, model, entry.shapes);
-      if (opts.sent && opts.date) loadRouteLines(opts.date).then(function (lines) {
-        var n = drawRouteLines(entry.gm, entry.map, model, lines, entry.shapes);
-        slot.setAttribute('data-map', 'google;lines=' + n);
-      });
+      var done = function (lines) {
+        if (entry.gen !== gen || !slot.isConnected) return;
+        var r = drawDayRoutes(entry.gm, entry.map, model, lines || {}, entry.shapes);
+        slot.setAttribute('data-map', 'google;lines=' + r.roads);
+        entry.key.innerHTML = mapLegendHtml(model, { dashed: r.dashed > 0 });
+        entry.box.setAttribute('data-mapv', mapvFacts(c, r));
+      };
+      if (opts.sent && opts.date) loadRouteLines(opts.date).then(done); else done({});
     };
-    if (have) { attach(have); return; }
-    var stat = slot.innerHTML;
-    window.gm_authFailure = function () { state.nowMapRefused = true; if (slot.isConnected) { slot.innerHTML = stat; slot.setAttribute('data-map', 'static'); } };
+    onMapRefused('day:' + key, function () { if (dayGmaps[key]) fallBack(dayGmaps[key]); });
+    if (dayGmaps[key]) { attach(dayGmaps[key]); return; }
     loadGoogleMaps(bm.browser_key).then(function (gm) {
-      if (!slot.isConnected || state.nowMapRefused) return;
+      if (!slot.isConnected || state.nowMapRefused) { if (state.nowMapRefused) fallBack(null); return; }
+      if (dayGmaps[key]) { attach(dayGmaps[key]); return; }
+      var wrap = document.createElement('div');
+      wrap.className = 'mapv-wrap';
       var box = document.createElement('div');
       box.className = 'livemap-body livemap-body--google daymap-google';
+      var keyEl = document.createElement('div');
+      keyEl.className = 'mapv-key';
+      wrap.appendChild(box); wrap.appendChild(keyEl);
+      var entry = { gm: gm, wrap: wrap, box: box, key: keyEl, shapes: [], gen: 0, fitKey: null, stat: slot.innerHTML, slot: slot };
       slot.innerHTML = '';
-      slot.appendChild(box);
-      var entry = { gm: gm, box: box, shapes: [], map: new gm.Map(box, { zoom: 11, center: { lat: 34.2, lng: -84.14 },
-        mapTypeControl: false, streetViewControl: false, fullscreenControl: false, gestureHandling: 'greedy' }) };
+      slot.appendChild(wrap);
+      entry.map = newGmap(gm, box);
       dayGmaps[key] = entry;
       attach(entry);
       setTimeout(function () {
-        if (box.querySelector('.gm-err-container')) { state.nowMapRefused = true; delete dayGmaps[key]; if (slot.isConnected) { slot.innerHTML = stat; slot.setAttribute('data-map', 'static'); } }
+        if (box.querySelector('.gm-err-container')) { state.nowMapRefused = true; fallBack(entry); }
       }, 2500);
-    }).catch(function () { /* the plain drawing stays */ });
+    }).catch(function () { mapWhy(slot, MAP_REFUSED_WORDS); /* the plain drawing stays */ });
   }
   /* "just now", "4 min ago", "1 h ago", or the clock: how old a phone's last position is. */
   function posAgeWords(iso) {
@@ -3876,15 +3911,17 @@
   /* NOW: the trucks on the road and their stops, in where-trucks' driver order (the colours follow it). */
   function nowMapModel(d, drivers) {
     var b = d && d.barn;
+    var lanes = mapLanes((d && d.drivers) || drivers);
     return {
       barn: b && mapNum(b.lat) !== null && mapNum(b.lng) !== null ? { lat: b.lat, lng: b.lng } : null,
       drivers: (drivers || []).map(function (dv, i) {
         var p = dv.position;
         return {
-          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: LANES[i % LANES.length],
+          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: lanes[dv.driver_id], truck: dv.truck || '',
           stops: (dv.stops_map || []).filter(function (s) { return mapNum(s.lat) !== null && mapNum(s.lng) !== null; })
             .map(function (s) { return { n: s.n, lat: s.lat, lng: s.lng, done: !!s.done, name: s.name || 'Customer', time: s.planned || '' }; }),
-          pos: p && mapNum(p.lat) !== null && mapNum(p.lng) !== null ? { lat: p.lat, lng: p.lng, current: !!p.current, at: p.at } : null,
+          pos: p && mapNum(p.lat) !== null && mapNum(p.lng) !== null
+            ? { lat: p.lat, lng: p.lng, current: !!p.current, at: p.at, heading: mapNum(p.heading) } : null,
           trail: dv.trail || [], says: (dv.seen && dv.seen.says) || ''
         };
       })
@@ -3892,11 +3929,12 @@
   }
   /* SCHEDULE and the plan page: one sent day's routes, the stops in each driver's order. */
   function dayMapModel(day, barn) {
+    var lanes = mapLanes((day && day.drivers) || []);
     return {
       barn: barn && mapNum(barn.lat) !== null ? { lat: barn.lat, lng: barn.lng } : null,
       drivers: ((day && day.drivers) || []).map(function (dv, i) {
         return {
-          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: LANES[i % LANES.length], pos: null,
+          id: dv.driver_id, first: wsFirst(dv.driver_name), colour: lanes[dv.driver_id], pos: null,
           stops: (dv.stops || []).filter(function (s) { return mapNum(s.lat) !== null && mapNum(s.lng) !== null; })
             .map(function (s) { return { n: s.number, lat: s.lat, lng: s.lng, done: s.status === 'DONE', name: s.customer_name || 'Customer', time: s.planned_arrival || '' }; })
         };
@@ -3958,7 +3996,7 @@
     if (model.barn) {
       var b = xy(model.barn);
       barn = '<g class="rmap-barn"><title>The barn</title><rect x="' + (Number(b.x) - 11).toFixed(1) + '" y="' + (Number(b.y) - 11).toFixed(1) +
-        '" width="22" height="22" rx="5" fill="#16181d" stroke="#fff" stroke-width="2"/>' +
+        '" width="22" height="22" rx="5" fill="' + MAP_BARN + '" stroke="#fff" stroke-width="2"/>' +
         '<text x="' + b.x + '" y="' + (Number(b.y) + 4).toFixed(1) + '" text-anchor="middle" font-size="12" font-weight="800" fill="#fff">B</text></g>';
     }
     var legend = (model.drivers || []).filter(function (d) { return d.stops.length || (opts.people && d.pos); }).map(function (d) {
@@ -3994,18 +4032,20 @@
     setTimeout(function () { row.classList.remove('trk--focus'); }, 2500);
   }
 
-  /* NOW's map, at the top of the screen (O8 + operator-map-1). Redrawn on each of NOW's own refreshes. */
+  /* NOW's map, at the top of the screen (O8 + operator-map-1 + map-visual-1). Redrawn on each of NOW's own refreshes;
+     the Google map itself is built once per visit to the screen, never per refresh. */
   function paintNowMap(d, drivers, oneDriver) {
-    var card = el('nowMapCard'), host = el('nowMap'), line = el('nowMapLine');
+    var card = el('nowMapCard'), host = el('nowMap'), line = el('nowMapLine'), keyEl = el('nowMapKey');
     if (!card || !host) return;
     var model = nowMapModel(d, drivers);
     var placed = mapPlaced(model);
     var say = function (words) { if (line) { line.textContent = words || ''; line.hidden = !words; } };
+    var key = function (html) { if (keyEl) { keyEl.innerHTML = html || ''; keyEl.hidden = !html; } };
     /* Nobody out: the calm line below says so; no card. */
     if (!drivers.length) { card.hidden = true; document.body.setAttribute('data-hsf-livemap', 'none'); return; }
     card.hidden = false;
     if (!placed.any) {
-      host.hidden = true; host.innerHTML = ''; nowMap = null;
+      host.hidden = true; host.innerHTML = ''; nowMap = null; key('');
       say('No map yet: no phone has reported a location and no stop has a place on file.');
       document.body.setAttribute('data-hsf-livemap', 'empty');
       return;
@@ -4015,35 +4055,41 @@
     var drawStatic = function (why) {
       nowMap = null;
       host.className = 'livemap-body livemap-body--static';
+      host.removeAttribute('data-mapv');
       host.innerHTML = routeMapSvg(model, { people: true, label: 'Where the drivers are and their stops' });
+      key('');
       say([why, noPos].filter(Boolean).join(' '));
       document.body.setAttribute('data-hsf-livemap', 'static;drivers=' + placed.people + ';stops=' + placed.stops);
     };
-    if (!d.basemap || d.basemap.mode !== 'GOOGLE' || !d.basemap.browser_key || state.nowMapRefused) {
-      drawStatic(state.nowMapRefused ? 'Street map unavailable.' : '');
+    if (!googleOk(d.basemap) || state.nowMapRefused) {
+      drawStatic(state.nowMapRefused ? MAP_REFUSED_WORDS : MAP_NOKEY_WORDS);
       return;
     }
     /* A KEY GOOGLE REFUSES (wrong site, billing off) draws Google's own grey error box, which is not a map. */
-    window.gm_authFailure = function () { state.nowMapRefused = true; if (state.screen === 'now') drawStatic('Street map unavailable.'); };
+    onMapRefused('now', function () { if (state.screen === 'now' && el('nowMap')) drawStatic(MAP_REFUSED_WORDS); });
     /* While the street map loads, the plain drawing holds its place: never an empty box, and nothing jumps. */
     if (host.className.indexOf('livemap-body--google') === -1) drawStatic('');
     loadGoogleMaps(d.basemap.browser_key).then(function (gm) {
       if (!el('nowMap') || state.screen !== 'now' || state.nowMapRefused) return;
       if (host.className.indexOf('livemap-body--google') === -1) { host.className = 'livemap-body livemap-body--google trk-map'; host.innerHTML = ''; nowMap = null; }
-      drawNowMap(gm, model, oneDriver);
-      /* THE DAY'S ROADS (operator-parity-1, owner 2026-10-20): the sent routes as lines in each driver's colour, from the
-         same road geometry the day review draws, so the morning map is the plan before anyone has left. */
-      loadRouteLines(d.delivery_date).then(function (lines) {
-        if (!nowMap || nowMap.host !== el('nowMap')) return;
-        drawRouteLines(gm, nowMap.map, model, lines, nowMap.shapes);
-      });
+      var gen = drawNowMap(gm, model, oneDriver);
+      key(mapLegendHtml(model, { people: true }));
       say(noPos);
       document.body.setAttribute('data-hsf-livemap', 'google;drivers=' + placed.people + ';stops=' + placed.stops);
+      /* THE DAY'S ROADS (operator-parity-1, owner 2026-10-20): the sent routes along the roads in each driver's colour,
+         from the same road geometry the day review draws, so the morning map is the plan before anyone has left. A
+         driver without road geometry gets his order as a dashed line, never a road. */
+      loadRouteLines(d.delivery_date).then(function (lines) {
+        if (!nowMap || nowMap.host !== el('nowMap') || nowMap.gen !== gen) return;
+        var r = drawDayRoutes(gm, nowMap.map, model, lines, nowMap.shapes);
+        key(mapLegendHtml(model, { people: true, dashed: r.dashed > 0 }));
+        host.setAttribute('data-mapv', mapvFacts(window.__hsfNowMapCounts || {}, r));
+      });
       setTimeout(function () {
         var h = el('nowMap');
-        if (h && h.querySelector('.gm-err-container')) { state.nowMapRefused = true; drawStatic('Street map unavailable.'); }
+        if (h && h.querySelector('.gm-err-container')) { state.nowMapRefused = true; drawStatic(MAP_REFUSED_WORDS); }
       }, 2500);
-    }).catch(function () { drawStatic('Street map unavailable.'); });
+    }).catch(function () { drawStatic(MAP_REFUSED_WORDS); });
   }
 
   /* Read-only test hook: the day card the app draws, so a suite can check ON THE ROAD's link. */
@@ -4423,7 +4469,7 @@
             var stops = (x.stops || []).length;
             var line = [x.barn_time ? 'Barn ' + x.barn_time : 'Barn time not set', stops + (stops === 1 ? ' stop' : ' stops')].join(' \u00b7 ');
             return '<div class="lrow plan-drv" data-driver="' + esc(x.driver_id) + '">' +
-              '<span class="lrow-l lrow-l--ink plan-drv-name"><span class="plan-dot" style="background:' + esc(LANES[i % LANES.length]) + '" aria-hidden="true"></span>' +
+              '<span class="lrow-l lrow-l--ink plan-drv-name"><span class="plan-dot" style="background:' + esc(mapLanes(drivers)[x.driver_id]) + '" aria-hidden="true"></span>' +
                 esc(String(x.driver_name || '').replace(/^ZZ\s+/i, '')) + '</span>' +
               '<b class="lrow-v plan-drv-line">' + esc(line) + '</b></div>';
           }).join('') +
@@ -9462,6 +9508,16 @@
   var LANES = ['#1d4ed8', '#047857', '#a16207', '#6d28d9', '#be185d', '#b91c1c',
                '#0f766e', '#c2410c'];
   var gmapsLoading = null;
+  /* ONE COLOUR PER DRIVER ON EVERY SCREEN (map-visual-1). Colours used to follow each screen's own driver order, and
+     NOW orders its trucks by who needs looking at first, so a driver could be blue on NOW, green on SCHEDULE and change
+     colour mid-morning. Now a day's drivers take their colours in first-name order (then id), wherever they are drawn. */
+  function mapLanes(list) {
+    var ds = (list || []).map(function (d) { return { id: d.driver_id, k: String(wsFirst(d.driver_name) || '').toLowerCase() }; });
+    ds.sort(function (a, b) { return a.k < b.k ? -1 : a.k > b.k ? 1 : (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0); });
+    var out = {};
+    ds.forEach(function (d, i) { if (!out[d.id]) out[d.id] = LANES[i % LANES.length]; });
+    return out;
+  }
 
   /* The Maps JavaScript API, loaded once, with a BROWSER key the server hands
      over — never the server's own Routes secret, which must never reach a
@@ -9469,6 +9525,8 @@
   function loadGoogleMaps(key) {
     if (window.google && window.google.maps) return Promise.resolve(window.google.maps);
     if (gmapsLoading) return gmapsLoading;
+    /* Google calls this when it refuses the key for this site (or billing is off): every map says so. */
+    window.gm_authFailure = mapRefused;
     gmapsLoading = new Promise(function (resolve, reject) {
       var cb = 'hsfMapsReady';
       window[cb] = function () { resolve(window.google.maps); };
@@ -9482,6 +9540,256 @@
     return gmapsLoading;
   }
 
+  /* =========================================================================
+     THE MAP, MADE TO LOOK LIKE A MAP (map-visual-1, owner 2026-10-22: "it just doesn't have that visual feel. We need
+     to connect this to Google Maps. I want it to be visual, even if it shows almost like a Google Earth look").
+
+     Every Google map in the Operator (NOW, SCHEDULE, the plan page, REVIEW) is built here, the same way:
+       - a clean street map by default, and one tap on SATELLITE for Google's satellite photo with the roads and names
+         on it (the "Google Earth look"). The choice is remembered on this phone and applies to every map at once.
+       - the barn is a barn, in barn red, never confused with a stop;
+       - each driver is a tag in his colour, "Gunnar · F-150", over a dot (an arrow while he is moving), with a "4 min
+         ago" chip; grey when the position is not current;
+       - stops are numbered in his order: the next one filled and ringed, later ones hollow, delivered ones small and
+         grey; a tap names the customer;
+       - routes along the real roads where Google gave the sent route's geometry, over a white casing so they read on
+         the photo; otherwise a thin dashed line in delivery order, which the key calls what it is (never a road).
+     FOUR MAP COLOURS (ink, barn red, grey, white) plus the driver colours (LANES).
+
+     COST (HSF_MAP_COST.md): the Maps JavaScript API is loaded once per page (loadGoogleMaps); each map is built once per
+     screen visit and redrawn in place on refresh, so a refresh, a satellite toggle or a re-attached SCHEDULE day costs
+     nothing. Satellite is the same Dynamic Maps load, not another SKU. No new request is made per position or per poll.
+     ========================================================================= */
+  var MAP_INK = '#16181d', MAP_BARN = '#8b1e1e', MAP_WHITE = '#ffffff';
+  var MAP_TYPE_KEY = 'hsf-op-map-type';
+  var MAP_NOKEY_WORDS = 'Plain drawing: no street map is set up here.';
+  var MAP_REFUSED_WORDS = 'Street map unavailable. Plain drawing instead.';
+  /* The street map's own clutter (shops, bus stops) off; parks, water and roads as Google draws them. */
+  var MAP_QUIET = [{ featureType: 'poi.business', stylers: [{ visibility: 'off' }] },
+                   { featureType: 'poi', elementType: 'labels.icon', stylers: [{ visibility: 'off' }] },
+                   { featureType: 'transit', stylers: [{ visibility: 'off' }] }];
+  var liveGmaps = [];
+  var mapRefusedFns = {};
+
+  /* Read-only test hook: the type each live map is showing. */
+  window.__hsfMapTypes = function () { return liveGmaps.filter(function (m) { var dv = m.getDiv && m.getDiv(); return !!(dv && dv.isConnected); })
+    .map(function (m) { return m.getMapTypeId(); }); };
+  window.__hsfMapCamera = function () { return liveGmaps.map(function (m) { var c = m.getCenter(), b = m.getBounds(), dv = m.getDiv();
+    return { z: m.getZoom(), c: c && [c.lat(), c.lng()], b: b && b.toJSON(), h: dv && dv.getBoundingClientRect().height, w: dv && dv.getBoundingClientRect().width }; }); };
+  function googleOk(bm) { return !!(bm && bm.mode === 'GOOGLE' && bm.browser_key); }
+  /* ONE HANDLER FOR A KEY GOOGLE REFUSES: Google calls window.gm_authFailure once for the page; every map that is
+     showing says so and falls back to its plain drawing. Keyed, so a screen repainting replaces its own handler. */
+  function onMapRefused(key, fn) { mapRefusedFns[key] = fn; }
+  function mapRefused() {
+    state.nowMapRefused = true;
+    Object.keys(mapRefusedFns).forEach(function (k) { try { mapRefusedFns[k](); } catch (e) { /* the next one still runs */ } });
+  }
+
+  function mapTypePref() {
+    try { return localStorage.getItem(MAP_TYPE_KEY) === 'hybrid' ? 'hybrid' : 'roadmap'; } catch (e) { return 'roadmap'; }
+  }
+  function paintTypeButton(b) {
+    var sat = mapTypePref() === 'hybrid';
+    b.setAttribute('aria-pressed', sat ? 'true' : 'false');
+    b.setAttribute('aria-label', sat ? 'Satellite view on. Tap for the street map.' : 'Show the satellite view');
+  }
+  function setMapType(t) {
+    t = t === 'hybrid' ? 'hybrid' : 'roadmap';
+    try { localStorage.setItem(MAP_TYPE_KEY, t); } catch (e) { /* this phone forgets; the toggle still works now */ }
+    liveGmaps = liveGmaps.filter(function (m) { var dv = m.getDiv && m.getDiv(); return !!(dv && dv.isConnected); });
+    liveGmaps.forEach(function (m) { if (m.getMapTypeId() !== t) m.setMapTypeId(t); });
+    [].forEach.call(document.querySelectorAll('.mapv-type'), paintTypeButton);
+    document.body.setAttribute('data-hsf-maptype', t);
+  }
+  function registerGmap(m) {
+    if (liveGmaps.indexOf(m) === -1) liveGmaps.push(m);
+    var t = mapTypePref();
+    if (m.getMapTypeId() !== t) m.setMapTypeId(t);
+    document.body.setAttribute('data-hsf-maptype', t);
+  }
+  /* EVERY MAP IS BUILT HERE. `extra` adds to (or overrides) the shared options. */
+  function newGmap(gm, host, extra) {
+    var o = {
+      zoom: 11, center: { lat: 34.2, lng: -84.14 }, mapTypeId: mapTypePref(), tilt: 0,
+      mapTypeControl: false, streetViewControl: false, fullscreenControl: false, cameraControl: false, rotateControl: false,
+      /* One finger moves the map (5.0H.54): a map inside a scrolling page otherwise demands two. */
+      gestureHandling: 'greedy',
+      zoomControl: true, zoomControlOptions: { position: gm.ControlPosition.RIGHT_BOTTOM },
+      clickableIcons: false, styles: MAP_QUIET, backgroundColor: '#e5e7eb'
+    };
+    Object.keys(extra || {}).forEach(function (k) { o[k] = extra[k]; });
+    var m = new gm.Map(host, o);
+    /* SATELLITE, ONE TAP, TOP RIGHT: a real button, 44 px tall, that says what it does. */
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'mapv-type';
+    b.textContent = 'Satellite';
+    paintTypeButton(b);
+    b.addEventListener('click', function (e) {
+      e.stopPropagation();
+      setMapType(mapTypePref() === 'hybrid' ? 'roadmap' : 'hybrid');
+    });
+    m.controls[gm.ControlPosition.TOP_RIGHT].push(b);
+    registerGmap(m);
+    return m;
+  }
+  function clearShapes(shapes) {
+    shapes.forEach(function (sh) { if (sh.setMap) sh.setMap(null); });
+    shapes.length = 0;
+  }
+  /* FIT, SENSIBLY: room at the top for the Satellite button and the name tags; never closer than a few streets. */
+  function fitMap(gm, map, bounds, n) {
+    if (!bounds || bounds.isEmpty()) return;
+    if (n <= 1) { map.setCenter(bounds.getCenter()); map.setZoom(13); return; }
+    map.fitBounds(bounds, mapFitPad());
+    gm.event.addListenerOnce(map, 'idle', function () { if (map.getZoom() > 15) map.setZoom(15); });
+  }
+  /* Room at the top for the Satellite button; a little at the sides so the outermost pins are whole. Narrow side
+     padding matters: on a phone, 40 px each side was often the difference between a county and the whole metro. */
+  function mapFitPad(side) { side = side || 24; return { top: Math.max(64, side), right: side, bottom: side, left: side }; }
+  function mapStopsKey(model) {
+    return (model.drivers || []).map(function (dv) {
+      return dv.id + ':' + dv.stops.map(function (s) { return s.n + '@' + s.lat.toFixed(4) + ',' + s.lng.toFixed(4); }).join('|');
+    }).join(';') + (model.barn ? ';B' : '');
+  }
+  /* A read-only fact for the suites: what a Google map drew. Nothing reads it. */
+  function mapvFacts(c, r) {
+    return 'type=' + mapTypePref() + ';barn=' + (c.barn || 0) + ';drivers=' + (c.drivers || 0) + ';stops=' + (c.stops || 0) +
+      ';next=' + (c.next || 0) + ';later=' + (c.later || 0) + ';done=' + (c.done || 0) +
+      ';roads=' + ((r && r.roads) || 0) + ';dashed=' + ((r && r.dashed) || 0);
+  }
+
+  /* THE BARN: a barn shape in barn red with BARN on it, its foot on the barn's point. */
+  function barnMarker(gm, map, pos) {
+    return new gm.Marker({ map: map, position: pos, title: 'The barn', zIndex: 50, optimized: false,
+      label: { text: 'BARN', color: MAP_WHITE, fontSize: '9px', fontWeight: '800' },
+      icon: { path: 'M -16,0 L -16,-15 L -10,-23 L 0,-28 L 10,-23 L 16,-15 L 16,0 Z', fillColor: MAP_BARN, fillOpacity: 1,
+              strokeColor: MAP_WHITE, strokeWeight: 2, scale: 1, anchor: new gm.Point(0, 0), labelOrigin: new gm.Point(0, -10) } });
+  }
+  /* Which stop is next: the first one not delivered, in his order. The rest are later, or done. */
+  function stopKinds(stops) {
+    var sorted = (stops || []).slice().sort(function (a, b) { return a.n - b.n; });
+    var nextSeen = false;
+    return sorted.map(function (st) {
+      if (st.done) return { st: st, kind: 'done' };
+      if (!nextSeen) { nextSeen = true; return { st: st, kind: 'next' }; }
+      return { st: st, kind: 'later' };
+    });
+  }
+  function stopWords(st, kind) {
+    return st.n + '. ' + st.name + (st.time && kind !== 'done' ? ' · about ' + st.time : '') +
+      (kind === 'done' ? ' · delivered' : kind === 'next' ? ' · next' : '');
+  }
+  /* A TAPPED PIN NAMES ITS CUSTOMER: one small bubble per map, moved to whatever was tapped. */
+  function mapInfo(gm, map, marker, words) {
+    if (!map.__hsfInfo) map.__hsfInfo = new gm.InfoWindow({ disableAutoPan: false });
+    var box = document.createElement('div');
+    box.className = 'mapv-info';
+    box.textContent = words;
+    map.__hsfInfo.setContent(box);
+    map.__hsfInfo.open({ anchor: marker, map: map });
+    var m = document.body; if (m) m.setAttribute('data-hsf-mapinfo', words);
+  }
+  function stopMarker(gm, map, st, colour, kind) {
+    var words = stopWords(st, kind);
+    var icon, label, z;
+    if (kind === 'done') {
+      icon = { path: gm.SymbolPath.CIRCLE, scale: 9, fillColor: MAP_DONE, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 2 };
+      label = { text: String(st.n), color: MAP_WHITE, fontSize: '10px', fontWeight: '700' };
+      z = 10;
+    } else if (kind === 'next') {
+      icon = { path: gm.SymbolPath.CIRCLE, scale: 14, fillColor: colour, fillOpacity: 1, strokeColor: MAP_INK, strokeWeight: 4 };
+      label = { text: String(st.n), color: MAP_WHITE, fontSize: '13px', fontWeight: '800' };
+      z = 200;
+    } else {
+      icon = { path: gm.SymbolPath.CIRCLE, scale: 12, fillColor: MAP_WHITE, fillOpacity: 1, strokeColor: colour, strokeWeight: 3 };
+      label = { text: String(st.n), color: colour, fontSize: '12px', fontWeight: '800' };
+      z = 20 + Math.max(0, 99 - Number(st.n || 0));
+    }
+    /* optimized: false keeps each pin a real element with its title: crisp, tappable, and readable by a screen reader. */
+    var mk = new gm.Marker({ map: map, position: { lat: st.lat, lng: st.lng }, zIndex: z, title: words, label: label, icon: icon, optimized: false });
+    mk.__mapvKind = kind;
+    mk.addListener('click', function () { mapInfo(gm, map, mk, words); });
+    return mk;
+  }
+  /* A small white chip under the driver: how old his position is. */
+  function ageChipIcon(gm, words) {
+    var a = Math.max(14, String(words || '').length * 3.3);
+    return { path: 'M ' + (-a) + ',-9 L ' + a + ',-9 A 9,9 0 0 1 ' + a + ',9 L ' + (-a) + ',9 A 9,9 0 0 1 ' + (-a) + ',-9 Z',
+      fillColor: MAP_WHITE, fillOpacity: 1, strokeColor: MAP_DONE, strokeWeight: 1, scale: 1,
+      anchor: new gm.Point(0, -24), labelOrigin: new gm.Point(0, 0) };
+  }
+  /* THE DRIVER: where he is (a dot, or an arrow the way he is driving), his tag above, the age chip below. Grey when
+     the position is not current, so an old place never reads as now. */
+  function driverMarkers(gm, map, dv, onTap) {
+    var stale = !dv.pos.current;
+    var colour = stale ? MAP_DONE : dv.colour;
+    var at = { lat: dv.pos.lat, lng: dv.pos.lng };
+    var name = dv.first + (dv.truck ? ' · ' + dv.truck : '');
+    var age = posAgeWords(dv.pos.at);
+    var chip = stale ? 'last seen ' + age : age;
+    var title = name + ' · ' + chip + (dv.says ? ' – ' + dv.says : '');
+    var arrow = !stale && typeof dv.pos.heading === 'number';
+    var out = [
+      new gm.Marker({ map: map, position: at, zIndex: 300, title: title, optimized: false, icon: arrow
+        ? { path: gm.SymbolPath.FORWARD_CLOSED_ARROW, scale: 6, rotation: dv.pos.heading, fillColor: colour, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 2 }
+        : { path: gm.SymbolPath.CIRCLE, scale: 8, fillColor: colour, fillOpacity: 1, strokeColor: MAP_WHITE, strokeWeight: 3 } }),
+      new gm.Marker({ map: map, position: at, zIndex: 302, title: title, optimized: false,
+        label: { text: name, color: MAP_WHITE, fontSize: '13px', fontWeight: '800' }, icon: driverPillIcon(gm, name, colour, false) }),
+      new gm.Marker({ map: map, position: at, zIndex: 301, title: title, optimized: false,
+        label: { text: chip, color: MAP_INK, fontSize: '11px', fontWeight: '700' }, icon: ageChipIcon(gm, chip) })
+    ];
+    out[0].__mapvDriver = dv.id;
+    out.forEach(function (m) { m.addListener('click', function () { mapInfo(gm, map, out[0], title); if (onTap) onTap(); }); });
+    return out;
+  }
+  /* A ROAD: the driver's colour over a white casing, so it reads on the street map and on the satellite photo. */
+  function roadLine(gm, map, path, colour, shapes, z) {
+    var casing = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: MAP_WHITE, strokeOpacity: 0.85, strokeWeight: 8, zIndex: (z || 0) });
+    casing.__mapv = 'casing';
+    shapes.push(casing);
+    var line = new gm.Polyline({ map: map, path: path, clickable: false, strokeColor: colour, strokeOpacity: 0.95, strokeWeight: 5, zIndex: (z || 0) + 1 });
+    shapes.push(line);
+    return line;
+  }
+  /* THE ORDER, NOT A ROAD: short dashes in his colour between his stops, so nobody reads it as the way to drive. */
+  function orderLine(gm, map, path, colour, shapes, z) {
+    var l = new gm.Polyline({ map: map, path: path, clickable: false, strokeOpacity: 0, zIndex: z || 0,
+      icons: [{ icon: { path: 'M 0,-1 0,1', strokeOpacity: 0.9, strokeColor: colour, strokeWeight: 3, scale: 3 }, offset: '0', repeat: '14px' }] });
+    l.__mapv = 'order';
+    shapes.push(l);
+    return l;
+  }
+  /* Dimming a driver who is not selected (REVIEW), shape by shape: a dashed line dims its dashes, not its (invisible) stroke. */
+  function shapeEmphasis(sh, on) {
+    if (sh.__mapv === 'order') {
+      var ic = (sh.get('icons') || []).map(function (x) { var i = {}; Object.keys(x.icon).forEach(function (k) { i[k] = x.icon[k]; });
+        i.strokeOpacity = on ? 0.9 : 0.15; return { icon: i, offset: x.offset, repeat: x.repeat }; });
+      sh.setOptions({ icons: ic });
+    } else if (sh.getPath) sh.setOptions({ strokeOpacity: on ? (sh.__mapv === 'casing' ? 0.85 : 0.85) : (sh.__mapv === 'casing' ? 0.1 : 0.15) });
+    else if (sh.setOptions) sh.setOptions({ opacity: on ? 1 : 0.25 });
+  }
+  /* THE KEY UNDER A GOOGLE MAP: who is which colour, the barn, delivered, and (only when drawn) what a dashed line is. */
+  function mapLegendHtml(model, opts) {
+    opts = opts || {};
+    var ds = (model.drivers || []).filter(function (d) { return d.stops.length || (opts.people && d.pos); });
+    var anyDone = ds.some(function (d) { return d.stops.some(function (s) { return s.done; }); });
+    var html = ds.map(function (d) {
+      return '<span class="rmap-key"><i style="background:' + d.colour + '"></i>' + esc(d.first) + (d.truck ? ' · ' + esc(d.truck) : '') + '</span>';
+    }).join('') +
+      (model.barn ? '<span class="rmap-key"><i class="rmap-key-barn">B</i>Barn</span>' : '') +
+      (anyDone ? '<span class="rmap-key"><i style="background:' + MAP_DONE + '"></i>Delivered</span>' : '') +
+      (opts.dashed ? '<span class="rmap-key mapv-key-order"><i class="mapv-dash"></i>Dashed: order only, not the road</span>' : '');
+    return html ? '<div class="rmap-legend mapv-legend">' + html + '</div>' : '';
+  }
+  /* ONE QUIET LINE under a plain drawing that stands in for the street map: why it is plain. Said once per slot. */
+  function mapWhy(slot, words) {
+    if (!slot) return;
+    var p = slot.querySelector('.mapv-why');
+    if (!p) { p = document.createElement('p'); p.className = 'sub mapv-why'; slot.appendChild(p); }
+    p.textContent = words;
+  }
+
   /* THE DAY, DRAWN WITHOUT A STREET MAP (owner-review-train-3).
 
      One colour per driver, a numbered pin for every stop in the order the driver delivers them (the same numbers as
@@ -9491,7 +9799,7 @@
   function staticMapPoints(map) {
     var out = { stops: [], barn: null, drivers: [] };
     (map.drivers || []).forEach(function (d, i) {
-      var colour = LANES[i % LANES.length], n = 0;
+      var colour = mapLanes(map.drivers)[d.driver_id], n = 0;
       (d.legs || []).forEach(function (leg) {
         if (!out.barn && leg.at_home_base && leg.place && typeof leg.place.lat === 'number' && typeof leg.place.lng === 'number') {
           out.barn = { lat: leg.place.lat, lng: leg.place.lng };
@@ -9537,7 +9845,7 @@
     if (pts.barn) {
       var b = xy(pts.barn);
       barn = '<g class="smap-barn"><title>The barn</title>' +
-        '<rect x="' + (b.x - 10).toFixed(1) + '" y="' + (b.y - 10).toFixed(1) + '" width="20" height="20" rx="4" fill="#16181d" stroke="#fff" stroke-width="2"/>' +
+        '<rect x="' + (b.x - 10).toFixed(1) + '" y="' + (b.y - 10).toFixed(1) + '" width="20" height="20" rx="4" fill="' + MAP_BARN + '" stroke="#fff" stroke-width="2"/>' +
         '<text x="' + b.x.toFixed(1) + '" y="' + (b.y + 4).toFixed(1) + '" text-anchor="middle" font-size="12" font-weight="800" fill="#fff">B</text></g>';
     }
     var legend = pts.drivers.filter(function (d) { return pts.stops.some(function (p) { return p.driver === d.id; }); })
@@ -9551,6 +9859,8 @@
           '<rect x="0.5" y="0.5" width="' + (W - 1) + '" height="' + (H - 1) + '" rx="10" class="smap-bg"/>' +
           barn + dots + '</svg>' +
         '<div class="smap-legend">' + legend + '</div>' +
+        /* map-visual-1: why this is a drawing and not the street map, in one quiet line. */
+        '<p class="sub mapv-why">' + esc(MAP_NOKEY_WORDS) + '</p>' +
       '</div>';
   }
 
@@ -9600,7 +9910,12 @@
           : '') +
       '</p>';
 
+    /* A KEY GOOGLE REFUSES is the street map failing, said the same way as the script not arriving. */
+    onMapRefused('review', function () {
+      if (el('mapBody') === host && host.isConnected) mapUnavailable(host, card, 'The street map was refused for this site. The route list below is still current.');
+    });
     loadGoogleMaps(map.basemap.browser_key).then(function (gm) {
+      if (state.nowMapRefused) { mapUnavailable(host, card, 'The street map was refused for this site. The route list below is still current.'); return; }
       drawGoogleMap(gm, map);
     }).catch(function (err) {
       /* THE MAP FAILING IS NOT THE ROUTE FAILING. */
@@ -9621,6 +9936,7 @@
     var anyCustom = (map.drivers || []).some(function (d) {
       return (d.legs || []).some(function (l) { return l.is_reload && !l.at_home_base; }); });
     var anyLive = (map.drivers || []).some(function (d) { return d.live && d.live.position; });
+    var anyNoRoad = (map.drivers || []).some(function (d) { return !(d.road && d.road.available); });
     /* Only named when there IS one. A key that lists a symbol the map is not
        drawing is a lesson, not a key. */
     var anyCurrent = (map.drivers || []).some(function (d) {
@@ -9638,6 +9954,7 @@
       '<div class="mp-key-row">' +
         (anyLive ? item('<span class="mk mk--driver">Cole</span>', 'driver now') : '') +
         item('<span class="mk mk--barn">B</span>', 'barn') +
+        (anyNoRoad ? item('<span class="mk mk--order"></span>', 'dashed: order only, not the road') : '') +
         item('<span class="mk mk--stop">1</span>', 'stop, in order') +
         (anyCurrent ? item('<span class="mk mk--current">1</span>', 'happening now') : '') +
         item('<span class="mk mk--done">1</span>', 'delivered') +
@@ -9702,7 +10019,8 @@
   function drawGoogleMap(gm, data) {
     var canvas = el('mapCanvas');
     if (!canvas) return;
-    var gmap = new gm.Map(canvas, {
+    /* map-visual-1: built by newGmap (street map or satellite, one tap, remembered), with this map's own choices. */
+    var gmap = newGmap(gm, canvas, {
       mapTypeControl: false, streetViewControl: false, fullscreenControl: false,
       /* ONE FINGER HAS TO MOVE THE MAP (5.0H.54, Parts 29-31).
        *
@@ -9734,7 +10052,7 @@
     var perDriver = {};
 
     data.drivers.forEach(function (d, di) {
-      var colour = LANES[di % LANES.length];
+      var colour = mapLanes(data.drivers)[d.driver_id];
       var bounds = new gm.LatLngBounds();
       var shapes = [];
       var nameMarker = null;
@@ -9744,13 +10062,19 @@
       if (d.road && d.road.available) {
         d.road.polylines.forEach(function (enc) {
           var path = gm.geometry.encoding.decodePath(enc);
-          var line = new gm.Polyline({
-            path: path, map: gmap, strokeColor: colour,
-            strokeOpacity: 0.85, strokeWeight: 5, zIndex: 10 + di
-          });
-          shapes.push(line);
+          /* map-visual-1: over a white casing, so the road reads on the satellite photo too. */
+          roadLine(gm, gmap, path, colour, shapes, 10 + di * 2);
           path.forEach(function (p) { bounds.extend(p); all.extend(p); });
         });
+      } else {
+        /* NO ROAD GEOMETRY (map-visual-1): the order as short dashes, which the key calls "order only, not the road".
+           Never a solid line, so it cannot be mistaken for the way to drive. */
+        var order = (data.barn && data.barn.lat !== null && data.barn.lat !== undefined) ? [{ lat: data.barn.lat, lng: data.barn.lng }] : [];
+        (d.legs || []).forEach(function (leg) {
+          if (leg.is_reload && leg.place && typeof leg.place.lat === 'number') order.push({ lat: leg.place.lat, lng: leg.place.lng });
+          (leg.stops || []).forEach(function (s) { if (typeof s.lat === 'number') order.push({ lat: s.lat, lng: s.lng }); });
+        });
+        if (order.length > 1) orderLine(gm, gmap, order, colour, shapes, 5);
       }
 
       /* Stops numbered WITHIN the driver's own route, so "3" always means the
@@ -9875,10 +10199,7 @@
     if (data.barn && data.barn.lat !== null) {
       var bp = new gm.LatLng(data.barn.lat, data.barn.lng);
       all.extend(bp);
-      new gm.Marker({ position: bp, map: gmap, zIndex: 90, title: 'The barn',
-        label: { text: 'B', color: '#ffffff', fontWeight: '800', fontSize: '12px' },
-        icon: { path: gm.SymbolPath.CIRCLE, scale: 14, fillColor: '#111827',
-                fillOpacity: 1, strokeColor: '#ffffff', strokeWeight: 2 } });
+      barnMarker(gm, gmap, bp).setZIndex(90);
     }
 
     state.mapShapes = perDriver;
@@ -9902,7 +10223,7 @@
       gmap.setCenter(keep.center);
       gmap.setZoom(keep.zoom);
     } else if (!all.isEmpty()) {
-      gmap.fitBounds(all, 40);
+      gmap.fitBounds(all, mapFitPad());
     }
     if (!sameDay) state.mapCamera = { date: state.routeDate, userMoved: false };
 
@@ -9927,9 +10248,12 @@
     /* A READ-ONLY FACT FOR THE VISUAL MATRIX. The map's internals live inside
        this closure, so a test cannot count polylines. This data attribute says
        what was drawn — drivers, road lines, pins — and nothing else reads it. */
-    var lines = 0, pins = 0;
+    var lines = 0, pins = 0, dashed = 0;
     Object.keys(perDriver).forEach(function (id) {
       perDriver[id].shapes.forEach(function (sh) {
+        /* A road's white casing is part of its line; a dashed order line is not a road and is counted apart. */
+        if (sh.__mapv === 'casing') return;
+        if (sh.__mapv === 'order') { dashed += 1; return; }
         if (sh.getPath) lines += 1; else pins += 1; });
     });
     var live = (data.drivers || []).filter(function (d) { return d.live && d.live.position; }).length;
@@ -9937,7 +10261,7 @@
       return d.live && d.live.position && d.live.stale; }).length;
     document.body.setAttribute('data-hsf-map',
       'drivers=' + data.drivers.length + ';lines=' + lines + ';pins=' + pins +
-      ';live=' + live + ';stale=' + staleDots);
+      ';live=' + live + ';stale=' + staleDots + ';dashed=' + dashed + ';type=' + mapTypePref());
 
     /* A compact selector. Real names, no fixture suffixes — the names come from
        the canonical plan, which is where a driver's identity lives. */
@@ -9959,10 +10283,10 @@
         '<button type="button" class="mp-key mp-key--all mp-key--on" data-act="map-driver" data-id="ALL">ALL</button>' +
         data.drivers.map(function (d, di) {
           return '<button type="button" class="mp-key" title="' + esc(d.driver_name) +
-            '" style="--lane:' + LANES[di % LANES.length] + '" data-act="map-driver" data-id="' +
+            '" style="--lane:' + mapLanes(data.drivers)[d.driver_id] + '" data-act="map-driver" data-id="' +
             esc(d.driver_id) +
             '"><span class="mp-dot' + (d.live && d.live.position ? ' mp-dot--live' : '') +
-            '" style="background:' + LANES[di % LANES.length] +
+            '" style="background:' + mapLanes(data.drivers)[d.driver_id] +
             '"></span>' + esc(shortName(d.driver_name)) +
             ' <span class="sub">' + esc(driverPillWords(d)) + '</span></button>';
         }).join('');
@@ -10057,7 +10381,7 @@
 
   function fitDay() {
     state.mapFocus = 'ALL';
-    fitTo(state.mapAll, 40);
+    fitTo(state.mapAll, mapFitPad());
     var legend = el('mapLegend');
     if (legend) {
       Array.prototype.forEach.call(legend.querySelectorAll('.mp-key'), function (b) {
@@ -10067,10 +10391,7 @@
     applyNameLabels('ALL');
     var per = state.mapShapes || {};
     Object.keys(per).forEach(function (id) {
-      per[id].shapes.forEach(function (sh) {
-        if (sh.getPath) sh.setOptions({ strokeOpacity: 0.85 });
-        else if (sh.setOptions) sh.setOptions({ opacity: 1 });
-      });
+      per[id].shapes.forEach(function (sh) { shapeEmphasis(sh, true); });
     });
     paintStrip('ALL');
   }
@@ -10106,9 +10427,9 @@
       var sel = state.mapFocus;
       var per = state.mapShapes || {};
       if (sel && sel !== 'ALL' && per[sel] && !per[sel].bounds.isEmpty()) {
-        fitTo(per[sel].bounds, 48);
+        fitTo(per[sel].bounds, mapFitPad(48));
       } else {
-        fitTo(state.mapAll, 40);
+        fitTo(state.mapAll, mapFitPad());
       }
     };
     if (window.requestAnimationFrame) {
@@ -10138,17 +10459,14 @@
     applyNameLabels(driverId);
     Object.keys(per).forEach(function (id) {
       var on = driverId === 'ALL' || id === driverId;
-      per[id].shapes.forEach(function (sh) {
-        if (sh.getPath) sh.setOptions({ strokeOpacity: on ? 0.85 : 0.15 });
-        else if (sh.setOptions) sh.setOptions({ opacity: on ? 1 : 0.25 });
-      });
+      per[id].shapes.forEach(function (sh) { shapeEmphasis(sh, on); });
     });
     /* SELECTING A DRIVER FITS THAT DRIVER (Part 34) — an explicit act, so it
        is allowed to move the camera and resets the "person moved it" flag. */
     if (driverId === 'ALL') {
-      fitTo(state.mapAll, 40);
+      fitTo(state.mapAll, mapFitPad());
     } else if (per[driverId] && !per[driverId].bounds.isEmpty()) {
-      fitTo(per[driverId].bounds, 48);
+      fitTo(per[driverId].bounds, mapFitPad(48));
     }
     var host = el('byDriverBody');
     var cardEl = host && host.querySelector('[data-driver="' + driverId + '"]');
