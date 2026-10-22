@@ -13020,7 +13020,7 @@
     if (act === 'sign-out-phone') {
       return openConfirm({
         title: 'Sign out of this phone?',
-        body: 'This phone goes back to \u201cWho\u2019s using this phone?\u201d. Tap your name there and you are straight back in.',
+        body: 'This phone goes back to \u201cWho\u2019s using this phone?\u201d. Tap your name there and you are straight back in. If the name screen is switched off, it asks for access and another connected Operator phone approves it.',
         confirmLabel: 'YES, SIGN OUT'
       }, function () {
         var mine = loadDevice();

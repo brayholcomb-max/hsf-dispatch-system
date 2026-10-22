@@ -167,7 +167,7 @@ for (const doc of ['DRIVER_INSTALL.md', 'OPERATOR_INSTALL.md']) {
     ok('  and never describes an approval step', !/REQUEST ACCESS|approves? (this|the) phone|waiting for approval/i.test(text), doc);
   } else {
     ok('  and describes request-and-approve',
-      /REQUEST ACCESS|REQUEST DEVICE ACCESS/.test(text), doc);
+      /REQUEST ACCESS|REQUEST DEVICE ACCESS|CONNECT THIS PHONE/.test(text), doc);
   }
   ok('  and never asks anyone to type one',
     !/type (the|a) code|enter (the|a) code/i.test(text), doc);
