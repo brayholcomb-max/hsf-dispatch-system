@@ -251,87 +251,124 @@ console.log('\n== the words, with nothing to go on ==');
      /this is High School Firewood\./.test(b) && !/Bray|Lyle/.test(b), b);
 }
 
-console.log('\n== step 3 of 3, ask for referrals (referral-followup-1, owner 2026-10-20) ==');
+console.log('\n== the sequence (followup-seq-2, Lyle 2026-10-21): check in, wait for the answer, review ask on Happy, share ask a week later ==');
 {
   const { raw, db } = world();
+  const { reviewRequestText } = await import('../../functions/_lib/review-request.mjs');
+  const { shareAskText } = await import('../../functions/_lib/referral-followup.mjs');
   const b = driver(raw, 'Bowman Jolliffe');
   const note = (sid, payload) => ins(raw, 'completion_events', { event_id: 'ev_note' + (++seq), route_stop_id: sid, event_type: 'NOTE',
     event_payload_json: JSON.stringify({ kind: 'REFERRAL_ASK', ...payload }), client_created_at: YESTERDAY + 'T17:35:00.000Z', server_received_at: YESTERDAY + 'T17:35:00.000Z' });
+  const CHECK_IN_AT = TODAY + 'T14:00:00.000Z';                       // Sunday 10 AM Eastern, the day after
+  const DAY7 = addDays(TODAY, 7), DAY6 = addDays(TODAY, 6);           // a week after the check-in = 8 days after delivery
 
-  /* Marked "They left a review": the thank-you is the ask. */
-  const o = order(raw, { name: 'Kara Kline' });
+  /* 1. The check-in goes out: the customer stays on, waiting for their answer, with nothing to send. */
+  const o = order(raw, { name: 'Lena Lark' });
   delivered(raw, o, b);
-  comm(raw, o, FOLLOW_UP_SENT, YESTERDAY + 'T20:00:00.000Z');
-  comm(raw, o, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  comm(raw, o, FOLLOW_UP_SENT, CHECK_IN_AT);
   let f = await stateOf(db, raw, o);
-  eq('a known review: the thank-you step, and its words are the referral ask', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.THANK_YOU, 'DUE', true]);
-  eq('  the owner\'s words, signed by Bray', f.text, "Hi Kara, this is Bray with High School Firewood. Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463.");
-  ok('  no discount and nothing about the driver', !/discount|free|\$|Bowman|driver/i.test(f.text), f.text);
-  eq('  no names question before the ask', f.referral.names_open, false);
-  comm(raw, o, 'THANK_YOU_SENT', TODAY + 'T09:30:00.000Z');
-  comm(raw, o, 'REFERRAL_ASK_SENT', TODAY + 'T09:30:00.000Z');
-  f = await stateOf(db, raw, o);
-  eq('asked: nothing more is owed, and the card asks Who did you share it with?', [f.step, f.referral.stage, f.referral.names_open], [null, 'ASKED', true]);
+  eq('after the check-in: still owed as step 2, WAITING FOR THEIR ANSWER, no words', [f.step, f.awaiting_answer, f.text], [STEPS.REVIEW_REQUEST, true, null]);
+  f = await stateOf(db, raw, o, addDays(TODAY, 3));
+  eq('  three days later they are still there, waiting (the answer may come late)', [f.step, f.awaiting_answer], [STEPS.REVIEW_REQUEST, true]);
+  let q = await followUpQueue(db, { today: addDays(TODAY, 3), actor: 'BRAY' });
+  ok('  and on the queue', q.items.some((i) => i.order_id === o && i.awaiting_answer), q.items.map((i) => [i.order_id, i.step]));
 
-  /* The same customer (same phone) on another delivery this season: thanked, not asked again. */
-  const again = order(raw, { name: 'Kara Kline' });
+  /* 2. Happy: the review ask, Lyle's words. */
+  comm(raw, o, OUTCOMES.ALL_GOOD, addDays(TODAY, 2) + 'T15:00:00.000Z', 'SENT');
+  f = await stateOf(db, raw, o, addDays(TODAY, 2));
+  eq('Happy (two days later): the review ask is the step', [f.step, f.awaiting_answer, f.text], [STEPS.REVIEW_REQUEST, false, reviewRequestText()]);
+  eq('  the words', f.text, "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!");
+  comm(raw, o, 'REVIEW_REQUEST_SENT', addDays(TODAY, 2) + 'T15:05:00.000Z');
+
+  /* 3. One week after the check-in: the share ask. */
+  f = await stateOf(db, raw, o, DAY6);
+  eq('six days after the check-in: nothing owed yet, the share ask is next', [f.step, f.hold, f.referral.share_due], [null, 'SHARE_LATER', DAY7]);
+  f = await stateOf(db, raw, o, DAY7);
+  eq('exactly seven days after the check-in (eight after the delivery): step 3', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.REFERRAL_ASK, 'DUE', true]);
+  eq('  in Lyle\'s words, signed with the sender\'s first name', f.text, "Hi Ms. Lark, it's Bray with High School Firewood. Hope you've been enjoying your firewood this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: highschoolfirewood.com or (404) 698-1463. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too. Thanks for supporting our students!");
+  eq('  Lyle signs as Lyle', (await stateOf(db, raw, o, DAY7, 'OPERATOR')).text, shareAskText({ customer_name: 'Lena Lark' }, 'OPERATOR'));
+  ok('  "it\'s Lyle"', /^Hi Ms\. Lark, it's Lyle with High School Firewood\./.test((await stateOf(db, raw, o, DAY7, 'OPERATOR')).text));
+  q = await followUpQueue(db, { today: DAY7, actor: 'BRAY' });
+  ok('  on the queue as a referral ask', q.by_step.REFERRAL_ASK >= 1 && q.items.some((i) => i.order_id === o && i.step === STEPS.REFERRAL_ASK), q.by_step);
+  comm(raw, o, 'REFERRAL_ASK_SENT', DAY7 + 'T15:00:00.000Z');
+  f = await stateOf(db, raw, o, DAY7);
+  eq('sent: nothing more, and Who did you share it with? is open', [f.step, f.hold, f.referral.names_open], [null, 'ASKED_TO_SHARE', true]);
+
+  /* A check-in that went out late: the week counts from the check-in. */
+  const late = order(raw, { name: 'Mara Late' });
+  delivered(raw, late, b);
+  comm(raw, late, FOLLOW_UP_SENT, addDays(TODAY, 2) + 'T14:00:00.000Z');
+  comm(raw, late, OUTCOMES.ALL_GOOD, addDays(TODAY, 2) + 'T16:00:00.000Z', 'SENT');
+  comm(raw, late, 'REVIEW_REQUEST_SENT', addDays(TODAY, 2) + 'T16:05:00.000Z');
+  eq('a check-in sent two days late: step 3 seven days after IT', [(await stateOf(db, raw, late, addDays(TODAY, 8))).step, (await stateOf(db, raw, late, addDays(TODAY, 9))).step],
+    [null, STEPS.REFERRAL_ASK]);
+
+  /* ALREADY LEFT A REVIEW: no text, then day 8. */
+  const rev = order(raw, { name: 'Kara Kline' });
+  delivered(raw, rev, b);
+  comm(raw, rev, FOLLOW_UP_SENT, CHECK_IN_AT);
+  comm(raw, rev, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T16:00:00.000Z', 'RECORDED');
+  f = await stateOf(db, raw, rev);
+  eq('Already left a review: no text at all (no thank-you), waiting a week', [f.step, f.text, f.hold], [null, null, 'SHARE_LATER']);
+  eq('  then the share ask on day 8', (await stateOf(db, raw, rev, DAY7)).step, STEPS.REFERRAL_ASK);
+  /* ... a review matched with no check-in at all: eight days after the delivery. */
+  const matched = order(raw, { name: 'Molly Match' });
+  delivered(raw, matched, b);
+  ins(raw, 'review_events', { id: 'rev_mm', source: 'GOOGLE', rating: 5, review_date: TODAY, imported_at: ts });
+  ins(raw, 'review_matches', { id: 'rm_mm', review_event_id: 'rev_mm', order_id: matched, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: ts });
+  eq('a matched review and no check-in: no thank-you, step 3 on the eighth day after the delivery',
+    [(await stateOf(db, raw, matched)).step, (await stateOf(db, raw, matched, addDays(YESTERDAY, 7))).step, (await stateOf(db, raw, matched, addDays(YESTERDAY, 8))).step],
+    [null, null, STEPS.REFERRAL_ASK]);
+
+  /* A PROBLEM never gets day 8, even if they are happy later. */
+  const prob = order(raw, { name: 'Pete Problem' });
+  delivered(raw, prob, b);
+  comm(raw, prob, FOLLOW_UP_SENT, CHECK_IN_AT);
+  comm(raw, prob, OUTCOMES.PROBLEM, TODAY + 'T16:00:00.000Z', 'SENT');
+  ins(raw, 'service_recovery', { id: 'sr_prob', original_order_id: prob, original_date: YESTERDAY, reason: 'Short load', status: 'OPEN',
+    pricing_treatment: 'UNRESOLVED', data_mode: 'PRODUCTION', entered_by: 't', created_at: ts, updated_at: ts });
+  eq('Problem: held while the issue is open', (await stateOf(db, raw, prob)).hold, 'OPEN_SERVICE_ISSUE');
+  raw.prepare("UPDATE service_recovery SET status = 'FULFILLED' WHERE id = 'sr_prob'").run();
+  f = await stateOf(db, raw, prob, addDays(TODAY, 1));
+  eq('  fixed: back to How did they answer?', [f.step, f.awaiting_answer], [STEPS.REVIEW_REQUEST, true]);
+  comm(raw, prob, OUTCOMES.ALL_GOOD, addDays(TODAY, 1) + 'T16:00:00.000Z', 'SENT');
+  comm(raw, prob, 'REVIEW_REQUEST_SENT', addDays(TODAY, 1) + 'T16:05:00.000Z');
+  for (const d of [DAY7, addDays(TODAY, 10), addDays(TODAY, 20)]) {
+    const g = await stateOf(db, raw, prob, d);
+    ok('  a problem case never gets the share ask (' + d + ')', g.step !== STEPS.REFERRAL_ASK && !g.referral.share_due, [g.step, g.hold]);
+  }
+
+  /* ONCE A SEASON: the same phone on another delivery after it was asked. */
+  const again = order(raw, { name: 'Lena Lark' });
   raw.prepare('UPDATE orders SET phone = ? WHERE id = ?').run(rowOf(raw, o).phone.replace(/[^0-9]/g, ''), again);
-  delivered(raw, again, b);
-  comm(raw, again, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T10:00:00.000Z', 'RECORDED');
-  f = await stateOf(db, raw, again);
-  eq('the same phone again this season: only thanked', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.THANK_YOU, 'ASKED_THIS_SEASON', false]);
-  ok('  in the plain thank-you words', /Thank you so much for taking the time to leave us a review/.test(f.text), f.text);
-  /* ... and next season, asked again. */
-  f = await stateOf(db, raw, again, '2027-09-20');
-  eq('  next season (from July) the ask is offered again', f.referral.stage, 'DUE');
-
-  /* Thanked before step 3 existed (or from the reviews screen): step 3 on its own, within the window. */
-  const old = order(raw, { name: 'Lena Lark' });
-  delivered(raw, old, b);
-  comm(raw, old, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
-  comm(raw, old, 'THANK_YOU_SENT', TODAY + 'T08:05:00.000Z');
-  f = await stateOf(db, raw, old);
-  eq('thanked, never asked: REFERRAL_ASK, the ask alone', [f.step, f.referral.ask_in_text], [STEPS.REFERRAL_ASK, true]);
-  ok('  the same words', /^Hi Ms\. Lark, this is Bray with High School Firewood\. Thank you so much for the review!/.test(f.text), f.text);
-  f = await stateOf(db, raw, old, addDays(YESTERDAY, WINDOW_DAYS + 2));
-  eq('  past the follow-up window it is not offered', [f.step, f.hold], [null, 'EXPIRED']);
-  const skipped = order(raw, { name: 'Sara Skip' });
-  delivered(raw, skipped, b);
-  comm(raw, skipped, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
-  comm(raw, skipped, 'THANK_YOU_SENT', TODAY + 'T08:05:00.000Z');
-  comm(raw, skipped, FOLLOW_UP_SKIPPED, TODAY + 'T08:10:00.000Z', 'SKIPPED_ALL', 'Skipped from Follow-up texts by Bray');
-  f = await stateOf(db, raw, skipped);
-  eq('  Skip (the whole delivery) passes step 3 over too', [f.step, f.hold], [null, 'ALREADY_REVIEWED']);
-
-  /* A poor review: no cheerful thank-you, no ask. */
-  const poor = order(raw, { name: 'Pete Poor' });
-  delivered(raw, poor, b);
-  ins(raw, 'review_events', { id: 'rev_poor', source: 'GOOGLE', rating: 2, review_date: TODAY, imported_at: ts });
-  ins(raw, 'review_matches', { id: 'rm_poor', review_event_id: 'rev_poor', order_id: poor, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: ts });
-  f = await stateOf(db, raw, poor);
-  ok('a 2-star review is never asked for referrals', f.step !== STEPS.REFERRAL_ASK && !f.referral.ask_in_text && f.referral.stage !== 'DUE', f.referral);
+  delivered(raw, again, b, addDays(TODAY, 7));
+  comm(raw, again, 'REVIEW_ALREADY_REVIEWED', addDays(TODAY, 8) + 'T16:00:00.000Z', 'RECORDED');
+  f = await stateOf(db, raw, again, addDays(TODAY, 20));
+  eq('the same phone again this season: never asked twice', [f.step, f.referral.stage], [null, 'ASKED_THIS_SEASON']);
+  eq('  next season (from July) it is offered again', (await stateOf(db, raw, again, '2027-09-20')).referral.stage === 'ASKED_THIS_SEASON', false);
 
   /* The driver at the door. */
   const yes = order(raw, { name: 'Yolanda Yes' });
   note(delivered(raw, yes, b), { answer: 'YES', sent: true, asked: true });
   f = await stateOf(db, raw, yes);
-  eq('door yes: said once, and straight to the names question (the check-in is still step 1)',
-    [f.step, f.referral.stage, f.referral.door_words, f.referral.names_open], [STEPS.FOLLOW_UP, 'DOOR_YES', 'Asked at the door: said yes.', true]);
+  eq('door yes: said once, the names question open now, and the check-in is still step 1',
+    [f.step, f.referral.door_words, f.referral.names_open], [STEPS.FOLLOW_UP, 'Asked at the door: said yes.', true]);
+  comm(raw, yes, FOLLOW_UP_SENT, CHECK_IN_AT);
+  comm(raw, yes, OUTCOMES.ALL_GOOD, TODAY + 'T18:00:00.000Z', 'SENT');
+  comm(raw, yes, 'REVIEW_REQUEST_SENT', TODAY + 'T18:05:00.000Z');
+  eq('  and the day-8 card still comes', (await stateOf(db, raw, yes, DAY7)).step, STEPS.REFERRAL_ASK);
   const no = order(raw, { name: 'Nina No' });
   note(delivered(raw, no, b), { answer: 'NO', sent: false, asked: true });
   comm(raw, no, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
-  f = await stateOf(db, raw, no);
-  eq('door no: said once, no names question, and the thank-you does not ask',
-    [f.step, f.referral.door_words, f.referral.names_open, f.referral.ask_in_text], [STEPS.THANK_YOU, 'Asked at the door: said no.', false, false]);
-  const away = order(raw, { name: 'Abby Away' });
-  note(delivered(raw, away, b), { answer: 'YES', sent: true, asked: false });
-  f = await stateOf(db, raw, away);
-  eq('nobody home, the driver texted our information: counted as asked, no names question',
-    [f.referral.stage, f.referral.door_words, f.referral.names_open], ['DOOR_TEXTED', 'The driver texted our information (nobody was home).', false]);
+  f = await stateOf(db, raw, no, DAY7);
+  eq('door no: said once, no names question, no day-8 text', [f.step, f.referral.door_words, f.referral.names_open], [null, 'Asked at the door: said no.', false]);
 
-  /* The queue counts step 3. */
-  const q = await followUpQueue(db, { today: TODAY, actor: 'BRAY' });
-  ok('the queue counts referral asks on their own', q.by_step.REFERRAL_ASK === 1 && q.items.some((i) => i.order_id === old && i.step === STEPS.REFERRAL_ASK), q.by_step);
+  /* Skip passes it over. */
+  const skipped = order(raw, { name: 'Sara Skip' });
+  delivered(raw, skipped, b);
+  comm(raw, skipped, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
+  comm(raw, skipped, FOLLOW_UP_SKIPPED, TODAY + 'T08:10:00.000Z', 'SKIPPED_ALL', 'Skipped from Follow-up texts by Bray');
+  eq('Skip (the whole delivery) passes step 3 over too', (await stateOf(db, raw, skipped, DAY7)).step, null);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

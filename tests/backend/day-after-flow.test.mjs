@@ -33,7 +33,7 @@ import { dayAfterDueDate, isDayAfterDue, completeDayOf, deliveredWhen, overdueWo
          STEPS, WINDOW_DAYS } from '../../functions/_lib/customer-follow-up.mjs';
 import { REVIEW_LINK, reviewRequestText } from '../../functions/_lib/review-request.mjs';
 import { thankYouText } from '../../functions/_lib/review-match.mjs';
-import { referralAskText } from '../../functions/_lib/referral-followup.mjs';
+import { shareAskText } from '../../functions/_lib/referral-followup.mjs';
 import { resolveRecovery, RESOLUTIONS } from '../../functions/_lib/service-recovery-close.mjs';
 import { ownerOf, AREAS, OWNERS } from '../../functions/_lib/task-ownership.mjs';
 const messagesApi = await import('../../functions/api/operator/messages.js');
@@ -208,15 +208,19 @@ console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, 
   const a = delivery(raw, { name: 'Nancy Fields', title: 'Ms.' });
   const b = delivery(raw, { name: 'Pat Plain', service: 'DUMPED', driver: 'Conrad Fixture', completeAt: null });
   await send(db, 'BRAY', a, 'FOLLOW_UP_SENT', 'x');
+  /* followup-seq-2: the review ask comes with a happy answer; Already left a review gets no text at all. */
+  await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: a, outcome: 'ALL_GOOD' } });
   await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: b, review: 'ALREADY_REVIEWED' } });
   const q = await queue(db, 'BRAY', SUN);
-  const texts = q.items.map((i) => i.draft);
-  const review = itemOf(q, a)[0], thank = itemOf(q, b)[0];
-  eq('the steps are the review request and a thank-you', [review.type, thank.type], ['REVIEW_REQUEST', 'THANK_YOU']);
-  const all = [...texts, reviewRequestText(), thankYouText('Nancy Fields', 'BRAY', 'Ms.')];
+  const texts = q.items.map((i) => i.draft).filter(Boolean);
+  const review = itemOf(q, a)[0];
+  eq('the steps: Happy brings the review request; Already left a review brings nothing today (no thank-you)',
+    [review.type, itemOf(q, b).length], ['REVIEW_REQUEST', 0]);
+  const thank = { draft: shareAskText({ customer_name: 'Pat Plain' }, 'BRAY') };
+  const all = [...texts, reviewRequestText(), thank.draft];
   ok('11. no placeholder, bracket, em dash or half-written word in any of them', all.every((t) => typeof t === 'string' && !UNFINISHED.test(t)), all.filter((t) => UNFINISHED.test(t)));
-  eq('22. the review text is the owner\'s, word for word', review.draft,
-    "Thanks again for choosing High School Firewood. If you have a minute, we'd really appreciate an honest Google review about your experience: https://g.page/r/CfjM3MezTkQxEBM/review");
+  eq('22. the review text is Lyle\'s, word for word (followup-seq-2)', review.draft,
+    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!");
   eq('22. the link is the one canonical constant', REVIEW_LINK, 'https://g.page/r/CfjM3MezTkQxEBM/review');
   eq('    and it appears exactly once in the request', review.draft.split(REVIEW_LINK).length - 1, 1);
   const server = [...walk(join(ROOT, 'functions')), ...walk(join(ROOT, 'operator')), ...walk(join(ROOT, 'workers'))]
@@ -228,8 +232,8 @@ console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, 
   ok('24. no incentive wording to the customer (no discount, free, bonus, gift, credit, $, coupon, reward, enter to win)',
     !/discount|free|bonus|gift|credit|\$|coupon|reward|win\b|raffle|off your|% off/i.test(all.join(' ')), all.filter((t) => /discount|free|bonus|gift|credit|\$|coupon|reward/i.test(t)));
   ok('    nor a request for particular content (mention, driver, name)', !/mention|by name|driver/i.test(review.draft));
-  ok('    the thank-you is step 3, the owner\'s referral ask: no incentive, nothing about the driver',
-    /Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood\? Here's our contact info: highschoolfirewood\.com, \(404\) 698-1463\.$/.test(thank.draft) &&
+  ok('    step 3, the share ask, is Lyle\'s words: no incentive, nothing about the driver',
+    /Thanks for supporting our students!$/.test(thank.draft) && /highschoolfirewood\.com or \(404\) 698-1463\./.test(thank.draft) &&
     !/\$|free|discount|driver|Silas|Conrad/i.test(thank.draft), thank.draft);
 }
 function walk(dir) {
@@ -273,14 +277,15 @@ console.log('\n== 12-16. opening and copying record nothing; I SENT IT records; 
   const ids = [];
   for (let i = 0; i < 6; i++) ids.push(delivery(raw2, { name: 'Cust' + i + ' Test' }));
   await send(db2, 'BRAY', ids[0], 'FOLLOW_UP_SENT', 'x');                       // review step next
-  await call(commsApi, 'Post', db2, { who: 'BRAY', body: { order_id: ids[1], review: 'ALREADY_REVIEWED' } });   // thank-you next
+  await call(commsApi, 'Post', db2, { who: 'BRAY', body: { order_id: ids[1], review: 'ALREADY_REVIEWED' } });   // nothing until day 8
   await call(commsApi, 'Post', db2, { who: 'BRAY', body: { order_id: ids[2], outcome: 'PROBLEM' } });            // issue
   const q2 = await queue(db2, 'BRAY', SUN);
   const per = new Map();
   for (const it of q2.items) per.set(it.order_id, (per.get(it.order_id) || 0) + 1);
   ok('16. exactly one item per delivery across all three steps', [...per.values()].every((n) => n === 1) && per.size === q2.items.length, [...per.entries()]);
-  eq('    a check-in done, a thank-you owed, and an issue each show their one step (or none)', [itemOf(q2, ids[0])[0].type, itemOf(q2, ids[1])[0].type, itemOf(q2, ids[2]).length],
-    ['REVIEW_REQUEST', 'THANK_YOU', 0]);
+  eq('    a check-in done (waiting for their answer), already reviewed (nothing until day 8), and an issue each show their one step (or none)',
+    [itemOf(q2, ids[0])[0].type, itemOf(q2, ids[0])[0].awaiting_answer, itemOf(q2, ids[1]).length, itemOf(q2, ids[2]).length],
+    ['REVIEW_REQUEST', true, 0, 0]);
 }
 
 /* =================================================================== 17. OVERDUE WORDING */
@@ -346,49 +351,48 @@ console.log('\n== 18-20. CUSTOMER HAS AN ISSUE: one case, ranked first; it pause
 }
 function todayDate() { return businessToday(); }
 
-/* =================================================================== 21. ALREADY REVIEWED + THANK-YOU */
-console.log('\n== 21. ALREADY REVIEWED stops the requests and makes ONE thank-you due ==');
+/* =================================================================== 21. ALREADY REVIEWED: no text, then day 8 */
+console.log('\n== 21. ALREADY REVIEWED stops the request; NO text (Lyle thanks them in Google); the share ask a week after the check-in ==');
 {
   const { raw, db } = world();
   const o = delivery(raw, { name: 'Nancy Fields', title: 'Ms.' });
   await send(db, 'BRAY', o, 'FOLLOW_UP_SENT', 'x');
-  eq('before: the review request is next', itemOf(await queue(db, 'BRAY', SUN), o)[0].type, 'REVIEW_REQUEST');
+  /* The send is stamped with the real clock; these fixtures live in 2031, so the check-in is put on the fixture Sunday. */
+  raw.prepare("UPDATE communication_events SET occurred_at = ? WHERE order_id = ? AND type = 'FOLLOW_UP_SENT'").run(SUN + 'T14:00:00.000Z', o);
+  const before = itemOf(await queue(db, 'BRAY', SUN), o)[0];
+  eq('before: waiting for their answer, no words yet', [before.type, before.awaiting_answer, before.draft], ['REVIEW_REQUEST', true, null]);
   const mark = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: o, review: 'ALREADY_REVIEWED' } });
-  eq('marked (not a send, so no confirm needed)', mark.status, 200);
-  let it = itemOf(await queue(db, 'BRAY', SUN), o);
-  eq('the request stops and a thank-you is due, once', it.map((i) => i.type), ['THANK_YOU']);
-  eq('   in the words of step 3, the referral ask (referral-followup-1), signed by Bray', it[0].draft, referralAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'BRAY'));
-  ok('   which opens with the greeting and Bray\'s name', /^Hi Ms\. Fields, this is Bray with High School Firewood\. Thank you so much for the review!/.test(it[0].draft), it[0].draft);
-  eq('   Lyle sees it signed by Lyle', itemOf(await queue(db, 'OPERATOR', SUN), o)[0].draft, referralAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'OPERATOR'));
-  eq('   and Lyle sees the same one', itemOf(await queue(db, 'OPERATOR', SUN), o).map((i) => i.type), ['THANK_YOU']);
+  eq('Already left a review (not a send, so no confirm needed)', mark.status, 200);
+  eq('   nothing to send today: no review ask, no thank-you', [itemOf(await queue(db, 'BRAY', SUN), o).length, itemOf(await queue(db, 'OPERATOR', SUN), o).length], [0, 0]);
   const m2 = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: o, review: 'ALREADY_REVIEWED' } });
   ok('   marking it twice records one mark', m2.data.already === true && comms(raw, o, 'REVIEW_ALREADY_REVIEWED').length === 1);
-  const sent = await send(db, 'BRAY', o, 'THANK_YOU_SENT', it[0].draft);
-  eq('sending the thank-you records it', sent.status, 200);
-  eq('   and, since its words were the ask, one REFERRAL_ASK_SENT beside it', comms(raw, o, 'REFERRAL_ASK_SENT').length, 1);
-  eq('   and then nothing is owed for that delivery, ever', itemOf(await queue(db, 'BRAY', SUN), o).length, 0);
-  eq('   a second thank-you is refused as already sent', (await send(db, 'OPERATOR', o, 'THANK_YOU_SENT', 'x')).data.already, true);
-  eq('   and records no second ask', comms(raw, o, 'REFERRAL_ASK_SENT').length, 1);
-  eq('   no review request is ever recorded for them', comms(raw, o, 'REVIEW_REQUEST_SENT').length, 0);
+  const st = (await call(orderApi, 'Get', db, { path: '/orders/' + o, params: { orderId: o } })).data.follow_up;
+  eq('   the order says the share ask comes a week after the check-in', [st.hold, st.referral.share_due], ['SHARE_LATER', addDays(SUN, 7)]);
+  eq('   six days after the check-in: still nothing', itemOf(await queue(db, 'BRAY', addDays(SUN, 6)), o).length, 0);
+  const it = itemOf(await queue(db, 'BRAY', addDays(SUN, 7)), o);
+  eq('   seven days after it (day 8): step 3, the share ask', it.map((i) => i.type), ['REFERRAL_ASK']);
+  eq('   in Lyle\'s words, signed by Bray', it[0].draft, shareAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'BRAY'));
+  ok('   "it\'s Bray"', /^Hi Ms\. Fields, it's Bray with High School Firewood\. Hope you've been enjoying your firewood this past week!/.test(it[0].draft), it[0].draft);
+  eq('   and Lyle sees it signed by Lyle', itemOf(await queue(db, 'OPERATOR', addDays(SUN, 7)), o)[0].draft, shareAskText({ customer_name: 'Nancy Fields', title: 'Ms.' }, 'OPERATOR'));
+  const sent = await send(db, 'BRAY', o, 'REFERRAL_ASK_SENT', it[0].draft);
+  eq('sending it records it', sent.status, 200);
+  eq('   and then nothing is owed for that delivery', itemOf(await queue(db, 'BRAY', addDays(SUN, 7)), o).length, 0);
+  eq('   a second share ask is refused as already sent', (await send(db, 'OPERATOR', o, 'REFERRAL_ASK_SENT', 'x')).data.already, true);
+  eq('   no review request and no thank-you was ever recorded for them', comms(raw, o, 'REVIEW_REQUEST_SENT').length + comms(raw, o, 'THANK_YOU_SENT').length, 0);
 
-  /* a MATCHED review does the same without anybody marking it */
+  /* a MATCHED review does the same without anybody marking it (no check-in: day 8 counts from the delivery) */
   const m = delivery(raw, { name: 'Mara Matched' });
   ins(raw, 'review_events', { id: 'rev_m', source: 'GOOGLE', rating: 5, imported_at: NOW });
   ins(raw, 'review_matches', { id: 'mat_m', review_event_id: 'rev_m', order_id: m, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: NOW });
-  eq('a review MATCHED to a delivery makes the same single thank-you due', itemOf(await queue(db, 'BRAY', SUN), m).map((i) => i.type), ['THANK_YOU']);
-  await send(db, 'BRAY', m, 'THANK_YOU_SENT', 'x');
-  eq('   and sending it also closes the review\'s own one-per-review record', raw.prepare('SELECT COUNT(*) n FROM review_thankyous WHERE review_event_id = ?').get('rev_m').n, 1);
-  /* A thank-you sent with other words (here 'x') did not ask: step 3 is offered on its own, once. */
-  eq('   thanked in other words, never asked: step 3 on its own, the referral ask', itemOf(await queue(db, 'BRAY', SUN), m).map((i) => i.type), ['REFERRAL_ASK']);
-  await send(db, 'BRAY', m, 'REFERRAL_ASK_SENT', referralAskText({ customer_name: 'Mara Matched' }, 'BRAY'));
-  eq('   and once it is sent nothing more is owed', itemOf(await queue(db, 'BRAY', SUN), m).length, 0);
-  eq('   a second ask is refused as already sent', (await send(db, 'OPERATOR', m, 'REFERRAL_ASK_SENT', 'x')).data.already, true);
+  eq('a review MATCHED to a delivery: no thank-you text, the share ask on day 8', [itemOf(await queue(db, 'BRAY', SUN), m).length,
+    itemOf(await queue(db, 'BRAY', addDays(SAT, 8)), m).map((i) => i.type)], [0, ['REFERRAL_ASK']]);
   const poor = delivery(raw, { name: 'Pia Poor' });
   ins(raw, 'review_events', { id: 'rev_p', source: 'GOOGLE', rating: 2, imported_at: NOW });
   ins(raw, 'review_matches', { id: 'mat_p', review_event_id: 'rev_p', order_id: poor, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: NOW });
-  ok('   a poor review never gets the cheerful thank-you (it has its own real-reply card)', !itemOf(await queue(db, 'BRAY', SUN), poor).some((i) => i.type === 'THANK_YOU'));
+  ok('   a poor review never gets a cheerful text (it has its own real-reply card), and no share ask',
+    !itemOf(await queue(db, 'BRAY', addDays(SAT, 8)), poor).some((i) => i.type === 'THANK_YOU' || i.type === 'REFERRAL_ASK'));
   const driverSaid = delivery(raw, { name: 'Dora Door', review: { outcome: 'ALREADY REVIEWED', detail: '' } });
-  ok('   a customer who told the driver they had reviewed is not asked, and gets no second thank-you', !itemOf(await queue(db, 'BRAY', SUN), driverSaid).some((i) => i.type !== 'FOLLOW_UP'));
+  ok('   a customer who told the driver they had reviewed is not asked, and gets no text that day', !itemOf(await queue(db, 'BRAY', SUN), driverSaid).length);
 }
 
 /* =================================================================== the driver at the door */
@@ -402,7 +406,8 @@ console.log('\n== the driver asking in person is context, never a block ==');
   const it = itemOf(q, asked)[0];
   ok('asked in person: the request is still offered', it && it.type === 'REVIEW_REQUEST', it && it.type);
   ok('   with the context shown', /Silas asked in person yesterday, and they opened the review page\./.test(it.in_person_says), it.in_person_says);
-  eq('declined at the door: not asked', itemOf(q, declined).length, 0);
+  const dec = itemOf(q, declined)[0];
+  ok('declined at the door: no review words, only How did they answer? (it decides step 3)', dec && dec.awaiting_answer && !dec.draft, dec);
 }
 
 /* =================================================================== the review link the driver already sent */
@@ -427,9 +432,11 @@ console.log('\n== the driver already texted the review link: no second ask, only
 
   for (const [label, id] of [['ready, QR shown', qr], ['scanned on the spot', scanned], ['the driver said they would, then un-sent it', unsent]]) {
     const it = itemOf(q, id)[0];
-    ok(label + ': NOT a sent link, the request is still offered with its words', it && it.type === 'REVIEW_REQUEST' && !it.link_already_sent && !!it.draft, it);
+    ok(label + ': NOT a sent link; waiting for their answer, no words until Happy', it && it.type === 'REVIEW_REQUEST' && !it.link_already_sent && it.awaiting_answer && !it.draft, it);
   }
-  eq('asked but declined at the door: not asked (unchanged)', itemOf(q, declined).length, 0);
+  ok('asked but declined at the door: no review words', itemOf(q, declined).every((i) => !i.draft));
+  await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: qr, outcome: 'ALL_GOOD' } });
+  ok('   QR shown, then Happy: the review ask with its words', !!(itemOf(await queue(db, 'BRAY', TUE), qr)[0] || {}).draft);
 
   const nop = itemOf(q, nophone)[0];
   ok('did not have their phone, link texted: the review request is not due again, no words are prepared', nop && nop.type === 'REVIEW_REQUEST' && nop.link_already_sent === true && !nop.draft && !nop.auto_draft, nop);
@@ -459,7 +466,7 @@ console.log('\n== the driver already texted the review link: no second ask, only
   ok('   and it comes back tomorrow, still with nothing to send', back && back.link_already_sent && !back.draft, back);
   await call(commsApi, 'Post', db, { path: '/comms', who: 'BRAY', body: { order_id: nophone, review: 'ALREADY_REVIEWED' } });
   const afterReviewed = itemOf(await queue(db, 'BRAY', '2031-05-21'), nophone);
-  ok('ALREADY REVIEWED: the request is gone and one thank-you is owed instead', afterReviewed.length === 1 && afterReviewed[0].type === 'THANK_YOU', afterReviewed.map((i) => i.type));
+  ok('ALREADY REVIEWED: the request is gone, and no thank-you is owed (followup-seq-2)', !afterReviewed.some((i) => i.type === 'THANK_YOU' || i.type === 'REVIEW_REQUEST'), afterReviewed.map((i) => i.type));
 
   /* A person who already recorded the request as sent keeps the older stage (REQUEST_SENT outranks the driver's link). */
   const both = delivery(raw, { name: 'Bo Both', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
@@ -520,8 +527,8 @@ console.log('\n== the owner: one follow-ups card for Bray AND Lyle, on top, neve
   ok('   (and the cap really was in play)', busyTrucks >= 40 || (busy.needs_more || busy.more || 0) > 0 || (busy.needs_you || []).length >= 40, (busy.needs_you || []).length);
 }
 
-/* =================================================================== step 3: ask for referrals (referral-followup-1) */
-console.log('\n== step 3: the referral ask, once a season; the driver at the door; the names they gave ==');
+/* =================================================================== the sequence: wait, Happy, review ask; a week later, share */
+console.log('\n== followup-seq-2: waiting for the answer, Happy then the review text (found later), day 8 the share ask, once a season; the door; the names ==');
 {
   const { raw, db } = world();
   const leadsApi = await import('../../functions/api/operator/referral-leads.js');
@@ -529,33 +536,58 @@ console.log('\n== step 3: the referral ask, once a season; the driver at the doo
     route_stop_id: 'stp_' + id, event_type: 'NOTE', event_payload_json: JSON.stringify({ kind: 'REFERRAL_ASK', at, ...payload }),
     client_created_at: at, server_received_at: at });
   const mark = (id) => call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: id, review: 'ALREADY_REVIEWED' } });
+  /* Sends are stamped with the real clock; these fixtures live in 2031, so each is put on its fixture day. */
+  const pin = (id, type, at) => raw.prepare('UPDATE communication_events SET occurred_at = ? WHERE order_id = ? AND type = ?').run(at, id, type);
+  const TUE = addDays(SUN, 2), DAY8 = addDays(SUN, 7);
 
-  /* The same customer (one phone) on two deliveries this season: asked on the first, only thanked on the second. */
+  /* One customer, the whole way. */
   const first = delivery(raw, { name: 'Rhea Repeat', phone: '404-555-7001', day: SAT });
-  await send(db, 'BRAY', first, 'FOLLOW_UP_SENT', 'x'); await mark(first);
-  const ask = itemOf(await queue(db, 'BRAY', SUN), first)[0];
-  ok('the first thank-you of the season is the ask', ask && ask.type === 'THANK_YOU' && ask.referral_ask === true && /share our information/.test(ask.draft), ask);
-  await send(db, 'BRAY', first, 'THANK_YOU_SENT', ask.draft);
-  /* The send is stamped with the real clock; these fixtures live in 2031, so the ask is put on the fixture Sunday. */
-  raw.prepare("UPDATE communication_events SET occurred_at = ? WHERE order_id = ? AND type = 'REFERRAL_ASK_SENT'").run(SUN + 'T14:00:00.000Z', first);
+  await send(db, 'BRAY', first, 'FOLLOW_UP_SENT', 'x'); pin(first, 'FOLLOW_UP_SENT', SUN + 'T14:00:00.000Z');
+  const waiting = itemOf(await queue(db, 'BRAY', MON), first)[0];
+  ok('after the check-in she stays on Follow-up texts, WAITING FOR THEIR ANSWER, with no words to send',
+    waiting && waiting.type === 'REVIEW_REQUEST' && waiting.awaiting_answer === true && !waiting.draft && !waiting.blocked_reason && /^Waiting for their answer/.test(waiting.why_due), waiting);
+  ok('   still there two days later, when her reply comes', (itemOf(await queue(db, 'BRAY', TUE), first)[0] || {}).awaiting_answer === true);
+  const happy = await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: first, outcome: 'ALL_GOOD' } });
+  eq('Happy is recorded (not a send)', happy.status, 200);
+  const ask = itemOf(await queue(db, 'BRAY', TUE), first)[0];
+  eq('   and the review text is right there', [ask.type, ask.awaiting_answer, ask.draft], ['REVIEW_REQUEST', false, reviewRequestText()]);
+  eq('   Lyle finds the same text', itemOf(await queue(db, 'OPERATOR', TUE), first)[0].draft, reviewRequestText());
+  await send(db, 'BRAY', first, 'REVIEW_REQUEST_SENT', ask.draft);
+  eq('the review ask sent: nothing owed until a week after the check-in', [itemOf(await queue(db, 'BRAY', TUE), first).length,
+    itemOf(await queue(db, 'BRAY', addDays(SUN, 6)), first).length], [0, 0]);
+  const share = itemOf(await queue(db, 'BRAY', DAY8), first);
+  eq('   exactly seven days after the check-in: the share ask', share.map((i) => [i.type, i.draft]), [['REFERRAL_ASK', shareAskText({ customer_name: 'Rhea Repeat' }, 'BRAY')]]);
+  await send(db, 'BRAY', first, 'REFERRAL_ASK_SENT', share[0].draft); pin(first, 'REFERRAL_ASK_SENT', DAY8 + 'T15:00:00.000Z');
+  eq('   sent once', comms(raw, first, 'REFERRAL_ASK_SENT').length, 1);
   const second = delivery(raw, { name: 'Rhea Repeat', phone: '(404) 555-7001', day: MON });
   await mark(second);
-  const thanks = itemOf(await queue(db, 'BRAY', '2031-05-20'), second)[0];
-  ok('a second delivery the same season: only thanked, never asked twice', thanks && thanks.type === 'THANK_YOU' && !thanks.referral_ask &&
-    thanks.draft === thankYouText('Rhea Repeat', 'BRAY'), thanks);
+  ok('a second delivery the same season: never asked twice',
+    !itemOf(await queue(db, 'BRAY', addDays(MON, 9)), second).some((i) => i.type === 'REFERRAL_ASK') &&
+    (await followUpFor(db, raw.prepare('SELECT * FROM orders WHERE id = ?').get(second), { today: addDays(MON, 9) })).referral.stage === 'ASKED_THIS_SEASON');
+
+  /* A problem never gets day 8. */
+  const sore = delivery(raw, { name: 'Sol Sore', phone: '404-555-7009' });
+  await send(db, 'BRAY', sore, 'FOLLOW_UP_SENT', 'x'); pin(sore, 'FOLLOW_UP_SENT', SUN + 'T14:00:00.000Z');
+  await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: sore, outcome: 'PROBLEM' } });
+  raw.prepare("UPDATE service_recovery SET status = 'FULFILLED' WHERE original_order_id = ?").run(sore);
+  await call(commsApi, 'Post', db, { who: 'BRAY', body: { order_id: sore, outcome: 'ALL_GOOD' } });
+  for (const d of [DAY8, addDays(SUN, 10), addDays(SUN, 20)]) {
+    ok('a problem case never gets the share ask, even after a later Happy (' + d + ')', !itemOf(await queue(db, 'BRAY', d), sore).some((i) => i.type === 'REFERRAL_ASK'));
+  }
 
   /* The driver asked at the door. */
   const yes = delivery(raw, { name: 'Yara Yes', phone: '404-555-7002' });
-  doorNote(yes, { answer: 'YES', sent: false });
+  doorNote(yes, { answer: 'YES', sent: true });
   const no = delivery(raw, { name: 'Noel No', phone: '404-555-7003' });
   doorNote(no, { answer: 'NO', sent: false });
   await mark(yes); await mark(no);
   const fy = (await call(orderApi, 'Get', db, { path: '/orders/' + yes, params: { orderId: yes } })).data.follow_up;
-  eq('door yes: "Asked at the door: said yes", straight to the names question, and the thank-you is not the ask again',
-    [fy.referral.door_words, fy.referral.names_open, fy.referral.ask_in_text, fy.text], ['Asked at the door: said yes.', true, false, thankYouText('Yara Yes', 'BRAY')]);
+  eq('door yes: "Asked at the door: said yes", the names question open at once, no text today',
+    [fy.referral.door_words, fy.referral.names_open, fy.text], ['Asked at the door: said yes.', true, null]);
+  eq('   and the day-8 card still comes', itemOf(await queue(db, 'BRAY', addDays(SAT, 8)), yes).map((i) => i.type), ['REFERRAL_ASK']);
   const fn = (await call(orderApi, 'Get', db, { path: '/orders/' + no, params: { orderId: no } })).data.follow_up;
-  eq('door no: "Asked at the door: said no", no ask and no names question', [fn.referral.door_words, fn.referral.names_open, fn.referral.ask_in_text],
-    ['Asked at the door: said no.', false, false]);
+  eq('door no: "Asked at the door: said no", no names question', [fn.referral.door_words, fn.referral.names_open], ['Asked at the door: said no.', false]);
+  eq('   and no day-8 card', itemOf(await queue(db, 'BRAY', addDays(SAT, 8)), no).length, 0);
 
   /* They gave us names. */
   const add = await call(commsApi, 'Post', db, { who: 'OPERATOR', body: { order_id: yes, referral_leads: [

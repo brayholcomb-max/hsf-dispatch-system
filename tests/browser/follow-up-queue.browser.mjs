@@ -245,8 +245,10 @@ ok('VIEW ALL opens the whole list', await waitFor(`document.querySelectorAll('[d
   ok('  the first row is the customer HSF had to fix something for',
      /had to fix something for them/i.test(first), first.slice(0, 260));
   /* customer-messaging-1 (owner rule 2026-10-06): each follow-up is one compact row and its words sit behind MORE. */
-  ok('  each row carries the message already written (behind MORE)',
-     await js(`document.querySelectorAll('[data-followup] .msgq-text').length === ${TOTAL}`));
+  /* followup-seq-2: a customer waiting to answer the check-in has no words yet; every check-in row does. */
+  ok('  each check-in row carries the message already written (behind MORE)',
+     await js(`(function(){ var rs = document.querySelectorAll('[data-followup][data-type="FOLLOW_UP"]');
+       return rs.length > 0 && [].every.call(rs, function (r) { return !!r.querySelector('.msgq-text'); }); })()`));
   ok('  and says who delivered it', /Delivered by Bowmanzz/.test(first), first.slice(0, 260));
   ok('  and how late', /\d+ DAYS? OVERDUE|Due today/.test(first), first.slice(0, 260));
   ok('  with TEXT as the one primary action',
@@ -351,14 +353,14 @@ await chrome.screenshot('fq-queue-after-390');
   const d = await call('/api/operator/orders/' + quiet);
   ok('  it is simply what happened', d.data.follow_up.outcome === 'FOLLOW_UP_NO_REPLY',
      d.data.follow_up);
-  ok('  and it never blocks that customer being asked for a review',
-     d.data.follow_up.step === 'REVIEW_REQUEST' && d.data.follow_up.review_state === 'REQUEST_DUE', d.data.follow_up);
-  /* THE CUSTOMER CARD (follow-up-card-1): an answer already on the record is not asked again; step 2 is the review ask. */
+  /* followup-seq-2 (Lyle 2026-10-21): no reply yet is still waiting; the review ask goes only after a happy answer. */
+  ok('  and the customer stays on the list, waiting for their answer, with no review words',
+     d.data.follow_up.step === 'REVIEW_REQUEST' && d.data.follow_up.awaiting_answer === true && !d.data.follow_up.text, d.data.follow_up);
   await js(`window.__hsfOpenPath('follow', ${JSON.stringify(quiet)}); 1`);
-  ok('  on the Follow-up texts page: Step 2 of 3, the review ask straight away (no How did they answer?)',
+  ok('  on the Follow-up texts page: Step 2 of 3, Waiting for their answer, How did they answer?',
     await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run[data-run="follow"]'); return p && p.getAttribute('data-order') === ${JSON.stringify(quiet)} &&
-      p.getAttribute('data-kind') === 'send' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' &&
-      !document.getElementById('ccQuestion') && /g\\.page\\/r\\//.test((document.getElementById('runText')||{}).textContent||''); })()`, 20000),
+      p.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' &&
+      !!document.getElementById('ccQuestion') && !!document.getElementById('ccWaiting') && !document.getElementById('runText'); })()`, 20000),
     await js(`(document.querySelector('#todayRunPg .run')||{}).innerText||''`));
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','messages-open'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
   await waitFor(`!!document.querySelector('.msgq-head')`, 20000);

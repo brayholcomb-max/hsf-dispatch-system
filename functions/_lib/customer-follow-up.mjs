@@ -15,20 +15,20 @@
  * (Saturday 9 PM ET would be due Monday). The day is businessDate(the COMPLETE instant) + 1, from
  * business-date.mjs.
  *
- * THE STEPS FOR ONE DELIVERY, in order, and only one at a time:
- *   FOLLOW_UP        the check-in ("How did everything go ...?"). Done when it is sent, skipped, or
+ * THE STEPS FOR ONE DELIVERY, in order, and only one at a time (followup-seq-2, Lyle 2026-10-21):
+ *   FOLLOW_UP        step 1, the check-in ("How did everything go ...?"). Done when it is sent, skipped, or
  *                    the customer answered (any answer). Snoozing it holds the whole delivery until
  *                    tomorrow.
- *   REVIEW_REQUEST   the neutral Google request (review-request.mjs). Offered when the check-in is
- *                    done and the delivery is eligible (review-consent.mjs). Never gated on a
- *                    positive reply.
- *   THANK_YOU        due once when the delivery is ALREADY REVIEWED by an Operator's mark or a
- *                    matched review. It replaces the check-in: someone who has already reviewed is
- *                    thanked, not quizzed. It is STEP 3 OF 3, ASK FOR REFERRALS (referral-followup-1, owner
- *                    2026-10-20): unless this customer was already asked this season (here or by the
- *                    driver at the door), the thank-you's words ARE the referral ask (referral-followup.mjs).
- *   REFERRAL_ASK     the ask on its own, for a reviewer who was thanked before the ask existed (or whose
- *                    thank-you went out from the reviews screen), within the window, once a season.
+ *   REVIEW_REQUEST   step 2. After the check-in the customer stays on Follow-up texts, WAITING FOR THEIR
+ *                    ANSWER (`awaiting_answer`, no text): How did they answer? Happy records ALL_GOOD and
+ *                    brings the review ask (review-request.mjs); Problem opens a service recovery; Already
+ *                    left a review records REVIEW_ALREADY_REVIEWED and sends nothing (Lyle thanks them in
+ *                    his Google reply). The review ask goes ONLY to a happy reply: the owner's decision, which
+ *                    reverses day-after-1's neutral, un-gated request (see review-request.mjs).
+ *   REFERRAL_ASK     step 3, ONE WEEK LATER: seven days after the check-in (eight after the delivery), the
+ *                    share ask (referral-followup.mjs), only for a happy customer or one who already
+ *                    reviewed; never after a problem, never twice a season, not after a door NO.
+ * THANK_YOU is no longer offered: a review is answered in Google, not by text.
  * An OPEN customer issue (service_recovery) hides every step: the service-recovery card on TODAY is
  * the one thing to do about that customer until it is resolved. Resolving it brings the review
  * request back; it is never sent by itself.
@@ -48,13 +48,12 @@ import { deliveredByMany, deliveredByWords, BASIS } from './delivered-by.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 import { salutationOrNull } from './customer-name.mjs';
 import { readConsent, suppressionFor } from './contact-consent.mjs';
-import { thankYouText } from './review-match.mjs';
 import { reviewRequestText } from './review-request.mjs';
 import { splitPartner, isZeroTrip, mentionedOrderIds } from './split-trips.mjs';
 import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferredUntil, reviewLinkRead, linkSentContext,
          REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, STAGES }
   from './review-consent.mjs';
-import { referralAskText, doorAskRead, doorAskWords, REFERRAL_ASK_SENT, REFERRAL_LEAD } from './referral-followup.mjs';
+import { shareAskText, doorAskRead, doorAskWords, REFERRAL_ASK_SENT, REFERRAL_LEAD } from './referral-followup.mjs';
 import { phoneKey } from './review-lineage.mjs';
 import { seasonOf } from './repeat-revenue.mjs';
 
@@ -81,6 +80,8 @@ export const STEPS = { FOLLOW_UP: 'FOLLOW_UP', REVIEW_REQUEST: 'REVIEW_REQUEST',
 export { REFERRAL_ASK_SENT };
 
 export const WINDOW_DAYS = 28;
+/* STEP 3 COMES ONE WEEK LATER: seven days after the check-in, eight after the delivery (Lyle 2026-10-21). */
+export const SHARE_AFTER_CHECK_IN_DAYS = 7;
 /* How far past the window we still COUNT what was not offered (so the number is bounded and honest). */
 export const EXPIRED_COUNT_DAYS = 56;
 
@@ -235,20 +236,14 @@ async function readFacts(db, orders) {
   return { attribution, evs, comms, recov, matches, asks };
 }
 
-/* EVERY REFERRAL ASK ON RECORD, BY PHONE (referral-followup-1): a card ask (REFERRAL_ASK_SENT) or the driver's at the
-   door (a NOTE { kind: 'REFERRAL_ASK' }), on any order. Few rows (one per customer per season at most), read once for
+/* EVERY SHARE ASK ON RECORD, BY PHONE (referral-followup-1; followup-seq-2: the driver's door ask no longer counts),
+   on any order. Few rows (one per customer per season at most), read once for
    the whole queue, so "never asked twice a season" holds across a customer's orders and across both apps. */
 async function seasonAsks(db) {
-  const [card, door] = await Promise.all([
-    db.prepare(
-      `SELECT c.order_id, o.phone, c.occurred_at AS at FROM communication_events c JOIN orders o ON o.id = c.order_id
-        WHERE c.type = ? AND c.status = 'SENT'`).bind(REFERRAL_ASK_SENT).all().catch(() => ({ results: [] })),
-    db.prepare(
-      `SELECT s.order_id, o.phone, COALESCE(c.client_created_at, c.server_received_at) AS at
-         FROM completion_events c JOIN route_stops s ON s.id = c.route_stop_id JOIN orders o ON o.id = s.order_id
-        WHERE c.event_type = 'NOTE' AND c.event_payload_json LIKE '%REFERRAL_ASK%'`).all().catch(() => ({ results: [] }))
-  ]);
-  return [...(card.results || []), ...(door.results || [])]
+  const card = await db.prepare(
+    `SELECT c.order_id, o.phone, c.occurred_at AS at FROM communication_events c JOIN orders o ON o.id = c.order_id
+      WHERE c.type = ? AND c.status = 'SENT'`).bind(REFERRAL_ASK_SENT).all().catch(() => ({ results: [] }));
+  return [...(card.results || [])]
     .map((r) => ({ order_id: r.order_id, phone_key: phoneKey(r.phone), day: businessDayOf(r.at) }))
     .filter((r) => r.phone_key && r.day);
 }
@@ -333,24 +328,36 @@ function stateFor(order, f, { today, actor }) {
   });
   const thank = thankYouStateFor({ reviewedMark, matchedReview, thanked });
 
-  /* ---- step 3: the referral ask (referral-followup-1) ---- */
+  /* ---- the answer to the check-in (followup-seq-2, Lyle 2026-10-21) ---- */
+  /* The LATEST answer decides: Happy after a fixed problem counts. Any problem, ever, rules out step 3. */
+  const happy = !!outcomeRow && outcomeRow.type === OUTCOMES.ALL_GOOD;
+  const problemEver = hadIssue || comms.some((c) => c.type === OUTCOMES.PROBLEM);
+  /* "Known to have left a review": marked ("Already left a review"), matched on or after the delivery and not a poor
+     one (a 1-3 star review gets a real reply), or told to the driver at the door. */
+  const reviewedAny = thank.state === 'DUE' || thank.state === 'SENT' || review.reviewed_by === 'DRIVER';
+
+  /* ---- step 3: one week later, ask them to share (followup-seq-2) ---- */
   const door = doorAskRead(evs.filter((e) => e.event_type === 'NOTE')
     .map((e) => ({ payload: payloadOf(e), at: e.client_at || e.server_at || null })));
   const askedHere = sentOf(REFERRAL_ASK_SENT);
   const key = phoneKey(order.phone);
   const season = seasonOf(today);
-  const askedSeason = !!askedHere || !!door ||
+  /* ONCE A SEASON: any share ask Lyle or Bray sent to this phone since July. The driver's ask at the door does not use
+     it up (a door yes still gets the day-8 text); a door NO does, for this delivery. */
+  const askedSeason = !!askedHere ||
     (!!key && (f.asks || []).some((a) => a.phone_key === key && seasonOf(a.day) === season));
-  /* "Known to have left a review": marked, or matched on or after the delivery, and not a poor one (a 1-3 star review
-     gets a real reply, never a cheerful ask). */
-  const reviewKnown = thank.state === 'DUE' || thank.state === 'SENT';
-  const referralDue = reviewKnown && !askedSeason && !issueOpen;
+  const doorYes = !!(door && door.asked && door.answer === 'YES');
+  const doorNo = !!(door && door.asked && door.answer === 'NO');
+  /* EIGHT DAYS AFTER THE DELIVERY: seven days after the check-in went out (the delivery day + 8 when none went). */
+  const checkInDay = sent ? businessDayOf(sent.occurred_at) : null;
+  const shareDue = checkInDay ? addDays(checkInDay, SHARE_AFTER_CHECK_IN_DAYS)
+    : (deliveredDate ? addDays(deliveredDate, SHARE_AFTER_CHECK_IN_DAYS + 1) : null);
+  const shareEligible = (happy || reviewedAny) && !problemEver && !doorNo && !askedSeason && !skippedAll;
   const leads = comms.filter((c) => c.type === REFERRAL_LEAD).map((c) => {
     let b = {}; try { b = JSON.parse(c.body_text || '{}') || {}; } catch { b = {}; }
     return { name: b.name || '', phone: b.phone || '', status: c.status || 'OPEN', at: c.occurred_at };
   });
-  /* "WHO DID YOU SHARE IT WITH?": after this card's ask went out, or when the driver heard yes at the door. */
-  const doorYes = !!(door && door.asked && door.answer === 'YES');
+  /* "WHO DID YOU SHARE IT WITH?": after the share ask went out, or when the driver heard yes at the door. */
   const namesOpen = !!askedHere || doorYes;
 
   const phone = order.phone || (match && match.review_phone) || null;
@@ -360,37 +367,43 @@ function stateFor(order, f, { today, actor }) {
   const notDelivered = blockers.includes('NOT_DELIVERED_YET') || blockers.includes('ARCHIVED');
   const tooSoon = blockers.includes('TOO_SOON');
   let step = null, hold = null, pending = null;
+  /* After the review step: the share ask on day 8, or why not. */
+  const afterReview = (whyNot) => {
+    if (shareEligible) { if (shareDue && today >= shareDue) pending = STEPS.REFERRAL_ASK; else hold = 'SHARE_LATER'; }
+    else hold = askedHere ? 'ASKED_TO_SHARE' : (problemEver ? 'PROBLEM' : whyNot);
+  };
   if (blockers.includes('ARCHIVED')) hold = 'ARCHIVED';
   else if (issueOpen) hold = 'OPEN_SERVICE_ISSUE';
-  /* A review exists (a mark, or one matched to this delivery): thank, do not quiz. A review is itself the proof of
-     delivery, so this does not wait on the order's status. */
-  else if (thank.state === 'DUE') pending = STEPS.THANK_YOU;
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
-  else if (review.reviewed_by) {
-    /* Thanked already, never asked: step 3 on its own (within the window, below). Skip / Skip all older pass it over. */
-    if (thank.state === 'SENT' && referralDue && !skippedAll) pending = STEPS.REFERRAL_ASK;
-    else hold = 'ALREADY_REVIEWED';
-  }
   else if (skippedAll) hold = 'SKIPPED';
+  /* ALREADY LEFT A REVIEW: no text at all (Lyle thanks them in his Google reply), straight on to the week-later ask. */
+  else if (review.reviewed_by) afterReview('ALREADY_REVIEWED');
   else if (!checkInDone) pending = STEPS.FOLLOW_UP;
-  else if (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.LINK_ALREADY_SENT) pending = STEPS.REVIEW_REQUEST;
-  else hold = review.stage;                                          // sent, declined, not now
-  if (pending === STEPS.THANK_YOU) step = pending;                  // owed once, whatever the delivery's age
-  else if (pending) {
+  /* WAITING FOR THEIR ANSWER: the check-in went out; the review ask waits for a happy reply, however late it comes. */
+  else if (!happy) {
+    if (review.stage === STAGES.REQUEST_SENT) hold = 'REQUEST_SENT';                 // sent before this rule existed
+    else if (review.stage === STAGES.NOT_NOW) hold = 'NOT_NOW';
+    else pending = STEPS.REVIEW_REQUEST;
+  }
+  else if (review.stage === STAGES.REQUEST_DUE) pending = STEPS.REVIEW_REQUEST;
+  else if (review.stage === STAGES.NOT_NOW) hold = 'NOT_NOW';
+  /* The request went, the driver already texted the link, or they declined at the door: on to step 3. */
+  else afterReview(review.stage);
+  if (pending) {
     if (tooSoon) hold = 'TOO_SOON';
     else if (expired) hold = 'EXPIRED';
     else if (pending === STEPS.FOLLOW_UP && snoozed) hold = 'SNOOZED';
     else step = pending;
   }
+  if (problemEver && hold === null && !step) hold = 'PROBLEM';
+  const awaitingAnswer = step === STEPS.REVIEW_REQUEST && !happy;
 
   const when = deliveredWhen(deliveredDate, today);
   const linkAlreadySent = step === STEPS.REVIEW_REQUEST && review.stage === STAGES.LINK_ALREADY_SENT;
-  const text = linkAlreadySent ? null : step === STEPS.FOLLOW_UP
+  const text = linkAlreadySent || awaitingAnswer ? null : step === STEPS.FOLLOW_UP
     ? followUpText({ order, actor, deliveredDate, today, driverFirstName: driverFirst, stacked })
     : (step === STEPS.REVIEW_REQUEST ? reviewRequestText()
-      : (step === STEPS.THANK_YOU
-        ? (referralDue ? referralAskText(order, actor) : thankYouText(order.customer_name, actor, order.title))
-        : (step === STEPS.REFERRAL_ASK ? referralAskText(order, actor) : null)));
+      : (step === STEPS.REFERRAL_ASK ? shareAskText(order, actor) : null));
 
   /* WHEN THE LINK WENT: the day the driver texted it (its own stamp, else when HSF heard), said the usual way. */
   const linkDay = linkRead.at ? businessDate(Date.parse(linkRead.at)) : null;
@@ -430,12 +443,15 @@ function stateFor(order, f, { today, actor }) {
     review_sent_at: (sentOf(REVIEW_REQUEST_SENT) || {}).occurred_at || null,
     thank_you: thank, thank_you_review_event_id: thank.review_event_id || null,
     thank_you_sent_at: (sentOf(THANK_YOU_SENT) || {}).occurred_at || null,
-    /* STEP 3 (referral-followup-1). `ask_in_text`: the words above are the referral ask, so I sent it records
-       REFERRAL_ASK_SENT as well. `door_words`: what the driver heard at the door, said once. */
+    /* WAITING FOR THEIR ANSWER (followup-seq-2): the check-in went out and nobody has said how they answered. */
+    awaiting_answer: awaitingAnswer, happy, problem: problemEver,
+    /* STEP 3, ONE WEEK LATER (followup-seq-2). `share_due`: the day it is offered. `door_words`: what the driver heard at
+       the door, said once. */
     referral: {
-      stage: door ? (door.asked ? 'DOOR_' + door.answer : 'DOOR_TEXTED') : (askedHere ? 'ASKED'
-        : (askedSeason ? 'ASKED_THIS_SEASON' : (referralDue ? 'DUE' : null))),
-      ask_in_text: !!text && (step === STEPS.REFERRAL_ASK || (step === STEPS.THANK_YOU && referralDue)),
+      stage: askedHere ? 'ASKED' : (askedSeason ? 'ASKED_THIS_SEASON' : (doorNo ? 'DOOR_NO'
+        : (step === STEPS.REFERRAL_ASK ? 'DUE' : (shareEligible ? 'LATER' : null)))),
+      share_due: shareEligible || askedHere ? shareDue : null,
+      ask_in_text: !!text && step === STEPS.REFERRAL_ASK,
       asked_at: askedHere ? askedHere.occurred_at : null, asked_by: askedHere ? askedHere.actor_id || null : null,
       door: door, door_words: doorAskWords(door),
       names_open: namesOpen, leads

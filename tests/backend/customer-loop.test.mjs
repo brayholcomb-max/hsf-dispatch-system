@@ -281,7 +281,7 @@ console.log('\n== the review request, and the policy it must never break ==');
   const text = reviewRequestText();
   ok('C. it never asks for five stars', !/5 star|five star|5-star|star/i.test(text), text.slice(0, 80));
   ok('D. it never asks them to name a driver', !/driver|Bowman|mention (him|her|them)/i.test(text));
-  ok('E. it asks for nothing particular: an honest review about their experience', /honest/.test(text) && /about your experience/.test(text) && !/Good or bad|positive|great/i.test(text), text);
+  ok('E. it asks for nothing particular: a quick review (Lyle\'s words, followup-seq-2)', /would you leave us a quick review\?/.test(text) && !/Good or bad|positive|great review/i.test(text), text);
   ok('F. the ordinary Google link is what it offers, once', (text.match(/https:\/\/g\.page\/r\//g) || []).length === 1);
   ok('   and the words the customer reads carry no em dash (owner rule)', !/—/.test(text), text);
 

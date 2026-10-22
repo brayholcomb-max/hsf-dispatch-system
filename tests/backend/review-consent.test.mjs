@@ -54,8 +54,8 @@ const say = (db, type, extra = {}) => recordCommunication(db, { orderId: 'ord_1'
 console.log('\n== 1-4. the one request: its words and its one link ==');
 {
   const t = reviewRequestText();
-  eq('1. the words are the owner\'s, finished', t,
-    "Thanks again for choosing High School Firewood. If you have a minute, we'd really appreciate an honest Google review about your experience: " + REVIEW_LINK);
+  eq('1. the words are Lyle\'s (followup-seq-2), finished', t,
+    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? " + REVIEW_LINK + " Thank you!");
   eq('2. the link is the canonical one', REVIEW_LINK, 'https://g.page/r/CfjM3MezTkQxEBM/review');
   eq('3. and it appears exactly once', t.split(REVIEW_LINK).length - 1, 1);
   ok('4. no star request, no incentive, no content request, no em dash, no placeholder',
@@ -97,7 +97,10 @@ console.log('\n== 13-16. what opens the request is the work, never the words =='
   const { db } = world();
   await say(db, FOLLOW_UP_SENT);
   await say(db, OUTCOMES.NO_REPLY);
-  eq('13. a customer who never replied is asked', (await stateOf(db)).step, STEPS.REVIEW_REQUEST);
+  /* followup-seq-2 (Lyle 2026-10-21): the review ask goes only after a happy answer; until then they WAIT on the list. */
+  const quiet = await stateOf(db);
+  eq('13. a customer who never replied waits for their answer: still listed, no review words', [quiet.step, quiet.awaiting_answer, quiet.text],
+    [STEPS.REVIEW_REQUEST, true, null]);
 
   /* A customer who reported a problem: the request waits on the work, not on the mood. */
   const { raw: raw2, db: db2 } = world();
@@ -109,7 +112,7 @@ console.log('\n== 13-16. what opens the request is the work, never the words =='
   eq('14. while HSF owes them something, nobody asks about a review', [blocked.step, blocked.hold], [null, 'OPEN_SERVICE_ISSUE']);
   await resolveRecovery(db2, { id: 'rec_1', resolution: RESOLUTIONS.RESOLVED_WITH_CUSTOMER, actor: 'BRAY', now: TS });
   const after = await stateOf(db2);
-  eq('15. once it is settled the request is eligible again', after.step, STEPS.REVIEW_REQUEST);
+  eq('15. once it is settled they are back, asking how they answered', [after.step, after.awaiting_answer], [STEPS.REVIEW_REQUEST, true]);
   eq('    and still not sent by itself', after.review_sent_at, null);
 
   /* And the eligibility never reads an outcome. */
@@ -131,14 +134,13 @@ console.log('\n== 17-21. the thank-you: once, only for a review that exists ==')
   await say(db, FOLLOW_UP_SENT);
   await say(db, REVIEW_ALREADY_REVIEWED, { channel: 'NONE', status: 'RECORDED' });
   const s = await stateOf(db);
-  eq('20. marked reviewed: the request stops and ONE thank-you is next', [s.step, s.review_state], [STEPS.THANK_YOU, STAGES.ALREADY_REVIEWED]);
-  await say(db, THANK_YOU_SENT);
-  /* Thanked in other words (not the referral ask): step 3, the ask, is all that is left (referral-followup-1). */
-  const thanked = await stateOf(db);
-  eq('21. once thanked, only step 3 (ask for referrals) is left', [thanked.step, thanked.referral.stage], ['REFERRAL_ASK', 'DUE']);
+  /* followup-seq-2: no thank-you text (Lyle thanks them in his Google reply); only the share ask a week on is left. */
+  ok('20. marked reviewed: the request stops, no thank-you, no words; the share ask is next',
+    s.review_state === STAGES.ALREADY_REVIEWED && s.step !== STEPS.THANK_YOU && !s.text_thank &&
+    ((s.step === STEPS.REFERRAL_ASK) || (s.step === null && s.hold === 'SHARE_LATER')), [s.step, s.hold, s.text]);
   await say(db, 'REFERRAL_ASK_SENT');
   const done = await stateOf(db);
-  eq('    and once asked, nothing more for this delivery', [done.step, done.hold], [null, 'ALREADY_REVIEWED']);
+  eq('21. once asked to share, nothing more for this delivery', [done.step, done.hold], [null, 'ASKED_TO_SHARE']);
 }
 
 console.log('\n== 22-24. one link, one source ==');

@@ -27,7 +27,7 @@ export const SKIP_OLDER_THAN_DAYS = 7;
 const LATEST_WITHIN_DAYS = 6;
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const STEP_WORDS = { FOLLOW_UP: 'Check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Referral ask' };
+const STEP_WORDS = { FOLLOW_UP: 'Check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Ask them to share' };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* "Yesterday's" / "Saturday's" for the card's day. */
@@ -77,7 +77,8 @@ export function dayAfterCard(items, { today } = {}) {
   const rows = latest ? owed.filter((r) => r.delivery_date === latest) : [];
   const olderRows = owed.filter((r) => rows.indexOf(r) === -1)
     .sort((a, b) => String(b.delivery_date || '').localeCompare(String(a.delivery_date || '')));
-  const skippable = olderRows.filter((r) => r.type !== 'THANK_YOU' && r.days_ago !== null && r.days_ago > SKIP_OLDER_THAN_DAYS)
+  /* Never in bulk: a thank-you (a review just arrived) or step 3, which is ALWAYS a week old by design (followup-seq-2). */
+  const skippable = olderRows.filter((r) => r.type !== 'THANK_YOU' && r.type !== 'REFERRAL_ASK' && r.days_ago !== null && r.days_ago > SKIP_OLDER_THAN_DAYS)
     .map((r) => ({ key: r.key, order_id: r.order_id, type: r.type, delivery_date: r.delivery_date }));
   const olderWords = olderRows.length === 1 ? '1 older follow-up' : olderRows.length + ' older follow-ups';
   const latestWords = latest ? dayPossessive(latest, today) : null;

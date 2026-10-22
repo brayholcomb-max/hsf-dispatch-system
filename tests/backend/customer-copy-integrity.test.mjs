@@ -73,8 +73,10 @@ const reviewTexts = {
   'driver review link draft': M.reviewLinkDraft({ title: '', name: NAME, link: 'https://example.invalid/r' })
 };
 for (const [label, text] of Object.entries(reviewTexts)) { clean(label, text); noDriver(label, text); }
-ok('the review request says honest, and nothing more about the review it wants',
-   /honest Google review about your experience: https:\/\/g\.page\//.test(reviewTexts['review request']), reviewTexts['review request']);
+/* followup-seq-2 (Lyle 2026-10-21): his words, sent only after a happy answer; still no stars, no content asked for. */
+ok('the review request is Lyle\'s text, and asks for nothing particular about the review',
+   /would you leave us a quick review\? https:\/\/g\.page\//.test(reviewTexts['review request']) &&
+   !/five|star|good review|positive|mention/i.test(reviewTexts['review request']), reviewTexts['review request']);
 
 console.log('\n== every other customer text ==');
 const route = { driverFirstName: 'Lowell', when: 'tomorrow', rangeStart: 480, rangeEnd: 840, actor: 'BRAY' };

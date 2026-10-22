@@ -157,7 +157,7 @@ console.log('\n== the review request obeys rules that are not HSF’s to bend ==
 {
   const text = reviewRequestText();
   ok('it contains the owner’s review link', text.includes(REVIEW_LINK), text);
-  ok('  it asks for an HONEST review', /honest/i.test(text), text);
+  ok('  it asks for a review and nothing particular about it (Lyle\'s words, followup-seq-2)', /leave us a quick review\?/.test(text), text);
   ok('  it never asks for five stars or a good review', !/five star|5 star|good review|positive/i.test(text), text);
   ok('  it never asks the customer to mention a driver', !/mention|name of (your|the) driver|driver’s name|by name/i.test(text), text);
   ok('  and it names no driver at all', !/Bowman|Warrick|Conrad/.test(text), text);

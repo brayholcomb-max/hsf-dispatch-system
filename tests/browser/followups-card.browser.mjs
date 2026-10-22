@@ -291,9 +291,45 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
   ok('server truth: Lyle\'s check-in and Bray\'s text are gone for both', !q.some((i) => i.key === 'FOLLOW_UP:' + LYLE_SENT || i.key === BRAY_KEY), q.filter((i) => MINE.includes(i.order_id)).map((i) => i.key));
 }
 
+/* THE SEQUENCE ON THE CARD (followup-seq-2, Lyle 2026-10-21): the card is what Follow-up texts reads. */
+{
+  const card = async () => { const c = (await call('/api/operator/messages?view=followups')).data; return (c.rows || []).concat((c.older && c.older.rows) || []); };
+  const rowOf = async (id) => (await card()).filter((r) => r.order_id === id);
+  const said = (id, type, day, tag = '') => sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+    VALUES (${lit('ce_fcseq_' + type + tag + id)}, ${lit(id)}, ${lit(type)}, 'SMS', 'fixture', 'OPERATOR', 'BRAY', 'SENT', ${lit(day + 'T15:00:00.000Z')}, datetime('now'));`);
+  const D2 = addDays(BUSINESS_TODAY, -2), D6 = addDays(BUSINESS_TODAY, -6), D7 = addDays(BUSINESS_TODAY, -7), D8 = addDays(BUSINESS_TODAY, -8);
+  console.log('\n== the sequence on the card: waiting, Happy, the review text later; already reviewed; day 8; a problem ==');
+  const HAL = fixture('Hal ' + LAST, D4, SILAS); said(HAL, 'FOLLOW_UP_SENT', D2);
+  let r = (await rowOf(HAL))[0];
+  ok('checked in two days ago, no answer: still on the card, "Waiting for their answer", no words', !!r && r.type === 'REVIEW_REQUEST' && r.awaiting_answer === true && !r.draft &&
+    /^Waiting for their answer/.test(r.why_due || ''), r);
+  await call('/api/operator/comms', { body: { order_id: HAL, outcome: 'ALL_GOOD' } });
+  r = (await rowOf(HAL))[0];
+  ok('  Happy (two days later): the review text is right there on the same row', !!r && r.type === 'REVIEW_REQUEST' && !r.awaiting_answer &&
+    /would you leave us a quick review\? https:\/\/g\.page\/r\//.test(r.draft || ''), r);
+  const IDA = fixture('Ida ' + LAST, D4, SILAS); said(IDA, 'FOLLOW_UP_SENT', D2);
+  await call('/api/operator/comms', { body: { order_id: IDA, review: 'ALREADY_REVIEWED' } });
+  eq('Already left a review: off the card, no text', (await rowOf(IDA)).length, 0);
+  const ida = (await call('/api/operator/orders/' + IDA)).data.follow_up;
+  eq('  until day 8, seven days after the check-in', [ida.hold, ida.referral.share_due], ['SHARE_LATER', addDays(D2, 7)]);
+  const JO = fixture('Jo ' + LAST, D8, SILAS); said(JO, 'FOLLOW_UP_SENT', D7); said(JO, 'FOLLOW_UP_ALL_GOOD', D7); said(JO, 'REVIEW_REQUEST_SENT', D7);
+  const KAY = fixture('Kay ' + LAST, D8, SILAS); said(KAY, 'FOLLOW_UP_SENT', D6); said(KAY, 'FOLLOW_UP_ALL_GOOD', D6); said(KAY, 'REVIEW_REQUEST_SENT', D6);
+  r = (await rowOf(JO))[0];
+  ok('day 8 exactly seven days after the check-in: "Ask them to share", Lyle\'s words', !!r && r.type === 'REFERRAL_ASK' && r.step_words === 'Ask them to share' &&
+    /it's (Lyle|Bray|High School)|this is High School Firewood\. Hope you've been enjoying your firewood this past week!/.test(r.draft || ''), r);
+  eq('  six days after the check-in: not yet', (await rowOf(KAY)).length, 0);
+  ok('  and Skip all older never takes it', !((((await call('/api/operator/messages?view=followups')).data.older || {}).skippable) || []).some((x) => x.order_id === JO));
+  const LOU = fixture('Lou ' + LAST, D8, SILAS); said(LOU, 'FOLLOW_UP_SENT', D7); said(LOU, 'FOLLOW_UP_PROBLEM', D7);
+  sql(`INSERT INTO service_recovery (id, original_order_id, original_date, reason, status, pricing_treatment, data_mode, entered_by, created_at, updated_at)
+       VALUES (${lit('sr_fcseq_' + stamp)}, ${lit(LOU)}, ${lit(D8)}, 'Short load', 'FULFILLED', 'UNRESOLVED', 'PRODUCTION', 'BRAY', datetime('now'), datetime('now'));`);
+  said(LOU, 'FOLLOW_UP_ALL_GOOD', D7, '_later'); said(LOU, 'REVIEW_REQUEST_SENT', D7);
+  ok('a problem case (fixed, then happy) never gets day 8', !(await rowOf(LOU)).some((x) => x.type === 'REFERRAL_ASK'));
+  MINE.push(HAL, IDA, JO, KAY, LOU);
+}
+
 /* leave the database as it was found: this suite's deliveries are finished */
 for (const id of MINE) {
-  for (const type of ['FOLLOW_UP_SKIPPED', 'REVIEW_REQUEST_SENT']) {
+  for (const type of ['FOLLOW_UP_SKIPPED', 'REVIEW_REQUEST_SENT', 'REFERRAL_ASK_SENT']) {
     sql(`INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
          VALUES (${lit('ce_fcpost_' + type + id)}, ${lit(id)}, ${lit(type)}, 'NONE', 'fixture cleanup', 'OPERATOR', 'test', ${lit(type === 'FOLLOW_UP_SKIPPED' ? 'SKIPPED' : 'SENT')}, datetime('now'), datetime('now'));`);
   }

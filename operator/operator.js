@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.128.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.129.0';
 
   var state = {
     screen: 'today',
@@ -1466,7 +1466,7 @@
      history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
   var SENT_KIND_WORDS = {
     ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
-    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Referral ask',
+    FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Share ask',
     CUSTOMER_UPDATE_SENT: 'Customer update',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
     WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
@@ -2596,7 +2596,7 @@
      they used to sit on ORDERS above the active orders).
      ========================================================================= */
   var MSGQ_TYPE = { ACK: 'ORDER RECEIVED', DAY_BEFORE: 'DAY BEFORE', DAY_BEFORE_UPDATE: 'PLAN CHANGED',
-    FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'REFERRAL ASK',
+    FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'ASK THEM TO SHARE',
     REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
   /* The three day-after steps: one row per delivery, always its single next step (day-after-1). */
   var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT',
@@ -2898,7 +2898,7 @@
       : Promise.resolve();
     var call = MSGQ_DAY_AFTER[it.type]
       ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
-          body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!it.referral_ask } })
+          body_text: text, confirm_sent: true, channel: 'SMS' } })
       : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
           action: it.reorder_touch === 'REMINDER' ? 'REMINDER_SENT' : (it.type === 'REORDER_FOLLOW_UP' ? 'FOLLOW_UP_SENT' : 'SENT'),
           text: text } }); });
@@ -3011,7 +3011,7 @@
       /* The review request's two non-sends: they have reviewed us, or not now (held until tomorrow). */
       var rv = t.getAttribute('data-rv');
       api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: rv } })
-        .then(function () { toast(rv === 'ALREADY_REVIEWED' ? 'Recorded. A thank-you is next' : 'Held until tomorrow'); loadMessages(); })
+        .then(function () { toast(rv === 'ALREADY_REVIEWED' ? 'Recorded. In a week, ask them to share' : 'Held until tomorrow'); loadMessages(); })
         .catch(function (e) { toast(e.message); });
       return true;
     }
@@ -4641,7 +4641,7 @@
           ? '<button type="button" class="btn-text" data-act="run-skip-older">Skip all older than ' +
               esc((state.fuCard.older.skip_days) || 7) + ' days (' + skippable.length + ')</button>' : '') +
         (cm.kind === 'hold' || cm.kind === 'none' ? '' : '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>');
-      if (cm.kind === 'hold' || cm.kind === 'none') {
+      if (cm.kind === 'hold' || cm.kind === 'none' || cm.kind === 'answer') {
         mainHtml = '<button type="button" class="btn-main" data-act="run-next">Next customer</button>';
       } else if (cm.kind !== 'send') {
         mainHtml = '';
@@ -4745,9 +4745,8 @@
     if (r.kind === 'follow') {
       var sentType = MSGQ_DAY_AFTER[runFollowStep(it)];
       if (!sentType) { again('This one is sent from Customer messages.'); return; }
-      var fm = ccModel(it.order_id, ccDetails()[it.order_id] || null, it);
       return api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: sentType,
-        body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!fm.referral_ask } }).then(function (res) {
+        body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (res) {
         ccForget(it.order_id);
         runAdvance(res && res.already ? 'Already recorded as sent' + (res.by ? ' by ' + msgqWho(res.by) : '') : 'Recorded as sent');
         loadTodayFollowups();
@@ -4845,7 +4844,7 @@
   var SENT_ROW_WORDS = {
     ACK_SENT: 'Order text', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
     FOLLOW_UP_SENT: 'Follow-up text', REVIEW_REQUEST_SENT: 'Review request', THANK_YOU_SENT: 'Thank-you',
-    REFERRAL_ASK_SENT: 'Referral ask',
+    REFERRAL_ASK_SENT: 'Share ask',
     REORDER_ASK_SENT: 'Reorder text', REORDER_FOLLOW_UP_SENT: 'Reorder follow-up', REORDER_REMINDER_SENT: 'Reorder reminder',
     CUSTOMER_UPDATE_SENT: 'Update text', FOLLOW_UP_SKIPPED: 'Skipped'
   };
@@ -4940,17 +4939,16 @@
      and a suggested text."
 
      ONE CUSTOMER: the full name; the phone as a big tap-to-call link with Copy number; the address, what was delivered and
-     when, the driver, how they paid. Then the day-after as THREE STEPS (the third added by referral-followup-1), read
+     when, the driver, how they paid. Then the day-after as THREE STEPS (Lyle's sequence, followup-seq-2 2026-10-21), read
      from the server's own day-after state (customer-follow-up.mjs), with the same words and endpoints as the day-after sheet:
        Step 1 of 3: check in           the check-in text, signed by whoever is using this phone. Text <name> / Copy text,
                                        then Did you send it? -> I sent it (FOLLOW_UP_SENT).
-       Step 2 of 3: ask for a review   How did they answer?  Happy -> outcome ALL_GOOD, then the review request with the
-                                       Google link (Text / Copy text / I sent it, REVIEW_REQUEST_SENT).  Problem -> outcome
-                                       PROBLEM (service recovery; the ask waits until it is fixed, then comes back).  No
-                                       answer yet -> review NOT_NOW, back on the list tomorrow.  Nobody is dropped from the
-                                       ask for what they said: the request itself stays neutral (review-consent.mjs).
-       Step 3 of 3: ask for referrals  once a review is known: the thank-you is the owner's referral ask (once a season),
-                                       then "Who did you share it with?" -> They gave us names -> Referral leads.
+       Step 2 of 3: ask for a review   WAITING FOR THEIR ANSWER until they reply, however late: How did they answer?
+                                       Happy -> ALL_GOOD, then the review ask (Text / Copy text / I sent it,
+                                       REVIEW_REQUEST_SENT). Problem -> PROBLEM (service recovery). Already left a review ->
+                                       ALREADY_REVIEWED, and no text at all (Lyle thanks them in his Google reply).
+       Step 3 of 3: one week later     seven days after the check-in, after Happy or a review (never after a problem, once
+                                       a season): the share ask; then "Who did you share it with?" -> Referral leads.
      A REVIEW ON FILE for this delivery (matched to it, marked, or told to the driver) shows "Left a review ✓" and no ask.
      "They left a review" records the existing ALREADY_REVIEWED answer; "Check Google reviews" opens the reviews page.
      NOTHING IS EVER SENT BY THE APP: Text opens the texting app chosen on Help; only I sent it records anything.
@@ -4968,16 +4966,15 @@
     REQUEST_SENT: 'Review request sent.',
     NOT_NOW: 'No answer yet. Back on the list tomorrow.',
     DECLINED_IN_PERSON: 'They told the driver they would rather not leave a review.',
-    SKIPPED: 'The follow-up was skipped.'
+    SKIPPED: 'The follow-up was skipped.',
+    ASKED_TO_SHARE: 'Asked them to share.',
+    PROBLEM: 'They reported a problem, so they are not asked to share.'
   };
-  /* THREE STEPS (referral-followup-1, owner 2026-10-20): check in, ask for a review, then ask for referrals. The thank-you
-     for a review IS step 3 when its words are the referral ask; a reviewer already asked this season is only thanked. */
+  /* THREE STEPS (followup-seq-2, Lyle 2026-10-21): check in; when they answer happily, ask for a review; one week later,
+     ask them to share. */
   var CC_STEP = { FOLLOW_UP: 'Step 1 of 3: check in', REVIEW_REQUEST: 'Step 2 of 3: ask for a review', THANK_YOU: 'Thank them for the review',
-    REFERRAL_ASK: 'Step 3 of 3: ask for referrals' };
-  function ccStepWords(m) {
-    if (!m || !CC_STEP[m.step]) return '';
-    return m.step === 'THANK_YOU' && m.referral_ask ? CC_STEP.REFERRAL_ASK : CC_STEP[m.step];
-  }
+    REFERRAL_ASK: 'Step 3 of 3: one week later, ask them to share' };
+  function ccStepWords(m) { return m && CC_STEP[m.step] ? CC_STEP[m.step] : ''; }
   function ccDetails() { if (!state.ccDetail) state.ccDetail = {}; return state.ccDetail; }
   function ccFetch(orderId) {
     return api('/operator/orders/' + encodeURIComponent(orderId)).then(function (d) { ccDetails()[orderId] = d; return d; });
@@ -4998,7 +4995,7 @@
     else if (step === 'FOLLOW_UP' || step === 'THANK_YOU' || step === 'REFERRAL_ASK') kind = 'send';
     else if (step === 'REVIEW_REQUEST') {
       if (linkSent) kind = 'linksent';
-      else if (fu && fu.check_in === 'SENT' && !fu.outcome) kind = 'answer';
+      else if (fu && fu.awaiting_answer) kind = 'answer';
       else kind = 'send';
     } else kind = fu && fu.hold && fu.hold !== 'NOT_DELIVERED_YET' && fu.hold !== 'ARCHIVED' ? 'hold' : 'none';
     var dayIso = (fu && fu.delivered_date) || row.delivery_date || null;
@@ -5020,7 +5017,6 @@
       thanked: !!(fu && fu.thank_you && fu.thank_you.state === 'SENT'),
       /* Step 3 (referral-followup-1): the words are the ask; what the driver heard at the door; the names question. */
       referral: (fu && fu.referral) || null,
-      referral_ask: d ? !!(fu && fu.referral && fu.referral.ask_in_text) : !!row.referral_ask,
       reviews_page: (d && d.reviews_page) || null,
       sent: (d && d.sent_texts) || []
     };
@@ -5044,8 +5040,16 @@
     var out = '';
     if (m.reviewed_by) out += '<p class="cc-mark" id="ccReviewed" data-reviewed-by="' + esc(m.reviewed_by) + '">Left a review ✓</p>';
     if (ccStepWords(m) && m.kind !== 'none' && m.kind !== 'hold') out += '<p class="cc-step" id="ccStep">' + esc(ccStepWords(m)) + '</p>';
+    /* WAITING FOR THEIR ANSWER (followup-seq-2): on Follow-up texts until they answer, however late. */
+    if (m.kind === 'answer') {
+      var sentDay = m.fu && m.fu.sent_at ? bizDayOf(m.fu.sent_at) : null;
+      out += '<p class="run-wait cc-waiting" id="ccWaiting">Waiting for their answer' +
+        (sentDay ? ' (check-in sent ' + esc(longDayWords(sentDay)) + ')' : '') + '.</p>';
+    }
     if (m.kind === 'hold') {
-      var words = m.hold === 'ALREADY_REVIEWED' ? (m.thanked ? 'Thank-you sent.' : '') : (CC_HOLD[m.hold] || '');
+      var shareDue = m.referral && m.referral.share_due;
+      var words = m.hold === 'SHARE_LATER' ? 'Next: one week later, ask them to share' + (shareDue ? ' (' + longDayWords(shareDue) + ')' : '') + '.'
+        : (m.hold === 'ALREADY_REVIEWED' ? '' : (CC_HOLD[m.hold] || ''));
       if (words) out += '<p class="run-wait cc-hold" id="ccHold">' + esc(words) + '</p>';
     }
     if (m.kind === 'linksent' && m.says) out += '<p class="run-wait" id="ccLinkSent">' + esc(m.says) + '</p>';
@@ -5113,11 +5117,16 @@
       '<div class="cc-answers">' +
         '<button type="button" class="btn-quiet2" data-act="cc-happy" data-order="' + esc(m.order_id) + '">Happy</button>' +
         '<button type="button" class="btn-quiet2" data-act="cc-problem" data-order="' + esc(m.order_id) + '">Problem</button>' +
-        '<button type="button" class="btn-quiet2" data-act="cc-noanswer" data-order="' + esc(m.order_id) + '">No answer yet</button>' +
+        '<button type="button" class="btn-quiet2" data-act="cc-reviewed" data-order="' + esc(m.order_id) + '">Already left a review</button>' +
       '</div>';
   }
   /* "They left a review" and the quiet link to look, wherever a review could still be asked for. */
   function ccReviewLinksHtml(m) {
+    /* Waiting for their answer: the answers already offer "Already left a review"; the link to look stays. */
+    if (m.kind === 'answer') {
+      return m.reviews_page ? '<div class="cc-links"><a class="btn-text btn-text--left cc-greviews" id="ccGoogle" href="' + esc(m.reviews_page) +
+        '" target="_blank" rel="noopener">Check Google reviews</a></div>' : '';
+    }
     if (m.reviewed_by || !(m.step === 'REVIEW_REQUEST' || m.step === 'FOLLOW_UP' || m.hold === 'REQUEST_SENT' || m.hold === 'NOT_NOW')) return '';
     return '<div class="cc-links">' +
       '<button type="button" class="btn-text btn-text--left" data-act="cc-reviewed" data-order="' + esc(m.order_id) + '">They left a review</button>' +
@@ -5230,7 +5239,8 @@
       return true;
     }
     if (act === 'cc-reviewed') {
-      ccPost(orderId, { review: 'ALREADY_REVIEWED' }).then(function () { return ccAfter(orderId, 'Recorded: they left a review', inRun, false); }).catch(fail);
+      /* No text: Lyle thanks them in his Google reply. Step 3 comes a week after the check-in (followup-seq-2). */
+      ccPost(orderId, { review: 'ALREADY_REVIEWED' }).then(function () { return ccAfter(orderId, 'Recorded. In a week, ask them to share', inRun, false); }).catch(fail);
       return true;
     }
     /* THEY GAVE US NAMES (referral-followup-1). Opening, adding a row and cancelling only change this screen. */
@@ -5281,7 +5291,7 @@
       var type = MSGQ_DAY_AFTER[m.step];
       if (!type) { toast('Nothing to record for this one'); return true; }
       t.disabled = true; t.textContent = 'Recording…';
-      ccPost(orderId, { type: type, body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!m.referral_ask }).then(function (r) {
+      ccPost(orderId, { type: type, body_text: text, confirm_sent: true, channel: 'SMS' }).then(function (r) {
         return ccAfter(orderId, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent', false, false);
       }).catch(function (e) { t.disabled = false; t.textContent = 'I sent it'; fail(e); });
       return true;
@@ -7105,7 +7115,7 @@
      request, right after their check-in) loads from the same shared truth Lyle and Bray both read.
      This replaced the old follow-up sheet (a list of textareas) and the three-message review conversation.
      ========================================================================= */
-  var DA_STEP = { FOLLOW_UP: 'TEXT 1 · CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'REFERRAL ASK' };
+  var DA_STEP = { FOLLOW_UP: 'TEXT 1 · CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'ONE WEEK LATER · ASK THEM TO SHARE' };
   var DA_SENT = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT', REFERRAL_ASK: 'REFERRAL_ASK_SENT' };
   var DA_TYPES = { FOLLOW_UP: 1, REVIEW_REQUEST: 1, THANK_YOU: 1, REFERRAL_ASK: 1 };
   function daFirstName(it) {
@@ -7150,7 +7160,7 @@
     var pos = Math.max(1, (da.total || left) - left + 1);
     var reviewedStep = it.type === 'THANK_YOU' || it.type === 'REFERRAL_ASK';
     var by = it.driver_first_name && !reviewedStep ? ' · Delivered by ' + esc(it.driver_first_name) : '';
-    var day = reviewedStep ? ' · Reviewed us' : (it.delivered_weekday ? ' · ' + esc(it.delivered_weekday) : '');
+    var day = it.type === 'REFERRAL_ASK' ? ' · One week later' : (reviewedStep ? ' · Reviewed us' : (it.delivered_weekday ? ' · ' + esc(it.delivered_weekday) : ''));
     var step = it.type;
     var key = it.key;
     var went = !!da.went[key];
@@ -7177,6 +7187,12 @@
       actions = '<div class="rowcard-actions da-actions">' + textBtn + sentBtn +
         quiet('da-skip', 'SKIP') + quiet('da-snooze', 'SNOOZE') + quiet('da-issue', 'CUSTOMER HAS AN ISSUE') + '</div>' +
         '<p class="sub">SNOOZE holds this customer until tomorrow.</p>';
+    } else if (step === 'REVIEW_REQUEST' && it.awaiting_answer) {
+      /* WAITING FOR THEIR ANSWER (followup-seq-2): the review ask goes only after a happy answer. */
+      actions = '<p class="da-q" id="daQuestion"><strong>How did they answer?</strong></p>' +
+        '<div class="rowcard-actions da-actions" data-da-waiting="1">' +
+        quiet('da-happy', 'HAPPY') + quiet('da-issue', 'PROBLEM') + quiet('da-reviewed', 'ALREADY LEFT A REVIEW') + '</div>' +
+        '<p class="sub">Waiting for their answer to the check-in. They stay here until they answer.</p>';
     } else if (step === 'REVIEW_REQUEST' && it.link_already_sent) {
       /* THE DRIVER ALREADY TEXTED THE LINK: nothing to send, so no TEXT IT and no I SENT IT. The context line above says
          who sent it and when; the only two things left to record are whether they reviewed, or to hold it. */
@@ -7233,7 +7249,7 @@
     }
     if (act === 'da-sent') {
       api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: DA_SENT[it.type],
-        body_text: text, confirm_sent: true, channel: 'SMS', referral_ask: !!it.referral_ask } }).then(function (r) {
+        body_text: text, confirm_sent: true, channel: 'SMS' } }).then(function (r) {
         /* The check-in done, the same customer's review request is the next screen (if they are eligible). */
         return daAfter(it, r && r.already ? 'Already recorded as sent' + (r.by ? ' by ' + msgqWho(r.by) : '') : 'Recorded as sent',
           it.type === 'FOLLOW_UP');
@@ -7262,10 +7278,16 @@
         .catch(function (e) { toast('Not recorded: ' + e.message); });
       return true;
     }
+    if (act === 'da-happy') {
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, outcome: 'ALL_GOOD' } })
+        .then(function () { return daAfter(it, 'Recorded. Now the review ask', true); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
     if (act === 'da-reviewed') {
-      /* They have already reviewed us: the request stops for good, and one thank-you becomes due. */
+      /* They have already reviewed us: no text (Lyle thanks them in his Google reply); a week after the check-in, step 3. */
       api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: 'ALREADY_REVIEWED' } })
-        .then(function () { return daAfter(it, 'Recorded. A thank-you is next', true); })
+        .then(function () { return daAfter(it, 'Recorded. In a week, ask them to share', false); })
         .catch(function (e) { toast('Not recorded: ' + e.message); });
       return true;
     }
@@ -7387,8 +7409,9 @@
                     outcomeBtn(o.id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
                     outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
                   '</div>')
-            : '<strong>' + (fu.step === 'THANK_YOU' ? (fu.referral && fu.referral.ask_in_text ? 'Thank them and ask for referrals' : 'A thank-you is owed')
-              : fu.step === 'REFERRAL_ASK' ? 'Ask for referrals' : (fu.step === 'REVIEW_REQUEST' ? (fu.link_already_sent ? 'Review link already sent' : 'Ask for a review') : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
+            : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed'
+              : fu.step === 'REFERRAL_ASK' ? 'One week later: ask them to share' : (fu.step === 'REVIEW_REQUEST' && fu.awaiting_answer ? 'Waiting for their answer'
+              : fu.step === 'REVIEW_REQUEST' ? (fu.link_already_sent ? 'Review link already sent' : 'Ask for a review') : (fu.step ? 'Check in about this delivery' : 'Day after'))) + '</strong>') +
           (reviewLine ? '<br><span class="sub">' + esc(reviewLine) + '</span>' : '') +
           (fu.step
             ? '<br><button type="button" class="btn btn--quiet" data-act="dayafter-open" data-id="' + esc(o.id) +
@@ -11644,7 +11667,7 @@
     /* driver-stats-1: the Drivers page only reads. */
     'dstats-open': 1, 'dstats-window': 1, 'dstats-driver': 1, 'dstats-day': 1,
     /* follow-up-card-1: opening the customer card, copying the number or the words, and opening the texting app only
-       look. Happy / Problem / No answer yet / They left a review / I sent it record something and keep the guard. */
+       look. Happy / Problem / Already left a review / They left a review / I sent it record something and keep the guard. */
     'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
     /* referral-followup-1: opening the names form, adding a row, cancelling only change the screen. Save names records. */
     'cc-names': 1, 'cc-names-add': 1, 'cc-names-cancel': 1,

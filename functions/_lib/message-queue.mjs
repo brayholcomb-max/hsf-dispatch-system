@@ -207,10 +207,11 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   for (const f of (follow.items || []).concat(follow.suppressed || [])) {
     const g = salutationForOrder({ customer_name: f.customer_name, title: f.title });
     const step = f.step;
-    /* The thank-you is owed whenever a review exists, so it is due the day it is known. */
-    /* Step 3 (the referral ask, referral-followup-1) is owed the same way: from the day the review is known. */
+    /* Step 3 (followup-seq-2) is due on its own day, a week after the check-in. A customer waiting to answer is not late:
+       the review ask waits for them, so no OVERDUE words. */
     const reviewed = step === 'THANK_YOU' || step === 'REFERRAL_ASK';
-    const dueDate = reviewed ? today : (f.due_date || today);
+    const waiting = !!f.awaiting_answer;
+    const dueDate = step === 'REFERRAL_ASK' ? ((f.referral && f.referral.share_due) || today) : (reviewed ? today : (f.due_date || today));
     const late = daysBetween(dueDate, today);
     const by = f.delivered_by && f.delivered_by.basis === 'CONFIRMED_IN_APP' && f.delivered_by.driver_name
       ? 'Delivered by ' + f.delivered_by.driver_name : null;
@@ -220,22 +221,23 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       delivery_date: f.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
       bucket: late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: f.band === 'OPEN_ISSUE',
       due_date: dueDate, age_days: late > 0 ? late : 0,
-      overdue_words: reviewed ? '' : (f.overdue_words || ''),
+      overdue_words: reviewed || waiting ? '' : (f.overdue_words || ''),
       why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') +
-        (reviewed ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')) +
+        (waiting ? 'Waiting for their answer \u00b7 Delivered ' + (f.weekday || f.delivered_words || '')
+          : (step === 'REFERRAL_ASK' ? 'One week later: ask them to share'
+            : (reviewed ? 'They have reviewed us' : 'Delivered ' + (f.weekday || f.delivered_words || '')))) +
         (by && !reviewed ? ' \u00b7 ' + by : '') + (f.in_person_says ? ' \u00b7 ' + f.in_person_says : ''),
       driver_first_name: f.driver_first_name || null, delivered_weekday: f.weekday || null,
       in_person_says: f.in_person_says || null, review_event_id: f.thank_you_review_event_id || null,
       link_already_sent: !!f.link_already_sent,
-      /* The words are the referral ask: I sent it records REFERRAL_ASK_SENT too (referral-followup-1). */
-      referral_ask: !!(f.referral && f.referral.ask_in_text),
+      /* WAITING FOR THEIR ANSWER (followup-seq-2): no words yet; How did they answer? comes first. */
+      awaiting_answer: waiting,
       auto_draft: f.text || null,
-      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]
-        .concat(f.referral && f.referral.ask_in_text ? ['REFERRAL'] : [])),
+      draft_version: draftVersion([step, g.salutation, f.driver_first_name || null, f.stacked ? 1 : 0, f.delivered_words || null]),
       plan_version: null, prepared_at: f.delivered_date || null,
       /* A review request the driver already sent has no words and nothing to fix: it is not blocked, it is done but for
          ALREADY REVIEWED / NOT NOW. */
-      blocked_reason: f.link_already_sent ? null
+      blocked_reason: f.link_already_sent || waiting ? null
         : f.text ? (f.phone ? null : 'PHONE NEEDED') : (f.phone ? NAME_REQUIRED_WORDS : 'PHONE NEEDED'),
       source: f
     });

@@ -5,16 +5,14 @@
  * names and numbers, each friend becomes a REFERRAL LEAD tied to the customer who sent them, with a first text Lyle
  * sends himself.
  *
- *   STEP 3 OF 3       the thank-you for the review IS the ask (one text, the owner's words): "Thank you so much for the
- *                     review! Would you be willing to share our information with a couple of friends who might need
- *                     firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463." Signed by whoever
- *                     sends it. No discount, nothing about the driver. I sent it records THANK_YOU_SENT and
- *                     REFERRAL_ASK_SENT. A customer thanked earlier (before this rule) is offered the ask on its own.
- *   ONCE A SEASON     never asked twice per customer (phone) per season (July to June, repeat-revenue seasonOf),
- *                     whoever asked: this card, or the driver at the door.
- *   AT THE DOOR       the Driver app records its ask as a NOTE event { kind: 'REFERRAL_ASK', answer: 'YES' | 'NO',
- *                     sent } on the stop (driver-fixes-2). YES: "Asked at the door: said yes", and the card goes
- *                     straight to "Who did you share it with?". NO: "Asked at the door: said no", and nothing is asked.
+ *   STEP 3 OF 3       ONE WEEK LATER (followup-seq-2, Lyle 2026-10-21): eight days after the delivery, seven after the
+ *                     check-in, a customer who answered Happy or already reviewed gets SHARE_ASK_TEXT, signed by the
+ *                     sender's first name. It replaced referral-followup-1's same-day thank-you-plus-ask. I sent it
+ *                     records REFERRAL_ASK_SENT. Never after a problem.
+ *   ONCE A SEASON     never asked twice per customer (phone) per season (July to June, repeat-revenue seasonOf).
+ *   AT THE DOOR       the Driver app records its own ask as a NOTE event { kind: 'REFERRAL_ASK', answer: 'YES' | 'NO',
+ *                     sent } on the stop (driver-fixes-2). YES: "Asked at the door: said yes", the names question is
+ *                     open at once, and the day-8 text still comes. NO: "Asked at the door: said no", no day-8 text.
  *   LEADS             "They gave us names": each name + phone is a communication_events row of type REFERRAL_LEAD on
  *                     the referring customer's order (status OPEN, body_text JSON { name, phone, phone_key }), so no
  *                     new table is needed and the lead stays tied to who sent it. Its first text is drafted signed by
@@ -24,7 +22,7 @@
  *                     referrer's, and every "was this customer texted today" reader would count it against them.
  *
  * NOTHING IS EVER SENT BY THE APP. Every text here is sent by a person from his own phone. */
-import { senderPhrase } from './sender-identity.mjs';
+import { senderPhrase, customerFacingSenderName } from './sender-identity.mjs';
 import { salutationOrNull } from './customer-name.mjs';
 import { phoneKey } from './review-lineage.mjs';
 import { seasonOf } from './repeat-revenue.mjs';
@@ -39,13 +37,20 @@ export const REFERRAL_ASK_SENT = 'REFERRAL_ASK_SENT';
 export const REFERRAL_LEAD = 'REFERRAL_LEAD';
 export const LEAD_OPEN = 'OPEN', LEAD_TEXTED = 'TEXTED', LEAD_SKIPPED = 'SKIPPED';
 
-/* "Hi Ms. Fields, this is <sender> with High School Firewood. Thank you so much for the review! ..." (the owner's words). */
-export function referralAskText(order, actor = null) {
+/* STEP 3, ONE WEEK LATER (followup-seq-2), Lyle's words (2026-10-21) in ONE string so an edit is one line. {name} is the
+   usual greeting; {sender} is the sender's first name (Bray when Bray sends). With nobody signed in as a person the
+   opening is "this is High School Firewood." rather than a guessed name. */
+export const SHARE_ASK_TEXT = "Hi {name}, it's {sender} with High School Firewood. Hope you've been enjoying your firewood " +
+  "this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: " +
+  HSF_WEBSITE + ' or ' + HSF_PUBLIC_PHONE + '. A quick post in your neighborhood Nextdoor or Facebook group helps a lot ' +
+  'too. Thanks for supporting our students!';
+export function shareAskText(order, actor = null) {
   const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
   if (!who) return null;
-  return 'Hi ' + who + ', ' + senderPhrase(actor) + ' Thank you so much for the review! Would you be willing to share ' +
-    'our information with a couple of friends who might need firewood? Here\'s our contact info: ' + HSF_WEBSITE +
-    ', ' + HSF_PUBLIC_PHONE + '.';
+  const sender = customerFacingSenderName(actor);
+  const text = SHARE_ASK_TEXT.replace('{name}', who);
+  return sender ? text.replace('{sender}', sender)
+    : text.replace("it's {sender} with High School Firewood.", 'this is High School Firewood.');
 }
 
 /* A friend's first name, from what Lyle typed ("Sarah Jones" -> "Sarah"). */

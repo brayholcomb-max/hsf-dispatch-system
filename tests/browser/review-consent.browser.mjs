@@ -1,9 +1,9 @@
 /* CL1.1 — ONE STEP AT A TIME, ON THE SCREEN (2026-09-23; day-after-1).
  *
  * The make-good sheet: one scheduling action, no standalone SAVE THE PRICE, an amount box only
- * when an amount is what you chose. The review request: ONE neutral text with the one link, the
- * next step after the check-in, never held for a positive reply (it replaced the ask-first,
- * link-second conversation; those server and screen paths are gone and this suite proves it).
+ * when an amount is what you chose. The review request: ONE text with the one link, after a happy
+ * answer to the check-in (followup-seq-2, Lyle 2026-10-21; it replaced the ask-first, link-second
+ * conversation; those server and screen paths are gone and this suite proves it).
  *
  * 320 / 375 / 390 / 430 and 200% text.
  *
@@ -77,14 +77,18 @@ const state = async (id) => (await call('/api/operator/orders/' + id)).data.foll
 await call('/api/operator/comms', { body: { order_id: WILLING, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const answered = await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'NO_REPLY' } });
 const w1 = await state(WILLING);
-ok('a customer who never replied is offered the review request (no review gating)',
-  answered.status === 200 && w1.step === 'REVIEW_REQUEST' && w1.review_state === 'REQUEST_DUE', w1.review_state);
-ok('  and what is offered is the one neutral request, with the one link, in one message',
-  /honest Google review about your experience: https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review$/.test(w1.text) && (w1.text.match(/g\.page/g) || []).length === 1, (w1.text || '').slice(0, 160));
+/* followup-seq-2 (Lyle 2026-10-21, the owner's decision): the review ask follows a HAPPY answer to the check-in. A customer
+   who has not answered stays on Follow-up texts, waiting, with no review words. */
+ok('a customer who never replied waits for their answer: listed, no review words yet',
+  answered.status === 200 && w1.step === 'REVIEW_REQUEST' && w1.awaiting_answer === true && !w1.text, w1);
+await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'ALL_GOOD' } });
+const w2 = await state(WILLING);
+ok('  Happy: the review ask, Lyle\'s words, with the one link, in one message',
+  /would you leave us a quick review\? https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review Thank you!$/.test(w2.text || '') && (w2.text.match(/g\.page/g) || []).length === 1, (w2.text || '').slice(0, 200));
 
 /* The old three-step server paths are gone, not merely hidden. */
 const oldAnswer = await call('/api/operator/comms', { body: { order_id: WILLING, review_answer: 'YES' } });
-ok('a "yes" round trip no longer exists (nothing waits on an answer)', oldAnswer.status === 400, oldAnswer.status);
+ok('the old review_answer "yes" round trip no longer exists', oldAnswer.status === 400, oldAnswer.status);
 ok('  and the retired review keys are not served', (await call('/api/operator/orders/' + WILLING)).data.review_consent === undefined);
 
 /* The other customer reports a problem: no review request while HSF owes them something. */

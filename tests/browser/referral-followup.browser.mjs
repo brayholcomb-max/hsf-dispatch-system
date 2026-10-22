@@ -1,20 +1,16 @@
-/* STEP 3 OF 3, ASK FOR REFERRALS (referral-followup-1, owner 2026-10-20).
+/* THE FOLLOW-UP SEQUENCE AND REFERRALS (referral-followup-1, owner 2026-10-20; followup-seq-2, Lyle 2026-10-21).
  *
- * "The driver now asks at the door, but Lyle's follow-up should do it too." As BRAY, at 320 wide and again at 200%
- * text:
- *   - a customer known to have left a review (marked "They left a review") is on Follow-up texts at
- *     "Step 3 of 3: ask for referrals", and the words are the owner's, signed by Bray, with highschoolfirewood.com and
- *     (404) 698-1463; no discount, nothing about the driver;
- *   - Copy text, Did you send it?, I sent it records THANK_YOU_SENT and REFERRAL_ASK_SENT (once);
- *   - her card then asks "Who did you share it with?"; They gave us names takes a name and a phone, Add another keeps
- *     what was typed, Save names lists them on her card;
- *   - TODAY has a Referral leads path after Follow-up texts; each lead is a page with Referred by, the phone, and the
- *     first text ("Hi Gina, this is Bray with High School Firewood. <Customer> thought you might be interested ...");
- *     I sent it closes the lead, Skip passes it over; nothing is ever sent by the app;
- *   - the driver asked at the door: yes shows "Asked at the door: said yes" and goes straight to the names question;
- *     no shows "Asked at the door: said no" and asks nothing;
- *   - the same customer is never asked twice in a season.
- * Screenshots: referral-step3-320, referral-names-320-200, referral-lead-320-200 (tests/browser/artifacts).
+ * As BRAY, at 320 wide and again at 200% text:
+ *   - WAITING FOR THEIR ANSWER: after the check-in a customer stays on Follow-up texts, "Waiting for their answer",
+ *     How did they answer? Happy / Problem / Already left a review. Days later, Happy brings the review text (Lyle's
+ *     words, one link); Copy, Did you send it?, I sent it records REVIEW_REQUEST_SENT.
+ *   - ALREADY LEFT A REVIEW: no text at all; the card says the share ask comes one week later, and when.
+ *   - DAY 8 (seven days after the check-in): "Step 3 of 3: one week later, ask them to share", Lyle's words signed
+ *     "it's Bray"; I sent it records REFERRAL_ASK_SENT. Then "Who did you share it with?" -> They gave us names ->
+ *     TODAY's Referral leads, each with a first text; I sent it / Skip close them. The app never sends.
+ *   - A PROBLEM case never gets day 8; the driver's door yes opens the names question at once and still gets day 8;
+ *     a door no gets no day 8.
+ * Screenshots: referral-waiting-320, referral-step3-320, referral-names-320-200, referral-lead-320-200.
  *
  *   node tests/browser/referral-followup.browser.mjs
  */
@@ -53,44 +49,58 @@ const PHONE_BASE = 2000 + (Number(stamp) % 7000);
 
 const BUSINESS_TODAY = (await call('/api/operator/messages?type=DAY_AFTER')).data.today;
 const addDays = (d, n) => { const t = new Date(d + 'T12:00:00Z'); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
-const D1 = addDays(BUSINESS_TODAY, -1);
+const D1 = addDays(BUSINESS_TODAY, -1), D2 = addDays(BUSINESS_TODAY, -2), D3 = addDays(BUSINESS_TODAY, -3);
+const D7 = addDays(BUSINESS_TODAY, -7), D8 = addDays(BUSINESS_TODAY, -8);
 
-/* ------------------------------------------------------------- fixtures: three deliveries from yesterday */
+/* ------------------------------------------------------------- fixtures */
 const DRV = 'drv_rf_' + stamp;
 sql(`INSERT OR IGNORE INTO drivers (id, display_name, active, training_status, driver_tier, role, created_at, updated_at)
   VALUES (${lit(DRV)}, ${lit('Dex Referdriver')}, 1, 'READY', 1, 'DRIVER', datetime('now'), datetime('now'));`);
-const RID = 'rte_rf_' + stamp;
-sql(`INSERT OR IGNORE INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
-  VALUES (${lit(RID)}, ${lit(D1)}, ${lit(DRV)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
 let n = 0;
 const phoneOf = (i) => '(555) 041-' + String(PHONE_BASE + i).padStart(4, '0');
-const fixture = (first) => {
+const fixture = (first, day = D1) => {
   const i = ++n;
-  const oid = 'ord_rf_' + i + '_' + stamp, sid = 'stp_rf_' + i + '_' + stamp;
+  const oid = 'ord_rf_' + i + '_' + stamp, sid = 'stp_rf_' + i + '_' + stamp, rid = 'rte_rf_' + day + '_' + stamp;
+  sql(`INSERT OR IGNORE INTO routes (id, route_date, driver_id, status, version, created_at, updated_at)
+       VALUES (${lit(rid)}, ${lit(day)}, ${lit(DRV)}, 'APPROVED', 1, datetime('now'), datetime('now'));`);
   sql(`INSERT INTO orders (id, canonical_key, customer_name, phone, address, package, service, order_status, requested_date, planned_date,
         amount_due_cents, created_at, updated_at, data_mode)
        VALUES (${lit(oid)}, ${lit('rfk' + i + stamp)}, ${lit(first + ' ' + LAST)}, ${lit(phoneOf(i))}, ${lit(i + ' Referral Rd, Cumming')},
-               'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(D1)}, ${lit(D1)}, 10900, datetime('now'), datetime('now'), 'PRODUCTION');`);
+               'SOPHOMORE', 'STACKED', 'COMPLETED', ${lit(day)}, ${lit(day)}, 10900, datetime('now'), datetime('now'), 'PRODUCTION');`);
   sql(`INSERT INTO route_stops (id, route_id, order_id, stop_sequence, status, created_at, updated_at)
-       VALUES (${lit(sid)}, ${lit(RID)}, ${lit(oid)}, ${i}, 'COMPLETE', datetime('now'), datetime('now'));`);
+       VALUES (${lit(sid)}, ${lit(rid)}, ${lit(oid)}, ${i}, 'COMPLETE', datetime('now'), datetime('now'));`);
   sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json, client_created_at, server_received_at)
-       VALUES (${lit('ev_rf_' + i + stamp)}, ${lit(sid)}, 'COMPLETE', '{"service":"STACKED"}', ${lit(D1 + 'T18:00:00.000Z')}, ${lit(D1 + 'T18:00:00.000Z')});`);
+       VALUES (${lit('ev_rf_' + i + stamp)}, ${lit(sid)}, 'COMPLETE', '{"service":"STACKED"}', ${lit(day + 'T18:00:00.000Z')}, ${lit(day + 'T18:00:00.000Z')});`);
   return { oid, sid };
 };
+/* Something said or sent on a given (earlier) day: the API would stamp it today. */
+const said = (f, type, day, tag = '') => sql(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+  VALUES (${lit('ce_rf_' + type + tag + '_' + f.oid)}, ${lit(f.oid)}, ${lit(type)}, 'SMS', 'fixture', 'OPERATOR', 'BRAY', 'SENT', ${lit(day + 'T15:00:00.000Z')}, datetime('now'));`);
 /* The Driver app's record of its own ask at the door (driver-fixes-2): a NOTE { kind: 'REFERRAL_ASK' }. */
 const doorAsk = (f, answer) => sql(`INSERT INTO completion_events (event_id, route_stop_id, event_type, event_payload_json, client_created_at, server_received_at)
   VALUES (${lit('ev_rfnote_' + f.sid)}, ${lit(f.sid)}, 'NOTE', ${lit(JSON.stringify({ kind: 'REFERRAL_ASK', answer, sent: answer === 'YES', asked: true, at: D1 + 'T18:05:00.000Z' }))},
           ${lit(D1 + 'T18:05:00.000Z')}, ${lit(D1 + 'T18:05:00.000Z')});`);
 
-const MARY = fixture('Mary'), DORA = fixture('Dora'), NORA = fixture('Nora');
+/* Wes: delivered three days ago, checked in two days ago, has not answered yet. */
+const WES = fixture('Wes', D3); said(WES, 'FOLLOW_UP_SENT', D2);
+/* Kim: delivered yesterday, checked in today; she has already left a review. */
+const KIM = fixture('Kim', D1);
+await call('/api/operator/comms', { body: { order_id: KIM.oid, type: 'FOLLOW_UP_SENT', body_text: 'fixture check-in', confirm_sent: true, channel: 'SMS' } });
+/* Mary: delivered eight days ago, checked in seven days ago, answered happily, review ask sent: today is her day 8. */
+const MARY = fixture('Mary', D8); said(MARY, 'FOLLOW_UP_SENT', D7); said(MARY, 'FOLLOW_UP_ALL_GOOD', D7); said(MARY, 'REVIEW_REQUEST_SENT', D7);
+/* Pam: the same dates, but she reported a problem first (fixed since, and happy after). */
+const PAM = fixture('Pam', D8); said(PAM, 'FOLLOW_UP_SENT', D7); said(PAM, 'FOLLOW_UP_PROBLEM', D7);
+sql(`INSERT INTO service_recovery (id, original_order_id, original_date, reason, status, pricing_treatment, data_mode, entered_by, created_at, updated_at)
+     VALUES (${lit('sr_rf_' + stamp)}, ${lit(PAM.oid)}, ${lit(D8)}, 'Short load', 'FULFILLED', 'UNRESOLVED', 'PRODUCTION', 'BRAY', datetime('now'), datetime('now'));`);
+said(PAM, 'FOLLOW_UP_ALL_GOOD', D2, '_later'); said(PAM, 'REVIEW_REQUEST_SENT', D2);
+/* Dora and Nora: delivered yesterday; the driver asked at the door (yes / no). */
+const DORA = fixture('Dora', D1), NORA = fixture('Nora', D1);
 doorAsk(DORA, 'YES'); doorAsk(NORA, 'NO');
-/* Mary's check-in went out and she has reviewed us ("They left a review"). */
-await call('/api/operator/comms', { body: { order_id: MARY.oid, type: 'FOLLOW_UP_SENT', body_text: 'fixture check-in', confirm_sent: true, channel: 'SMS' } });
-await call('/api/operator/comms', { body: { order_id: MARY.oid, review: 'ALREADY_REVIEWED' } });
-const MINE = [MARY.oid, DORA.oid, NORA.oid];
+const MINE = [WES.oid, KIM.oid, MARY.oid, PAM.oid, DORA.oid, NORA.oid];
 const events = async (id) => (((await call('/api/operator/comms?order_id=' + id)).data || {}).events || []);
 const typesOf = async (id) => (await events(id)).map((e) => e.type);
-const ASK_WORDS = "Thank you so much for the review! Would you be willing to share our information with a couple of friends who might need firewood? Here's our contact info: highschoolfirewood.com, (404) 698-1463.";
+const REVIEW_WORDS = "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!";
+const SHARE_WORDS = (greeting, sender) => 'Hi ' + greeting + ", it's " + sender + " with High School Firewood. Hope you've been enjoying your firewood this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: highschoolfirewood.com or (404) 698-1463. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too. Thanks for supporting our students!";
 
 /* ------------------------------------------------------------- the browser */
 const chrome = await Chrome.launch('tests/browser/artifacts');
@@ -146,41 +156,95 @@ try {
     try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function (t) { window.__copied.push(t); return Promise.resolve(); } } }); } catch (e) {}
     localStorage.setItem('hsf_operator_texting', 'GOOGLE_VOICE'); return 1; })()`);
 
-  console.log('\n== step 3 on Follow-up texts: the owner’s words, signed by Bray ==');
-  await js(`window.__hsfOpenPath('follow', ${JSON.stringify(MARY.oid)}); 1`);
-  ok('Mary’s page opens at her step', await waitFor(`(document.querySelector('#todayRunPg .run[data-run="follow"][data-phase="item"]')||{getAttribute:function(){}}).getAttribute('data-order') === ${JSON.stringify(MARY.oid)}`, 30000));
-  ok('  the order is read (step 3 label is the server’s)', await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 3 of 3: ask for referrals'`, 20000), JSON.parse(await js(PAGE)));
+  const openFollow = async (f) => {
+    await js(`window.__hsfOpenPath('follow', ${JSON.stringify(f.oid)}); 1`);
+    return waitFor(`(document.querySelector('#todayRunPg .run[data-run="follow"][data-phase="item"]')||{getAttribute:function(){}}).getAttribute('data-order') === ${JSON.stringify(f.oid)}`, 30000);
+  };
+  const measureBoth = async (label) => {
+    let m = JSON.parse(await js(MEASURE));
+    ok('  ' + label + ' at 320: no sideways scroll, nothing under 44 points, nothing clipped', !m.sideways && !m.small.length && !m.clipped.length, m);
+    await bigText(true); await wait(300);
+    m = JSON.parse(await js(MEASURE));
+    ok('  ' + label + ' at 320 and 200% text: the same', !m.sideways && !m.small.length && !m.clipped.length, m);
+    await bigText(false);
+  };
+  const quietToast = `var t = document.getElementById('toast'); if (t) t.hidden = true;`;
+
+  console.log('\n== step 2: waiting for their answer, then Happy, and the review text is right there days later ==');
+  ok('Wes (checked in two days ago, no answer yet) is on Follow-up texts', await openFollow(WES));
+  ok('  "Step 2 of 3: ask for a review", Waiting for their answer, How did they answer?', await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run');
+    return p.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' &&
+      /^Waiting for their answer \\(check-in sent /.test((document.getElementById('ccWaiting')||{}).textContent||'') && !!document.getElementById('ccQuestion'); })()`, 20000),
+    JSON.parse(await js(PAGE)));
   let pg = JSON.parse(await js(PAGE));
-  eq('  the words: the thank-you is the referral ask', pg.words, 'Hi Ms. ' + LAST + ', this is Bray with High School Firewood. ' + ASK_WORDS);
+  eq('  the three answers, and Next customer as the one main button', [await js(`[].map.call(document.querySelectorAll('#todayRunPg .cc-answers button'), function (b) { return b.textContent; })`), pg.mains, pg.buttons[pg.buttons.length - 1]],
+    [['Happy', 'Problem', 'Already left a review'], 1, 'Next customer']);
+  eq('  no review words yet', pg.words, '');
+  await measureBoth('the waiting page');
+  await js(`(function(){ ${quietToast} window.scrollTo(0,0); return 1; })()`);
+  await chrome.screenshot('referral-waiting-320');
+  await js(`document.querySelector('#todayRunPg [data-act="cc-happy"]').click(); 1`);
+  ok('Happy: the review ask, Lyle\u2019s words, on the same page', await waitFor(`(document.getElementById('runText')||{}).textContent === ${JSON.stringify(REVIEW_WORDS)} &&
+    (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review'`, 20000), JSON.parse(await js(PAGE)));
+  ok('  Happy is on the record', (await typesOf(WES.oid)).includes('FOLLOW_UP_ALL_GOOD'));
+  pg = JSON.parse(await js(PAGE));
+  ok('  Copy text, and Text Wes as the main button', pg.buttons.includes('Copy text') && pg.buttons[pg.buttons.length - 1] === 'Text Wes', pg.buttons);
+  await js(`window.__copied = []; document.querySelector('#todayRunPg [data-act="run-copy"]').click(); 1`);
+  ok('  Copy text copies the words and asks Did you send it?', await waitFor(`!!document.querySelector('#todayRunPg .run[data-phase="ask"]')`, 8000) && (await js(`window.__copied[0] || ''`)) === REVIEW_WORDS);
+  await js(`document.querySelector('#todayRunPg [data-act="run-sent"]').click(); 1`);
+  let types = [];
+  for (let i = 0; i < 60; i++) { types = await typesOf(WES.oid); if (types.includes('REVIEW_REQUEST_SENT')) break; await wait(300); }
+  ok('I sent it records the review ask, once', types.filter((t) => t === 'REVIEW_REQUEST_SENT').length === 1, types);
+  const wes = ((await call('/api/operator/orders/' + WES.oid)).data || {}).follow_up || {};
+  eq('  and the share ask is next, a week after the check-in', [wes.step, wes.hold, wes.referral && wes.referral.share_due], [null, 'SHARE_LATER', addDays(D2, 7)]);
+
+  console.log('\n== Already left a review: no text, then day 8 ==');
+  ok('Kim\u2019s card opens', await openCard(KIM.oid));
+  let c = JSON.parse(await js(CARD));
+  eq('  waiting for her answer', c.kind, 'answer');
+  await js(`document.querySelector('#opSheet #ccCard [data-act="cc-reviewed"]').click(); 1`);
+  ok('  Already left a review: no text at all, and the card says the share ask comes in a week, on which day',
+    await waitFor(`(function(){ var c = document.querySelector('#opSheet #ccCard'); return c && c.getAttribute('data-kind') === 'hold' && !c.querySelector('#ccText') &&
+      /^Next: one week later, ask them to share \\(/.test((c.querySelector('#ccHold')||{}).textContent||''); })()`, 20000), JSON.parse(await js(CARD)));
+  types = await typesOf(KIM.oid);
+  ok('  recorded the existing way (it feeds the driver\u2019s review bonus), and no thank-you', types.includes('REVIEW_ALREADY_REVIEWED') && !types.includes('THANK_YOU_SENT'), types);
+  const kim = ((await call('/api/operator/orders/' + KIM.oid)).data || {}).follow_up || {};
+  eq('  day 8 is seven days after today\u2019s check-in', kim.referral && kim.referral.share_due, addDays(BUSINESS_TODAY, 7));
+  await closeCard();
+
+  console.log('\n== day 8: one week later, ask them to share ==');
+  ok('Mary (checked in seven days ago, happy, review ask sent) is on Follow-up texts today', await openFollow(MARY));
+  ok('  "Step 3 of 3: one week later, ask them to share"', await waitFor(`(document.getElementById('ccStep')||{}).textContent === 'Step 3 of 3: one week later, ask them to share'`, 20000), JSON.parse(await js(PAGE)));
+  pg = JSON.parse(await js(PAGE));
+  eq('  Lyle\u2019s words, signed "it\u2019s Bray"', pg.words, SHARE_WORDS('Ms. ' + LAST, 'Bray'));
   ok('  no discount and nothing about the driver', !/discount|free|\$|driver|Dex/i.test(pg.words), pg.words);
   ok('  one main button, Text Mary; Copy text beside it', pg.mains === 1 && pg.buttons.includes('Copy text') && pg.buttons[pg.buttons.length - 1] === 'Text Mary', pg.buttons);
   ok('  no names question before the ask goes out', !(await js(`!!document.getElementById('ccNamesQ')`)));
-  let m = JSON.parse(await js(MEASURE));
-  ok('  at 320: no sideways scroll, nothing under 44 points, nothing clipped', !m.sideways && !m.small.length && !m.clipped.length, m);
-  await bigText(true); await wait(300);
-  m = JSON.parse(await js(MEASURE));
-  ok('  at 320 and 200% text: the same', !m.sideways && !m.small.length && !m.clipped.length, m);
-  await bigText(false);
-  await js(`(function(){ var t = document.getElementById('toast'); if (t) t.hidden = true; var w = document.getElementById('runText'); if (w) w.scrollIntoView({ block: 'center' }); return 1; })()`);
+  await measureBoth('the day-8 page');
+  await js(`(function(){ ${quietToast} var w = document.getElementById('runText'); if (w) w.scrollIntoView({ block: 'center' }); return 1; })()`);
   await chrome.screenshot('referral-step3-320');
-
   await js(`window.__copied = []; document.querySelector('#todayRunPg [data-act="run-copy"]').click(); 1`);
   ok('  Copy text copies the exact words and asks Did you send it?, still saying step 3',
-    await waitFor(`!!document.querySelector('#todayRunPg .run[data-phase="ask"]') && (document.getElementById('ccStep')||{}).textContent === 'Step 3 of 3: ask for referrals'`, 8000) &&
+    await waitFor(`!!document.querySelector('#todayRunPg .run[data-phase="ask"]') && (document.getElementById('ccStep')||{}).textContent === 'Step 3 of 3: one week later, ask them to share'`, 8000) &&
     (await js(`window.__copied[0] || ''`)) === pg.words);
-  ok('  nothing is recorded by copying', !(await typesOf(MARY.oid)).some((t) => t === 'THANK_YOU_SENT' || t === 'REFERRAL_ASK_SENT'));
+  ok('  nothing is recorded by copying', !(await typesOf(MARY.oid)).includes('REFERRAL_ASK_SENT'));
   await js(`document.querySelector('#todayRunPg [data-act="run-sent"]').click(); 1`);
-  let types = [];
+  types = [];
   for (let i = 0; i < 60; i++) { types = await typesOf(MARY.oid); if (types.includes('REFERRAL_ASK_SENT')) break; await wait(300); }
-  ok('I sent it records the thank-you and the referral ask, once each',
-    types.filter((t) => t === 'THANK_YOU_SENT').length === 1 && types.filter((t) => t === 'REFERRAL_ASK_SENT').length === 1, types);
+  ok('I sent it records the share ask, once, and no thank-you', types.filter((t) => t === 'REFERRAL_ASK_SENT').length === 1 && !types.includes('THANK_YOU_SENT'), types);
   ok('  and Mary leaves Follow-up texts', await waitFor(`(document.querySelector('#todayRunPg .run')||{getAttribute:function(){}}).getAttribute('data-order') !== ${JSON.stringify(MARY.oid)}`, 15000));
-  const thanks = (await events(MARY.oid)).find((e) => e.type === 'THANK_YOU_SENT');
-  eq('  the words she was sent are on the record', thanks && thanks.body_text, pg.words);
+  const shared = (await events(MARY.oid)).find((e) => e.type === 'REFERRAL_ASK_SENT');
+  eq('  the words she was sent are on the record', shared && shared.body_text, pg.words);
+
+  console.log('\n== a problem case never gets day 8 ==');
+  const pam = ((await call('/api/operator/orders/' + PAM.oid)).data || {}).follow_up || {};
+  ok('Pam (a problem, fixed, then happy, same dates as Mary): no share ask, and the card says why',
+    pam.step !== 'REFERRAL_ASK' && !(pam.referral && pam.referral.share_due) && pam.hold === 'PROBLEM', [pam.step, pam.hold, pam.referral]);
+  ok('  and she is not on the queue', !(((await call('/api/operator/messages?type=DAY_AFTER')).data || {}).items || []).some((i) => i.order_id === PAM.oid));
 
   console.log('\n== Who did you share it with? ==');
-  ok('Mary’s card opens', await openCard(MARY.oid));
-  let c = JSON.parse(await js(CARD));
+  ok('Mary\u2019s card opens', await openCard(MARY.oid));
+  c = JSON.parse(await js(CARD));
   ok('  it asks Who did you share it with?, with They gave us names', c.namesQ === 'Who did you share it with?' && c.namesBtn && !c.label, c);
   await js(`document.querySelector('#opSheet #ccCard [data-act="cc-names"]').click(); 1`);
   ok('  They gave us names opens one name and phone', await waitFor(`document.querySelectorAll('#opSheet #ccNames .cc-nm-row').length === 1`, 5000));
@@ -197,7 +261,7 @@ try {
   ok('  Add another keeps what was typed and adds a row', await waitFor(`document.querySelectorAll('#opSheet #ccNames .cc-nm-row').length === 2 && document.querySelector('#opSheet #ccNames .cc-nm-name').value === ${JSON.stringify(GINA)}`, 5000));
   await fill(1, HAL, phoneOf(52));
   await bigText(true); await wait(300);
-  m = JSON.parse(await js(MEASURE));
+  let m = JSON.parse(await js(MEASURE));
   ok('  the form at 320 and 200% text: no sideways scroll, inputs and buttons 44 points or more, nothing clipped', !m.sideways && !m.small.length && !m.clipped.length, m);
   await js(`(function(){ var t = document.getElementById('toast'); if (t) t.hidden = true; var n = document.querySelector('#opSheet #ccNames'); if (n) n.scrollIntoView({ block: 'start' }); return 1; })()`);
   await chrome.screenshot('referral-names-320-200');
@@ -214,18 +278,23 @@ try {
   ok('Dora (said yes at the door): her card opens', await openCard(DORA.oid));
   c = JSON.parse(await js(CARD));
   eq('  "Asked at the door: said yes", and straight to Who did you share it with?', [c.door, c.namesQ, c.namesBtn], ['Asked at the door: said yes.', 'Who did you share it with?', true]);
-  ok('  her step is still the check-in, with no referral ask in it', c.step === 'FOLLOW_UP' && c.label === 'Step 1 of 3: check in' && !/share our information/.test(c.text), c);
+  ok('  her step is still the check-in, with no share ask in it', c.step === 'FOLLOW_UP' && c.label === 'Step 1 of 3: check in' && !/passed along our info/.test(c.text), c);
   await closeCard();
+  /* She answers happily later: the day-8 card still comes (the door ask does not use up the season). */
+  await call('/api/operator/comms', { body: { order_id: DORA.oid, type: 'FOLLOW_UP_SENT', body_text: 'fixture check-in', confirm_sent: true, channel: 'SMS' } });
+  await call('/api/operator/comms', { body: { order_id: DORA.oid, outcome: 'ALL_GOOD' } });
+  await call('/api/operator/comms', { body: { order_id: DORA.oid, type: 'REVIEW_REQUEST_SENT', body_text: 'fixture', confirm_sent: true, channel: 'SMS' } });
+  const fd = ((await call('/api/operator/orders/' + DORA.oid)).data || {}).follow_up || {};
+  eq('  happy after a door yes: the share ask is still due, a week after the check-in', [fd.hold, fd.referral && fd.referral.share_due], ['SHARE_LATER', addDays(BUSINESS_TODAY, 7)]);
   ok('Nora (said no at the door): her card opens', await openCard(NORA.oid));
   c = JSON.parse(await js(CARD));
   eq('  "Asked at the door: said no", and no names question', [c.door, c.namesQ, c.namesBtn], ['Asked at the door: said no.', '', false]);
   await closeCard();
-  /* Nora leaves a review later: she is thanked, never asked again this season. */
+  /* Nora leaves a review later: no text, and no day-8 share ask after a door no. */
   await call('/api/operator/comms', { body: { order_id: NORA.oid, type: 'FOLLOW_UP_SENT', body_text: 'fixture check-in', confirm_sent: true, channel: 'SMS' } });
   await call('/api/operator/comms', { body: { order_id: NORA.oid, review: 'ALREADY_REVIEWED' } });
   const fn = ((await call('/api/operator/orders/' + NORA.oid)).data || {}).follow_up || {};
-  ok('  when she reviews, the thank-you is a thank-you only (asked at the door already this season)', fn.step === 'THANK_YOU' && !(fn.referral || {}).ask_in_text &&
-    /Thank you so much for taking the time to leave us a review/.test(fn.text || ''), fn);
+  ok('  when she reviews: no text, and no share ask (she said no at the door)', !fn.step && !fn.text && !(fn.referral && fn.referral.share_due), fn);
 
   console.log('\n== Referral leads on TODAY ==');
   await js(`(function(){ document.querySelector('.tab[data-screen="money"]').click(); document.querySelector('.tab[data-screen="today"]').click(); return 1; })()`);

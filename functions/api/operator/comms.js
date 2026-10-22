@@ -8,8 +8,7 @@
                                       (+ whole: true → the whole delivery's day-after, followups-card-1)
      POST { order_id, snooze }      → hold the check-in until tomorrow
      POST { order_id, review: 'ALREADY_REVIEWED' | 'NOT_NOW' } → the review request's two non-sends
-     POST { order_id, type: 'REFERRAL_ASK_SENT' | 'THANK_YOU_SENT', referral_ask, ... } → step 3, the referral ask
-                                      (a thank-you whose words are the ask records REFERRAL_ASK_SENT as well)
+     POST { order_id, type: 'REFERRAL_ASK_SENT', body_text, confirm_sent } → step 3, one week later (followup-seq-2)
      POST { order_id, referral_leads: [{ name, phone }] } → "They gave us names": each a lead on this order
 
    THE DAY-AFTER QUEUE ITSELF IS READ FROM /api/operator/messages (day-after-1): one shared queue for
@@ -34,10 +33,6 @@ import { REFERRAL_ASK_SENT, addLeads } from '../../_lib/referral-followup.mjs';
 /* The day-after sends: one of each per delivery, ever. A second tap, or the other owner's phone,
    finds the first and says who sent it and when. */
 const ONCE_PER_DELIVERY = new Set([FOLLOW_UP_SENT, REVIEW_REQUEST_SENT, THANK_YOU_SENT, REFERRAL_ASK_SENT]);
-
-/* THE THANK-YOU THAT IS ALSO THE ASK (referral-followup-1): the card says so (`referral_ask`), and the words say so
-   too, whichever screen sent them. */
-const isReferralAsk = (body) => body.referral_ask === true || /share our information/i.test(String(body.body_text || ''));
 
 function tomorrowIso() {
   return tomorrowOf(businessToday());
@@ -315,19 +310,7 @@ export const onRequestPost = handler(async (context) => {
         by: (actor && actor.identity) || 'operator', evidence: tid }).catch(() => null);
     }
   }
-  /* STEP 3 RODE ON THE THANK-YOU (referral-followup-1): once per delivery, like every day-after send. */
-  let referral = null;
-  if (type === THANK_YOU_SENT && isReferralAsk(body)) {
-    const had = await db.prepare(
-      `SELECT id FROM communication_events WHERE order_id = ? AND type = ? AND status = 'SENT' LIMIT 1`)
-      .bind(body.order_id, REFERRAL_ASK_SENT).first().catch(() => null);
-    if (!had) {
-      /* Channel NONE: the text itself is the THANK_YOU_SENT row above, so Texts already sent shows it once. */
-      referral = await recordCommunication(db, { orderId: body.order_id, routeStopId, type: REFERRAL_ASK_SENT,
-        channel: 'NONE', bodyText: null, actorId: (actor && actor.identity) || 'operator' });
-    }
-  }
-  return ok({ recorded: rec, type, referral_ask: referral, message_sent_by_hsf: false });
+  return ok({ recorded: rec, type, message_sent_by_hsf: false });
 });
 
 /* The business day an action counts from: today in Georgia, or the test clock where test controls are on
