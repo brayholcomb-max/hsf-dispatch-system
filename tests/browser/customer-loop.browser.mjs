@@ -208,8 +208,9 @@ if (queueOpen) {
   ok('  the day-after sheet opens at the review request', asked);
   if (asked) {
     const msg = await lyle.eval(`document.getElementById('daText').innerText`);
+    /* Lyle's approved wording (10/21) asks for "a quick review": still no stars, no driver, no content. */
     ok('    the message asks for no stars, no driver and no particular content',
-      msg.length > 40 && !/star|rating|mention|driver/i.test(msg.replace(/https:\S+/, '')) && /honest/.test(msg), msg.slice(0, 200));
+      msg.length > 40 && !/star|rating|mention|driver/i.test(msg.replace(/https:\S+/, '')) && /quick review/.test(msg), msg.slice(0, 200));
     ok('    and carries the one canonical link', /https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review/.test(msg), msg.slice(-80));
     ok('    with one message and the review request\'s own actions, nothing else',
       await lyle.eval(`Array.prototype.map.call(document.querySelectorAll('#daBody .da-actions button'), function(b){return b.textContent.trim();}).join('|')`) === 'TEXT IT|I SENT IT|ALREADY REVIEWED|NOT NOW');
