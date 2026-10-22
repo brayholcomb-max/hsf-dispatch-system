@@ -462,6 +462,37 @@ export async function truckForDriver(db, driverId, { practiceSessionId = null, d
   return map.get(driverId) || null;
 }
 
+/* WHOSE ANSWER IT WAS, in the words a screen prints beside the truck (truck-pick-1): "Lowell chose" for his own tap on
+   the Driver app. A choice made in the Operator needs no words (either owner may have made it, so "you" could be
+   wrong). Both plan the same; this only says when the driver answered himself. */
+export function chosenByWords(chosenBy, driverName) {
+  const first = String(driverName || '').trim().split(/\s+/)[0] || 'The driver';
+  switch (String(chosenBy || '').toUpperCase()) {
+    case 'DRIVER_CHOSE': case 'DRIVER_CHANGED': case 'DRIVER_CONFIRMED': return first + ' chose';
+    default: return null;
+  }
+}
+
+/* THE TRUCK "MY TRUCK" DESCRIBES (truck-pick-1). With one truck it is that truck, exactly as before. With two
+   (his own and his father's, added from the Driver app's "A different truck"), truckForDriver() without a date is
+   rightly nothing, which left his My truck page empty and made its save add a third truck. So the page describes
+   the truck he is bringing next (the nearest upcoming day choice), or else the first one he had. This is a
+   question about which form to fill in, never about planning: the planner still asks truckForDriver() by date. */
+export async function profileTruckForDriver(db, driverId, { today = null } = {}) {
+  const only = await truckForDriver(db, driverId);
+  if (only) return only;
+  const list = (await allTrucksByDriver(db)).get(driverId) || [];
+  if (!list.length) return null;
+  const next = today ? await db.prepare(
+    `SELECT truck_id FROM driver_day_truck
+      WHERE driver_id = ? AND delivery_date >= ? AND practice_session_id IS NULL
+      ORDER BY delivery_date LIMIT 1`).bind(driverId, today).first().catch(() => null) : null;
+  const chosen = next && list.find((t) => t.id === next.truck_id);
+  if (chosen) return chosen;
+  return list.slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')) ||
+    String(a.id).localeCompare(String(b.id)))[0];
+}
+
 /* ---------------------------------------------------------------------------
    VALIDATION — the same rules whichever app is writing.
    --------------------------------------------------------------------------- */

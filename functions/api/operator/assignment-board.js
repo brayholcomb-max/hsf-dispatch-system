@@ -25,7 +25,7 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { readItems, itemsSummary, canonicalPricing } from '../../_lib/order-items.mjs';
-import { trucksByDriver, allTrucksByDriver, describeTruck, readiness } from '../../_lib/trucks.mjs';
+import { trucksByDriver, allTrucksByDriver, dayTruckChoices, describeTruck, readiness, chosenByWords } from '../../_lib/trucks.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
@@ -150,6 +150,9 @@ export const onRequestGet = handler(async (context) => {
      along too. Almost every driver has one truck and will never see any of
      this. */
   const allTrucks = await allTrucksByDriver(db, {});
+  /* WHO SAID WHICH TRUCK (truck-pick-1): the driver now answers on his phone as well as Lyle here. Either answer
+     plans the same; the board only says whose it was ("Lowell chose"). */
+  const dayChoices = await dayTruckChoices(db, date);
 
   /* ---- shape each order once ---- */
   const cards = [];
@@ -351,6 +354,9 @@ export const onRequestGet = handler(async (context) => {
         ? myTrucks.map((t) => ({ id: t.id, described_as: describeTruck(t),
                                  chosen: !!(truck && truck.id === t.id) }))
         : null,
+      truck_chosen_by: myTrucks.length > 1 && truck && dayChoices.get(d.id) ? dayChoices.get(d.id).chosen_by : null,
+      truck_chosen_words: myTrucks.length > 1 && truck && dayChoices.get(d.id)
+        ? chosenByWords(dayChoices.get(d.id).chosen_by, d.display_name) : null,
       assigned_je: Math.round(load.je * 100) / 100,
       assigned_stops: load.stops,
       /* Load bands the Operator can see BEFORE assigning one more. */

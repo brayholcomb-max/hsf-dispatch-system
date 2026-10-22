@@ -17,7 +17,7 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import {
-  validateProfile, writeProfileStatements, profileView, readiness, truckForDriver,
+  validateProfile, writeProfileStatements, profileView, readiness, profileTruckForDriver,
   TRUCK_TYPES, TRUCK_SIZES, STACKING, COVER, EVIDENCE
 } from '../../_lib/trucks.mjs';
 
@@ -30,7 +30,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT id, display_name FROM drivers WHERE id = ?`).bind(who.driverId).first();
   if (!driver) return forbidden('That driver is no longer on the roster');
 
-  const truck = await truckForDriver(db, driver.id);
+  const truck = await profileTruckForDriver(db, driver.id, { today: businessToday() });
   const r = readiness(truck);
 
   return ok({
@@ -68,7 +68,7 @@ export const onRequestPost = handler(async (context) => {
   const invalid = validateProfile(payload);
   if (invalid) return badRequest(invalid);
 
-  const existing = await truckForDriver(db, who.driverId);
+  const existing = await profileTruckForDriver(db, who.driverId, { today: businessToday() });
   /* A PHONE CANNOT UN-KNOW WHAT THE OWNER RECORDED (operator-p0-operability-1). The Driver app's truck
      form offers UNKNOWN and OBSERVED only and posts every field, so a driver opening his form after
      the owner recorded an ESTIMATED capacity (a VIN-derived estimate) or after a bed produced a MODEL
@@ -89,7 +89,7 @@ export const onRequestPost = handler(async (context) => {
     return badRequest(String((err && err.message) || err), { changed: false });
   }
 
-  const saved = await truckForDriver(db, who.driverId);
+  const saved = await db.prepare(`SELECT * FROM trucks WHERE id = ?`).bind(built.truckId).first();
   const r = readiness(saved);
   /* THE SAME REPAIR CHECK AS THE OPERATOR'S SAVE (OS1 review S7). A truck's recorded size is what
      sent loads were built on, whoever records it. The driver's own save raised nothing, so his

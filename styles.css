@@ -1162,3 +1162,12 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 
 /* driver-fixes-2: the order check on Drive there */
 .rd-check-row { display: block; font-size: 18px; line-height: 1.45; overflow-wrap: anywhere; }
+
+/* WHICH TRUCK (truck-pick-1): one big button per truck, in rem so large text grows them. */
+.rd-truckq > * { margin: 0 0 0.875rem; }
+.rd-truckq > :last-child { margin-bottom: 0; }
+.rd-truckopt {
+  min-height: 4rem; padding: 0.875rem 1.125rem; font-family: var(--font-head); font-weight: 800; font-size: 1.3125rem;
+  line-height: 1.2; white-space: normal; overflow-wrap: anywhere; border: 0.125rem solid var(--line-strong);
+}
+.rd-truckopt.is-on { border-color: var(--brand); background: var(--surface); }

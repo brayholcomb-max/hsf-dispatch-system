@@ -29,7 +29,7 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
-import { allTrucksByDriver, dayTruckChoices, readiness } from '../../_lib/trucks.mjs';
+import { allTrucksByDriver, dayTruckChoices, readiness, chosenByWords } from '../../_lib/trucks.mjs';
 import { recordTruckSwitch, WOOD_ANSWERS } from '../../_lib/truck-switch.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -70,6 +70,8 @@ export const onRequestGet = handler(async (context) => {
         : (resolved ? (list.length === 1 ? 'ONLY_TRUCK' : 'CHOSEN') : 'NEEDS_CHOICE'),
       chosen_truck_id: resolved ? resolved.id : null,
       chosen_by: pick ? pick.chosen_by : (list.length === 1 ? 'AUTO_ONLY_TRUCK' : null),
+      /* "Lowell chose" when the driver answered on his phone (truck-pick-1); the choice plans the same either way. */
+      chosen_by_words: pick && resolved ? chosenByWords(pick.chosen_by, d.display_name) : null,
       options: list.map((t) => {
         const r = readiness(t);
         return {

@@ -18,7 +18,7 @@ import {
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
-  fetchMyAvailability, sendMyAvailability
+  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -96,6 +96,11 @@ const state = {
       return Array.isArray(raw) ? raw : [];
     } catch { return []; }
   })(),
+  /* truck-pick-1: which of his trucks is coming on the held route's day, as the server last said, and a tap
+     made with no signal waiting to go up. */
+  dayTruck: null,
+  dayTruckLoading: false,
+  dayTruckPending: null,
   /* 5.0H.16 Gate 5: the same-day readiness the Operator can actually see. */
   readiness: null,
   readinessLoading: false,
@@ -798,6 +803,100 @@ async function flushTruckDraft() {
   if (!state.truckDraft || !sharedDataEnabled()) return;
   if (state.truckSync !== 'PENDING SYNC') return;
   await saveTruck(state.truckDraft);
+}
+
+/* ---------------------------------------------------------------------------
+   WHICH TRUCK HE IS BRINGING (truck-pick-1, owner 2026-10-21)
+
+   The server's answer is the only answer: whether to ask (two or more trucks), the options, and the choice. A copy
+   is kept on the phone per day so the card still says "Truck: ..." with no signal at the barn, and a tap made with
+   no signal is kept and sent on the next sync, the same way every other barn tap is. Practice never calls out.
+   --------------------------------------------------------------------------- */
+const DAY_TRUCK_KEY = 'hsfDayTruck_v1';
+const DAY_TRUCK_PENDING_KEY = 'hsfDayTruckPending_v1';
+try { state.dayTruckPending = JSON.parse(localStorage.getItem(DAY_TRUCK_PENDING_KEY) || 'null'); } catch { state.dayTruckPending = null; }
+
+function saveDayTruckPending() {
+  try {
+    if (state.dayTruckPending) localStorage.setItem(DAY_TRUCK_PENDING_KEY, JSON.stringify(state.dayTruckPending));
+    else localStorage.removeItem(DAY_TRUCK_PENDING_KEY);
+  } catch { /* the in-memory copy still goes up this session */ }
+}
+function keepDayTruck(data) {
+  state.dayTruck = data;
+  try { localStorage.setItem(DAY_TRUCK_KEY, JSON.stringify({ driver: (identity() || {}).id || null, data })); } catch { /* best effort */ }
+}
+function dayTruckState(date) {
+  if (!date) return null;
+  if (state.dayTruck && state.dayTruck.date === date) return state.dayTruck;
+  try {
+    const kept = JSON.parse(localStorage.getItem(DAY_TRUCK_KEY) || 'null');
+    if (kept && kept.data && kept.data.date === date && kept.driver === ((identity() || {}).id || null)) return kept.data;
+  } catch { /* an unreadable copy is no copy */ }
+  return null;
+}
+async function loadDayTruck(date) {
+  if (!date || !sharedDataEnabled() || isPracticeMode() || state.dayTruckLoading === date) return;
+  state.dayTruckLoading = date;
+  const res = await fetchDayTruck(date);
+  if (state.dayTruckLoading === date) state.dayTruckLoading = false;
+  if (res.ok && res.data) {
+    /* A tap still waiting to go up wins on this phone until the server has it. */
+    const p = state.dayTruckPending;
+    keepDayTruck(p && p.date === date ? withPending(res.data, p) : res.data);
+  }
+  const a = app();
+  if (a) a.renderIfIdle();
+}
+function withPending(data, p) {
+  const t = p.truck_id && (data.trucks || []).find((x) => x.truck_id === p.truck_id);
+  if (!t) return data;
+  return { ...data, state: 'CHOSEN', chosen: { ...t, chosen_by: 'DRIVER_CHOSE', pending: true } };
+}
+/* One tap: one of his trucks (truck_id), or one he is adding (new_truck). */
+async function pickDayTruck(date, choice) {
+  if (!date || !choice) return { ok: false };
+  if (isPracticeMode()) return { ok: true, practice: true };
+  const payload = { date, ...choice };
+  const before = dayTruckState(date);
+  if (before && choice.truck_id) keepDayTruck(withPending(before, payload));
+  const a = app();
+  if (a) a.renderIfIdle();
+  const res = await chooseDayTruck(payload);
+  if (res.ok && res.data) {
+    if (state.dayTruckPending && state.dayTruckPending.date === date) { state.dayTruckPending = null; saveDayTruckPending(); }
+    keepDayTruck(res.data);
+    toast(res.data.says || 'Saved');
+  } else if (res.offline) {
+    state.dayTruckPending = { ...payload, driver: (identity() || {}).id || null };
+    saveDayTruckPending();
+    toast('Saved on this phone. It goes to HSF when you have signal.');
+  } else {
+    /* A refusal is a sentence for the driver (not his truck, a day that is over, the wood question once he has
+       left the barn). The card goes back to what the server last said. */
+    if (before) keepDayTruck(before);
+    toast((res.message || 'That did not save') + (res.details && res.details.needs_wood_answer ? ' Call the owner.' : ''));
+  }
+  if (a) a.renderIfIdle();
+  return res;
+}
+async function flushDayTruck() {
+  const p = state.dayTruckPending;
+  if (!p || !sharedDataEnabled() || isPracticeMode()) return;
+  /* A tap made by the driver who was on this phone is never sent as somebody else's. */
+  if (p.driver !== ((identity() || {}).id || null)) { state.dayTruckPending = null; saveDayTruckPending(); return; }
+  const { driver, ...payload } = p;
+  const res = await chooseDayTruck(payload);
+  if (res.ok && res.data) {
+    state.dayTruckPending = null;
+    saveDayTruckPending();
+    keepDayTruck(res.data);
+  } else if (!res.offline) {
+    /* Refused for good (not his truck any more, the day is over): dropped, and the card asks again. */
+    state.dayTruckPending = null;
+    saveDayTruckPending();
+    loadDayTruck(p.date);
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2087,6 +2186,7 @@ function flushBarnOutboxes() {
     try { await flushReadiness(); } catch { /* retried on the next sync */ }
     try { await flushDepartures(); } catch { /* retried on the next sync */ }
     try { await flushLoadEvents(); } catch { /* retried on the next sync */ }
+    try { await flushDayTruck(); } catch { /* retried on the next sync */ }
     return { ok: true };
   })().finally(() => { barnFlush = null; });
   return barnFlush;
@@ -3706,6 +3806,8 @@ const api = {
   loadRoster, chooseDriver, pairAs, requestAccess, checkRequest, cancelRequest, reconnect,
   typeName, pickName, clearName, askToBeAdded, matchDrivers, foldName, paintNameRegion,
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
+  /* truck-pick-1 */
+  loadDayTruck, pickDayTruck, flushDayTruck, dayTruckState,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
   loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,

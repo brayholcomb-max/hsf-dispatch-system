@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.130.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.131.0';
 
   var state = {
     screen: 'today',
@@ -8478,6 +8478,12 @@
         '<span class="avl-status ans-label ans-yes">YES</span>' +
         '<span class="avl-until">' + esc(hours) + '</span>' +
         (d.needs_truck_choice ? '<span class="pill pill--warn avl-truck">pick a truck</span>' : '') +
+        /* A TWO-TRUCK DRIVER'S ANSWER FOR THE DAY (truck-pick-1): the truck, and whose answer it was. The driver's
+           own tap on his phone and Lyle's here plan the same, so they read the same; only the words in brackets differ. */
+        (d.truck_choices && d.truck_id && !d.needs_truck_choice
+          ? '<span class="avl-daytruck" data-day-truck="' + esc(d.driver_id) + '" data-chosen-by="' + esc(d.truck_chosen_by || '') + '">' +
+              esc(d.truck_described_as || 'Truck') + (d.truck_chosen_words ? ' (' + esc(d.truck_chosen_words) + ')' : '') + '</span>'
+          : '') +
         (d.ride_along ? '<span class="pill pill--warn avl-ride" data-ride-along="' + esc(d.driver_id) + '">' +
           esc(d.ride_along) + '</span>' : '') + '</li>';
     }).join('');

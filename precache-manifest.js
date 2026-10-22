@@ -86,8 +86,11 @@
    v86: 4.24.2 - practice-eta-1 (owner 2026-10-21): the on-my-way text is on screen as soon as the map time is in (a
    sample time in Practice), with the old buffer lines, Copy and Reset; Practice copies the text and requires it
    before I'm parked, and scores each text step.
+   v87: 4.25.0 - truck-pick-1 (owner 2026-10-21): a driver with two or more trucks is asked "Which truck are you
+   bringing <day>?" on the Prepare card and Start today, one button per truck; "A different truck" is the typed truck
+   form, which now also puts that truck on his list; the card shows "Truck: ..." with Change afterwards.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v86';
+self.HSF_CACHE = 'hsf-driver-v87';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

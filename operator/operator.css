@@ -3408,6 +3408,8 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 .avl-yes .avl-status { grid-column: 2; }
 .avl-yes .avl-until { grid-column: 1 / -1; font-size: 0.875rem; font-weight: 400; color: var(--muted); white-space: normal; }
 .avl-yes .avl-truck { grid-column: 1 / -1; justify-self: start; margin-top: 0.25rem; }
+/* WHICH TRUCK, AND WHO SAID (truck-pick-1): "2018 Chevrolet Silverado 1500 (Lowell chose)" under a two-truck driver. */
+.avl-yes .avl-daytruck { grid-column: 1 / -1; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
 .avl-counts { margin: 0.5rem 0 0.75rem; }
 
 /* THE DAY ON A DRAWN MAP, no street-map key needed (owner-review-train-3). Full width of the card at 320 pixels wide. */

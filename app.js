@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.24.2';
+  var APP_BUILD = 'Driver build 4.25.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4459,6 +4459,52 @@
     };
   };
 
+  /* ---------- Which truck is he bringing (truck-pick-1, owner 2026-10-21) ----------
+
+     Lowell texted "I'll be taking my dad's truck for the deliveries". The owner: "He should be able to select which
+     truck he's choosing when he goes into the app." So a driver with two or more trucks is asked, once for the day,
+     with one big button per truck, before anything else on the Prepare card and on Start today. "A different truck"
+     is the old typed truck form, which now also puts that truck on his list so next time it is a button. With one
+     truck nothing new appears: a question with one answer is not asked. The server says whether to ask
+     (HSF.shared.dayTruckState); Practice and preview never ask and never send. */
+  var dayTruckLoadedFor = {};
+  var dayTruckChanging = {};
+  function dayTruckInfo(date) {
+    if (!date || practiceState.active || previewMode()) return null;
+    var sh = window.HSF && HSF.shared;
+    if (!sh || !sh.dayTruckState) return null;
+    /* Asked again after a few minutes, so a truck Lyle picked for him meanwhile shows up without a reload. */
+    if (sh.loadDayTruck && !(dayTruckLoadedFor[date] > Date.now() - 5 * 60000)) { dayTruckLoadedFor[date] = Date.now(); sh.loadDayTruck(date); }
+    var d = sh.dayTruckState(date);
+    return d && d.ask && d.trucks && d.trucks.length > 1 ? d : null;
+  }
+  function dayTruckWord(date) {
+    return date === bizToday() ? 'today' : routeDayWord(date);
+  }
+  /* The question, when it is the next thing to do on this screen; '' otherwise. */
+  function dayTruckQuestion(date) {
+    var d = dayTruckInfo(date);
+    if (!d || (d.chosen && !dayTruckChanging[date])) return '';
+    var chosenId = d.chosen ? d.chosen.truck_id : '';
+    return '<div class="rd-truckq" data-day-truck-q="' + esc(date) + '">' +
+      '<h1 class="rd-h1">Which truck are you bringing ' + esc(dayTruckWord(date)) + '?</h1>' +
+      d.trucks.map(function (t) {
+        var on = t.truck_id === chosenId;
+        return '<button type="button" class="btn rd-truckopt' + (on ? ' is-on' : '') + '" data-act="daytruck-pick"' +
+          ' data-date="' + esc(date) + '" data-truck="' + esc(t.truck_id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          esc(t.described_as || 'Truck') + '</button>';
+      }).join('') +
+      btn('A different truck', 'daytruck-other', 'btn--ghost rd-quiet', { date: date }) +
+      '</div>';
+  }
+  /* "Truck: 2018 Chevrolet Silverado 1500", Change: once he has said. */
+  function dayTruckRow(date) {
+    var d = dayTruckInfo(date);
+    if (!d || !d.chosen) return '';
+    return '<div data-day-truck="' + esc(date) + '" data-truck="' + esc(d.chosen.truck_id) + '">' +
+      rdRow('Truck: ' + esc(d.chosen.described_as || 'Truck'), 'daytruck-change', { date: date }, 'Change') + '</div>';
+  }
+
   /* ---------- Prepare for tomorrow (D3) ----------
 
      The barn time, the stops (each opens the order, read only), and the two things that decide whether he can
@@ -4466,6 +4512,9 @@
      checklist, on Help). "I'm ready" also runs the phone check quietly; Home speaks up only if it failed. */
   Screens.checkapp = function () {
     var d = heldRouteDate() || readinessDate();
+    /* ONE TASK PER SCREEN: which truck first, when he has more than one and has not said. */
+    var truckQ = dayTruckQuestion(d);
+    if (truckQ) return { title: prepareLabel(), showBack: true, rd: true, html: rdPage('', [truckQ]) };
     var by = barnByMin(routeShape().barnStartMin);
     var y = (window.HSF && HSF.YOU_BRING) || {};
     var ticks = gearTicks('night', readinessDate());
@@ -4490,6 +4539,7 @@
         '<h1 class="rd-h1">' + esc(prepareLabel()) + '</h1>',
         by === null ? '' : '<div class="rd-box" data-barn-by="' + esc(clockOfMin(by)) + '">Be at the barn by <b>' +
           esc(clockOfMin(by)) + '</b></div>',
+        dayTruckRow(d),
         shift.stops.length ? '<p class="rd-label" style="margin-top:6px">Your stops</p>' : '',
         stopsHtml,
         '<p class="rd-strong" style="margin-top:4px" data-gear="must-line">Bring your wheelbarrow and your strap</p>',
@@ -4547,6 +4597,9 @@
     if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() && HSF.shared.loadReadiness) {
       HSF.shared.loadReadiness(readinessDate());
     }
+    var truckDay = heldRouteDate() || bizToday();
+    var truckQ = dayTruckQuestion(truckDay);
+    if (truckQ) return { title: 'Start today', showBack: true, rd: true, html: rdPage('', [truckQ]) };
     var y = (window.HSF && HSF.YOU_BRING) || {};
     var rows = rdBarnRows();
     var ok = rdBarnGearOk();
@@ -4573,7 +4626,7 @@
            departure checklist (fuel, water, shirt and the rest, optional since the 10/19 server change), and the start
            notice for a day that starts away from the barn. */
         '<div class="rd-list" data-start-more="1" style="margin-top:14px">' +
-          rdRow('Truck: ' + esc(truckLabel()), 'goto-truck', null, 'Different truck today? Tap here') +
+          (dayTruckRow(truckDay) || rdRow('Truck: ' + esc(truckLabel()), 'goto-truck', null, 'Different truck today? Tap here')) +
           rdRow('The rest of the checklist', 'goto-readiness', null, 'Fuel, water, shirt and the rest') +
           rdRow('Starting away from the barn?', 'goto-startroute', null, 'Send the owner a start notice') +
           /* The old Start shift's weather check (CHECK WEATHER, Apple Weather preferred); it never blocks the route. */
@@ -10808,6 +10861,32 @@
       shift.truckPrevLabel = shift.truckConfirmedLabel || truckLabel();
       shift.truckChangeReason = '';
       shift.truckChangeImpact = '';
+      /* truck-pick-1: a truck typed here for the held route's day also goes on his list and becomes that day's
+         answer, so next time it is a button. */
+      shift.truckDayDate = heldRouteDate() || '';
+      shift.truckReturnTo = route.name === 'checkapp' ? 'checkapp' : 'start';
+      saveShift();
+      go('truck');
+    },
+
+    /* truck-pick-1: which of his trucks is coming. */
+    'daytruck-pick': function (d) {
+      if (!d.date || !d.truck) return;
+      delete dayTruckChanging[d.date];
+      if (window.HSF && HSF.shared && HSF.shared.pickDayTruck) HSF.shared.pickDayTruck(d.date, { truck_id: d.truck });
+      render();
+    },
+    'daytruck-change': function (d) {
+      if (!d.date) return;
+      dayTruckChanging[d.date] = true;
+      render();
+    },
+    'daytruck-other': function (d) {
+      shift.truckPrevLabel = shift.truckConfirmedLabel || truckLabel();
+      shift.truckChangeReason = '';
+      shift.truckChangeImpact = '';
+      shift.truckDayDate = d.date || heldRouteDate() || '';
+      shift.truckReturnTo = route.name === 'checkapp' ? 'checkapp' : 'start';
       saveShift();
       go('truck');
     },
@@ -10837,13 +10916,27 @@
       obAdd('TRUCK CHANGE', msg, {});
       shift.truckConfirmed = true;
       shift.truckConfirmedLabel = truckLabel();
+      /* truck-pick-1: the typed truck goes on his list (capacity unknown until HSF knows) and is that day's answer.
+         Practice adds and sends nothing. */
+      var dayFor = shift.truckDayDate || '';
+      var backTo = shift.truckReturnTo === 'checkapp' ? 'checkapp' : 'start';
+      shift.truckDayDate = '';
+      shift.truckReturnTo = '';
+      if (dayFor && !practiceState.active && !previewMode() && window.HSF && HSF.shared && HSF.shared.pickDayTruck) {
+        var tp = truckProfile();
+        delete dayTruckChanging[dayFor];
+        HSF.shared.pickDayTruck(dayFor, { new_truck: { year: tp.year, make: tp.make, model: tp.model, trim: tp.trim,
+          cab_style: tp.cab, bed_description: tp.bed ? tp.bed + ' bed' : '', driver_notes: tp.notes,
+          max_payload_note: tp.maxWeight ? 'Mose combined weight ' + tp.maxWeight : '' },
+          note: 'Reason: ' + shift.truckChangeReason + '. Route impact: ' + shift.truckChangeImpact + '.' });
+      }
       saveShift();
       toast('Truck updated — TRUCK CHANGE in Outbox');
       if (practiceState.active && practiceState.scenario === 'truckChange') {
         var st = shift.stops[0] || null;
         if (st) { finishPracticeScenario(st); return; }
       }
-      go('start');
+      go(backTo);
     },
 
     'toggle-start': function (d) {

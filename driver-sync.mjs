@@ -748,6 +748,15 @@ export function correctOrderItems({ routeStopId, items, reason, writeKey, expect
   }, 12000);
 }
 
+/* WHICH OF HIS TRUCKS IS COMING ON A DAY (truck-pick-1). Asked only of a driver with two or more; the server says
+   whether to ask at all, so a one-truck driver never sees the question. */
+export function fetchDayTruck(date) {
+  return driverGet('/api/driver/day-truck?date=' + encodeURIComponent(date));
+}
+export function chooseDayTruck(payload) {
+  return driverPost('/api/driver/day-truck', payload);
+}
+
 /* GATE 5: the same-day readiness checklist and the gate on leaving. */
 export function fetchReadiness(date) {
   return driverGet('/api/driver/readiness' + (date ? '?date=' + encodeURIComponent(date) : ''));
