@@ -338,7 +338,6 @@ async function openOperator() {
     if (e && !e.hidden) {
       var t = document.getElementById('bootstrapToggle'); if (t) t.click();
       document.getElementById('deviceLabel').value = 'Visual ' + Date.now();
-      document.getElementById('newPin').value = '3131';
       document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     return 'OPEN'; })()`);

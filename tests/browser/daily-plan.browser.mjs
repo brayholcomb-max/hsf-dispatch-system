@@ -110,7 +110,7 @@ async function enroll(identity) {
     var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value=${J(identity)};
-      document.getElementById('deviceLabel').value='DP '+Date.now();document.getElementById('newPin').value='4141';
+      document.getElementById('deviceLabel').value='DP '+Date.now();
       document.getElementById('secretInput').value=${J(ADMIN)};document.getElementById('enrollBtn').click();}
     return 1;})()`);
   return waitFor(`!document.getElementById('tabs').hidden`, 60000);

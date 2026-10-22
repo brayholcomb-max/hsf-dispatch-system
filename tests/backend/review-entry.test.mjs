@@ -249,7 +249,7 @@ console.log('\n== the page writes exactly the keys the apps read ==');
   ok('Driver revoked key matches driver-shared.mjs', key(enter, 'DRIVER_REVOKED_KEY') === key(shared, 'REVOKED_KEY'));
   ok('Driver pair-request key matches driver-shared.mjs', key(enter, 'DRIVER_PAIR_REQUEST_KEY') === key(shared, 'REQ_KEY'));
   ok('Operator pair-request key matches operator.js', key(enter, 'OPERATOR_PAIR_REQUEST_KEY') === key(op, 'OP_REQ_KEY'));
-  ok('operator.js only skips the PIN for a review device on a preview or local host',
+  ok('operator.js treats a device as a review device only on a preview or local host (there is no PIN since 5.0H.134)',
     /function isReviewDevice/.test(op) && /d\.review === 'REVIEW_WORLD'/.test(op) && /sop-20i\\\.pages\\\.dev\$/.test(op));
   ok('  and that regex cannot match the production host sop-20i.pages.dev',
     !/^[a-z0-9-]+\.sop-20i\.pages\.dev$/.test('sop-20i.pages.dev') && /^[a-z0-9-]+\.sop-20i\.pages\.dev$/.test('owner-review.sop-20i.pages.dev'));

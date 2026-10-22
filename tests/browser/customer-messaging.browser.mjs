@@ -99,7 +99,7 @@ try {
   await wait(1800);
   await js(`(function(){ var t = document.getElementById('bootstrapToggle'); if (t) t.click();
     var s = document.getElementById('identitySel'); if (s) s.value = 'OPERATOR';
-    document.getElementById('deviceLabel').value = 'Messaging ' + ${JSON.stringify(stamp)}; document.getElementById('newPin').value = '3131';
+    document.getElementById('deviceLabel').value = 'Messaging ' + ${JSON.stringify(stamp)};
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
 

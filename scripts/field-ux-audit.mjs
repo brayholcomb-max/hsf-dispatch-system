@@ -188,7 +188,7 @@ async function operatorGroup() {
 
   /* Enrol with the local test secret (a disposable server; never a real credential). */
   await chrome.eval(`(function(){ var t=document.getElementById('bootstrapToggle'); if(t && !t.hidden) t.click();
-    document.getElementById('deviceLabel').value='ZZ Audit phone'; document.getElementById('newPin').value='3131';
+    document.getElementById('deviceLabel').value='ZZ Audit phone';
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   await evalWait(`document.getElementById('main') && document.getElementById('main').children.length > 0 && document.getElementById('enrollCard').hidden`, 15000);
 

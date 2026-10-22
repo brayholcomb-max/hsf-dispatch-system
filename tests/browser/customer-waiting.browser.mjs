@@ -86,7 +86,6 @@ const enroll = async (who) => {
     var t = document.getElementById('bootstrapToggle'); if (t) t.click();
     var s = document.getElementById('identitySel'); if (s) s.value = ${JSON.stringify(who)};
     document.getElementById('deviceLabel').value = 'ZZ Waiting ' + ${stamp};
-    document.getElementById('newPin').value = '4242';
     document.getElementById('secretInput').value = ${JSON.stringify(OP)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){ r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3200); });

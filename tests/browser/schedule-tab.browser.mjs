@@ -83,7 +83,6 @@ try {
     var e = document.getElementById('enrollCard');
     if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
       document.getElementById('deviceLabel').value='Schedule ' + Date.now();
-      document.getElementById('newPin').value='5252';
       document.getElementById('secretInput').value=${J(ADMIN)};
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     var p = document.getElementById('pinCard');

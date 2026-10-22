@@ -111,7 +111,6 @@ async function signIn(identity, label) {
       var sel = document.getElementById('identitySel');
       if (sel) sel.value = ${JSON.stringify(identity)};
       document.getElementById('deviceLabel').value=${JSON.stringify(label)} + Date.now();
-      document.getElementById('newPin').value='7171';
       document.getElementById('secretInput').value=${JSON.stringify(OP)};
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     var p = document.getElementById('pinCard');

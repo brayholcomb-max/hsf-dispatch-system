@@ -694,7 +694,6 @@ img, table, pre, textarea { max-width: 100%; }
    it outranks any component rule, and !important closes the last gap. A future
    `.tabs { display: flex }` cannot reopen this hole. */
 body[data-locked="1"] .tabs,
-body[data-locked="1"] #lockBtn,
 body[data-locked="1"] #moreBtn { display: none !important; }
 body[data-locked="1"] #main { display: none !important; }
 body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
@@ -1458,7 +1457,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    costs nothing at normal sizes. */
 .bar { flex-wrap: wrap; row-gap: 0.5rem; }
 .bar-id { flex: 1 1 60%; min-width: 8rem; }
-.bar #moreBtn, .bar #lockBtn {
+.bar #moreBtn {
   flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap;
   min-height: 44px;
 }
@@ -1466,7 +1465,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
   /* Once the identity needs the whole line, the two controls share the next
      one rather than being crushed into the same row with it. */
   .bar-id { flex: 1 1 100%; }
-  .bar #moreBtn, .bar #lockBtn { flex: 1 1 0; }
+  .bar #moreBtn { flex: 1 1 0; }
 }
 .bar-id strong, .bar-id span { overflow-wrap: anywhere; }
 
@@ -1927,7 +1926,6 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    it outranks any component rule, and !important closes the last gap. A future
    `.tabs { display: flex }` cannot reopen this hole. */
 body[data-locked="1"] .tabs,
-body[data-locked="1"] #lockBtn,
 body[data-locked="1"] #moreBtn { display: none !important; }
 body[data-locked="1"] #main { display: none !important; }
 body[data-locked="1"] .tabs .tab { pointer-events: none !important; }
@@ -2691,7 +2689,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
    costs nothing at normal sizes. */
 .bar { flex-wrap: wrap; row-gap: 0.5rem; }
 .bar-id { flex: 1 1 60%; min-width: 8rem; }
-.bar #moreBtn, .bar #lockBtn {
+.bar #moreBtn {
   flex: 0 0 auto; min-width: 5.5rem; white-space: nowrap;
   min-height: 44px;
 }
@@ -2699,7 +2697,7 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
   /* Once the identity needs the whole line, the two controls share the next
      one rather than being crushed into the same row with it. */
   .bar-id { flex: 1 1 100%; }
-  .bar #moreBtn, .bar #lockBtn { flex: 1 1 0; }
+  .bar #moreBtn { flex: 1 1 0; }
 }
 .bar-id strong, .bar-id span { overflow-wrap: anywhere; }
 
@@ -3366,7 +3364,7 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
   background: #fff; border: 0.0625rem solid var(--line); border-radius: 0.75rem; box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.14);
 }
 .bar-menu[hidden] { display: none; }
-.bar .bar-menu .btn, .bar .bar-menu #moreBtn, .bar .bar-menu #lockBtn, .bar .bar-menu #alertsBtn { width: 100%; min-width: 0; flex: 0 0 auto; text-align: left; margin: 0; }
+.bar .bar-menu .btn, .bar .bar-menu #moreBtn, .bar .bar-menu #alertsBtn { width: 100%; min-width: 0; flex: 0 0 auto; text-align: left; margin: 0; }
 .bar-menu .btn[hidden] { display: none; }
 .bar-menu-who { margin: 0; font-size: 0.875rem; color: var(--muted); overflow-wrap: anywhere; }
 .bar-menu-who span { color: var(--ink); font-weight: 700; }

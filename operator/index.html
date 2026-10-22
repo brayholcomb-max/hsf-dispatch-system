@@ -22,7 +22,7 @@
   <!-- operator-redesign-1 (owner 2026-10-18, Claude Design "HSF Simplified Flows" O1-O9): the header is HSF (or a back
        button), an optional "1 of 3" in the middle while Lyle works through a path, and Help. Help is a screen, not a
        menu: texting app, reorder texts a day, add an order, call Bray, how the app works, notifications, settings and
-       lock all live there. #barMenu stays as the home of the old controls (alerts, MORE, LOCK, who is signed in) so
+       sign-out live there. #barMenu stays as the home of the old controls (alerts, MORE, who is signed in) so
        their ids and handlers are unchanged; Help reaches each of them. It is never opened as a dropdown any more. -->
   <button type="button" id="backBtn" class="btn btn--quiet btn--sm bar-back" hidden aria-label="Back">&lsaquo; Back</button>
   <img class="bar-mark" src="/assets/icons/icon-192.png" alt="" width="34" height="34">
@@ -39,7 +39,6 @@
             data-on="0" aria-label="Notifications on this phone">Alerts off</button>
     <button type="button" id="moreBtn" class="btn btn--quiet btn--sm" hidden
             aria-label="Settings, data and learning">More</button>
-    <button type="button" id="lockBtn" class="btn btn--quiet btn--sm" hidden>Lock</button>
   </div>
 </header>
 
@@ -72,25 +71,14 @@
 <!-- THE AUTH SHELL IS OUTSIDE <main> (5.0H.11, Gate 6).
 
      It used to live INSIDE it. `render()` sets main.innerHTML on every screen
-     change, so anything that reached render() while the app was locked or
-     enrolling DESTROYED the PIN form — and with it the only way back in. A
-     deep link, the Back button, a restored screen, a service-worker update or
-     a stray tab tap could all get there. Recovery from a locked state has to
-     be structurally impossible to delete, not merely unlikely to be. -->
-<div id="authShell">
-  <section class="card" id="pinCard" hidden>
-    <h2>Unlock</h2>
-    <p class="muted">This device is registered. Enter your 4-digit PIN.</p>
-    <label class="field">
-      <span>PIN</span>
-      <input type="password" id="pinInput" inputmode="numeric" autocomplete="off"
-             maxlength="8" style="font-size:30px;letter-spacing:.35em;text-align:center">
-    </label>
-    <button type="button" class="btn btn--primary btn--big" id="pinBtn">UNLOCK</button>
-    <p class="err" id="pinErr" hidden></p>
-    <p class="muted" style="margin-top:14px">Wrong device? <a href="#" id="forgetLink">Forget this device</a></p>
-  </section>
+     change, so anything that reached render() while the app was enrolling
+     DESTROYED the sign-in form — and with it the only way in. A deep link, the
+     Back button, a restored screen, a service-worker update or a stray tab tap
+     could all get there. The sign-in screen has to be structurally impossible
+     to delete, not merely unlikely to be.
 
+     There is no PIN card (operator-no-pin-1, owner 2026-10-22): an enrolled phone opens straight in. -->
+<div id="authShell">
   <!-- OWNER DECISION 2026-10-08 (Operator 5.0H.117): the first screen of a new phone. One tap on a name
        enrols it and it stays signed in: no owner secret, no PIN, no approval. Shown only while the server
        says name enrolment is on (device-request?state=1 name_enroll); otherwise the old card below. -->
@@ -104,9 +92,9 @@
   </section>
 
   <section class="card" id="enrollCard" hidden>
-    <!-- 5.0H.85: one screen, one job. Who, a name, a PIN, one button. The owner
-         secret appears only for the very first phone, and every explanation of it
-         is one tap away. Element ids are unchanged. -->
+    <!-- 5.0H.85: one screen, one job. Who, a name, one button. Shown only when name enrolment is switched
+         off (or the server cannot say). The owner secret appears only for the very first phone, and every
+         explanation of it is one tap away. No PIN is chosen (5.0H.134): the phone stays signed in. -->
     <h2>Set up this phone</h2>
 
     <label class="field">
@@ -119,11 +107,6 @@
     <label class="field">
       <span>Device name</span>
       <input type="text" id="deviceLabel" placeholder="Owner iPhone" autocomplete="off">
-    </label>
-    <label class="field">
-      <span>Choose a PIN</span>
-      <input type="password" id="newPin" inputmode="numeric" maxlength="8" placeholder="4 digits"
-             style="font-size:24px;letter-spacing:.3em;text-align:center">
     </label>
 
     <!-- The normal path: a phone that is already connected approves this one. -->
@@ -145,15 +128,15 @@
       <label class="field">
         <span>Owner secret</span>
         <input type="password" id="secretInput" autocomplete="off"
-               autocorrect="off" spellcheck="false" placeholder="The long secret, not your PIN">
+               autocorrect="off" spellcheck="false" placeholder="The long secret the owner holds">
       </label>
       <button type="button" class="btn btn--primary btn--big" id="enrollBtn">CONNECT THIS PHONE</button>
       <details class="enroll-why">
         <summary>What is the owner secret?</summary>
         <p class="sub" id="bootstrapWhy">This is the first Operator phone, so it is connected with the owner
           secret. Every phone after it is approved from a phone that is already connected.</p>
-        <p class="sub">It is the long secret the owner already holds, not your PIN. After today this phone
-          only asks for the PIN.</p>
+        <p class="sub">It is the long secret the owner already holds. After today this phone stays
+          signed in and never asks for it again.</p>
         <button type="button" class="btn btn--quiet btn--sm" id="showSecretBtn">Show what I typed</button>
       </details>
     </div>

@@ -168,7 +168,6 @@ try {
     var toggle = document.getElementById('bootstrapToggle');
     if (toggle) toggle.click();
     document.getElementById('deviceLabel').value = 'Browser Test ' + ${stamp};
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){
@@ -1130,57 +1129,85 @@ try {
   }
 
   /* ======================================================================
-     FLOW 9 — the PIN state machine (5.0H.11, Gate 6)
+     FLOW 9 — no PIN, ever; signed out still means signed out
+     (5.0H.11 Gate 6, rewritten for operator-no-pin-1 / 5.0H.134)
 
-     The defect: the auth cards lived inside <main>, and render() sets
-     main.innerHTML. Anything that reached render() while locked deleted the
-     PIN form. Plus `.tabs { display: flex }` beat `hidden`, so a locked
-     device still showed a tappable tab bar.
+     Owner 2026-10-22: "take out the password stuff". An enrolled phone opens
+     straight in, including one that was set up with a PIN before 5.0H.134
+     (it is migrated in place: same token, PIN hash dropped). What 5.0H.11
+     made structural is kept for the one state that remains: a phone with no
+     device. Its sign-in card lives outside <main>, the tab bar does not render,
+     no navigation event can destroy the card, and no protected call leaves.
      ====================================================================== */
-  console.log('\n== flow 9: locked means locked ==');
+  console.log('\n== flow 9: no PIN on an enrolled phone; signed out means signed out ==');
   {
-    /* LOCK reloads the page by design (it drops the in-memory token), so the
-       click and the inspection cannot share one eval — the target navigates
-       underneath it. Click, let it reload, then look. */
+    const KEY = 'hsfOperatorDevice_v1';
     await chrome.goto(API + '/operator/');
-    await chrome.eval(`(function(){
-      var pc=document.getElementById('pinCard');
-      if (pc && !pc.hidden) { document.getElementById('pinInput').value='3131';
-        document.getElementById('pinBtn').click(); }
-      return new Promise(function(r){setTimeout(function(){ r(1); }, 2000);});
-    })()`);
-    await chrome.eval(`(function(){ var b=document.getElementById('lockBtn');
-      if (b) b.click(); return 1; })()`);
-    await new Promise((r) => setTimeout(r, 2500));
-    const locked = JSON.parse(await chrome.eval(`(function(){
+    await chrome.waitForOperator('open', 30000);
+    const enrolled = JSON.parse(await chrome.eval(`(function(){
+      var tabs = document.getElementById('tabs');
+      return JSON.stringify({
+        pinCard: !!document.getElementById('pinCard'),
+        lockBtn: !!document.getElementById('lockBtn'),
+        lockNow: /data-act="lock-now"/.test(document.body.innerHTML),
+        bodyLocked: document.body.getAttribute('data-locked'),
+        tabsShown: !!tabs && !tabs.hidden && getComputedStyle(tabs).display !== 'none',
+        device: JSON.parse(localStorage.getItem('${KEY}') || 'null')
+      });
+    })()`));
+    ok('an enrolled phone opens straight into the app', enrolled.tabsShown && enrolled.bodyLocked === '0', enrolled);
+    ok('  there is no PIN card and no LOCK button anywhere', !enrolled.pinCard && !enrolled.lockBtn && !enrolled.lockNow, enrolled);
+    ok('  and the stored device is open, with no PIN hash',
+      !!enrolled.device && enrolled.device.open === true && !('pinHash' in enrolled.device), enrolled.device && Object.keys(enrolled.device));
+    const saved = enrolled.device;
+
+    /* A PHONE SET UP WITH A PIN BEFORE 5.0H.134: { token, identity, pinHash, label }, no open, no id. */
+    const oldShape = { token: saved.token, identity: saved.identity, pinHash: 'f'.repeat(64), label: 'old PIN phone' };
+    await chrome.eval(`(function(){ localStorage.setItem('${KEY}', ${JSON.stringify(JSON.stringify(oldShape))}); return 1; })()`);
+    await chrome.goto(API + '/operator/');
+    ok('a phone that had a PIN opens straight in, never asking for it', await chrome.waitForOperator('open', 30000));
+    await new Promise((r) => setTimeout(r, 800));
+    const migrated = JSON.parse(await chrome.eval(`JSON.stringify(JSON.parse(localStorage.getItem('${KEY}') || 'null'))`));
+    ok('  it was migrated in place: same token, PIN hash gone, marked open',
+      !!migrated && migrated.token === saved.token && migrated.open === true && !('pinHash' in migrated) && migrated.identity === saved.identity,
+      migrated && Object.keys(migrated));
+    ok('  and it learned its own device id from the server (so SIGN OUT can revoke it)',
+      !!migrated && /^opd_/.test(String(migrated.deviceId || '')), migrated && migrated.deviceId);
+    eq('  no PIN card exists to come back', await chrome.eval(`!!document.getElementById('pinCard')`), false);
+    artifacts.push(await chrome.screenshot('flow9-old-pin-phone-open'));
+
+    /* SIGNED OUT: the one state left that gates anything. */
+    await chrome.eval(`(function(){ localStorage.removeItem('${KEY}'); return 1; })()`);
+    await chrome.goto(API + '/operator/');
+    await chrome.waitForOperator('entry', 30000);
+    const out = JSON.parse(await chrome.eval(`(function(){
       return new Promise(function(r){setTimeout(function(){
         var tabs = document.getElementById('tabs');
         var cs = tabs ? getComputedStyle(tabs) : null;
+        var card = document.getElementById('enrollCard');
         r(JSON.stringify({
-          authOutsideMain: !!document.querySelector('#authShell #pinCard') &&
-                           !document.querySelector('#main #pinCard'),
-          pinVisible: !!document.getElementById('pinCard') &&
-                      document.getElementById('pinCard').hidden === false,
+          authOutsideMain: !!document.querySelector('#authShell #enrollCard') && !document.querySelector('#main #enrollCard'),
+          cardVisible: !!card && card.hidden === false,
+          noPinField: !document.getElementById('newPin') && !document.getElementById('pinInput'),
           bodyLocked: document.body.getAttribute('data-locked'),
           tabsDisplay: cs ? cs.display : null,
           tabsPointer: cs ? getComputedStyle(document.querySelector('.tab')).pointerEvents : null
         }));
       }, 1200);});
     })()`));
-    ok('the auth shell is structurally outside <main>', locked.authOutsideMain, locked);
-    ok('locking shows the PIN form', locked.pinVisible, locked);
-    eq('and marks the whole document locked', locked.bodyLocked, '1');
-    eq('the tab bar is not merely hidden — it does not render', locked.tabsDisplay, 'none');
-    eq('and its tabs cannot be tapped', locked.tabsPointer, 'none');
-    artifacts.push(await chrome.screenshot('flow9-locked'));
+    ok('the sign-in shell is structurally outside <main>', out.authOutsideMain, out);
+    ok('a phone with no device shows the sign-in card', out.cardVisible, out);
+    ok('  and the card asks for no PIN', out.noPinField, out);
+    eq('and marks the whole document not signed in', out.bodyLocked, '1');
+    eq('the tab bar is not merely hidden — it does not render', out.tabsDisplay, 'none');
+    eq('and its tabs cannot be tapped', out.tabsPointer, 'none');
+    artifacts.push(await chrome.screenshot('flow9-signed-out'));
 
-    /* Every route back into the app, tried while locked. Each one used to be
-       able to reach render() and destroy the PIN form. */
     const survived = JSON.parse(await chrome.eval(`(function(){
       var attempts = [];
       function stillThere(what){
-        var p = document.getElementById('pinCard');
-        attempts.push({ what: what, pin: !!p && p.hidden === false,
+        var c = document.getElementById('enrollCard');
+        attempts.push({ what: what, card: !!c && c.hidden === false,
                         locked: document.body.getAttribute('data-locked') });
       }
       var tab = document.querySelector('.tab[data-screen="money"]');
@@ -1197,10 +1224,9 @@ try {
         r(JSON.stringify({ attempts: attempts }));
       }, 900);});
     })()`));
-    const broke = survived.attempts.filter((a) => !a.pin || a.locked !== '1');
-    eq('no navigation event can destroy PIN recovery', broke.length, 0, broke);
+    const broke = survived.attempts.filter((a) => !a.card || a.locked !== '1');
+    eq('no navigation event can destroy the sign-in card', broke.length, 0, broke);
 
-    /* A protected call is refused, not merely hidden. */
     const refused = JSON.parse(await chrome.eval(`(function(){
       var seen = [];
       var realFetch = window.fetch;
@@ -1212,58 +1238,16 @@ try {
                  !/(enroll|pair|device-request|setup-code)/.test(u); }) }));
       }, 1500);});
     })()`));
-    eq('and a locked device issues no protected API calls',
+    eq('and a signed-out phone issues no protected API calls',
       refused.protectedCalls.length, 0, refused.protectedCalls.slice(0, 5));
+    const anon = await fetch(API + '/api/operator/orders').then((r) => r.status);
+    eq('the API still answers 401 to a caller with no token', anon, 401);
 
-    /* Wrong PIN keeps the form; the right one unlocks. */
-    const wrong = JSON.parse(await chrome.eval(`(function(){
-      document.getElementById('pinInput').value = '0000';
-      document.getElementById('pinBtn').click();
-      return new Promise(function(r){setTimeout(function(){
-        var e = document.getElementById('pinErr');
-        r(JSON.stringify({
-          stillLocked: document.body.getAttribute('data-locked') === '1',
-          formStillThere: document.getElementById('pinCard').hidden === false,
-          saidSo: !!e && e.hidden === false
-        }));
-      }, 1200);});
-    })()`));
-    ok('a wrong PIN keeps the form on screen', wrong.formStillThere && wrong.stillLocked, wrong);
-    ok('and says so', wrong.saidSo, wrong);
-
-    const right = JSON.parse(await chrome.eval(`(function(){
-      document.getElementById('pinInput').value = '3131';
-      document.getElementById('pinBtn').click();
-      return new Promise(function(r){setTimeout(function(){
-        var tabs = document.getElementById('tabs');
-        r(JSON.stringify({
-          unlocked: document.body.getAttribute('data-locked') === '0',
-          tabsBack: tabs ? getComputedStyle(tabs).display !== 'none' : false,
-          pinGone: document.getElementById('pinCard').hidden === true,
-          mainHasContent: (document.getElementById('main').textContent || '').trim().length > 0
-        }));
-      }, 2500);});
-    })()`));
-    ok('the right PIN unlocks', right.unlocked && right.pinGone, right);
-    ok('the tabs come back', right.tabsBack, right);
-    ok('and the app renders again', right.mainHasContent, right);
-    artifacts.push(await chrome.screenshot('flow9-unlocked'));
-
-    /* A reload while locked still lands on a usable auth screen. */
-    await chrome.eval(`(function(){ var b=document.getElementById('lockBtn');
-      if (b) b.click(); return 1; })()`);
-    await new Promise((r) => setTimeout(r, 2000));
+    /* Put the device back; it opens straight in again. */
+    await chrome.eval(`(function(){ localStorage.setItem('${KEY}', ${JSON.stringify(JSON.stringify(migrated))}); return 1; })()`);
     await chrome.goto(API + '/operator/');
-    const afterReload = JSON.parse(await chrome.eval(`(function(){
-      return new Promise(function(r){setTimeout(function(){
-        r(JSON.stringify({
-          pin: document.getElementById('pinCard').hidden === false,
-          locked: document.body.getAttribute('data-locked')
-        }));
-      }, 2000);});
-    })()`));
-    ok('a reload while locked returns to a usable auth screen',
-      afterReload.pin && afterReload.locked === '1', afterReload);
+    ok('the same device opens straight in again', await chrome.waitForOperator('open', 30000));
+    ok('and the app renders', (String(await chrome.eval(`document.getElementById('main').textContent || ''`)).trim().length > 0));
   }
 
   /* ======================================================================
@@ -1523,7 +1507,6 @@ try {
       var toggle = document.getElementById('bootstrapToggle');
       if (toggle) toggle.click();
       document.getElementById('deviceLabel').value = 'Money Flow ' + Date.now();
-      document.getElementById('newPin').value = '3131';
       document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
       document.getElementById('enrollBtn').click();
       return new Promise(function(r){ setTimeout(function(){ r('ENROLLED'); }, 3200); });

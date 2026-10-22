@@ -95,7 +95,7 @@ try {
   await js(`(function(){var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
-      document.getElementById('deviceLabel').value='FF '+Date.now();document.getElementById('newPin').value='3131';
+      document.getElementById('deviceLabel').value='FF '+Date.now();
       document.getElementById('secretInput').value=${JSON.stringify(OP)};document.getElementById('enrollBtn').click();}
     return 1;})()`);
   await sleep(3500);

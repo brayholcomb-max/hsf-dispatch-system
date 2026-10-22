@@ -126,7 +126,6 @@ await chrome.eval(`(function(){
   var e = document.getElementById('enrollCard');
   if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
     document.getElementById('deviceLabel').value='DateTruth ' + Date.now();
-    document.getElementById('newPin').value='7171';
     document.getElementById('secretInput').value=${JSON.stringify(OP)};
     document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
   var p = document.getElementById('pinCard');

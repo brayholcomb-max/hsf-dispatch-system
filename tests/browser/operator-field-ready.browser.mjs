@@ -105,21 +105,21 @@ try {
   /* The first phone ever is connected with the owner secret; every later phone
      asks a connected phone to approve it and keeps the secret one tap away. */
   const firstPhone = setup.inputs.indexOf('secretInput') !== -1;
-  ok('  who, device name, PIN' + (firstPhone ? ' and the owner secret (first phone)' : ' (a phone is already connected, so no secret field)') + ', nothing else',
-    JSON.stringify(setup.inputs) === JSON.stringify(firstPhone ? ['identitySel', 'deviceLabel', 'newPin', 'secretInput'] : ['identitySel', 'deviceLabel', 'newPin']), setup.inputs);
+  /* operator-no-pin-1 (5.0H.134): no PIN is chosen any more. */
+  ok('  who, device name' + (firstPhone ? ' and the owner secret (first phone)' : ' (a phone is already connected, so no secret field)') + ', no PIN, nothing else',
+    JSON.stringify(setup.inputs) === JSON.stringify(firstPhone ? ['identitySel', 'deviceLabel', 'secretInput'] : ['identitySel', 'deviceLabel']), setup.inputs);
   ok('  the explanation is behind "What is the owner secret?", closed', setup.whyClosed && !setup.secretExplained, setup);
   ok('  no paragraph to read before connecting', setup.longProse.length === 0, setup.longProse);
   await chrome.screenshot('field-ready-1-setup-375');
-  /* A PIN typed into the secret box is still caught before the server. */
+  /* A few digits typed into the secret box are still caught before the server. */
   if (!firstPhone) await js(`(function(){ var t=document.getElementById('bootstrapToggle'); if (t && !t.hidden) t.click(); return 1; })()`);
-  await js(`(function(){ document.getElementById('newPin').value='3131'; document.getElementById('secretInput').value='3131'; document.getElementById('enrollBtn').click(); return 1; })()`);
-  ok('  a PIN in the secret box is explained, not sent', await waitFor(`!document.getElementById('enrollErr').hidden && /looks like a PIN/.test(document.getElementById('enrollErr').textContent)`, 5000));
+  await js(`(function(){ document.getElementById('secretInput').value='3131'; document.getElementById('enrollBtn').click(); return 1; })()`);
+  ok('  a short number in the secret box is explained, not sent', await waitFor(`!document.getElementById('enrollErr').hidden && /too short to be the owner secret/.test(document.getElementById('enrollErr').textContent)`, 5000));
   await js(`(function(){ document.getElementById('deviceLabel').value='ZZ Field phone'; document.getElementById('secretInput').value=${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('  the right secret connects the phone', await waitFor(`document.getElementById('enrollCard').hidden && document.getElementById('main').children.length > 0`, 15000));
   await chrome.goto(API + '/operator/');
-  ok('  and reopening asks only for the PIN', await waitFor(`document.getElementById('pinCard') && !document.getElementById('pinCard').hidden`, 10000));
-  await js(`(function(){ document.getElementById('pinInput').value='3131'; document.getElementById('pinBtn').click(); return 1; })()`);
-  ok('  the PIN unlocks it', await waitFor(`document.getElementById('pinCard').hidden`, 10000));
+  ok('  and reopening goes straight in: no PIN, nothing to type', await waitFor(`!document.getElementById('tabs').hidden && document.body.getAttribute('data-locked') === '0'`, 15000) &&
+    await js(`!document.getElementById('pinCard') && document.getElementById('enrollCard').hidden`));
 
   console.log('\n== 2: the first wave first ==');
   const [DAY, SENT_DAY] = await emptyDays((p) => api(p).then((r) => r.data), { seed: 8501, count: 2 });

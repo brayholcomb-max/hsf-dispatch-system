@@ -114,7 +114,7 @@ async function openAs(identity) {
   await js(`(function(){var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value=${JSON.stringify(identity)};
-      document.getElementById('deviceLabel').value='TF '+Date.now();document.getElementById('newPin').value='3131';
+      document.getElementById('deviceLabel').value='TF '+Date.now();
       document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
     var pc=document.getElementById('pinCard'); if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();}
     return 1;})()`);

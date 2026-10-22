@@ -155,7 +155,6 @@ try {
     var toggle = document.getElementById('bootstrapToggle');
     if (toggle) toggle.click();
     document.getElementById('deviceLabel').value = 'Orders Condensed ' + ${stamp};
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){

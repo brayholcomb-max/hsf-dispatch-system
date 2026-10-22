@@ -97,7 +97,8 @@ ok('and it explains when that box is for, one tap away',
 ok('and it asks for the owner secret, never a short code',
   /Owner secret/.test(opHtml) && !/6-character/.test(opHtml) &&
   !/One-time setup code/.test(opHtml), 'a code affordance survived in operator/index.html');
-ok('3131 is still only a local unlock', /pinHash: h/.test(opJs) && !/pin.*Authorization/i.test(opJs));
+ok('the Operator has no PIN at all (5.0H.134), and nothing PIN-like is sent',
+  !/pinHash\(|pinInput|el\('newPin'\)/.test(opJs) && !/pin.*Authorization/i.test(opJs));
 
 /* ===================== A NAME BUYS NOTHING ===================== */
 console.log('\n== selecting a name is identification, not authorization ==');

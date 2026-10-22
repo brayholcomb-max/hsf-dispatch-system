@@ -226,7 +226,6 @@ try {
     if (e.hidden) return 'ALREADY_ENROLLED';
     var tg = document.getElementById('bootstrapToggle'); if (tg) tg.click();
     document.getElementById('deviceLabel').value = 'UX audit';
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){

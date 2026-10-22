@@ -173,7 +173,6 @@ await chrome.eval(`(function(){
   var e = document.getElementById('enrollCard');
   if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
     document.getElementById('deviceLabel').value='Map ' + Date.now();
-    document.getElementById('newPin').value='5151';
     document.getElementById('secretInput').value=${JSON.stringify(OP)};
     document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
   var p = document.getElementById('pinCard');

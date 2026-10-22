@@ -100,7 +100,6 @@ try {
     if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var t = document.getElementById('bootstrapToggle'); if (t) t.click();
     document.getElementById('deviceLabel').value = 'FR1 Pkg ' + ${stamp};
-    document.getElementById('newPin').value = '4242';
     document.getElementById('secretInput').value = ${JSON.stringify(OP)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){

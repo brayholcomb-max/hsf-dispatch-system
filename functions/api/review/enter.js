@@ -162,9 +162,9 @@ export async function onRequest(context) {
       entityType: 'operator_device', entityId: id,
       after: { as: asked, identity: role.identity, revoked_oldest: revoked }
     });
-    /* pinHash is empty on purpose: the Operator app skips its PIN for a review-world device on a
-       preview host (operator.js isReviewDevice). */
-    const device = JSON.stringify({ token, identity: role.identity, pinHash: '', label: 'Review', review: 'REVIEW_WORLD' });
+    /* The Operator app has no PIN (5.0H.134). A review-world device on a preview host is forgotten and sent
+       back to its review link if the server no longer knows it (operator.js isReviewDevice). */
+    const device = JSON.stringify({ token, identity: role.identity, open: true, label: 'Review', review: 'REVIEW_WORLD' });
     return page({
       title: 'Opening the review',
       say: 'Opening the HSF Operator review (' + (asked === 'OWNER' ? 'Bray' : 'Lyle') + ', fake data)...',

@@ -163,18 +163,21 @@ await wait(2200);
       pinShown: !!(pin && !pin.hidden),
       enrollShown: !!(enroll && !enroll.hidden),
       /* Whatever is on screen, ONE of them must be, or he is looking at
-         nothing and has no way in. */
-      somethingToDo: !!((pin && !pin.hidden) || (enroll && !enroll.hidden))
+         nothing and has no way in. Since 5.0H.134 an enrolled phone has no PIN:
+         it is the app itself, or (a new phone) the sign-in card. */
+      appOpen: (function(){ var t = document.getElementById('tabs'); return !!(t && !t.hidden); })(),
+      somethingToDo: !!((enroll && !enroll.hidden) ||
+        (function(){ var t = document.getElementById('tabs'); return !!(t && !t.hidden); })())
     });
   })()`)));
-  ok('the app asks him for something', lock.somethingToDo === true, lock);
+  ok('the app is open, or asks a new phone to sign in', lock.somethingToDo === true, lock);
+  ok('  and never asks for a PIN (5.0H.134)', lock.pinShown === false, lock);
 }
 
 const entered = String(await chrome.eval(`(function(){
   var e = document.getElementById('enrollCard');
   if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
     document.getElementById('deviceLabel').value='Flow ' + Date.now();
-    document.getElementById('newPin').value=${JSON.stringify(PIN)};
     document.getElementById('secretInput').value=${JSON.stringify(OP)};
     document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
   var p = document.getElementById('pinCard');

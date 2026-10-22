@@ -121,7 +121,7 @@ try {
   await chrome.goto(API + '/operator/');
   await wait(1500);
   await js(`(function(){ var t = document.getElementById('bootstrapToggle'); if (t) t.click();
-    document.getElementById('deviceLabel').value = 'Oao'; document.getElementById('newPin').value = '3131';
+    document.getElementById('deviceLabel').value = 'Oao';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
   const read = () => js(`JSON.stringify({

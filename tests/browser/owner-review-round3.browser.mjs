@@ -63,7 +63,7 @@ await chrome.setViewport(390, 844);
 await chrome.goto(API + '/operator/'); await wait(1500);
 await js(`(function(){var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-    document.getElementById('deviceLabel').value='R3 '+Date.now();document.getElementById('newPin').value='3131';
+    document.getElementById('deviceLabel').value='R3 '+Date.now();
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
   return 1;})()`);
 ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 60000));
