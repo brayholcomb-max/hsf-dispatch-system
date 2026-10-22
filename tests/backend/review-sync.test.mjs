@@ -342,11 +342,10 @@ ok('TODAY raises no THANK_REVIEWER card for it any more',
   !(todayR.data.obligations || []).some((o) => o.type === 'THANK_REVIEWER' && dueB && o.entity_id === dueB.review_event_id),
   (todayR.data.obligations || []).map((o) => o.type));
 const dayAfter = await call('/api/operator/messages?type=DAY_AFTER');
-const thankItem = dueB && (dayAfter.data.items || []).find((i) => i.type === 'THANK_YOU' && i.review_event_id === dueB.review_event_id);
-/* Step 3 (referral-followup-1): the first thank-you of the season is the owner's referral ask; a customer already asked
-   this season gets the plain thank-you. Either is the owner's wording. */
-ok('the thank-you is a day-after item instead, once, with the owner\u2019s wording', !!thankItem &&
-  /Thank you so much for taking the time to leave us a review|Thank you so much for the review! Would you be willing to share our information/.test(thankItem.draft || ''),
+/* followup-seq-2 (Lyle 2026-10-21): no thank-you TEXT for a review; Lyle thanks reviewers in his Google reply. The
+   delivery's next step is the share ask a week after the check-in, so today the day-after queue has nothing for it. */
+ok('and no thank-you text is queued for it in the day-after queue either (Lyle thanks them in Google)',
+  !(dayAfter.data.items || []).some((i) => i.type === 'THANK_YOU' && dueB && i.review_event_id === dueB.review_event_id),
   (dayAfter.data.items || []).map((i) => i.type));
 const matchOb = (todayR.data.obligations || []).find((o) => o.type === 'MATCH_REVIEWER');
 ok('and a MATCH_REVIEWER obligation for the unknown one', !!matchOb);
