@@ -429,6 +429,27 @@ export const onRequestPost = handler(async (context) => {
   const endBasis = (mustBeDoneBy || (body.estimated_end && !wholeDay)) ? 'STATED' : null;
   const prevRow = await db.prepare(`SELECT * FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
     .bind(date, driverId).first();
+  /* A SECOND WINDOW (schedule-calendar-1, migration 0107): "7 to 12, then from 2:30". Only on a YES or a MAYBE, only
+     after a stated first end, starting at or after it. A blank second start removes it; a NO, NOT ASKED or the
+     whole-day tap removes it too. Checked before anything is written. */
+  const hhmm = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(t || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  let second;   // undefined: not mentioned; null: remove it; { start, end }: write it
+  if (response === 'NO' || response === 'NOT_ASKED' || response === 'PENDING' || body.whole_day === true) second = null;
+  else if (body.second_start !== undefined || body.second_end !== undefined) {
+    const s2 = String(body.second_start || '').trim(), e2 = String(body.second_end || '').trim();
+    if (!s2 && !e2) second = null;
+    else {
+      if (!s2 || hhmm(s2) === null || (e2 && hhmm(e2) === null)) {
+        return badRequest('A second window needs a start that looks like 14:30, and an end like 18:00 or nothing.', { field: 'second_start' });
+      }
+      const firstEnd = mustBeDoneBy !== undefined ? mustBeDoneBy
+        : (prevRow && Number(prevRow.end_is_hard) && prevRow.estimated_end ? prevRow.estimated_end : null);
+      if (!firstEnd) return badRequest('A second window comes after the first one ends: give the first window a "must leave by" time first.', { field: 'second_start' });
+      if (hhmm(s2) < hhmm(firstEnd)) return badRequest('The second window has to start after the first one ends (' + firstEnd + ').', { field: 'second_start' });
+      if (e2 && hhmm(e2) <= hhmm(s2)) return badRequest('The second window has to end after it starts.', { field: 'second_end' });
+      second = { start: s2, end: e2 || null };
+    }
+  } else if (mustBeDoneBy === null) second = null;   // the first end was removed: nothing for a second window to follow
   await upsert(driverId, {
     response,
     responded_at: (response === 'PENDING' || response === 'NOT_ASKED') ? null : ts,
@@ -442,6 +463,14 @@ export const onRequestPost = handler(async (context) => {
     source: body.source || 'GROUP_CHAT',
     note: body.note
   });
+  if (second !== undefined) {
+    await (second
+      ? db.prepare(`UPDATE driver_availability SET second_start = ?, second_end = ? WHERE delivery_date = ? AND driver_id = ?`)
+        .bind(second.start, second.end, date, driverId)
+      : db.prepare(`UPDATE driver_availability SET second_start = NULL, second_end = NULL
+                     WHERE delivery_date = ? AND driver_id = ? AND (second_start IS NOT NULL OR second_end IS NOT NULL)`)
+        .bind(date, driverId)).run();
+  }
   /* WHO SAID IT, IN THE SAME BREATH AS THE ANSWER (availability-truth-1). The owner's tap is OWNER, the words
      of a message he relays are IMPORTED_MESSAGE, and changing what the DRIVER told HSF himself is recorded as
      an override, with the driver's answer kept and the owner's reason if he gave one. An identical re-tap

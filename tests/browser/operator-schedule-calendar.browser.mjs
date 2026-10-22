@@ -75,7 +75,8 @@ const say = (n, date, body) => api('/api/operator/availability', { body: { date,
 const answers = [
   /* The whole-day answer with HSF's own estimated finish: an estimate, never his limit. */
   await say('Ana', DAY, { response: 'YES', must_be_done_by: '', estimated_end: '16:00' }),
-  await say('Bea', DAY, { response: 'YES', requested_start: '08:00', must_be_done_by: '14:00' }),
+  /* Tryouts in the afternoon: 8 to 2, then 3 to 6 (a second window, 0107). */
+  await say('Bea', DAY, { response: 'YES', requested_start: '08:00', must_be_done_by: '14:00', second_start: '15:00', second_end: '18:00' }),
   await say('Cam', DAY, { response: 'YES', whole_day: true }),
   await say('Dev', DAY, { response: 'YES', requested_start: '09:00', estimated_end: '17:00' }),
   await say('Eli', DAY, { response: 'YES', requested_start: '07:30' }),
@@ -86,6 +87,10 @@ const answers = [
   await say('Cam', D1, { response: 'YES', whole_day: true })
 ];
 ok('every answer recorded', answers.every((a) => a.status === 200), answers.map((a) => [a.status, a.data && (a.data.error || a.data.says)]));
+{
+  const refused = await say('Eli', DAY, { response: 'YES', requested_start: '07:30', second_start: '15:00' });
+  eq('a second window with no must-leave-by before it is refused, with why', [refused.status, /must leave by/.test(JSON.stringify(refused.data))], [400, true]);
+}
 const ORD = [];
 const order = async (date, k, extra = {}) => {
   const o = await api('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'scal-' + stamp + '-' + date + '-' + k,
@@ -139,6 +144,13 @@ ok('  the sent routes are SENT with stops at planned times', (C0.lanes || []).fi
   (C0.lanes || []).map((l) => l.route && [l.route.kind, l.route.start_min, l.route.end_min, l.route.stops.map((s) => s.start_min)]));
 ok('  the next day carries a DRAFT', (C1.lanes || []).some((l) => l.route && l.route.kind === 'DRAFT'), (C1.lanes || []).map((l) => [l.first_name, l.route && l.route.kind]));
 ok('  the day after says it is short', !!(C2.summary && C2.summary.short), C2.summary);
+{
+  const bea = laneOf(C0, 'Bea') || {};
+  eq('Bea: 8 to 2 (must leave), then a second window 3 to 6', [bea.window && bea.window.start_min, bea.window && bea.window.end_min,
+    bea.window && bea.window.end_is_hard, bea.second_window && bea.second_window.start_min, bea.second_window && bea.second_window.end_min], [480, 840, true, 900, 1080]);
+  ok('  the planner never puts her in the gap or after it: her route (if she has one) is back by 2 PM',
+    !bea.route || (bea.route.end_min !== null && bea.route.end_min <= 840), bea.route && [bea.route.start_min, bea.route.end_min]);
+}
 
 const chrome = await Chrome.launch(ART);
 if (!chrome) { console.log('\nNOT RUN — no Chrome'); console.log('PASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 1'); process.exit(failures ? 1 : 0); }
@@ -172,7 +184,7 @@ const LAYOUT = `(function(){
   var vw = innerWidth;
   /* Lanes inside a day's own sideways scroller (.cal-xs) may run past the edge; the scroller itself may not. */
   var wide = [].filter.call(document.querySelectorAll('#main *'), function (e) { var r = e.getBoundingClientRect();
-      return r.width > 0 && r.right > vw + 1 && !(e.parentNode && e.parentNode.closest && e.parentNode.closest('.cal-xs')); })
+      return r.width > 0 && r.right > vw + 1 && !(e.parentNode && e.parentNode.closest && e.parentNode.closest('[data-hscroll]')); })
     .map(function (e) { return e.tagName + '.' + e.className; }).slice(0, 5);
   return JSON.stringify({ vw: vw, sideways: document.documentElement.scrollWidth > vw + 1, wide: wide });
 })()`;
@@ -253,7 +265,7 @@ try {
     /\$[\d,]+/.test(heads[0].text) && /6 said YES/.test(heads[0].text), heads[0].text);
   ok('the short day says so in its head, in the staffing words', !!(C2.summary.short) && heads[2].text.indexOf(C2.summary.short.words) !== -1, heads[2].text);
   const short = JSON.parse(await js(`(function(){ var s = document.querySelector('.cal-dh[data-date="${D2}"] .cal-short'); return JSON.stringify(s ? { c: getComputedStyle(s).color } : null); })()`));
-  ok('  in amber', short && /rgb\(180, 83, 9\)/.test(short.c), short);
+  ok('  in amber (grey only while staffing is being worked out again)', short && (C2.summary.short.updating ? true : /rgb\(180, 83, 9\)/.test(short.c)), short);
   const g0 = JSON.parse(await js(GEOM(DAY)));
   eq('the grid runs 7 AM to 8 PM (or wider only for a real time outside it)', [g0.from <= 420, g0.to >= 1200], [true, true]);
   eq('a lane per driver who answered; the NO has none', g0.lanes.map((l) => l.driver).sort(), (C0.lanes || []).map((l) => l.driver_id).sort());
@@ -291,7 +303,7 @@ try {
   await js(`document.querySelector('#schedCal .cal').scrollIntoView(); 1`);
   await shot('laptop-week');
 
-  console.log('\n== a tap opens the right place ==');
+  console.log('\n== a tap in the week opens the right place ==');
   {
     const lane = sentLanes[0];
     const stopId = lane.stops[0] && lane.stops[0].id;
@@ -300,56 +312,183 @@ try {
       var r = s.getBoundingClientRect(); var e = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(8, r.height / 2));
       var b = e && e.closest('button'); if (b) b.click(); return b === s; })()`);
     ok('a stop is on top where it is drawn, and a tap on it is the stop', hit);
-    ok('  it opens that order', await waitFor(`document.getElementById('opSheet') && document.getElementById('opSheet').innerText.toUpperCase().indexOf(${J(String(who).toUpperCase())}) !== -1`, 10000),
-      await js(`(document.getElementById('opSheet')||{}).innerText||''`));
+    ok('  it opens that order', await waitFor(`document.getElementById('opSheet') && document.getElementById('opSheet').innerText.toUpperCase().indexOf(${J(String(who).toUpperCase())}) !== -1`, 10000));
     await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
     const rtHit = await js(`(function(){ var l = document.querySelector('.cal-body[data-date="${DAY}"] .cal-lane[data-driver="${lane.driver}"]');
       var rt = l.querySelector('.cal-rt'); rt.scrollIntoView({ block: 'center' }); var r = rt.getBoundingClientRect();
-      var e = document.elementFromPoint(r.left + r.width / 2, r.top + 4); var b = e && e.closest('button'); if (b) b.click(); return b === rt; })()`);
-    ok('the top of a route (its barn time) is the route', rtHit);
-    ok('  it opens that day', await waitFor(`document.getElementById('routeDate') && document.getElementById('routeDate').value === ${J(DAY)}`, 15000),
-      await js(`(document.getElementById('routeDate')||{}).value||null`));
+      var e = document.elementFromPoint(r.left + r.width / 2, r.bottom - 3); var b = e && e.closest('button'); if (b) b.click(); return b === rt; })()`);
+    ok('the end of a route (back at the barn) is the route', rtHit);
+    ok('  it opens that day', await waitFor(`document.getElementById('routeDate') && document.getElementById('routeDate').value === ${J(DAY)}`, 15000));
     await js(`document.querySelector('#tabs [data-screen="schedule"]').click(); 1`);
     ok('back on the Schedule', await waitFor(`document.querySelector('#schedCal .cal-body[data-date="${DAY}"]')`, 15000));
-    /* Eli starts at 7:30: the half hour before is an empty part of his lane. */
     const empty = await js(`(function(){ var l = document.querySelector('.cal-body[data-date="${DAY}"] .cal-lane[data-driver="${DRV.Eli}"]');
       l.scrollIntoView({ block: 'center' }); var r = l.getBoundingClientRect(); var e = document.elementFromPoint(r.left + r.width / 2, r.top + 6);
       var h = e && e.closest('.cal-hit'); if (h) h.click(); return h ? h.getAttribute('data-driver') : (e ? e.className : null); })()`);
     eq('an empty part of a lane is that driver\'s', empty, DRV.Eli);
-    ok('  it opens the Who is driving sheet for that day', await waitFor(`/Who is driving/.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000),
-      await js(`(document.querySelector('#opSheet h2')||{}).textContent||''`));
-    ok('  at him', await waitFor(`(function(){ var f = document.querySelector('#sheetBody [data-focus="1"]'); return f && f.querySelector('[data-driver="${DRV.Eli}"]'); })()`, 5000));
+    ok('  it opens the Who is driving sheet for that day, at him', await waitFor(`/Who is driving/.test((document.querySelector('#opSheet h2')||{}).textContent||'') &&
+      (function(){ var f = document.querySelector('#sheetBody [data-focus="1"]'); return f && f.querySelector('[data-driver="${DRV.Eli}"]'); })()`, 15000));
     await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+  }
+  {
+    await js(`document.querySelector('#schedCal .cal-view[data-view="day"]').click(); 1`);
+    eq('a laptop can show one day too', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'day');
+    await js(`document.querySelector('#schedCal .cal-view[data-view="week"]').click(); 1`);
+    eq('  and back to the week', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'week');
+    await js(`document.querySelector('#schedCal .cal-dh[data-date="${D1}"]').click(); 1`);
+    eq('a day\'s head in the week opens that one day', [await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`),
+      await js(`document.querySelector('#schedCal .cal').getAttribute('data-sel')`)], ['day', D1]);
+    await js(`document.querySelector('#schedCal .cal-view[data-view="week"]').click(); 1`);
+  }
+
+  /* ---------------- THE PHONE: ONE DAY ---------------- */
+  /* Where each piece of the day view sits, against the times the server gave: percent of the bar. */
+  const DAYGEOM = (date) => `(function(){
+    var cal = document.querySelector('#schedCal .cal'); var cd = cal.querySelector('.cd[data-date="${date}"]');
+    if (!cd) return 'null';
+    var from = Number(cal.getAttribute('data-from')), to = Number(cal.getAttribute('data-to'));
+    var rows = [].map.call(cd.querySelectorAll('.cd-drv'), function (d) {
+      var bar = d.querySelector('.cd-bar'), b = bar.getBoundingClientRect();
+      /* Percent of the bar's inside (its own border is not time). */
+      var x0 = b.left + bar.clientLeft, bw = bar.clientWidth;
+      var at = function (n) { var r = n.getBoundingClientRect(); return { l: (r.left - x0) / bw * 100, r: (r.right - x0) / bw * 100, cls: n.className,
+        brw: getComputedStyle(n).borderRightWidth, brs: getComputedStyle(n).borderRightStyle, bts: getComputedStyle(n).borderTopStyle }; };
+      return { driver: d.getAttribute('data-driver'), barW: b.width, barL: b.left, barR: b.right,
+        wins: [].map.call(bar.querySelectorAll('.cd-av'), function (n) { return Object.assign(at(n), { n: n.getAttribute('data-win') }); }),
+        rt: bar.querySelector('.cd-rt') ? at(bar.querySelector('.cd-rt')) : null,
+        hours: (d.querySelector('.cd-hours') || {}).innerText || '', pill: (d.querySelector('.cd-pill') || {}).innerText || '',
+        rlink: d.querySelector('.cd-rlink') ? d.querySelector('.cd-rlink').innerText : null,
+        stops: [].map.call(d.querySelectorAll('.cd-stop'), function (s) { return { id: s.getAttribute('data-id'), t: s.querySelector('.cd-t').innerText,
+          who: s.querySelector('.cd-who').innerText, right: s.getBoundingClientRect().right }; }),
+        barns: [].map.call(d.querySelectorAll('.cd-row--barn'), function (s) { return s.innerText.replace(/\\s+/g, ' ').trim(); }) };
+    });
+    var sun = cd.querySelector('.cd-bar .cd-sun');
+    return JSON.stringify({ from: from, to: to, rows: rows, title: cd.querySelector('.cd-title').innerText, sum: cd.querySelector('.cd-sum').innerText,
+      probs: [].map.call(cd.querySelectorAll('.cd-prob'), function (p) { return { code: p.getAttribute('data-code'), text: p.innerText, c: getComputedStyle(p).color }; }),
+      next: cd.querySelector('.cd-next') ? { kind: cd.querySelector('.cd-next').getAttribute('data-kind'), text: cd.querySelector('.cd-next').innerText } : null,
+      cant: (cd.querySelector('.cal-cant') || {}).innerText || '', sunline: (cd.querySelector('.cd-sunline') || {}).innerText || '',
+      hscrollShown: [].filter.call(document.querySelectorAll('#schedCal [data-hscroll]'), function (x) { return x.getBoundingClientRect().width > 0; }).length });
+  })()`;
+  const clock = (m) => { const h = Math.floor(m / 60) % 24, mm = m % 60; return ((h % 12) || 12) + (mm ? ':' + String(mm).padStart(2, '0') : '') + ' ' + (h >= 12 ? 'PM' : 'AM'); };
+  function checkDay(label, G, c) {
+    const pct = (m) => Math.max(0, Math.min(100, (m - G.from) / (G.to - G.from) * 100));
+    const bad = [];
+    eq(label + ': a row per driver who answered, in the server\'s order', G.rows.map((r) => r.driver), (c.lanes || []).map((l) => l.driver_id));
+    for (const l of c.lanes || []) {
+      const r = G.rows.find((x) => x.driver === l.driver_id);
+      if (!r) continue;
+      const w1 = r.wins.find((x) => x.n === '1');
+      if (l.window && (l.answer === 'CAN_DRIVE' || l.answer === 'MAYBE')) {
+        const a = l.window.start_min !== null ? l.window.start_min : G.from, b = l.window.end_min !== null ? l.window.end_min : G.to;
+        if (!w1 || Math.abs(w1.l - pct(a)) > 0.6 || Math.abs(w1.r - pct(b)) > 0.6) bad.push(['window', l.first_name, w1, pct(a), pct(b)]);
+      }
+      if (l.second_window) {
+        const w2 = r.wins.find((x) => x.n === '2');
+        if (!w2 || Math.abs(w2.l - pct(l.second_window.start_min)) > 0.6) bad.push(['second window', l.first_name, w2]);
+      }
+      if (l.route) {
+        if (!r.rt || Math.abs(r.rt.l - pct(l.route.start_min)) > 0.6) bad.push(['route', l.first_name, r.rt, pct(l.route.start_min)]);
+        const want = l.route.stops.map((s) => [s.order_id, clock(s.start_min)]);
+        const got = r.stops.map((s) => [s.id, s.t]);
+        if (JSON.stringify(want) !== JSON.stringify(got)) bad.push(['stops', l.first_name, want, got]);
+        if (!/^\d{1,2}(:\d\d)? (AM|PM) Barn/.test(r.barns[0] || '') || !/Back at the barn$/.test(r.barns[r.barns.length - 1] || '')) bad.push(['barn rows', l.first_name, r.barns]);
+      }
+      if (r.stops.some((s) => s.right > r.barR + 1)) bad.push(['stop past the bar', l.first_name]);
+    }
+    ok(label + ': every window, gap, route and stop is where and when the server says', bad.length === 0, bad.slice(0, 5));
   }
 
   console.log('\n== 390 wide: one day at a time ==');
   await chrome.setViewport(390, 844);
   await js(`window.dispatchEvent(new Event('resize')); 1`);
   await wait(400);
-  eq('one day on a phone', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'day');
+  eq('one day on a phone, no week toggle', [await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`),
+    await js(`document.querySelector('#schedCal .cal-top').getBoundingClientRect().height`)], ['day', 0]);
   await js(`(function(){ var b = document.querySelector('.cal-pick[data-date="${DAY}"]'); if (b) b.click(); return 1; })()`);
-  const shown = () => js(`JSON.stringify([].filter.call(document.querySelectorAll('#schedCal .cal-body'), function (b) { return b.getBoundingClientRect().width > 0; }).map(function (b) { return b.getAttribute('data-date'); }))`);
-  eq('  just the picked day is drawn', JSON.parse(await shown()), [DAY]);
-  ok('  with arrows and a button per day', await js(`(function(){ var n = document.querySelector('#schedCal .cal-nav'); return !!n && n.getBoundingClientRect().height > 0 &&
-    document.querySelectorAll('#schedCal .cal-pick').length === 7 && document.querySelectorAll('#schedCal .cal-arrow').length === 2; })()`));
+  const shown = () => js(`JSON.stringify([].filter.call(document.querySelectorAll('#schedCal .cd'), function (b) { return b.getBoundingClientRect().height > 0; }).map(function (b) { return b.getAttribute('data-date'); }))`);
+  eq('  just the picked day is shown', JSON.parse(await shown()), [DAY]);
   {
+    const picks = JSON.parse(await js(`JSON.stringify([].map.call(document.querySelectorAll('#schedCal .cal-pick'), function (b) { var r = b.getBoundingClientRect();
+      return { d: b.getAttribute('data-date'), t: b.innerText.trim(), dot: !!b.querySelector('.cal-dot'), h: r.height }; }))`));
+    ok('big day buttons on top, seven, each a full tap target, named like "Sat 24"', picks.length === 7 && picks.every((p) => p.h >= 44 && /^(Today|[A-Z][a-z]{2} \d{1,2})$/.test(p.t)), picks);
+    ok('  a dot on the days that need attention (planned not sent; nobody said YES), none on an empty day',
+      picks.find((p) => p.d === D1).dot && picks.find((p) => p.d === D2).dot && !picks.find((p) => p.d === addDays(DAY, 4)).dot, picks);
+  }
+  const G0 = JSON.parse(await js(DAYGEOM(DAY)));
+  ok('the head says the day, its orders, Juniors, money and who said YES', /12 orders/.test(G0.sum) && /Juniors/.test(G0.sum) && /6 said YES/.test(G0.sum), [G0.title, G0.sum]);
+  checkDay('the sent day', G0, C0);
+  {
+    const bea = G0.rows.find((r) => r.driver === DRV.Bea) || {};
+    const w1 = bea.wins && bea.wins.find((x) => x.n === '1'), w2 = bea.wins && bea.wins.find((x) => x.n === '2');
+    ok('Bea: her hours in words with the gap, a solid must-leave-by edge, and two blocks with the gap between',
+      /must leave by then, then 3:00 PM to 6:00 PM/.test(bea.hours) && w1 && parseFloat(w1.brw) >= 4 && w1.brs === 'solid' && w2 && w2.l > w1.r + 1, bea);
+    const ana = G0.rows.find((r) => r.driver === DRV.Ana) || {};
+    ok('Ana\'s 4 PM is HSF\'s estimate: a dashed edge, never the solid one', ana.wins && ana.wins[0] && ana.wins[0].brs === 'dashed', ana.wins);
+    const gus = G0.rows.find((r) => r.driver === DRV.Gus) || {};
+    ok('Gus said MAYBE: hatched, with his words', gus.wins && /cd-av--maybe/.test(gus.wins[0].cls) && /Maybe/.test(gus.hours), gus);
+    const sent = G0.rows.filter((r) => r.rt);
+    ok('each sent route is solid ink on the bar and its link says its times', sent.length === A.length && sent.every((r) => /cd-rt--sent/.test(r.rt.cls) && r.rt.bts !== 'dashed' &&
+      /^Route \d{1,2}(:\d\d)? (AM|PM)–\d{1,2}(:\d\d)? (AM|PM) ›$/.test(r.rlink || '')), sent.map((r) => [r.rt, r.rlink]));
+    ok('Can\'t work and the sunset are said', /Can’t work: ZZHal/.test(G0.cant) && G0.sunline === 'Sunset ' + clock(C0.sunset_min), [G0.cant, G0.sunline]);
+    eq('the sent day has nothing wrong and no next action', [G0.probs.length, G0.next], [0, null]);
     const m = JSON.parse(await js(LAYOUT));
-    ok('390 wide: nothing scrolls sideways', !m.sideways && !m.wide.length, m);
-    const g = JSON.parse(await js(GEOM(DAY)));
-    checkPositions('every block sits at its time (390)', g, C0);
-    ok('  every lane and stop stays inside the day', g.lanes.every((l) => l.left >= g.left - 1 && l.right <= g.right + 1 &&
-      l.stops.every((s) => s.left >= l.left - 1 && s.right <= l.right + 1)), g.lanes.map((l) => [l.left, l.right]));
+    ok('390 wide: nothing scrolls sideways, and nothing in the day view scrolls sideways either', !m.sideways && !m.wide.length && G0.hscrollShown === 0, [m, G0.hscrollShown]);
   }
   await js(`document.querySelector('#schedCal .cal').scrollIntoView(); 1`);
-  await shot('phone-day');
-  await js(`document.querySelector('#schedCal .cal-arrow[data-cal="next"]').click(); 1`);
+  await shot('phone-day-v2');
+  console.log('\n== the phone: taps ==');
+  {
+    const lane = G0.rows.find((r) => r.rt);
+    const st = lane.stops[0];
+    await js(`(function(){ var b = document.querySelector('.cd[data-date="${DAY}"] .cd-stop[data-id="${st.id}"]'); b.scrollIntoView({ block: 'center' }); b.click(); return 1; })()`);
+    ok('a stop in the list opens its order', await waitFor(`document.getElementById('opSheet') && document.getElementById('opSheet').innerText.toUpperCase().indexOf(${J(st.who.replace(/^✓ /, '').toUpperCase())}) !== -1`, 10000));
+    await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+    await js(`(function(){ var b = document.querySelector('.cd[data-date="${DAY}"] .cd-drv[data-driver="${DRV.Bea}"] .cd-bar'); b.scrollIntoView({ block: 'center' }); b.click(); return 1; })()`);
+    ok('a driver\'s bar opens the Who is driving sheet at her, hours and the second window open', await waitFor(`/Who is driving/.test((document.querySelector('#opSheet h2')||{}).textContent||'') &&
+      (function(){ var f = document.querySelector('#sheetBody [data-focus="1"]'); if (!f || !f.querySelector('[data-driver="${DRV.Bea}"]')) return false;
+        var s2 = f.querySelector('[data-second-from="${DRV.Bea}"]'), e2 = f.querySelector('[data-second-until="${DRV.Bea}"]');
+        return !!s2 && s2.value === '15:00' && e2.value === '18:00' && f.querySelector('details.avl-second').open; })()`, 15000));
+    /* Moving the second window from the sheet, the way Lyle would, and putting it back. */
+    await js(`(function(){ var s2 = document.querySelector('[data-second-from="${DRV.Bea}"]'); s2.value = '15:30'; s2.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('[data-act="avail-hours"][data-driver="${DRV.Bea}"]').click(); return 1; })()`);
+    ok('  SAVE HOURS saves the second window', await waitFor(`(function(){ var x = document.querySelector('[data-second-from="${DRV.Bea}"]'); return x && x.value === '15:30'; })()`, 10000) &&
+      await (async () => { for (let i = 0; i < 20; i++) { const b = (await api('/api/operator/assignment-board?date=' + DAY)).data; const d = ((b && b.drivers) || []).find((x) => x.driver_id === DRV.Bea);
+        if (d && d.second_from === '15:30' && d.second_until === '18:00') return true; await wait(300); } return false; })());
+    await say('Bea', DAY, { response: 'YES', requested_start: '08:00', must_be_done_by: '14:00', second_start: '15:00', second_end: '18:00' });
+    await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+    await js(`document.querySelector('#tabs [data-screen="today"]').click(); 1`);
+    await wait(300);
+    await js(`document.querySelector('#tabs [data-screen="schedule"]').click(); 1`);
+    ok('back on the Schedule', await waitFor(`document.querySelector('#schedCal .cd[data-date="${DAY}"]')`, 15000));
+  }
+  await js(`document.querySelector('#schedCal .cd[data-date="${DAY}"] .cal-arrow[data-cal="next"]').click(); 1`);
   eq('the next arrow shows the next day', JSON.parse(await shown()), [D1]);
-  await js(`document.querySelector('#schedCal .cal-arrow[data-cal="prev"]').click(); 1`);
+  {
+    const G1 = JSON.parse(await js(DAYGEOM(D1)));
+    checkDay('the planned day', G1, C1);
+    const drafts = G1.rows.filter((r) => r.rt);
+    ok('  a plan nobody approved: dashed on the bar, "Draft, not sent", its link says Plan', drafts.length >= 1 && drafts.every((r) => /cd-rt--draft/.test(r.rt.cls) &&
+      r.rt.bts === 'dashed' && r.pill === 'Draft, not sent' && /^Plan /.test(r.rlink || '')), drafts.map((r) => [r.rt, r.pill, r.rlink]));
+    ok('  what is wrong says so, first, in amber: planned, not approved or sent yet', G1.probs.some((p) => p.code === 'NOT_SENT' && /not approved or sent yet/.test(p.text) && p.c === 'rgb(146, 64, 14)'), G1.probs);
+    ok('  and the day has one next action (Review and send, or Ask drivers if it is short)', !!G1.next && ['REVIEW_SEND', 'ASK_DRIVERS'].includes(G1.next.kind) &&
+      G1.next.kind === C1.next.kind, [G1.next, C1.next]);
+    await js(`document.querySelector('#schedCal .cal').scrollIntoView(); 1`);
+    await shot('phone-problem-v2');
+  }
+  await js(`document.querySelector('#schedCal .cd[data-date="${D1}"] .cal-arrow[data-cal="prev"]').click(); 1`);
   eq('the back arrow, the day before', JSON.parse(await shown()), [DAY]);
   await js(`document.querySelector('.cal-pick[data-date="${D2}"]').click(); 1`);
   eq('a day button shows its day', JSON.parse(await shown()), [D2]);
-  ok('  and it is lit', await js(`document.querySelector('.cal-pick[data-date="${D2}"]').getAttribute('aria-pressed') === 'true'`));
-  const swiped = await js(`(function(){ var g = document.getElementById('schedCalGrid'); var r = g.getBoundingClientRect();
+  {
+    const G2 = JSON.parse(await js(DAYGEOM(D2)));
+    ok('the day with an order and nobody says so, and its next action asks drivers (unless staffing is being worked out again)',
+      G2.probs.length >= 1 && (G2.next ? G2.next.kind === 'ASK_DRIVERS' && /Ask drivers/.test(G2.next.text) : C2.summary.short.updating === true), [G2.probs, G2.next]);
+    if (G2.next) {
+      await js(`document.querySelector('.cd[data-date="${D2}"] .cd-next').click(); 1`);
+      ok('  Ask drivers opens the drivers sheet for that day (nothing is sent from here)', await waitFor(`/Drivers for/.test((document.querySelector('#opSheet h2')||{}).textContent||'')`, 15000));
+      await js(`(function(){ var s = document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+    }
+  }
+  const swiped = await js(`(function(){ var g = document.querySelector('#schedCal .cal-dayv'); var r = g.getBoundingClientRect();
     var mk = function (x) { return new Touch({ identifier: 1, target: g, clientX: x, clientY: r.top + 40 }); };
     try {
       g.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [mk(300)], changedTouches: [mk(300)] }));
@@ -366,26 +505,18 @@ try {
     await wait(500);
     eq(w + ' wide at 200%: one day at a time', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'day');
     const m = JSON.parse(await js(LAYOUT));
-    ok('  nothing scrolls sideways', !m.sideways && !m.wide.length, m);
-    const g = JSON.parse(await js(GEOM(DAY)));
-    ok('  the hour is twice as tall', near(g.hour, g0.hour * 2, 2), [g.hour, g0.hour]);
-    checkPositions('  every block still sits at its time', g, C0);
-    const bea = g.lanes.find((l) => l.driver === DRV.Bea) || {};
-    ok('  the hard end is still a solid edge', bea.av && /cal-av--hard/.test(bea.av.cls) && parseFloat(bea.av.bb) >= 8, bea.av);
-    ok('  every stop stays inside its lane', g.lanes.every((l) => l.stops.every((s) => s.left >= l.left - 1 && s.right <= l.right + 1)));
-    const xs = JSON.parse(await js(`(function(){ var x = document.querySelector('.cal-mid[data-date="${DAY}"] .cal-xs'); var r = x.getBoundingClientRect();
-      var rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
-      return JSON.stringify({ right: r.right, vw: innerWidth, scrolls: x.scrollWidth > x.clientWidth + 1,
-        narrowest: Math.min.apply(null, [].map.call(x.querySelectorAll('.cal-lane[data-driver]'), function (l) { return l.getBoundingClientRect().width / rem; })) }); })()`));
-    ok('  no lane narrower than 2.5 text widths; the day\'s lanes scroll sideways inside it when they need to, never the page',
-      xs.narrowest >= 2.45 && xs.right <= xs.vw + 1 && (w === 390 ? xs.scrolls : true), xs);
-    if (w === 390) { await js(`document.querySelector('#schedCal .cal').scrollIntoView(); 1`); await shot('phone-200'); }
+    const G = JSON.parse(await js(DAYGEOM(DAY)));
+    ok('  nothing scrolls sideways, not even inside the day', !m.sideways && !m.wide.length && G.hscrollShown === 0, [m, G.hscrollShown]);
+    checkDay('  at 200%', G, C0);
+    const bea = G.rows.find((r) => r.driver === DRV.Bea) || {};
+    ok('  the must-leave-by edge is still solid and the gap still shows', bea.wins && parseFloat(bea.wins[0].brw) >= 8 && bea.wins[1] && bea.wins[1].l > bea.wins[0].r + 1, bea.wins);
+    if (w === 390) { await js(`document.querySelector('#schedCal .cal').scrollIntoView(); 1`); await shot('phone-200-v2'); }
   }
   await js(`document.documentElement.style.fontSize=''; 1`);
   await chrome.setViewport(1280, 1000);
   await js(`window.dispatchEvent(new Event('resize')); 1`);
   await wait(300);
-  eq('back to the week at 100%', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'week');
+  eq('back to the week at 100% on a laptop', await js(`document.querySelector('#schedCal .cal').getAttribute('data-mode')`), 'week');
 
   console.log('\n== the list below keeps every detail ==');
   ok('the seven day cards are still there, the first day first, each with Open the day', await js(`(function(){ var c = document.querySelectorAll('.sch-day');
@@ -396,7 +527,7 @@ try {
 } finally {
   try { await chrome.close(); } catch { /* gone */ }
 }
-if (WALK) console.log('\nscreenshots: ' + ['laptop-week', 'phone-day', 'phone-200'].map((n) => join(WALK, n + '.png')).join(', '));
+if (WALK) console.log('\nscreenshots: ' + ['laptop-week', 'phone-day-v2', 'phone-200-v2', 'phone-problem-v2'].map((n) => join(WALK, n + '.png')).join(', '));
 console.log('\n---------------------------------------------');
 console.log('PASSED ' + passes + '   FAILED ' + failures);
 process.exit(failures ? 1 : 0);

@@ -121,12 +121,16 @@ export const onRequestGet = handler(async (context) => {
               WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_end,
             (SELECT end_is_hard FROM driver_availability a
               WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_end_hard,
+            (SELECT second_start FROM driver_availability a
+              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_second_start,
+            (SELECT second_end FROM driver_availability a
+              WHERE a.driver_id = d.id AND a.delivery_date = ?) AS avail_second_end,
             (SELECT COUNT(*) FROM driver_devices dv
               WHERE dv.driver_id = d.id AND dv.active = 1) AS connected_devices
        FROM drivers d
       WHERE d.active = 1 AND ${DRIVES_SQL_BARE} AND d.practice_session_id IS NULL
       ORDER BY d.display_name`
-  ).bind(date, date, date, date).all();
+  ).bind(date, date, date, date, date, date).all();
 
   /* DID THE CHANGE REACH THEM? (5.0H.57, Parts 40-41.)
      After SEND CHANGE this is the only question Harlan has, and until now the
@@ -337,6 +341,9 @@ export const onRequestGet = handler(async (context) => {
       available_from: d.avail_start || null,
       available_until: d.avail_end || null,
       until_is_hard: !!d.avail_end_hard,
+      /* THE WINDOW AFTER A GAP (schedule-calendar-1, 0107), for the availability sheet's second window. */
+      second_from: d.avail_second_start || null,
+      second_until: d.avail_second_end || null,
       trained: isTrained(d),
       /* FIRST ROUTES: RIDE-ALONG WITH LYLE. Information for Lyle, never a reason to leave him out. */
       first_routes: firstRoutes.has(String(d.id)),

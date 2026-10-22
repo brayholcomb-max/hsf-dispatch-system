@@ -24,6 +24,10 @@ import { stateOfRow, windowOfRow, canonicalOf } from './availability-state.mjs';
 import { windowWords } from './availability-words.mjs';
 import { sunsetMinute } from './sunset.mjs';
 import { jeWords } from './day-room.mjs';
+import { staffingFingerprint } from './staffing-refresh.mjs';
+import { commitmentInterval } from './commitments.mjs';
+import { DAY_BEFORE_SENT } from './comms.mjs';
+import { dayBeforeDeliveryDate } from './day-before.mjs';
 
 /* The grid the Operator draws: 7 AM to 8 PM. Sent to the phone so the two never disagree. */
 export const CAL_FROM_MIN = 7 * 60;
@@ -74,6 +78,13 @@ function routeBlocks({ plan, stops }) {
       start_min: start, end_min: end, leaves_min: clockMin(s.leaves_barn) };
   }).filter((l) => l.start_min !== null || l.end_min !== null);
   const timed = stops.filter((s) => s.start_min !== null);
+  /* Which load each stop is on, from the frozen segments' times when the stop itself does not say (a plan offered). */
+  if (loads.length > 1) {
+    for (const st of timed) {
+      const seg = loads.filter((l) => l.start_min !== null && l.start_min <= st.start_min).pop();
+      if (seg) st.load = seg.n;
+    }
+  }
   /* No segments frozen: each load is the span of its stops, so the load is still drawn. */
   if (!loads.length) {
     const byLoad = new Map();
@@ -94,14 +105,22 @@ function routeBlocks({ plan, stops }) {
     untimed: stops.length - timed.length };
 }
 
-/** The four extra reads, all at once. `routeIds` are the sent routes' ids in the range. */
-export async function calendarReads(db, { start, end, dates }) {
+/** The extra reads, all at once: the plans offered, hand-made drafts, the stored staffing answers, and whether each
+ *  stored answer is still current (its fingerprint, the same one TODAY checks; only for days from `today`). */
+export async function calendarReads(db, { start, end, dates, today }) {
   const keys = dates.map((d) => 'staffing_fp:' + d);
-  const [artifacts, drafts, staffing] = await Promise.all([
+  /* Day-before texts still owed: stops on a sent route for today or tomorrow with no day-before text recorded (an
+     indication for the calendar; TODAY's queue is the list that sends them). */
+  const textsTo = dayBeforeDeliveryDate(today) || today;
+  const [artifacts, snapshots, drafts, staffing, texts] = await Promise.all([
     db.prepare(
       `SELECT delivery_date, assignments_json, created_at, source FROM plan_artifacts
         WHERE delivery_date BETWEEN ? AND ? AND data_mode = 'PRODUCTION' AND consumed_at IS NULL
         ORDER BY delivery_date, created_at DESC`).bind(start, end).all().catch(() => ({ results: [] })),
+    /* The last plan offered, kept past the artifact's pruning (0107). */
+    db.prepare(
+      `SELECT delivery_date, assignments_json, created_at, source FROM calendar_plan_snapshots
+        WHERE delivery_date BETWEEN ? AND ? AND data_mode = 'PRODUCTION'`).bind(start, end).all().catch(() => ({ results: [] })),
     db.prepare(
       `SELECT r.id AS route_id, r.route_date, r.driver_id, r.updated_at, d.display_name AS driver_name,
               s.order_id, s.stop_sequence, s.load_index, s.planned_arrival_min, s.planned_departure_min
@@ -114,10 +133,26 @@ export async function calendarReads(db, { start, end, dates }) {
     keys.length
       ? db.prepare(`SELECT key, value_json FROM operator_settings WHERE key IN (${keys.map(() => '?').join(',')})`)
         .bind(...keys).all().catch(() => ({ results: [] }))
+      : Promise.resolve({ results: [] }),
+    today ? db.prepare(
+      `SELECT r.route_date AS d, COUNT(*) AS n FROM route_stops s
+         JOIN routes r ON r.id = s.route_id JOIN orders o ON o.id = s.order_id
+        WHERE r.route_date BETWEEN ? AND ? AND r.status = 'APPROVED' AND s.status = 'PENDING'
+          AND r.practice_session_id IS NULL AND (r.data_mode IS NULL OR r.data_mode = 'PRODUCTION') AND o.archived_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM communication_events c WHERE c.order_id = o.id AND c.type = ? AND c.status = 'SENT'
+                           AND (c.route_stop_id = s.id OR c.route_stop_id IS NULL))
+        GROUP BY r.route_date`).bind(today, textsTo, DAY_BEFORE_SENT).all().catch(() => ({ results: [] }))
       : Promise.resolve({ results: [] })
   ]);
+  const textsOwed = new Map((texts.results || []).map((r) => [r.d, Number(r.n) || 0]));
   const newestArtifact = new Map();
   for (const a of artifacts.results || []) if (!newestArtifact.has(a.delivery_date)) newestArtifact.set(a.delivery_date, a);
+  /* Whichever is newer: the live artifact or the kept snapshot (they are written together; the artifact alone exists
+     for plans offered before 0107). */
+  for (const sn of snapshots.results || []) {
+    const a = newestArtifact.get(sn.delivery_date);
+    if (!a || String(sn.created_at) >= String(a.created_at)) newestArtifact.set(sn.delivery_date, sn);
+  }
   const draftRows = new Map();
   for (const r of drafts.results || []) {
     if (!draftRows.has(r.route_date)) draftRows.set(r.route_date, []);
@@ -126,20 +161,26 @@ export async function calendarReads(db, { start, end, dates }) {
   const staffingByDate = new Map();
   for (const r of staffing.results || []) {
     const v = parse(r.value_json);
-    if (v && v.decision) staffingByDate.set(String(r.key).slice('staffing_fp:'.length), { decision: v.decision, computed_at: v.computed_at || null });
+    if (v && v.decision) staffingByDate.set(String(r.key).slice('staffing_fp:'.length),
+      { decision: v.decision, computed_at: v.computed_at || null, fingerprint: v.fingerprint || null, fresh: null });
   }
-  return { newestArtifact, draftRows, staffingByDate };
+  /* STALE OR CURRENT: the stored answer's fingerprint against the inputs now (staffing-refresh.mjs, the one TODAY uses).
+     Only days still ahead; started together so the coalescing binding sends them as one batch. */
+  const ahead = [...staffingByDate.keys()].filter((d) => !today || d >= today);
+  const fps = await Promise.all(ahead.map((d) => staffingFingerprint(db, d).catch(() => null)));
+  ahead.forEach((d, i) => { const st = staffingByDate.get(d); st.fresh = !!fps[i] && fps[i] === st.fingerprint; });
+  return { newestArtifact, draftRows, staffingByDate, textsOwed };
 }
 
 /** One day's calendar. Pure over what scheduleView and calendarReads already hold. */
 export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [], sentStopsByRoute = new Map(),
                               orderLineOf = () => null, artifact = null, draftRows = [], staffing = null, room = null,
-                              barn = null }) {
+                              barn = null, textsOwed = 0 }) {
   /* SENT routes, with their stops' frozen times. */
   const lanes = new Map();
   const laneFor = (id, name) => {
     if (!lanes.has(id)) lanes.set(id, { driver_id: id, driver_name: name || 'Driver', first_name: firstName(name),
-      answer: null, window: null, note: null, route: null });
+      answer: null, window: null, second_window: null, note: null, route: null });
     return lanes.get(id);
   };
   const sentStopIds = new Set();
@@ -154,7 +195,8 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
       const w = words.get(s.stop_id) || {};
       const a = num(s.planned_arrival_min), dep = num(s.planned_departure_min);
       return { order_id: s.order_id, number: k + 1, customer_name: w.customer_name || s.customer_name || 'Customer',
-        package_words: w.package_words || null, start_min: a, end_min: dep !== null && a !== null && dep > a ? dep : null,
+        package_words: w.package_words || null, town: w.town || null, promise: w.promise || null,
+        start_min: a, end_min: dep !== null && a !== null && dep > a ? dep : null,
         load: num(s.load_index) || 1, status: w.status || null };
     });
     const lane = laneFor(r.driver_id, r.driver_name);
@@ -163,14 +205,16 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
 
   /* DRAFT: the planner's newest plan nobody approved, or a hand-made DRAFT route. Never over a sent one. */
   const drafts = [];
-  const plan = artifact && (!lastApproval || String(artifact.created_at) > lastApproval) ? parse(artifact.assignments_json) : null;
+  /* A DRAFT STAYS until the day is approved after it or has passed (owner 2026-10-22); a stop whose order is no longer
+     booked for the day (moved, canceled, sent) is left out, so the picture never shows an order that is not there. */
+  const plan = artifact && date >= today && (!lastApproval || String(artifact.created_at) > lastApproval) ? parse(artifact.assignments_json) : null;
   if (Array.isArray(plan) && plan.length) {
     for (const a of plan) {
-      const stops = (a.stops || []).filter((s) => !sentStopIds.has(String(s.order_id))).map((s, k) => {
+      const stops = (a.stops || []).filter((s) => !sentStopIds.has(String(s.order_id)) && orderLineOf(String(s.order_id))).map((s, k) => {
         const o = orderLineOf(String(s.order_id)) || {};
         const t = num(s.planned_arrival_min), dep = num(s.planned_departure_min);
         return { order_id: String(s.order_id), number: k + 1, customer_name: o.customer_name || 'Customer',
-          package_words: o.package_words || (s.visit && s.visit.label) || null, start_min: t,
+          package_words: o.package_words || (s.visit && s.visit.label) || null, town: o.town || null, promise: o.promise || null, start_min: t,
           end_min: dep !== null && t !== null && dep > t ? dep : null, load: num(s.load_index) || 1, status: null };
       });
       if (stops.length) drafts.push({ driver_id: String(a.driver_id), plan: a, stops, name: null });
@@ -184,7 +228,8 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
       const b = byRoute.get(r.route_id);
       const t = num(r.planned_arrival_min), dep = num(r.planned_departure_min);
       b.stops.push({ order_id: r.order_id, number: b.stops.length + 1, customer_name: o.customer_name || 'Customer',
-        package_words: o.package_words || null, start_min: t, end_min: dep !== null && t !== null && dep > t ? dep : null,
+        package_words: o.package_words || null, town: o.town || null, promise: o.promise || null,
+        start_min: t, end_min: dep !== null && t !== null && dep > t ? dep : null,
         load: num(r.load_index) || 1, status: null });
     }
     drafts.push(...byRoute.values());
@@ -204,6 +249,11 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
     lane.window = { start_min: clockMin(w.start), end_min: w.end_is_hard ? clockMin(w.end) : endEst,
       end_is_hard: !!w.end_is_hard, end_estimate: !w.end_is_hard && endEst !== null, whole_day: !!w.whole_day,
       words: windowWords(w).replace(/ \(has to be done by then\)$/, ', must leave by then').replace(/ \(hard stop\)$/, ', must leave by then') };
+    /* THE WINDOW AFTER THE GAP (0107), drawn as its own block; the planner reads the first window only. */
+    const w2 = w.second || null;
+    lane.second_window = w2 ? { start_min: clockMin(w2.start), end_min: clockMin(w2.end), end_is_hard: !!w2.end,
+      words: windowWords({ start: w2.start, end: w2.end }) } : null;
+    if (lane.second_window) lane.window.words += ', then ' + lane.second_window.words;
     const c = canonicalOf(a);
     lane.note = c.note || c.response_text || null;
   }
@@ -231,10 +281,58 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
      driver who said YES says so in the list's own words even before the engine has answered. */
   let short = null;
   if (day.state !== 'SENT' && date >= today) {
-    short = shortWords(staffing && staffing.decision);
+    /* AN OUT-OF-DATE ANSWER IS NOT SHOWN AS A NUMBER (owner 2026-10-22): something changed since it was worked out, and
+       the background refresh TODAY starts will work it out again. A day with orders and YES drivers that has no answer
+       yet says the same. */
+    const stale = !!staffing && staffing.fresh === false;
+    if (stale && day.deliveries > 0) short = { more: null, words: 'Staffing updating', updating: true };
+    else short = shortWords(staffing && staffing.decision);
     if (!short && day.deliveries > 0 && !yes) short = { more: null, words: 'No driver has said YES yet' };
+    if (!short && !staffing && day.deliveries > 0 && yes) short = { more: null, words: 'Staffing updating', updating: true };
   }
   const sunset = sunsetMinute(date, barn);
+
+  /* WHAT IS WRONG OR MISSING, one plain line each (owner 2026-10-22: the day at a glance), and THE ONE NEXT ACTION.
+     A day that has passed asks nothing. */
+  const problems = [];
+  let next = null;
+  const ahead = date >= today;
+  const hasDraft = sorted.some((l) => l.route && l.route.kind === 'DRAFT');
+  if (ahead) {
+    if (short) problems.push({ code: short.updating ? 'STAFFING_UPDATING' : (yes ? 'SHORT' : 'NO_YES'), words: short.words, quiet: !!short.updating });
+    for (const t of ((staffing && staffing.decision && staffing.decision.crew_truck_needed) || [])) {
+      if (t && t.driver_id) problems.push({ code: 'NO_TRUCK', words: (firstName(t.name) || 'A driver') + ' has no truck to plan with' });
+    }
+    if (day.state === 'NOT_SENT') {
+      problems.push(hasDraft ? { code: 'NOT_SENT', words: 'Planned, not approved or sent yet' } : { code: 'NOT_PLANNED', words: 'Not planned yet' });
+    }
+    if ((day.not_on_route || []).length) {
+      const n = day.not_on_route.length;
+      problems.push({ code: 'NOT_ON_ROUTE', words: plural(n, 'order', 'orders') + ' booked for this day, on no route' });
+    }
+    /* A STOP PLANNED OUTSIDE WHAT THE CUSTOMER WAS PROMISED (a promised time only; a morning or afternoon preference is not
+       a promise). */
+    for (const l of sorted) {
+      for (const st of ((l.route && l.route.stops) || [])) {
+        if (st.start_min === null || !st.promise || st.status === 'DONE') continue;
+        const iv = commitmentInterval(st.promise);
+        if (!iv) continue;
+        const endAt = st.end_min !== null ? st.end_min : st.start_min;
+        const inside = iv.intervals.some((x) => x.start <= st.start_min && endAt <= x.end);
+        if (!inside) {
+          problems.push({ code: 'PROMISE', order_id: st.order_id,
+            words: st.customer_name + ': promised ' + st.promise + ', planned ' + minWords(st.start_min) });
+        }
+      }
+    }
+    if (day.state === 'SENT' && textsOwed > 0) {
+      problems.push({ code: 'TEXTS', count: textsOwed, words: plural(textsOwed, 'day-before text', 'day-before texts') + ' not sent' });
+    }
+    if (short && !short.updating && (short.more === null || short.more > 0 || !yes)) next = { kind: 'ASK_DRIVERS', label: 'Ask drivers' };
+    else if (day.state === 'NOT_SENT' && hasDraft) next = { kind: 'REVIEW_SEND', label: 'Review and send' };
+    else if (day.state === 'NOT_SENT' && yes) next = { kind: 'PLAN', label: 'Plan the day' };
+    else if (day.state === 'SENT' && textsOwed > 0) next = { kind: 'TEXTS', label: 'Send the day-before texts' };
+  }
   return {
     from_min: CAL_FROM_MIN, to_min: CAL_TO_MIN,
     sunset_min: sunset, sunset_words: minWords(sunset),
@@ -243,9 +341,11 @@ export function dayCalendar({ date, today, day, availRows = [], sentRoutes = [],
       juniors: je, juniors_words: je !== null && je > 0 ? jeWords(je) + (je <= 1 ? ' Junior' : ' Juniors') : null,
       revenue_cents: day.money_cents || 0, revenue_words: day.money_words || '$0',
       drivers_yes: yes, short,
-      staffing_at: staffing ? staffing.computed_at : null
+      staffing_at: staffing ? staffing.computed_at : null,
+      staffing_fresh: staffing ? staffing.fresh : null
     },
     lanes: sorted,
+    problems, next,
     cant_work: cant.sort((a, b) => String(a.driver_name).localeCompare(String(b.driver_name)))
   };
 }

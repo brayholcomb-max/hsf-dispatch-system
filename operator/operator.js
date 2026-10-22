@@ -3563,96 +3563,251 @@
   /* =========================================================================
      SCHEDULE AS A CALENDAR (schedule-calendar-1, owner 2026-10-22)
 
-     "Like Google Calendar or Outlook": the next seven days, today first, as a time grid from 7 AM to 8 PM, so the owner
-     SEES who can work when and what is booked. A laptop shows the week, one column per day; a phone (or big text) shows
-     one day at a time with arrows, a row of days and a swipe. Each day: a lane per driver who answered, his hours as a
-     soft block (a hard end is a solid edge, MAYBE is hatched), his route on top as a solid block from the barn to the
-     expected return with each load and stop inside it, a plan nobody approved dashed and labelled Draft, and the sunset.
-     The head of a day says its orders, Juniors, money, who said YES, and when it is short the staffing engine's own
-     words. NO answers are a small "Can't work" line.
+     "Like Google Calendar or Outlook", then the owner, the same day: "remember this calendar is getting opened on the
+     phone. Might be better to optimize for its purpose and also for one day at a time. Everything comes back to the
+     goal." So the PHONE'S ONE DAY is the design, and a laptop's week grid is the second view.
 
-     ONLY LOOKING, LIKE THE LIST BELOW IT. A stop opens the order sheet, a route opens the day, an empty part of a lane
-     opens the existing Who is driving sheet at that driver. Every fact is the server's (GET /operator/schedule,
-     calendar per day); nothing here works out a time. Four colors at most: the hours (blue), the routes (ink), the
-     sunset and a short day (amber), and white. Patterns and edges carry the meaning too, so it reads without color.
+     ONE DAY answers four things at a glance, top to bottom:
+       what is wrong or missing   one plain line each (short a driver, no truck, planned and not sent, a stop outside
+                                  its promise, day-before texts not sent), and the ONE next action for the day;
+       who is working and when    a driver per row: his hours in words, and a slim time bar 7 AM to 8 PM with his
+                                  window(s) on it (a must-leave-by is a solid edge, MAYBE is hatched, a gap between two
+                                  windows is plain), his route drawn over it (solid when sent, dashed when a draft);
+       what each one is doing     the barn time, each load, each stop in order with its time, customer and wood;
+       and the sunset.
+     Big day buttons on top (a dot when the day needs attention), arrows and a swipe. Nothing scrolls sideways.
+
+     THE WEEK (a laptop, 56 text widths or more): one column per day, 7 AM to 8 PM, a lane per driver, the same blocks.
+
+     ONLY LOOKING, LIKE THE LIST BELOW IT. A stop opens its order, a route opens the day, a driver's bar (or an empty
+     part of his lane) opens the existing Who is driving sheet at him, and the next action opens the existing sheet or
+     screen for it. Every fact is the server's (GET /operator/schedule, `calendar` per day). Four colors: the hours
+     (blue), the routes (ink), the sunset and what needs attention (amber), and white; patterns and edges carry the
+     meaning too.
      ========================================================================= */
   var CAL_FROM = 420, CAL_TO = 1200;
   function calLanes(day) { return (day && day.calendar && day.calendar.lanes) || []; }
-  /* "7:30 AM" -> "7:30", "1:00 PM" -> "1 PM": the short clock a narrow block has room for. */
+  function calHas(v) { return v !== null && v !== undefined && isFinite(v); }
+  /* "7:30 AM", "1 PM". */
   function calClock(min) {
-    if (min === null || min === undefined || !isFinite(min)) return '';
+    if (!calHas(min)) return '';
     var h = Math.floor(min / 60) % 24, m = Math.round(min % 60);
     return ((h % 12) || 12) + (m ? ':' + (m < 10 ? '0' : '') + m : '') + ' ' + (h >= 12 ? 'PM' : 'AM');
   }
-  /* The grid every day shares, 7 AM to 8 PM, widened to the hour when something real falls outside it. */
+  /* The grid every day shares, 7 AM to 8 PM, widened to the hour for a real time or the sunset outside it. */
   function calBounds(days) {
     var from = CAL_FROM, to = CAL_TO;
     days.forEach(function (day) {
       var c = day.calendar || {};
-      if (isFinite(c.from_min)) from = Math.min(from, c.from_min);
-      if (isFinite(c.to_min)) to = Math.max(to, c.to_min);
-      /* The sunset is always on the grid: a spring or summer evening runs past 8, so the grid does too. */
-      if (c.sunset_min !== null && c.sunset_min !== undefined && isFinite(c.sunset_min)) to = Math.max(to, Math.ceil((c.sunset_min + 15) / 60) * 60);
+      if (calHas(c.from_min)) from = Math.min(from, c.from_min);
+      if (calHas(c.to_min)) to = Math.max(to, c.to_min);
+      if (calHas(c.sunset_min)) to = Math.max(to, Math.ceil((c.sunset_min + 15) / 60) * 60);
       calLanes(day).forEach(function (l) {
         var r = l.route;
-        if (r && isFinite(r.start_min) && r.start_min !== null) from = Math.min(from, Math.floor(r.start_min / 60) * 60);
-        if (r && isFinite(r.end_min) && r.end_min !== null) to = Math.max(to, Math.ceil(r.end_min / 60) * 60);
+        if (r && calHas(r.start_min)) from = Math.min(from, Math.floor(r.start_min / 60) * 60);
+        if (r && calHas(r.end_min)) to = Math.max(to, Math.ceil(r.end_min / 60) * 60);
       });
     });
     return { from: Math.max(300, from), to: Math.min(1440, to) };
-  }
-  function calPos(a, b, g) {
-    var top = Math.max(g.from, Math.min(g.to, a)), bot = Math.max(top, Math.min(g.to, b));
-    return 'top:calc(var(--cal-h) * ' + ((top - g.from) / 60).toFixed(3) + ');height:calc(var(--cal-h) * ' + ((bot - top) / 60).toFixed(3) + ')';
   }
   function calShortDay(day) {
     var w = String(day.day_words || day.date).split(', ');
     return { dow: (w[0] || '').slice(0, 3), num: (String(w[1] || '').split(' ')[1] || String(day.date).slice(8).replace(/^0/, '')),
       full: day.day_words || day.date };
   }
+  /* The route's outer times: its own, else its stops'. */
+  function calRouteSpan(r) {
+    var timed = ((r && r.stops) || []).filter(function (s) { return calHas(s.start_min); });
+    var a = calHas(r.start_min) ? r.start_min : (timed[0] ? timed[0].start_min : null);
+    var last = timed[timed.length - 1];
+    var b = calHas(r.end_min) ? r.end_min : (last ? (calHas(last.end_min) ? last.end_min : last.start_min + 30) : null);
+    if (a !== null && (b === null || b <= a)) b = a + 30;
+    return { a: a, b: b, timed: timed };
+  }
+  /* A window's two ends, with the grid's edge standing in for one he did not give. */
+  function calWin(w, g) {
+    return { a: calHas(w.start_min) ? w.start_min : g.from, b: calHas(w.end_min) ? w.end_min : g.to,
+      open: !calHas(w.end_min), fromTop: !calHas(w.start_min) };
+  }
+  function calProblemsDot(day) {
+    var p = (day.calendar && day.calendar.problems) || [];
+    return p.some(function (x) { return !x.quiet; });
+  }
+
+  /* ---------- ONE DAY (the phone's view, and a laptop's Day) ---------- */
+  function cdPct(min, g) { return Math.max(0, Math.min(100, (min - g.from) / (g.to - g.from) * 100)); }
+  function cdSpan(a, b, g) {
+    var l = cdPct(a, g), r = cdPct(b, g);
+    return 'left:' + l.toFixed(3) + '%;width:' + Math.max(0, r - l).toFixed(3) + '%';
+  }
+  function cdBarHtml(l, day, g) {
+    var out = '';
+    var wins = [];
+    if (l.window && (l.answer === 'CAN_DRIVE' || l.answer === 'MAYBE')) wins.push({ w: l.window, n: 1 });
+    if (l.second_window) wins.push({ w: l.second_window, n: 2 });
+    wins.forEach(function (x) {
+      var s = calWin(x.w, g);
+      out += '<span class="cd-av cd-av--' + (l.answer === 'MAYBE' ? 'maybe' : 'yes') + (x.w.end_is_hard ? ' cd-av--hard' : (x.w.end_estimate ? ' cd-av--est' : (s.open ? ' cd-av--open' : ''))) +
+        '" data-win="' + x.n + '" data-start="' + s.a + '" data-end="' + s.b + '" style="' + cdSpan(s.a, s.b, g) + '"></span>';
+    });
+    var r = l.route;
+    if (r) {
+      var sp = calRouteSpan(r);
+      if (sp.a !== null) {
+        out += '<span class="cd-rt cd-rt--' + (r.kind === 'DRAFT' ? 'draft' : 'sent') + '" data-start="' + sp.a + '" data-end="' + sp.b + '" style="' + cdSpan(sp.a, sp.b, g) + '"></span>';
+        (r.loads || []).forEach(function (ld) {
+          if (!calHas(ld.start_min) || !calHas(ld.end_min) || ld.end_min <= ld.start_min) return;
+          out += '<span class="cd-ld' + (r.kind === 'DRAFT' ? ' cd-ld--draft' : '') + '" data-load="' + esc(String(ld.n)) + '" style="' + cdSpan(ld.start_min, ld.end_min, g) + '"></span>';
+        });
+      }
+    }
+    var c = day.calendar || {};
+    if (calHas(c.sunset_min)) out += '<span class="cd-sun" data-min="' + c.sunset_min + '" style="left:' + cdPct(c.sunset_min, g).toFixed(3) + '%"></span>';
+    return out;
+  }
+  function cdStopsHtml(l, day) {
+    var r = l.route;
+    if (!r) return '';
+    var sp = calRouteSpan(r);
+    var loads = (r.loads || []).filter(function (x) { return calHas(x.start_min); });
+    var rows = [];
+    var shownLoad = {};
+    var barnRow = function (min, words) {
+      return '<li class="cd-row cd-row--barn"><span class="cd-t">' + esc(calClock(min)) + '</span><span class="cd-sb">' + esc(words) + '</span></li>';
+    };
+    var stops = (r.stops || []).slice();
+    if (sp.a !== null) rows.push(barnRow(sp.a, 'Barn' + (loads.length > 1 ? ', load 1' : '')));
+    shownLoad[1] = true;
+    stops.forEach(function (s) {
+      var k = s.load || 1;
+      if (!shownLoad[k]) {
+        shownLoad[k] = true;
+        var ld = loads.filter(function (x) { return x.n === k; })[0];
+        var prev = loads.filter(function (x) { return x.n === k - 1; })[0];
+        var at = prev && calHas(prev.end_min) ? prev.end_min : (ld ? ld.start_min : null);
+        rows.push(barnRow(at, 'Back to the barn, load ' + k));
+      }
+      var done = s.status === 'DONE';
+      rows.push('<li><button type="button" class="cd-stop' + (done ? ' cd-stop--done' : '') + '" data-act="order-edit" data-id="' + esc(s.order_id) + '"' +
+          (calHas(s.start_min) ? ' data-start="' + s.start_min + '"' : '') + '>' +
+        '<span class="cd-t">' + esc(calHas(s.start_min) ? calClock(s.start_min) : 'Not timed') + '</span>' +
+        '<span class="cd-sb"><span class="cd-who">' + (done ? '✓ ' : '') + esc(s.customer_name) + '</span>' +
+          '<span class="cd-what">' + esc([s.package_words, s.town].filter(Boolean).join(' · ')) + '</span>' +
+          (s.promise ? '<span class="cd-what">Promised ' + esc(s.promise) + '</span>' : '') +
+        '</span></button></li>');
+    });
+    if (calHas(r.end_min)) rows.push(barnRow(r.end_min, 'Back at the barn'));
+    return '<ol class="cd-stops">' + rows.join('') + '</ol>';
+  }
+  function cdDriverHtml(l, day, g) {
+    var w = l.window;
+    var r = l.route;
+    var hours = l.answer === 'CAN_DRIVE' ? (w && w.whole_day ? 'All day' : ((w && w.words) || 'Can drive'))
+      : (l.answer === 'MAYBE' ? 'Maybe' + (w && w.words && !/not given/.test(w.words) ? ', ' + w.words : '') : 'No answer on file');
+    var sp = r ? calRouteSpan(r) : null;
+    return '<li class="cd-drv" data-driver="' + esc(l.driver_id) + '">' +
+      '<div class="cd-dh">' +
+        '<strong class="cd-name">' + esc(l.driver_name) + '</strong>' +
+        (r && r.kind === 'DRAFT' ? '<span class="cd-pill cd-pill--draft">Draft, not sent</span>' : '') +
+        (r ? '<button type="button" class="cd-rlink" data-act="go-routes" data-date="' + esc(day.date) + '"' +
+            ' aria-label="' + esc(l.driver_name + '’s route: open the day') + '">' +
+            esc((r.kind === 'DRAFT' ? 'Plan' : 'Route') + (sp && sp.a !== null ? ' ' + calClock(sp.a) + '–' + calClock(sp.b) : '')) + ' ›</button>' : '') +
+      '</div>' +
+      '<p class="cd-hours">' + esc(hours) + '</p>' +
+      (l.note ? '<p class="cd-note">“' + esc(l.note) + '”</p>' : '') +
+      '<button type="button" class="cd-bar" data-cal="lane" data-date="' + esc(day.date) + '" data-driver="' + esc(l.driver_id) + '"' +
+        ' aria-label="' + esc(l.driver_name + ': ' + hours + '. Change his answer or hours.') + '">' + cdBarHtml(l, day, g) + '</button>' +
+      cdStopsHtml(l, day) +
+    '</li>';
+  }
+  function cdRulerHtml(g) {
+    var out = '';
+    var k = 0;
+    for (var m = g.from; m <= g.to; m += 180, k++) {
+      /* Every other tick steps aside when the text is big (cal--tight). */
+      out += '<span class="cd-tick' + (k % 2 ? ' cd-tick--minor' : '') + (m + 90 > g.to ? ' cd-tick--end' : '') + '" style="left:' + cdPct(m, g).toFixed(3) + '%">' + esc(calClock(m)) + '</span>';
+    }
+    return '<div class="cd-ruler" aria-hidden="true">' + out + '</div>';
+  }
+  function cdDayHtml(day, sel, g, days) {
+    var c = day.calendar || {};
+    var sum = c.summary || { orders: day.deliveries || 0, revenue_words: day.money_words, drivers_yes: (day.said_yes || []).length };
+    var lanes = calLanes(day);
+    var probs = c.problems || [];
+    var i = days.indexOf(day);
+    var line = [sum.orders + (sum.orders === 1 ? ' order' : ' orders'), sum.juniors_words, sum.revenue_words || '$0',
+      sum.drivers_yes + ' said YES'].filter(Boolean).join(' · ');
+    var nx = c.next;
+    return '<section class="cd' + (day.date !== sel ? ' cal-off' : '') + '" data-date="' + esc(day.date) + '">' +
+      '<div class="cd-head">' +
+        '<button type="button" class="cal-arrow" data-cal="prev" aria-label="The day before"' + (i <= 0 ? ' disabled' : '') + '>‹</button>' +
+        '<div class="cd-headtext"><h2 class="cd-title">' + esc((day.is_today ? 'Today, ' : '') + (day.day_words || day.date)) + '</h2>' +
+          '<p class="cd-sum">' + esc(line) + '</p></div>' +
+        '<button type="button" class="cal-arrow" data-cal="next" aria-label="The next day"' + (i >= days.length - 1 ? ' disabled' : '') + '>›</button>' +
+      '</div>' +
+      (probs.length ? '<ul class="cd-probs">' + probs.map(function (p) {
+        var inner = esc(p.words);
+        return '<li class="cd-prob' + (p.quiet ? ' cd-prob--quiet' : '') + '" data-code="' + esc(p.code) + '">' +
+          (p.order_id ? '<button type="button" class="cd-plink" data-act="order-edit" data-id="' + esc(p.order_id) + '">' + inner + '</button>' : inner) + '</li>';
+      }).join('') + '</ul>' : '') +
+      '<div class="cd-acts">' +
+        (nx ? '<button type="button" class="btn btn--primary cd-next" data-cal="go" data-kind="' + esc(nx.kind) + '" data-date="' + esc(day.date) + '">' + esc(nx.label) + '</button>' : '') +
+        '<button type="button" class="btn btn--quiet btn--sm cd-open" data-act="go-routes" data-date="' + esc(day.date) + '">Open the day</button>' +
+      '</div>' +
+      (lanes.length ? cdRulerHtml(g) + '<ol class="cd-drivers">' + lanes.map(function (l) { return cdDriverHtml(l, day, g); }).join('') + '</ol>'
+        : '<p class="empty">No driver has answered for this day yet.</p>') +
+      ((c.cant_work || []).length ? '<p class="cal-cant"><span>Can’t work:</span> ' + esc(c.cant_work.map(function (x) { return x.first_name || x.driver_name; }).join(', ')) + '</p>' : '') +
+      (calHas(c.sunset_min) ? '<p class="cd-sunline">Sunset ' + esc(calClock(c.sunset_min)) + '</p>' : '') +
+    '</section>';
+  }
+
+  /* ---------- THE WEEK (a laptop) ---------- */
+  function calPos(a, b, g) {
+    var top = Math.max(g.from, Math.min(g.to, a)), bot = Math.max(top, Math.min(g.to, b));
+    return 'top:calc(var(--cal-h) * ' + ((top - g.from) / 60).toFixed(3) + ');height:calc(var(--cal-h) * ' + ((bot - top) / 60).toFixed(3) + ')';
+  }
   function calAvailHtml(l, g) {
     var w = l.window;
     if (!w || (l.answer !== 'CAN_DRIVE' && l.answer !== 'MAYBE')) return '';
-    var a = w.start_min !== null && w.start_min !== undefined ? w.start_min : g.from;
-    var open = w.end_min === null || w.end_min === undefined;
-    var b = open ? g.to : w.end_min;
-    var cls = 'cal-av cal-av--' + (l.answer === 'MAYBE' ? 'maybe' : 'yes') +
-      (w.end_is_hard ? ' cal-av--hard' : (w.end_estimate ? ' cal-av--est' : ' cal-av--open')) +
-      (w.start_min === null || w.start_min === undefined ? ' cal-av--from-top' : '');
-    var label = l.answer === 'MAYBE' ? 'Maybe' : (w.whole_day ? 'All day' : (w.start_min !== null && w.start_min !== undefined ? calClock(w.start_min) : 'Can drive'));
-    return '<div class="' + cls + '" style="' + calPos(a, b, g) + '" data-start="' + esc(String(w.start_min)) + '" data-end="' + esc(String(w.end_min)) +
-        '" data-hard="' + (w.end_is_hard ? '1' : '0') + '" aria-hidden="true">' +
-      '<span class="cal-av-l">' + esc(label) + '</span>' +
-      (l.note ? '<span class="cal-av-n">' + esc(l.note) + '</span>' : '') +
-      (w.end_is_hard ? '<span class="cal-av-end">by ' + esc(calClock(w.end_min)) + '</span>' : '') +
-    '</div>';
+    var out = '';
+    [[w, 1], [l.second_window, 2]].forEach(function (x) {
+      var ww = x[0];
+      if (!ww) return;
+      var s = calWin(ww, g);
+      var cls = 'cal-av cal-av--' + (l.answer === 'MAYBE' ? 'maybe' : 'yes') +
+        (ww.end_is_hard ? ' cal-av--hard' : (ww.end_estimate ? ' cal-av--est' : ' cal-av--open'));
+      var label = x[1] === 2 ? calClock(s.a) : (l.answer === 'MAYBE' ? 'Maybe' : (ww.whole_day ? 'All day' : (calHas(ww.start_min) ? calClock(ww.start_min) : 'Can drive')));
+      out += '<div class="' + cls + '" data-win="' + x[1] + '" style="' + calPos(s.a, s.b, g) + '" data-start="' + esc(String(ww.start_min)) + '" data-end="' + esc(String(ww.end_min)) +
+          '" data-hard="' + (ww.end_is_hard ? '1' : '0') + '" aria-hidden="true">' +
+        '<span class="cal-av-l">' + esc(label) + '</span>' +
+        (x[1] === 1 && l.note ? '<span class="cal-av-n">' + esc(l.note) + '</span>' : '') +
+        (ww.end_is_hard ? '<span class="cal-av-end">by ' + esc(calClock(ww.end_min)) + '</span>' : '') +
+      '</div>';
+    });
+    return out;
   }
   function calRouteHtml(l, day, g) {
     var r = l.route;
     if (!r) return '';
     var draft = r.kind === 'DRAFT';
-    var stops = r.stops || [];
-    var timed = stops.filter(function (s) { return s.start_min !== null && s.start_min !== undefined; });
-    var a = r.start_min !== null && r.start_min !== undefined ? r.start_min : (timed[0] ? timed[0].start_min : null);
-    var b = r.end_min !== null && r.end_min !== undefined ? r.end_min : (timed.length ? (timed[timed.length - 1].end_min || timed[timed.length - 1].start_min + 30) : null);
-    if (a === null) return '';
-    if (b === null || b <= a) b = a + 30;
+    var sp = calRouteSpan(r);
+    if (sp.a === null) return '';
+    var a = sp.a, b = sp.b;
     var who = l.driver_name || 'Driver';
-    var label = (draft ? 'Draft' : calClock(a));
     var html = '<button type="button" class="cal-rt cal-rt--' + (draft ? 'draft' : 'sent') + '" data-act="go-routes" data-date="' + esc(day.date) + '"' +
       ' data-driver="' + esc(l.driver_id) + '" data-start="' + a + '" data-end="' + b + '" style="' + calPos(a, b, g) + '"' +
       ' aria-label="' + esc(who + (draft ? ', draft route, not sent: ' : ', route sent: barn ') + calClock(a) + ' to back about ' + calClock(b) + '. Open the day.') + '">' +
       (r.untimed ? '<span class="cal-rt-n">' + esc(r.untimed + (r.untimed === 1 ? ' stop' : ' stops') + ' not timed') + '</span>' : '') +
     '</button>' +
-    /* The route's own words ride above its loads, so the barn time or "Draft" is never hidden under Load 1. */
-    '<div class="cal-rt-tag' + (draft ? ' cal-rt-tag--draft' : '') + '" style="' + calPos(a, Math.min(b, a + 20), g) + '" aria-hidden="true"><span class="cal-rt-l">' + esc(label) + '</span></div>';
+    '<div class="cal-rt-tag' + (draft ? ' cal-rt-tag--draft' : '') + '" style="' + calPos(a, Math.min(b, a + 20), g) + '" aria-hidden="true"><span class="cal-rt-l">' +
+      esc(draft ? 'Draft' : calClock(a)) + '</span></div>';
     (r.loads || []).forEach(function (ld) {
-      if (ld.start_min === null || ld.end_min === null || ld.end_min <= ld.start_min) return;
+      if (!calHas(ld.start_min) || !calHas(ld.end_min) || ld.end_min <= ld.start_min) return;
       html += '<div class="cal-ld' + (draft ? ' cal-ld--draft' : '') + '" data-load="' + esc(String(ld.n)) + '" style="' + calPos(ld.start_min, ld.end_min, g) + '" aria-hidden="true">' +
         (ld.reload || ld.n > 1 ? '<span class="cal-ld-l">' + esc(ld.label || ('Load ' + ld.n)) + '</span>' : '') + '</div>';
     });
-    timed.forEach(function (s) {
-      var e = s.end_min && s.end_min > s.start_min ? s.end_min : s.start_min + 30;
+    sp.timed.forEach(function (s) {
+      var e = calHas(s.end_min) && s.end_min > s.start_min ? s.end_min : s.start_min + 30;
       var done = s.status === 'DONE';
       html += '<button type="button" class="cal-st' + (draft ? ' cal-st--draft' : '') + (done ? ' cal-st--done' : '') + '" data-act="order-edit" data-id="' + esc(s.order_id) + '"' +
         ' data-start="' + s.start_min + '" data-end="' + e + '" style="' + calPos(s.start_min, e, g) + '"' +
@@ -3663,20 +3818,20 @@
     });
     return html;
   }
-  function calDayCells(day, col, g, sel) {
+  function calDayCells(day, col, g) {
     var c = day.calendar || {};
     var sum = c.summary || { orders: day.deliveries || 0, revenue_words: day.money_words, drivers_yes: (day.said_yes || []).length };
     var lanes = calLanes(day);
     var sd = calShortDay(day);
-    var off = day.date !== sel ? ' cal-off' : '';
     var at = ' style="--c:' + col + '" data-date="' + esc(day.date) + '"';
     var counts = [sum.orders + (sum.orders === 1 ? ' order' : ' orders'), sum.juniors_words].filter(Boolean).join(' · ');
-    var head = '<div class="cal-cell cal-dh' + off + (day.is_today ? ' cal-dh--today' : '') + '"' + at + '>' +
-      '<p class="cal-dname"><strong>' + esc(day.is_today ? 'Today' : sd.dow) + '</strong> <span>' + esc(day.is_today ? sd.dow + ' ' + sd.num : sd.num) + '</span></p>' +
-      '<p class="cal-dline">' + esc(counts) + '</p>' +
-      '<p class="cal-dline">' + esc((sum.revenue_words || '$0') + ' · ' + sum.drivers_yes + ' said YES') + '</p>' +
-      (sum.short ? '<p class="cal-short" data-more="' + esc(String(sum.short.more)) + '">' + esc(sum.short.words) + '</p>' : '') +
-    '</div>';
+    var head = '<button type="button" class="cal-cell cal-dh' + (day.is_today ? ' cal-dh--today' : '') + '"' + at + ' data-cal="open-day"' +
+        ' aria-label="' + esc(sd.full + ': open this day') + '">' +
+      '<span class="cal-dname"><strong>' + esc(day.is_today ? 'Today' : sd.dow) + '</strong> <span>' + esc(day.is_today ? sd.dow + ' ' + sd.num : sd.num) + '</span></span>' +
+      '<span class="cal-dline">' + esc(counts) + '</span>' +
+      '<span class="cal-dline">' + esc((sum.revenue_words || '$0') + ' · ' + sum.drivers_yes + ' said YES') + '</span>' +
+      (sum.short ? '<span class="cal-short' + (sum.short.updating ? ' cal-short--quiet' : '') + '" data-more="' + esc(String(sum.short.more)) + '">' + esc(sum.short.words) + '</span>' : '') +
+    '</button>';
     var names = lanes.length ? lanes.map(function (l) {
       return '<span class="cal-ln" data-driver="' + esc(l.driver_id) + '" title="' + esc(l.driver_name) + '">' + esc(l.first_name || l.driver_name) + '</span>';
     }).join('') : '<span class="cal-ln cal-ln--none">No answers yet</span>';
@@ -3690,19 +3845,32 @@
         calAvailHtml(l, g) + calRouteHtml(l, day, g) +
       '</div>';
     }).join('');
-    var sunset = c.sunset_min !== null && c.sunset_min !== undefined && c.sunset_min > g.from && c.sunset_min < g.to
+    var sunset = calHas(c.sunset_min) && c.sunset_min > g.from && c.sunset_min < g.to
       ? '<div class="cal-sun" data-min="' + c.sunset_min + '" style="top:calc(var(--cal-h) * ' + ((c.sunset_min - g.from) / 60).toFixed(3) + ')" aria-hidden="true">' +
           '<span>Sunset ' + esc(calClock(c.sunset_min)) + '</span></div>' : '';
     var body = '<div class="cal-body" data-date="' + esc(day.date) + '" style="height:calc(var(--cal-h) * ' + ((g.to - g.from) / 60) + ')">' +
       '<div class="cal-lanes">' + (lanesHtml || '<div class="cal-lane cal-lane--empty"></div>') + '</div>' + sunset + '</div>';
     var cant = (c.cant_work || []).map(function (x) { return x.first_name || x.driver_name; });
-    var foot = '<div class="cal-cell cal-foot' + off + '"' + at + '>' +
+    var foot = '<div class="cal-cell cal-foot"' + at + '>' +
       (cant.length ? '<p class="cal-cant"><span>Can’t work:</span> ' + esc(cant.join(', ')) + '</p>' : '') + '</div>';
-    /* THE NAMES AND THE LANES SCROLL TOGETHER, inside the day, when there are more drivers than fit at a readable width
-       (a phone at 200% text): the page itself never scrolls sideways. */
-    return head + '<div class="cal-cell cal-mid' + off + '"' + at + '><div class="cal-xs"><div class="cal-xin" style="--n:' + Math.max(1, lanes.length) + '">' +
+    /* THE NAMES AND THE LANES SCROLL TOGETHER inside the column when there are more drivers than fit at a readable width.
+       data-hscroll marks it as an intended inner scroller: the page itself never scrolls sideways. */
+    return head + '<div class="cal-cell cal-mid"' + at + '><div class="cal-xs" data-hscroll="1"><div class="cal-xin" style="--n:' + Math.max(1, lanes.length) + '">' +
       '<div class="cal-lh">' + names + '</div>' + body + '</div></div></div>' + foot;
   }
+  function calWeekHtml(days, g) {
+    var cols = days.map(function (day) { return 'minmax(0, ' + Math.max(1.6, calLanes(day).length) + 'fr)'; }).join(' ');
+    var axis = '';
+    for (var m = g.from; m <= g.to; m += 60) {
+      var hr = Math.floor(m / 60) % 24;
+      var hl = (m === g.from || hr === 12) ? calClock(m) : String((hr % 12) || 12);
+      axis += '<span class="cal-hr" style="top:calc(var(--cal-h) * ' + ((m - g.from) / 60) + ')">' + esc(hl) + '</span>';
+    }
+    return '<div class="cal-grid cal-week" id="schedCalGrid" style="--cal-cols:' + cols + '">' +
+      '<div class="cal-axis" style="height:calc(var(--cal-h) * ' + ((g.to - g.from) / 60) + ')" aria-hidden="true">' + axis + '</div>' +
+      days.map(function (day, i) { return calDayCells(day, i + 2, g); }).join('') + '</div>';
+  }
+
   function schedCalHtml(d) {
     var days = (d && d.schedule) || [];
     if (!days.length) return '';
@@ -3710,46 +3878,46 @@
     if (!days.some(function (x) { return x.date === sel; })) sel = days[0].date;
     state.schedCalDay = sel;
     var g = calBounds(days);
-    var cols = days.map(function (day) { return 'minmax(0, ' + Math.max(1.6, calLanes(day).length) + 'fr)'; }).join(' ');
-    var axis = '';
-    for (var m = g.from; m <= g.to; m += 60) {
-      /* "7 AM", then bare hours, "12 PM", then bare hours: narrow enough for 200% text on a phone. */
-      var hr = Math.floor(m / 60) % 24;
-      var hl = (m === g.from || hr === 12) ? calClock(m) : String((hr % 12) || 12);
-      axis += '<span class="cal-hr" style="top:calc(var(--cal-h) * ' + ((m - g.from) / 60) + ')">' + esc(hl) + '</span>';
-    }
     var picks = days.map(function (day) {
-      var sd = calShortDay(day), on = day.date === sel;
-      var short = day.calendar && day.calendar.summary && day.calendar.summary.short;
-      return '<button type="button" class="cal-pick' + (on ? ' cal-pick--on' : '') + (short ? ' cal-pick--short' : '') + (day.is_today ? ' cal-pick--today' : '') +
-        '" data-cal="day" data-date="' + esc(day.date) + '"' +
-        ' aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc((day.is_today ? 'Today, ' : '') + sd.full + (short ? ', ' + short.words : '')) + '">' +
-        '<span>' + esc(sd.dow) + '</span><strong>' + esc(sd.num) + '</strong></button>';
+      var sd = calShortDay(day), on = day.date === sel, dot = calProblemsDot(day);
+      return '<button type="button" class="cal-pick' + (on ? ' cal-pick--on' : '') + '" data-cal="day" data-date="' + esc(day.date) + '"' +
+        ' aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + esc((day.is_today ? 'Today, ' : '') + sd.full + (dot ? ', needs attention' : '')) + '">' +
+        esc(day.is_today ? 'Today' : sd.dow + ' ' + sd.num) + (dot ? '<span class="cal-dot" aria-hidden="true"></span>' : '') + '</button>';
     }).join('');
-    return '<section class="card cal" data-from="' + g.from + '" data-to="' + g.to + '" data-sel="' + esc(sel) + '">' +
+    return '<section class="card cal" data-from="' + g.from + '" data-to="' + g.to + '" data-sel="' + esc(sel) + '" style="--hours:' + ((g.to - g.from) / 60) + '">' +
+      '<div class="cal-top">' +
+        '<div class="cal-views" role="group" aria-label="Show">' +
+          '<button type="button" class="cal-view" data-cal="view" data-view="day">One day</button>' +
+          '<button type="button" class="cal-view" data-cal="view" data-view="week">Week</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="cal-picks" role="group" aria-label="Which day">' + picks + '</div>' +
+      '<div class="cal-dayv" id="schedCalDay">' + days.map(function (day) { return cdDayHtml(day, sel, g, days); }).join('') + '</div>' +
+      calWeekHtml(days, g) +
       '<div class="cal-key" aria-hidden="true">' +
         '<span class="cal-k cal-k--yes">Can work</span><span class="cal-k cal-k--maybe">Maybe</span>' +
         '<span class="cal-k cal-k--hard">Must leave by</span><span class="cal-k cal-k--sent">Sent route</span>' +
         '<span class="cal-k cal-k--draft">Draft</span><span class="cal-k cal-k--sun">Sunset</span></div>' +
-      '<div class="cal-nav">' +
-        '<button type="button" class="cal-arrow" data-cal="prev" aria-label="The day before">‹</button>' +
-        '<div class="cal-picks" role="group" aria-label="Which day">' + picks + '</div>' +
-        '<button type="button" class="cal-arrow" data-cal="next" aria-label="The next day">›</button>' +
-      '</div>' +
-      '<div class="cal-grid" id="schedCalGrid" style="--cal-cols:' + cols + '">' +
-        '<div class="cal-axis" style="height:calc(var(--cal-h) * ' + ((g.to - g.from) / 60) + ')" aria-hidden="true">' + axis + '</div>' +
-        days.map(function (day, i) { return calDayCells(day, i + 2, g, sel); }).join('') +
-      '</div></section>';
+    '</section>';
   }
-  /* A WEEK WHEN THERE IS ROOM FOR ONE, ONE DAY OTHERWISE: by the width in text sizes, so 200% text on a laptop gets the
-     phone's one day at a time rather than seven unreadable slivers. */
+  /* A WEEK ONLY WHERE THERE IS ROOM FOR ONE (56 text widths, so 200% text on a laptop is one day too), and only when
+     asked: one day is the view a phone always has. */
   function calApplyMode() {
     var cal = document.querySelector('#schedCal .cal');
     if (!cal) return;
     var rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    var one = (cal.clientWidth || innerWidth) / rem < 56;
-    cal.classList.toggle('cal--one', one);
-    cal.setAttribute('data-mode', one ? 'day' : 'week');
+    var wide = (cal.clientWidth || innerWidth) / rem >= 56;
+    var view = wide && state.schedCalView !== 'day' ? 'week' : 'day';
+    cal.classList.toggle('cal--wide', wide);
+    /* Fewer than 15 text widths across (a phone at 200%): times sit above their stops, the head stacks. */
+    cal.classList.toggle('cal--tight', (cal.clientWidth || innerWidth) / rem < 15);
+    cal.classList.toggle('cal--week', view === 'week');
+    cal.classList.toggle('cal--day', view === 'day');
+    cal.setAttribute('data-mode', view);
+    [].forEach.call(cal.querySelectorAll('.cal-view'), function (b) {
+      var on = b.getAttribute('data-view') === view;
+      b.classList.toggle('cal-view--on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
     calMarkScroll();
   }
   function calMarkScroll() {
@@ -3766,8 +3934,7 @@
     if (!cal || !date) return;
     state.schedCalDay = date;
     cal.setAttribute('data-sel', date);
-    [].forEach.call(cal.querySelectorAll('.cal-cell[data-date]'), function (n) { n.classList.toggle('cal-off', n.getAttribute('data-date') !== date); });
-    calMarkScroll();
+    [].forEach.call(cal.querySelectorAll('.cd[data-date]'), function (n) { n.classList.toggle('cal-off', n.getAttribute('data-date') !== date); });
     [].forEach.call(cal.querySelectorAll('.cal-pick'), function (b) {
       var on = b.getAttribute('data-date') === date;
       b.classList.toggle('cal-pick--on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -3784,7 +3951,7 @@
     host.innerHTML = schedCalHtml(d);
     calApplyMode();
   }
-  /* AN EMPTY PART OF A LANE: the existing Who is driving sheet for that day, opened at that driver with his hours. */
+  /* A DRIVER'S BAR, OR AN EMPTY PART OF HIS LANE: the existing Who is driving sheet for that day, at him, hours open. */
   function calOpenAnswers(date, driverId) {
     adoptRouteDate(date);
     state.availFocus = driverId;
@@ -3808,6 +3975,13 @@
     if (lim) lim.open = true;
     try { row.scrollIntoView({ block: 'center' }); } catch (e) { row.scrollIntoView(); }
   }
+  /* THE DAY'S ONE NEXT ACTION opens the existing place for it; nothing is sent or changed from here. */
+  function calGo(kind, date) {
+    if (kind === 'ASK_DRIVERS') { schedLastAsk = 0; return openOutreachSheet(date); }
+    if (kind === 'TEXTS') return openDayTexts(date, { stay: true });
+    adoptRouteDate(date);
+    state.screen = 'routes'; render();
+  }
   document.addEventListener('click', function (e) {
     var t = e.target.closest && e.target.closest('[data-cal]');
     if (!t || !t.closest('#schedCal')) return;
@@ -3816,16 +3990,17 @@
     if (what === 'prev') return calStep(-1);
     if (what === 'next') return calStep(1);
     if (what === 'lane') return calOpenAnswers(t.getAttribute('data-date'), t.getAttribute('data-driver'));
+    if (what === 'go') return calGo(t.getAttribute('data-kind'), t.getAttribute('data-date'));
+    if (what === 'view') { state.schedCalView = t.getAttribute('data-view'); return calApplyMode(); }
+    if (what === 'open-day') { state.schedCalView = 'day'; calSelect(t.getAttribute('data-date')); calApplyMode();
+      var c = document.querySelector('#schedCal .cal'); if (c) c.scrollIntoView({ block: 'start' }); return; }
   });
-  /* A SWIPE moves one day, when one day is what is shown. */
+  /* A SWIPE moves one day, in the one-day view. */
   (function () {
     var x0 = null, y0 = null;
     document.addEventListener('touchstart', function (e) {
-      var g = e.target.closest && e.target.closest('#schedCal .cal--one .cal-grid');
+      var g = e.target.closest && e.target.closest('#schedCal .cal--day .cal-dayv');
       if (!g || !e.touches || e.touches.length !== 1) { x0 = null; return; }
-      /* Inside lanes that scroll sideways, a sideways swipe scrolls them; the arrows still change the day. */
-      var xs = e.target.closest('.cal-xs');
-      if (xs && xs.scrollWidth > xs.clientWidth + 1) { x0 = null; return; }
       x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
     }, { passive: true });
     document.addEventListener('touchend', function (e) {
@@ -3836,6 +4011,21 @@
     }, { passive: true });
   })();
   window.addEventListener('resize', function () { if (state.screen === 'schedule') calApplyMode(); });
+
+  /* SEND THE TEXTS (5.0H.79G): the day-before texts still due for one day, in the one send queue. SCHEDULE's next
+     action opens the same queue and stays on SCHEDULE when there is nothing to send (schedule-calendar-1). */
+  function openDayTexts(tdate, opts) {
+    return api('/operator/messages-due').then(function (d) {
+      var todo = (d.due || []).filter(function (x) {
+        return x.due_status !== 'SENT' && /^DAY_BEFORE/.test(String(x.kind || '')) &&
+          (!tdate || x.delivery_date === tdate);
+      });
+      if (!todo.length) { toast('No customer texts are due for that day'); return opts && opts.stay ? null : renderToday(); }
+      state.msgQueue = todo.slice(1);
+      state.msgQueueTotal = todo.length;
+      openMessageSheet(todo[0]);
+    }).catch(function (err) { toast('Failed: ' + err.message); });
+  }
 
   /* "10:42 AM" on the business clock (HSFBusinessDate.clock gives Georgia's HH:MM): the one policy,
      never a second spelling of the timezone here. */
@@ -11718,6 +11908,9 @@
       var said = [];
       if (from) said.push('from ' + from);
       if (by) said.push('must leave by ' + by);
+      /* A SECOND WINDOW (schedule-calendar-1): "7 to 12, then from 2:30". It follows the must-leave-by time. */
+      var s2 = d.second_from || '', e2 = d.second_until || '';
+      if (s2) said.push('again from ' + s2 + (e2 ? ' to ' + e2 : ''));
       return '<details class="avl-limited"' + (said.length ? ' open' : '') + '><summary>Limited hours' +
           (said.length ? ': ' + esc(said.join(', ')) : '') + '</summary>' +
         '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" data-answer="' + esc(d.availability) + '">' +
@@ -11727,6 +11920,16 @@
         '<label class="fld"><span>Must leave by</span>' +
           '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' + esc(by) + '">' +
         '</label>' +
+        '<details class="avl-second"' + (s2 ? ' open' : '') + '><summary>' + (s2 ? 'Second window' : 'Add a second window') + '</summary>' +
+          '<p class="sub">For a gap in the day, like tryouts from 12 to 2:30. It starts after the must-leave-by time.</p>' +
+          /* Its own field class: the two first-window fields are "the two constraints" the sheet is held to. */
+          '<label class="avl-fld"><span>Back from</span>' +
+            '<input type="time" data-second-from="' + esc(d.driver_id) + '" value="' + esc(s2) + '">' +
+          '</label>' +
+          '<label class="avl-fld"><span>Until (optional)</span>' +
+            '<input type="time" data-second-until="' + esc(d.driver_id) + '" value="' + esc(e2) + '">' +
+          '</label>' +
+        '</details>' +
         '<button type="button" class="btn btn--dark btn--sm avl-save" data-act="avail-hours" ' +
           'data-driver="' + esc(d.driver_id) + '" hidden>SAVE HOURS</button>' +
       '</div></details>';
@@ -12146,7 +12349,7 @@
       var f = e.target;
       if (!f || !f.getAttribute) return;
       var who = f.getAttribute('data-from-input') || f.getAttribute('data-until-input') ||
-        f.getAttribute('data-hard-input');
+        f.getAttribute('data-hard-input') || f.getAttribute('data-second-from') || f.getAttribute('data-second-until');
       if (who) availDirty(who);
     });
   });
@@ -12670,6 +12873,10 @@
          endpoint refuses a hard end on anything but a YES. */
       if (by) hoursBody.must_be_done_by = by;
       else hoursBody.must_be_done_by = '';
+      /* The second window, when its fields are on the card: blank removes it. */
+      var s2El = document.querySelector('[data-second-from="' + hd + '"]');
+      var e2El = document.querySelector('[data-second-until="' + hd + '"]');
+      if (s2El) { hoursBody.second_start = (s2El.value || '').trim(); hoursBody.second_end = ((e2El && e2El.value) || '').trim(); }
       return api('/operator/availability', { method: 'POST', body: hoursBody })
         .then(function (r) {
           toast((r && r.says) || 'Recorded.');
@@ -13168,19 +13375,7 @@
     /* SEND THE TEXTS (5.0H.79G) — the Saturday card's way into the same send
        queue a message card starts, holding only that day's texts, so "1 of 4"
        means the four customers that day. */
-    if (act === 'texts-open') {
-      var tdate = t.getAttribute('data-date');
-      return api('/operator/messages-due').then(function (d) {
-        var todo = (d.due || []).filter(function (x) {
-          return x.due_status !== 'SENT' && /^DAY_BEFORE/.test(String(x.kind || '')) &&
-            (!tdate || x.delivery_date === tdate);
-        });
-        if (!todo.length) { toast('No customer texts are due for that day'); return renderToday(); }
-        state.msgQueue = todo.slice(1);
-        state.msgQueueTotal = todo.length;
-        openMessageSheet(todo[0]);
-      }).catch(function (err) { toast('Failed: ' + err.message); });
-    }
+    if (act === 'texts-open') return openDayTexts(t.getAttribute('data-date'));
     if (act === 'go-money') {
       if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
       /* A card or a review line can name the day and the place on MONEY it is about

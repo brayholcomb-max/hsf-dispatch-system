@@ -137,6 +137,16 @@ export async function issuePlanArtifact(db, {
     await currentDateRevision(db, date, dataMode),
     standardsRev ?? null, travelBasis || null, ts, expires).run();
 
+  /* THE LAST PLAN OFFERED, FOR SCHEDULE'S CALENDAR (schedule-calendar-1, migration 0107). The artifact above is pruned an
+     hour after it expires; this picture of the offer stays until the day is approved or has passed, so a draft never
+     vanishes from the calendar. Read by nothing else, and a failure here never costs the plan. */
+  await db.prepare(
+    `INSERT INTO calendar_plan_snapshots (delivery_date, data_mode, source, plan_id, assignments_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(delivery_date, data_mode) DO UPDATE SET source = excluded.source, plan_id = excluded.plan_id,
+       assignments_json = excluded.assignments_json, created_at = excluded.created_at`
+  ).bind(date, dataMode, source || null, planId || null, JSON.stringify(canonical), ts).run().catch(() => null);
+
   return { token, expires_at: expires, fingerprint: assignmentsFingerprint(canonical) };
 }
 

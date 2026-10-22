@@ -65,7 +65,10 @@ async function waitFor(cond, ms = 15000) {
 }
 const LAYOUT = `(function(){
   var vw = innerWidth;
-  var wide = [].filter.call(document.querySelectorAll('#main *'), function (e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.right > vw + 1; })
+  /* An intended inner sideways scroller (data-hscroll: SCHEDULE's week lanes, schedule-calendar-1) may hold content past the
+     edge; the scroller itself may not, and the page may never scroll sideways. */
+  var wide = [].filter.call(document.querySelectorAll('#main *'), function (e) { var r = e.getBoundingClientRect();
+      return r.width > 0 && r.right > vw + 1 && !(e.parentNode && e.parentNode.closest && e.parentNode.closest('[data-hscroll]')); })
     .map(function (e) { return e.tagName + '.' + e.className; }).slice(0, 5);
   var tabs = [].map.call(document.querySelectorAll('#tabs .tab'), function (t) {
     var r = t.getBoundingClientRect(), l = t.querySelector('.tab-l'), lr = l.getBoundingClientRect();

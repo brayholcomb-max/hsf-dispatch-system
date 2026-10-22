@@ -251,7 +251,7 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
   const [rooms, calReads, home] = await Promise.all([
     Promise.all(dates.map((date) => dayRoom(db, date, {
       nowMin: date === today ? businessMinutes(now) : null, sentOrderIds }).catch(() => null))),
-    calendarReads(db, { start, end, dates }).catch(() => null),
+    calendarReads(db, { start, end, dates, today }).catch(() => null),
     homeBasePoint(db).catch(() => null)
   ]);
   const roomByDate = new Map(dates.map((d, i) => [d, rooms[i]]));
@@ -382,7 +382,7 @@ export async function scheduleView(db, { from = null, days = SCHEDULE_DEFAULT_DA
         artifact: calReads ? calReads.newestArtifact.get(date) || null : null,
         draftRows: calReads ? calReads.draftRows.get(date) || [] : [],
         staffing: calReads ? calReads.staffingByDate.get(date) || null : null,
-        room: roomByDate.get(date) || null, barn: barnPoint });
+        room: roomByDate.get(date) || null, barn: barnPoint, textsOwed: calReads ? calReads.textsOwed.get(date) || 0 : 0 });
     } catch { dayOut.calendar = null; }
     out.push(dayOut);
   }
