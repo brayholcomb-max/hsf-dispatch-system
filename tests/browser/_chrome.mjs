@@ -239,15 +239,15 @@ export class Chrome {
     /* THE OPERATOR IS UP BEFORE A SUITE TOUCHES IT (gate 3acf793c, a17baa5e). Suites waited a fixed 1.5-2.5 s and then
        filled in the enrolment card in one shot; on a loaded machine the page was not there yet, nothing was enrolled and
        every later screen said "This device is locked". After a navigation to the Operator this waits (up to 45 s) for
-       one of the three things the app shows first: the enrolment card, the PIN card, or its tabs. */
+       one of the things the app shows first: the enrolment card, the name card, or its tabs (there is no PIN card
+       since Operator 5.0H.134). */
     if (/\/operator\/?(?:[?#]|$|index\.html)/.test(String(url))) await this.waitForOperator('entry', 45000);
   }
 
-  /* 'entry': the enrolment card, the PIN card or the tabs are showing. 'open': the tabs are showing (enrolled and
-     unlocked). Returns whether it happened; never throws, so a suite that means to test a failure still runs. */
+  /* 'entry': the enrolment card, the name card or the tabs are showing. 'open': the tabs are showing (enrolled). Returns whether it happened; never throws, so a suite that means to test a failure still runs. */
   async waitForOperator(what = 'open', ms = 60000) {
     const cond = what === 'entry'
-      ? `['enrollCard','pinCard','tabs'].some(function (id) { var e = document.getElementById(id); return e && !e.hidden; })`
+      ? `['enrollCard','nameCard','tabs'].some(function (id) { var e = document.getElementById(id); return e && !e.hidden; })`
       : `(function () { var e = document.getElementById('tabs'); return !!e && !e.hidden; })()`;
     const t0 = Date.now();
     while (Date.now() - t0 < ms) {

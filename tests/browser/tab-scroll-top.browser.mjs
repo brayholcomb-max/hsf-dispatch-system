@@ -157,7 +157,6 @@ try {
     /* The new-order confirmations (the cards that carry a link key) are Bray's since release B (ASKS_AND_TEXTS), so the device enrols as Bray. */
     var who = document.getElementById('identitySel'); if (who) who.value = 'BRAY';
     document.getElementById('deviceLabel').value = 'Tab Scroll ' + ${stamp};
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){

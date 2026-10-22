@@ -241,12 +241,11 @@ async function enroll(identity) {
   await js(`(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}return 1;})()`);
   await chrome.goto(API + '/operator/');
   await wait(1500);
-  await js(`(function(){var pc=document.getElementById('pinCard');
-    if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
+  await js(`(function(){
     var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value=${JSON.stringify(identity)};
-      document.getElementById('deviceLabel').value='DL '+Date.now();document.getElementById('newPin').value='3131';
+      document.getElementById('deviceLabel').value='DL '+Date.now();
       document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
     return 1;})()`);
   return waitFor(`!document.getElementById('tabs').hidden`, 60000);
@@ -288,24 +287,32 @@ const bray = [
 ];
 
 async function closeSheets() { await js(`(function(){var b=document.getElementById('opSheet');if(b)b.remove();return 1;})()`); }
-/* A phone that was set up with a PIN asks for it on a cold start; one set up by name does not. */
-async function unlockIfAsked() {
+/* NO PHONE ASKS FOR A PIN ON A COLD START (operator-no-pin-1, 5.0H.134). Before, a phone set up with a PIN
+   asked for it here; now every enrolled phone opens straight into the app. This waits for the app and counts
+   any cold start that showed a PIN card or the sign-in screen instead, which the suite asserts never happens. */
+let coldStarts = 0, coldStartsAsked = [];
+async function openedStraightIn(url) {
+  coldStarts++;
   for (let i = 0; i < 40; i++) {
-    const st = await js(`(function(){var t=document.getElementById('tabs');if(t&&!t.hidden)return 'app';var pc=document.getElementById('pinCard');
-      if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 'pin';}return 'wait';})()`);
+    const st = await js(`(function(){var t=document.getElementById('tabs');if(t&&!t.hidden)return 'app';
+      var pc=document.getElementById('pinCard');if(pc&&!pc.hidden)return 'pin';
+      var ec=document.getElementById('enrollCard'),nc=document.getElementById('nameCard');
+      if((ec&&!ec.hidden)||(nc&&!nc.hidden))return 'signin';return 'wait';})()`);
     if (st === 'app') return true;
+    if (st === 'pin' || st === 'signin') { coldStartsAsked.push(st + ' ' + url); return false; }
     await wait(250);
   }
+  coldStartsAsked.push('never opened ' + url);
   return false;
 }
 async function openFresh(url) {
   await chrome.goto('about:blank');
   await chrome.goto(API + url);
-  await unlockIfAsked();
+  await openedStraightIn(url);
 }
 async function openWhileOpen(url) {
   await chrome.goto(API + '/operator/');
-  await unlockIfAsked();
+  await openedStraightIn('/operator/');
   await closeSheets();
   await js(`(function(){window.__hsfLastFocus=null;location.hash=${JSON.stringify(url.slice(url.indexOf('#')))};return 1;})()`);
 }
@@ -336,6 +343,23 @@ await runKinds('Lyle', lyle);
 console.log('\n== Bray: every alert opens its place ==');
 ok('the Operator app opens as Bray', await enroll('BRAY'));
 await runKinds('Bray', bray);
+
+console.log('\n== a phone that was set up with a PIN opens an alert straight in (operator-no-pin-1) ==');
+{
+  await chrome.setViewport(390, 844);
+  const KEY = 'hsfOperatorDevice_v1';
+  const now = JSON.parse(await js(`localStorage.getItem('${KEY}') || 'null'`));
+  const oldShape = now && { token: now.token, identity: now.identity, pinHash: 'a'.repeat(64), label: 'old PIN phone' };
+  await js(`(function(){localStorage.setItem('${KEY}', ${JSON.stringify(JSON.stringify(oldShape))});return 1;})()`);
+  const pick = bray.find((x) => x[1]);
+  await openFresh(pick[1]);
+  ok('the old PIN phone opens the alert\'s place with no PIN: ' + pick[0], await waitFor(pick[2], 14000));
+  const after = JSON.parse(await js(`localStorage.getItem('${KEY}') || 'null'`));
+  ok('  and is now an open phone with the same token and no PIN hash',
+    !!after && after.token === now.token && after.open === true && !('pinHash' in after), after && Object.keys(after));
+  await closeSheets();
+}
+ok('no cold start asked for a PIN or a sign-in (' + coldStarts + ' cold starts)', coldStartsAsked.length === 0, coldStartsAsked);
 
 console.log('\n== after somebody handled it: the place opens and ONE plain line says who and when ==');
 {

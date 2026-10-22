@@ -87,7 +87,6 @@ try {
     if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var toggle = document.getElementById('bootstrapToggle'); if (toggle) toggle.click();
     document.getElementById('deviceLabel').value = 'GvSheet ${String(Date.now()).slice(-6)}';
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){ r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3000); });

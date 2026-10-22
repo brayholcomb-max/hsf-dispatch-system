@@ -7,7 +7,8 @@
  * server runs it OFF for the older suites, so this suite asks for ON per page with
  * X-HSF-Test-Name-Enroll. Held: tap BRAY -> Bray's TODAY, tap LYLE -> Lyle's, no PIN screen after a
  * reload, sign out works, a revoked phone falls back to the name screen, an old PIN phone opens
- * without its PIN only while the switch is ON, OFF shows the old card. One primary action (none here:
+ * without its PIN whatever the switch says (operator-no-pin-1, 5.0H.134: there is no PIN any more),
+ * OFF shows the old card (with no PIN field). One primary action (none here:
  * two equal names), rem units, no em dash, nothing sideways at 390 / 320 / 320 at 200% text.
  *
  *   node scripts/run-targeted.mjs browser/operator-name-enroll */
@@ -163,18 +164,41 @@ try {
   ok('the owner-secret endpoint still enrols', /^hsfo_/.test(String(old.device_token)), null);
   const record = JSON.stringify({ token: old.device_token, identity: 'BRAY', pinHash: 'x'.repeat(64), label: 'old' });
   const putOld = async () => js(`(function(){ localStorage.setItem('${KEY}', ${JSON.stringify(record)}); return 1; })()`);
+  /* operator-no-pin-1: the switch no longer decides anything for an enrolled phone. OFF first, the case
+     that used to show the PIN card. */
   await headers(OFF); await chrome.goto(API + '/operator/'); await putOld(); await chrome.goto(API + '/operator/');
-  ok('with the switch OFF it still asks for its PIN', await waitFor(`!document.getElementById('pinCard').hidden`, 15000));
-  await headers(ON); await chrome.goto(API + '/operator/');
-  ok('with the switch ON it opens without the PIN', await waitFor(`!document.getElementById('tabs').hidden`, 20000));
+  ok('with the switch OFF it opens without a PIN', await waitFor(`!document.getElementById('tabs').hidden`, 20000));
+  eq('  there is no PIN card at all', await js(`!!document.getElementById('pinCard')`), false);
+  await wait(600);
+  const migrated = await device();
+  ok('  migrated in place: same token, PIN hash dropped, marked open, its own id learned',
+    !!migrated && migrated.token === old.device_token && migrated.open === true && !('pinHash' in migrated) && migrated.deviceId === old.device_id,
+    migrated && Object.keys(migrated));
+  await headers(ON); await putOld(); await chrome.goto(API + '/operator/');
+  ok('with the switch ON it opens without a PIN too', await waitFor(`!document.getElementById('tabs').hidden`, 20000));
   eq('  and remembers it is open', (await device()).open, true);
   eq('  no PIN card was needed', await visible('pinCard'), false);
+  /* SIGN OUT on a migrated phone revokes its server row (it learned its id), not just the local copy. The app may
+     reopen on the remembered devices screen, and MORE toggles, so go there only if it is not already showing. */
+  if (!(await js(`!!document.querySelector('[data-act="sign-out-phone"]')`))) {
+    await js(`document.getElementById('moreBtn').click(); 1`);
+    if (!(await waitFor(`document.querySelector('[data-act="more-open"][data-id="devices"]')`, 5000))) await js(`document.getElementById('moreBtn').click(); 1`);
+    await waitFor(`document.querySelector('[data-act="more-open"][data-id="devices"]')`, 10000);
+    await js(`(function(){ var b = document.querySelector('[data-act="more-open"][data-id="devices"]'); if (b) b.click(); return 1; })()`);
+  }
+  ok('the migrated phone offers SIGN OUT OF THIS PHONE', await waitFor(`document.querySelector('[data-act="sign-out-phone"]')`, 10000));
+  await js(`document.querySelector('[data-act="sign-out-phone"]').click(); 1`);
+  await waitFor(`document.querySelector('.float-panel [data-yes]')`, 10000);
+  await js(`document.querySelector('.float-panel [data-yes]').click(); 1`);
+  ok('  it returns to the sign-in screen', await waitFor(`!document.getElementById('nameCard').hidden`, 20000));
+  eq('  and the server revoked the old phone\u2019s token', await js(`fetch('/api/operator/enroll', { headers: { Authorization: 'Bearer ${old.device_token}' } }).then(function (r) { return r.status; })`), 401);
 
   /* ============================================================ OFF */
   console.log('\n== OFF: the old enrolment card, as before ==');
   await fresh(OFF);
   ok('the owner-secret card shows', await waitFor(`!document.getElementById('enrollCard').hidden`, 15000));
   eq('  and the name card does not', await visible('nameCard'), false);
+  eq('  and it asks for no PIN', await js(`!document.getElementById('newPin') && !/PIN/.test(document.getElementById('enrollCard').innerText)`), true);
   eq('  a tap cannot enrol (the endpoint answers as unknown)', await js(`fetch('/api/operator/name-enroll', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identity: 'BRAY' }) }).then(function (r) { return r.status; })`), 404);
 
   /* ============================================================ the stylesheet */

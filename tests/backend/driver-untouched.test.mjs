@@ -104,13 +104,13 @@ const opJs = readFileSync(join(root, 'operator', 'operator.js'), 'utf8');
 ok('operator prototype holds no hard-coded secret',
   !/hsfd_|Bearer [A-Za-z0-9]{16}/.test(opJs));
 /* 5.0C: the operator DOES keep its device token in localStorage on purpose —
-   that is what lets a PIN unlock it instead of re-typing the owner secret. What
-   must never be stored is the admin secret, and the PIN itself is only kept as
-   a hash. */
+   that is what lets the phone open without re-typing the owner secret. What
+   must never be stored is the admin secret. Since 5.0H.134 there is no PIN, so
+   nothing PIN-like is stored either. */
 ok('the operator never stores the owner secret',
   !/setItem\([^)]*secretInput/.test(opJs) && !/admin_secret['"]?\s*:\s*[^,}]*saveDevice/.test(opJs));
-ok('the PIN is stored only as a hash', /pinHash: h/.test(opJs));
-ok('the device token is what is stored', /token: res\.d\.device_token/.test(opJs));
+ok('no PIN (or PIN hash) is stored any more', !/pinHash: h/.test(opJs) && /open: true/.test(opJs));
+ok('the device token is what is stored', /saveOpenDevice\(res\.d\.device_token/.test(opJs) && /token: token, identity: identity, open: true/.test(opJs));
 
 console.log('\n' + (failures ? 'DRIVER-UNTOUCHED FAILURES: ' + failures : 'DRIVER APP VERIFIED UNTOUCHED'));
 process.exit(failures ? 1 : 0);

@@ -68,7 +68,7 @@ try {
   const entry = await js(`(function(){
     var e = document.getElementById('enrollCard'); if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var t = document.getElementById('bootstrapToggle'); if (t) t.click();
-    document.getElementById('deviceLabel').value = 'NoPkgW ' + Date.now(); document.getElementById('newPin').value = '3131';
+    document.getElementById('deviceLabel').value = 'NoPkgW ' + Date.now();
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)}; document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){ r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3200); }); })()`);
   ok('the Operator app opens', entry === 'UNLOCKED', { entry });

@@ -10,8 +10,8 @@
  *
  *   1. A protected endpoint answers nothing without a real device token. Not to
  *      a missing header, not to a PIN, not to a guess, not to a driver's token.
- *   2. THE PIN IS NOT A CREDENTIAL. It unlocks an enrolled device and it is
- *      never a bearer token. Knowing it on an unapproved phone buys nothing.
+ *   2. A PIN IS NOT A CREDENTIAL. The Operator's local PIN is gone (5.0H.134);
+ *      four digits were never a bearer token and still buy nothing.
  *   3. A REVOKED DEVICE IS DEAD IMMEDIATELY. That is the whole answer to a lost
  *      phone, and it has to be true the second it is pressed.
  *   4. A DRIVER SEES HIS OWN ROUTE. Not another driver's, not the Operator's
@@ -130,9 +130,9 @@ console.log('\n== nothing is readable without a device token ==');
 
 console.log('\n== a PIN is not a credential ==');
 {
-  /* THE INVARIANT THIS PROTECTS. The PIN unlocks a phone that is already
-     enrolled. If it were ever accepted as a bearer token, knowing four digits
-     would be knowing the business. */
+  /* THE INVARIANT THIS PROTECTS. The Operator once had a local 4-digit PIN (removed in 5.0H.134).
+     A short number must never be accepted as a bearer token: knowing four digits would be knowing
+     the business. */
   for (const guess of ['1234', '0000', '9999']) {
     const r = await raw('/api/operator/orders', { token: guess });
     eq('  the PIN "' + guess + '" is not a token', r.status, 401);
@@ -196,6 +196,14 @@ console.log('\n== a phone enrolled by tapping a name is a real, revocable device
   ok('  a driver cannot use it the other way round (it is not a driver token)',
     (await fetch(API + '/api/driver/route/current', { headers: { Authorization: 'Bearer ' + e.device_token } })).status === 401, null);
   ok('  the PIN is still not a credential', (await as('3131')) === 401, null);
+  /* operator-no-pin-1: a phone learns its OWN device id from the read it already makes on open, so SIGN OUT
+     revokes the row. Only the caller's own id, and only for a caller the server already accepted. */
+  const mine = await fetch(API + '/api/operator/enroll', { headers: { Authorization: 'Bearer ' + e.device_token } }).then((r) => r.json());
+  eq('  GET /operator/enroll tells the device its own id', mine.this_device_id, e.device_id);
+  const anon = await fetch(API + '/api/operator/enroll');
+  eq('  and says nothing to a caller with no token', anon.status, 401);
+  const viaSecret = await fetch(API + '/api/operator/enroll', { headers: { Authorization: 'Bearer ' + OP } }).then((r) => r.json());
+  eq('  the owner secret is no device, so no id', viaSecret.this_device_id, null);
   const gone = await fetch(API + '/api/operator/enroll?id=' + encodeURIComponent(e.device_id), { method: 'DELETE', headers: { Authorization: 'Bearer ' + OP } });
   ok('  and revoking it kills it at once', gone.status === 200 && (await as(e.device_token)) === 401, gone.status);
 }

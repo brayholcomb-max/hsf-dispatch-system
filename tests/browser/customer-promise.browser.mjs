@@ -136,7 +136,6 @@ try {
     /* The day-before customer texts are Bray's (owner 2026-10-11, ASKS_AND_TEXTS), so the device enrols as Bray. */
     var who = document.getElementById('identitySel'); if (who) who.value = 'BRAY';
     document.getElementById('deviceLabel').value = 'Promise UI ' + ${JSON.stringify(stamp)};
-    document.getElementById('newPin').value = '3131';
     document.getElementById('secretInput').value = ${JSON.stringify(ADMIN)};
     document.getElementById('enrollBtn').click();
     return new Promise(function(r){ setTimeout(function(){

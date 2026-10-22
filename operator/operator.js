@@ -8,16 +8,18 @@
      PROBLEMS  exceptions only — a normal successful delivery never appears
      MORE      standards, availability, reviews/credits, photos, raw export
 
-   AUTH (5.0C): this device is REGISTERED once with the long Operator setup
-   code, and the server issues a high-entropy device token (only its hash is
-   stored server-side). Day to day the human sees a 4-digit PIN, which never
-   leaves the device and is never an API credential — it only unlocks the
-   stored token. Devices are revocable from MORE. */
+   AUTH: a phone is enrolled once (a tap on a name, or for scripts the owner
+   secret / approval from a connected phone) and the server issues a
+   high-entropy device token (only its hash is stored server-side). From then on
+   the phone opens straight into the app: there is no PIN and no lock screen
+   (owner, 2026-10-22: "take out the password stuff"). The token is still
+   checked by the server on every /api/operator call, and every phone is
+   revocable from MORE. */
 
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.136.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.137.0';
 
   var state = {
     screen: 'today',
@@ -181,16 +183,15 @@
 
   function api(path, options) {
     options = options || {};
-    /* NOTHING PROTECTED LEAVES A LOCKED DEVICE (5.0H.11, Gate 6).
+    /* NOTHING PROTECTED LEAVES A PHONE THAT IS NOT SIGNED IN (5.0H.11, Gate 6).
 
        Hiding a screen is a presentation decision; refusing the call is a
-       security one. A timer, a retry, a service-worker message or a restored
-       screen could all reach api() after the app locked, and the token is
-       still in memory — so the request would have succeeded. The one
-       exception is the auth surface itself, which is how a locked device gets
-       unlocked. */
+       security one. While the sign-in screen is up (state.locked: no PIN any
+       more, only "not signed in yet"), a timer, a retry, a service-worker
+       message or a restored screen must not reach the API. The one exception is
+       the auth surface itself, which is how a phone gets signed in. */
     if (state.locked && !/^\/operator\/(enroll|device-request)/.test(path)) {
-      return Promise.reject(new Error('This device is locked. Enter the PIN first.'));
+      return Promise.reject(new Error('This phone is not signed in yet.'));
     }
     var headers = { 'Authorization': 'Bearer ' + state.token };
     if (options.body) headers['Content-Type'] = 'application/json';
@@ -337,18 +338,23 @@
       'Check your signal and try again. Anything you saved before this is kept.';
   }
 
-  /* ---------- device enrollment + local PIN ----------
+  /* ---------- device enrollment ----------
 
-     The security model, stated plainly:
-       * The 4-digit PIN NEVER leaves this device and is never an API
-         credential. It only unlocks the device token stored here.
+     The security model, stated plainly (operator-no-pin-1, Operator 5.0H.134):
+       * There is no PIN and no lock screen. A phone that holds a device token
+         opens straight into the app. The PIN never was an API credential (it
+         only gated the token stored here), so removing it changes nothing the
+         server checks.
        * The device token is high-entropy, issued by the server once, and the
-         server keeps only its SHA-256 hash.
-       * Enrolling requires the owner's long admin secret, once per device.
+         server keeps only its SHA-256 hash. Every /api/operator call still
+         needs it; a revoked token gets 401 and the phone returns to sign-in.
+       * Issuing a token still needs the server's own check: a tap on a name
+         (when name enrolment is on), an already-connected phone approving, or
+         the owner's admin secret.
        * Any device can be revoked from MORE → Operator devices.
      -------------------------------------------------------------------- */
 
-  var DEVICE_KEY = 'hsfOperatorDevice_v1';   // { token, identity, pinHash, label, open?, deviceId? }
+  var DEVICE_KEY = 'hsfOperatorDevice_v1';   // { token, identity, label, open, deviceId? } (old phones: + pinHash, dropped on open)
 
   function loadDevice() {
     try { return JSON.parse(localStorage.getItem(DEVICE_KEY) || 'null'); } catch (e) { return null; }
@@ -356,22 +362,12 @@
   function saveDevice(d) { localStorage.setItem(DEVICE_KEY, JSON.stringify(d)); }
   function forgetDevice() { localStorage.removeItem(DEVICE_KEY); }
 
-  /* The PIN is only ever compared locally, and only as a hash — so a glance at
-     local storage does not reveal it. */
-  function pinHash(pin) {
-    var data = new TextEncoder().encode('hsf-operator-pin:' + pin);
-    return crypto.subtle.digest('SHA-256', data).then(function (buf) {
-      return Array.prototype.map.call(new Uint8Array(buf), function (b) {
-        return ('0' + b.toString(16)).slice(-2);
-      }).join('');
-    });
-  }
-
-  /* THE LOCKED STATE, SET IN ONE PLACE (5.0H.11, Gate 6).
+  /* THE NOT-SIGNED-IN STATE, SET IN ONE PLACE (5.0H.11, Gate 6). Since 5.0H.134 it is only ever
+     on while the sign-in (enrolment) screen is up; there is no PIN lock.
 
      `hidden` alone was not enough: `.tabs` is declared `display: flex` in two
      media blocks, and a `display` rule beats the UA's `[hidden] {display:none}`
-     — so the tab bar stayed on screen and tappable while the app was locked.
+     — so the tab bar stayed on screen and tappable behind the auth card.
      A locked attribute on <body> drives a rule that cannot be overridden, and
      the same attribute is what the API layer and the tab handler check. One
      source of truth for "is this device allowed to do anything yet". */
@@ -379,7 +375,6 @@
     state.locked = !!locked;
     try { document.body.setAttribute('data-locked', locked ? '1' : '0'); } catch (e) {}
     var tabs = el('tabs'); if (tabs) tabs.hidden = !!locked;
-    var lock = el('lockBtn'); if (lock) lock.hidden = !!locked;
     var more = el('moreBtn'); if (more) more.hidden = !!locked;
     var alerts = el('alertsBtn'); if (alerts) alerts.hidden = !!locked;
     var menuB = el('menuBtn'); if (menuB) menuB.hidden = !!locked;
@@ -391,36 +386,32 @@
   }
 
   /* REVIEW WORLD ONE-TAP ENTRY. /api/review/enter (which exists only on a fake-data preview) stores a
-     device marked review:'REVIEW_WORLD' with no PIN. Only such a device, and only on a preview host
-     or a local dev server, skips the PIN: the token is still checked by the server on every call, and
-     the production host never matches. */
+     device marked review:'REVIEW_WORLD'. On a preview host or a local dev server such a device that the
+     server no longer knows (or cannot reach) is forgotten and sent back to its review link; the token
+     is still checked by the server on every call, and the production host never matches. */
   function isReviewDevice(d) {
     var h = String(location.hostname || '');
     return !!(d && d.token && d.review === 'REVIEW_WORLD' &&
       (/^[a-z0-9-]+\.sop-20i\.pages\.dev$/.test(h) || h === 'localhost' || h === '127.0.0.1'));
   }
 
-  function isOpenDevice() {
-    var d = loadDevice();
-    return !!(d && d.token && d.open === true);
+  function openReviewDevice(rd) {
+    state.token = rd.token;
+    state.identity = rd.identity;
+    return api('/operator/enroll').then(function () { showApp(); }).catch(function () {
+      forgetDevice();
+      state.token = '';
+      showEnroll();
+      var e = el('enrollErr');
+      if (e) { e.textContent = 'This review phone was reset. Open your review link again.'; e.hidden = false; }
+    });
   }
 
-  function showPin() {
-    var rd = loadDevice();
-    if (isReviewDevice(rd)) {
-      state.token = rd.token;
-      state.identity = rd.identity;
-      return api('/operator/enroll').then(function () { showApp(); }).catch(function () {
-        forgetDevice();
-        showEnroll();
-        var e = el('enrollErr');
-        if (e) { e.textContent = 'This review phone was reset. Open your review link again.'; e.hidden = false; }
-      });
-    }
-    setLocked(true);
-    el('pinCard').hidden = false;
-    el('enrollCard').hidden = true;
-    setTimeout(function () { var i = el('pinInput'); if (i) i.focus(); }, 60);
+  /* What every way of enrolling stores: the token, who it is, and open (no PIN, ever). */
+  function saveOpenDevice(token, identity, deviceId, label) {
+    var d = { token: token, identity: identity, open: true, label: label };
+    if (deviceId) d.deviceId = deviceId;
+    saveDevice(d);
   }
   var OP_REQ_KEY = 'hsfOperatorPairRequest_v1';   // { nonce, request_id, identity }
 
@@ -452,7 +443,6 @@
      it asks only whether any trusted phone exists to do the approving. */
   function showEnroll() {
     setLocked(true);
-    el('pinCard').hidden = true;
     el('enrollCard').hidden = true;
     var nc = el('nameCard'); if (nc) nc.hidden = true;
 
@@ -532,21 +522,13 @@
       .then(function (res) {
         var d = res.d;
         if (d.status === 'APPROVED' && d.device_token) {
-          var pin = (el('newPin') && el('newPin').value.trim()) || '';
-          if (!/^\d{4,8}$/.test(pin)) {
-            el('enrollErr').textContent = 'Approved. Now choose the PIN for this phone (3131) and it will finish.';
-            el('enrollErr').hidden = false;
-            return false;                       // keep the token until a PIN exists
-          }
-          return pinHash(pin).then(function (h) {
-            saveDevice({ token: d.device_token, identity: d.identity, pinHash: h, label: deviceLabel() });
-            setOpRequest(null);
-            state.token = d.device_token;
-            state.identity = d.identity;
-            toast('Approved — this phone is set up as ' + (d.display_name || d.identity));
-            showApp();
-            return true;
-          });
+          saveOpenDevice(d.device_token, d.identity, d.device_id, deviceLabel());
+          setOpRequest(null);
+          state.token = d.device_token;
+          state.identity = d.identity;
+          toast('Approved — this phone is set up as ' + (d.display_name || d.identity));
+          showApp();
+          return true;
         }
         if (d.status === 'DENIED' || d.status === 'EXPIRED' || (!res.r.ok && res.r.status !== 200)) {
           setOpRequest(null);
@@ -565,14 +547,12 @@
   var IDENTITY_NAME = { BRAY: 'Bray Holcomb', OPERATOR: 'Lyle Ashcroft', ADMIN: 'Admin' };
 
   function showApp() {
-    var pc = el('pinCard'); if (pc) pc.hidden = true;
     var ec = el('enrollCard'); if (ec) ec.hidden = true;
+    var nc = el('nameCard'); if (nc) nc.hidden = true;
     setLocked(false);
     var who = el('barIdentity');
     if (who) who.textContent = IDENTITY_NAME[state.identity] || state.identity || 'Signed in';
-    /* A phone that stays signed in has nothing to lock: the header LOCK button would only reload into
-       the same screen. SIGN OUT OF THIS PHONE is in MORE (5.0H.117). */
-    if (isOpenDevice()) { var lb = el('lockBtn'); if (lb) lb.hidden = true; }
+    /* Nothing to lock (5.0H.134): SIGN OUT OF THIS PHONE is in MORE. */
     var ui = loadUi();
     if (ui.screen) state.screen = ui.screen;
     /* A REMEMBERED DAY IS STILL A DAY THAT MUST BE REAL. A corrupted or
@@ -855,23 +835,23 @@
     if (adoptDeepLink()) render();
   });
 
-  function unlockWith(device) {
-    state.token = device.token;
-    state.identity = device.identity;
-    return api('/operator/enroll').then(function () {
-      showApp();
-    });
-  }
-
-  /* A PHONE THAT IS ALREADY SIGNED IN HAS NO PIN SCREEN (owner decision 2026-10-08, Operator 5.0H.117).
-     A phone enrolled by tapping a name is marked open and just opens. A phone enrolled the old way
-     (it still holds a PIN) becomes open the first time the server says name enrolment is on; if the
-     server says it is off, or cannot be reached, it asks for its PIN exactly as before. The token is
-     still checked by the server on every call, and a revoked phone is sent back to the name screen. */
+  /* A PHONE THAT IS ALREADY SIGNED IN OPENS STRAIGHT IN (owner 2026-10-08, and 2026-10-22: "take out
+     the password stuff"). The token is still checked by the server on every call, and a revoked phone
+     is sent back to the sign-in screen. The one read here also tells an older phone its own device id
+     (this_device_id), so SIGN OUT OF THIS PHONE can revoke it on the server, not just forget it. */
   function openDirect(device) {
     state.token = device.token;
     state.identity = device.identity;
-    return api('/operator/enroll').then(function () { showApp(); }).catch(function (err) {
+    return api('/operator/enroll').then(function (d) {
+      if (d && d.this_device_id && !device.deviceId) {
+        var known = loadDevice();
+        if (known && known.token === device.token) {
+          known.deviceId = d.this_device_id;
+          try { saveDevice(known); } catch (e) { /* storage refused: sign-out falls back to forgetting */ }
+        }
+      }
+      showApp();
+    }).catch(function (err) {
       if (err && err.status === 401) {
         forgetDevice();
         state.token = '';
@@ -883,20 +863,23 @@
     });
   }
 
+  /* THE ONE-TIME, SILENT MIGRATION OF A PIN PHONE (operator-no-pin-1). A phone set up with a PIN
+     before 5.0H.134 holds { token, identity, pinHash, label }. On its next open it is rewritten as an
+     open phone with the SAME token (nothing re-enrolled, nothing asked, the server row untouched) and
+     the PIN hash is dropped. It does not wait on the name-enrolment switch or the network: no switch
+     position brings a PIN screen back. */
+  function migratedDevice(device) {
+    if (device.open === true && !('pinHash' in device)) return device;
+    var upgraded = {};
+    for (var k in device) if (Object.prototype.hasOwnProperty.call(device, k) && k !== 'pinHash') upgraded[k] = device[k];
+    upgraded.open = true;
+    try { saveDevice(upgraded); } catch (e) { /* storage refused: still open for this session */ }
+    return upgraded;
+  }
+
   function bootDevice(device) {
-    if (device.open === true && !isReviewDevice(device)) { openDirect(device); return; }
-    if (isReviewDevice(device)) { showPin(); return; }
-    setLocked(true);
-    var asked = fetch('/api/operator/device-request?state=1', { cache: 'no-store' }).then(function (r) { return r.json(); });
-    var timeout = new Promise(function (_, rej) { setTimeout(function () { rej(new Error('slow')); }, 6000); });
-    Promise.race([asked, timeout]).then(function (d) {
-      if (d && d.name_enroll === true) {
-        var upgraded = {}; for (var k in device) if (Object.prototype.hasOwnProperty.call(device, k)) upgraded[k] = device[k];
-        upgraded.open = true;
-        try { saveDevice(upgraded); } catch (e) { /* storage refused: still open for this session */ }
-        openDirect(upgraded);
-      } else showPin();
-    }).catch(function () { showPin(); });
+    if (isReviewDevice(device)) { openReviewDevice(device); return; }
+    openDirect(migratedDevice(device));
   }
 
   /* ONE TAP ON A NAME ENROLS THIS PHONE (5.0H.117). POST /api/operator/name-enroll mints the same
@@ -913,8 +896,7 @@
         if (!res.r.ok || res.d.ok === false || !res.d.device_token) {
           throw new Error((res.d && res.d.error && res.d.error.message) || ('HTTP ' + res.r.status));
         }
-        saveDevice({ token: res.d.device_token, identity: res.d.identity, open: true,
-          deviceId: res.d.device_id, label: deviceLabel() });
+        saveOpenDevice(res.d.device_token, res.d.identity, res.d.device_id, deviceLabel());
         state.token = res.d.device_token;
         state.identity = res.d.identity;
         toast('This phone is set up as ' + (res.d.display_name || res.d.identity));
@@ -928,25 +910,6 @@
 
   document.addEventListener('click', function (e) {
     var t = e.target;
-    if (t && t.id === 'pinBtn') {
-      var device = loadDevice();
-      if (!device) { showEnroll(); return; }
-      pinHash(el('pinInput').value).then(function (h) {
-        if (h !== device.pinHash) {
-          el('pinErr').textContent = 'That PIN is not right.';
-          el('pinErr').hidden = false;
-          el('pinInput').value = '';
-          return;
-        }
-        el('pinErr').hidden = true;
-        unlockWith(device).catch(function (err) {
-          el('pinErr').textContent = err.status === 401
-            ? 'This device was revoked. Register it again.'
-            : ('Could not reach High School Firewood: ' + err.message);
-          el('pinErr').hidden = false;
-        });
-      });
-    }
     if (t && t.getAttribute && t.getAttribute('data-name-enroll')) {
       enrollByName(t.getAttribute('data-name-enroll'), t);
       return;
@@ -955,21 +918,18 @@
       var identity = el('identitySel').value;
       var label = el('deviceLabel').value.trim() || 'phone';
       var secret = el('secretInput').value.trim();
-      var pin = el('newPin').value.trim();
       el('enrollErr').hidden = true;
       if (!secret) {
         el('enrollErr').textContent = 'Enter the owner secret first. It is the long secret ' +
-          'from the owner, not the PIN, and there is no short code.';
+          'the owner holds, and there is no short code.';
         el('enrollErr').hidden = false; return;
       }
-      /* The mistake that actually happened: the PIN typed into the secret box.
-         Catch it here so the phone explains it instead of the server. */
+      /* A few digits are never the owner secret (it is long). Say so here instead of the server. */
       if (/^\d{4,8}$/.test(secret)) {
-        el('enrollErr').textContent = 'That looks like a PIN, not the owner secret. ' +
-          'The owner secret is long. Put your PIN in the box below.';
+        el('enrollErr').textContent = 'That is too short to be the owner secret. ' +
+          'The owner secret is long.';
         el('enrollErr').hidden = false; return;
       }
-      if (!/^\d{4,8}$/.test(pin)) { el('enrollErr').textContent = 'Choose a 4-digit PIN.'; el('enrollErr').hidden = false; return; }
       fetch('/api/operator/enroll', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -982,14 +942,12 @@
           if (!res.r.ok || res.d.ok === false) {
             throw new Error((res.d.error && res.d.error.message) || ('HTTP ' + res.r.status));
           }
-          return pinHash(pin).then(function (h) {
-            saveDevice({ token: res.d.device_token, identity: res.d.identity, pinHash: h, label: label });
-            /* The owner secret is never stored — only the device token is. */
-            state.token = res.d.device_token;
-            state.identity = res.d.identity;
-            toast('This phone is connected. From now on it just asks for your PIN.');
-            showApp();
-          });
+          saveOpenDevice(res.d.device_token, res.d.identity, res.d.device_id, label);
+          /* The owner secret is never stored — only the device token is. */
+          state.token = res.d.device_token;
+          state.identity = res.d.identity;
+          toast('This phone is connected. It stays signed in.');
+          showApp();
         })
         .catch(function (err) {
           el('enrollErr').textContent = 'Registration failed: ' + err.message;
@@ -997,12 +955,6 @@
         });
     }
     if (t && t.id === 'requestDeviceBtn') {
-      var pinNow = (el('newPin') && el('newPin').value.trim()) || '';
-      if (!/^\d{4,8}$/.test(pinNow)) {
-        el('enrollErr').textContent = 'Choose the PIN for this phone first (3131).';
-        el('enrollErr').hidden = false;
-        return;
-      }
       el('enrollErr').hidden = true;
       t.disabled = true;
       var identity = el('identitySel').value;
@@ -1049,22 +1001,11 @@
       t.textContent = showing ? 'Show what I typed' : 'Hide it again';
       return;
     }
-    if (t && t.id === 'forgetLink') {
-      e.preventDefault();
-      forgetDevice();
-      location.reload();
-    }
   });
 
   document.addEventListener('keydown', function (e) {
     if (e.key !== 'Enter') return;
-    if (document.activeElement && document.activeElement.id === 'pinInput') el('pinBtn').click();
-    if (document.activeElement && document.activeElement.id === 'newPin') el('enrollBtn').click();
-  });
-
-  el('lockBtn').addEventListener('click', function () {
-    state.token = '';
-    location.reload();
+    if (document.activeElement && document.activeElement.id === 'secretInput') el('enrollBtn').click();
   });
 
   /* MORE is a place you go, not a mode you are in. It sits in the header, above
@@ -5443,7 +5384,7 @@
         (value ? '<span class="lrow-v lrow-v--muted">' + esc(value) + '</span>' : '') +
         '<span class="lrow-go" aria-hidden="true">›</span></button>';
     };
-    var ab = el('alertsBtn'), lb = el('lockBtn');
+    var ab = el('alertsBtn');
     var batch = helpSettings && helpSettings.reorder ? helpSettings.reorder.daily_batch : null;
     el('main').innerHTML =
       '<h1 class="pg-title">Help</h1>' +
@@ -5459,7 +5400,6 @@
         (ab && !ab.hidden ? row('help-alerts', 'Notifications on this phone', ab.getAttribute('data-on') === '1' ? 'On' : 'Off') : '') +
         row('help-more', 'Settings and data', '') +
         row('help-reviews', 'Google reviews', helpReviewFeed ? reviewFeedValue(helpReviewFeed) : '', ' id="helpReviews"') +
-        (lb && !lb.hidden ? row('help-lock', 'Lock this phone', '') : '') +
       '</div>' +
       '<p class="pg-sub" id="helpWho">Signed in as ' + esc(IDENTITY_NAME[state.identity] || state.identity || '') + '</p>';
     if (!helpReviewFeed) loadReviewFeedStatus();
@@ -5514,7 +5454,6 @@
     if (act === 'help-alerts') { el('alertsBtn').click(); return true; }
     if (act === 'help-more') { el('moreBtn').click(); return true; }
     if (act === 'help-reviews') { reviewFeedSheet(); if (!helpReviewFeed || !helpReviewFeed.connected) loadReviewFeedStatus(); return true; }
-    if (act === 'help-lock') { el('lockBtn').click(); return true; }
     if (act === 'help-call') {
       var key = ownerPhoneKey();
       var who = state.identity === 'BRAY' ? 'Lyle' : 'Bray';
@@ -13078,12 +13017,6 @@
       }).catch(function (err) { toast('Failed: ' + err.message); });
     }
 
-    if (act === 'lock-now') {
-      state.token = '';
-      location.reload();          // back to the PIN gate; the device stays enrolled
-      return;
-    }
-
     if (act === 'sign-out-phone') {
       return openConfirm({
         title: 'Sign out of this phone?',
@@ -13103,35 +13036,6 @@
           location.reload();
         }).catch(function (err) {
           toast('Could not sign out: ' + err.message + ' \u2014 this phone is still signed in');
-        });
-      });
-    }
-
-    if (act === 'remove-device') {
-      return openConfirm({
-        title: 'Remove this device?',
-        body: 'This phone will be signed out for good. To register again it asks for access and another connected Operator phone approves it.',
-        detail: 'Use LOCK NOW instead if you only want the PIN screen.',
-        confirmLabel: 'YES, REMOVE IT',
-        danger: true
-      }, function () {
-        /* Revoke server-side FIRST — if that fails the local token is still the
-           only copy and we must not pretend it is gone. */
-        return api('/operator/enroll').then(function (d) {
-          var mine = (d.devices || []).filter(function (x) { return x.active; });
-          var target = mine.length === 1 ? mine[0].id : null;
-          var revoke = target
-            /* api() rejects a refused revoke (port of 4ae1177, OS1), which lands in the catch
-               below and keeps this phone signed in, as the comment above has always promised. */
-            ? api('/operator/enroll?id=' + encodeURIComponent(target), { method: 'DELETE' })
-            : Promise.resolve();
-          return revoke.then(function () {
-            forgetDevice();
-            try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
-            location.reload();
-          });
-        }).catch(function (err) {
-          toast('Could not remove: ' + err.message + ' — this phone is still signed in');
         });
       });
     }
@@ -15897,7 +15801,7 @@
     return '<ol class="steps" id="notifSteps">' +
       '<li>In Safari, tap <strong>Share</strong> (the square with the arrow).</li>' +
       '<li>Tap <strong>Add to Home Screen</strong>, then <strong>Add</strong>.</li>' +
-      '<li>Open HSF Operator from the new icon and sign in with your PIN.</li>' +
+      '<li>Open HSF Operator from the new icon. If it asks who is using this phone, tap your name.</li>' +
       '<li>Come back here (the <strong>Alerts</strong> button at the top) and tap ' +
         '<strong>TURN ON NOTIFICATIONS</strong>, then <strong>Allow</strong>.</li>' +
       '<li>Tap <strong>SEND A TEST TO THIS PHONE</strong>.</li>' +
@@ -17485,18 +17389,11 @@
         '<section class="card">' +
           '<p class="sub">Signed in as <strong>' + esc(IDENTITY_NAME[state.identity] || state.identity) + '</strong>. ' +
             'Phone storage: <strong>' + (state.storagePersistent ? 'PERSISTENT' : 'NORMAL') + '</strong>.</p>' +
-          (isOpenDevice()
-            ? '<div class="rowcard-actions">' +
-                '<button type="button" class="btn btn--quiet" data-act="sign-out-phone">SIGN OUT OF THIS PHONE</button>' +
-              '</div>' +
-              '<p class="sub">This phone stays signed in. SIGN OUT puts the \u201cWho\u2019s using this phone?\u201d screen back; ' +
-                'nothing is lost.</p>'
-            : '<div class="rowcard-actions">' +
-                '<button type="button" class="btn btn--quiet" data-act="lock-now">LOCK NOW</button>' +
-                '<button type="button" class="btn btn--danger" data-act="remove-device">REMOVE THIS DEVICE</button>' +
-              '</div>' +
-              '<p class="sub">LOCK NOW asks for the PIN again and keeps this phone registered. ' +
-                'REMOVE THIS DEVICE signs it out for good.</p>') +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--quiet" data-act="sign-out-phone">SIGN OUT OF THIS PHONE</button>' +
+          '</div>' +
+          '<p class="sub">This phone stays signed in. SIGN OUT puts the \u201cWho\u2019s using this phone?\u201d screen back; ' +
+            'nothing is lost.</p>' +
           '<div id="devBody"><p class="empty">Loading…</p></div>' +
         '</section>';
       return loadDevices();

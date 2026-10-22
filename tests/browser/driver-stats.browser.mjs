@@ -132,7 +132,6 @@ try {
     if (e && !e.hidden) { var t=document.getElementById('bootstrapToggle'); if(t)t.click();
       var s=document.getElementById('identitySel'); if(s) s.value='BRAY';
       document.getElementById('deviceLabel').value='Stats ' + Date.now();
-      document.getElementById('newPin').value='5353';
       document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     var p = document.getElementById('pinCard');

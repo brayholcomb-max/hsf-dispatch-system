@@ -1,18 +1,20 @@
 /* /api/operator/enroll — one-time device enrollment.
 
    THE SECURITY MODEL, stated plainly:
-     * PIN 3131 is a LOCAL unlock only. It is never sent to the server, never
-       stored server-side, and never authorizes an API call. Four digits could
-       not survive being internet-facing.
-     * Enrolling a device requires the high-entropy admin secret ONCE.
+     * There is no PIN (operator-no-pin-1, 5.0H.134). The old 4-digit PIN was a
+       LOCAL unlock only: never sent here, never stored here, never an API
+       credential. Removing it changed nothing this endpoint checks.
+     * Enrolling a device through THIS endpoint requires the high-entropy admin
+       secret, or an already-enrolled operator device (the bearer).
      * The server then mints a 32-byte operator device token and stores only its
-       SHA-256 hash. The phone keeps the token behind its PIN gate.
+       SHA-256 hash. The phone keeps the token and stays signed in.
      * Every write made from that device is attributed to BRAY or OPERATOR.
      * Any device can be revoked; the token stops working immediately.
 
      POST { admin_secret? , identity: BRAY|OPERATOR, label }  → { device_token }
        (the admin secret may also be supplied as the Authorization bearer)
-     GET   → list enrolled devices (requires an enrolled device or the secret)
+     GET   → list enrolled devices (requires an enrolled device or the secret),
+             plus this_device_id: the caller's own row (null for the secret)
      DELETE ?id=… → revoke */
 
 import { handler, ok, badRequest, unauthorized, fail, readJson, requireDb } from '../../_lib/http.mjs';
@@ -63,12 +65,11 @@ export const onRequestPost = handler(async (context) => {
        exempted this file from the scan. */
     if (!supplied) {
       return unauthorized('Enter the owner secret first. It is the long secret the owner ' +
-        'holds — not the PIN, and there is no short code.');
+        'holds, and there is no short code.');
     }
     if (/^\d{4,8}$/.test(supplied)) {
-      return unauthorized('That is a PIN, not the owner secret. The PIN unlocks this phone ' +
-        'AFTER it is connected. If another Operator phone is already connected, ask them ' +
-        'to approve this one instead.');
+      return unauthorized('That is too short to be the owner secret. If another Operator ' +
+        'phone is already connected, ask them to approve this one instead.');
     }
     return unauthorized('That secret is not valid. If another Operator phone is already ' +
       'connected, ask them to approve this one — that is the normal way in.');
@@ -91,7 +92,7 @@ export const onRequestPost = handler(async (context) => {
   });
 
   /* Returned once. Only the hash is stored. */
-  return ok({ device_id: id, identity, device_token: token, pin_hint: 'Unlock this device with the 4-digit PIN from now on.' });
+  return ok({ device_id: id, identity, device_token: token });
 });
 
 export const onRequestGet = handler(async (context) => {
@@ -101,7 +102,10 @@ export const onRequestGet = handler(async (context) => {
     `SELECT id, identity, label, active, created_at, last_seen_at, revoked_at
        FROM operator_devices ORDER BY created_at DESC`
   ).all();
-  return ok({ signed_in_as: actor.identity, via: actor.via, devices: results });
+  /* this_device_id lets a phone enrolled before it stored its own id (every PIN-era phone) learn it, so
+     SIGN OUT OF THIS PHONE revokes its row instead of only forgetting the token. The caller already
+     holds that row's token; nothing new is disclosed. */
+  return ok({ signed_in_as: actor.identity, via: actor.via, this_device_id: actor.deviceId || null, devices: results });
 });
 
 export const onRequestDelete = handler(async (context) => {

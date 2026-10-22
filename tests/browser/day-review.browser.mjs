@@ -95,7 +95,7 @@ await js(`(function(){var pc=document.getElementById('pinCard');
   var e=document.getElementById('enrollCard');
   if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
     var s=document.getElementById('identitySel');if(s)s.value='BRAY';
-    document.getElementById('deviceLabel').value='DVR '+Date.now();document.getElementById('newPin').value='3131';
+    document.getElementById('deviceLabel').value='DVR '+Date.now();
     document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};document.getElementById('enrollBtn').click();}
   return 1;})()`);
 

@@ -148,9 +148,9 @@ ok('operator page links its own manifest', /manifest\.webmanifest/.test(opHtml))
 ok('apple title is HSF Operator', /apple-mobile-web-app-title" content="HSF Operator/.test(opHtml));
 ok('the Driver manifest is still separate', JSON.parse(read('manifest.webmanifest')).name === 'High School Firewood');
 
-console.log('\n== gate: 3131 is local unlock only, never a server credential ==');
+console.log('\n== gate: 3131 is never a server credential (and since 5.0H.134 there is no PIN at all) ==');
 const opJs = read('operator/operator.js');
-ok('the operator app hashes the PIN locally', /pinHash/.test(opJs));
+ok('the operator app has no PIN to hash, ask for or keep', !/pinHash\(|pinInput|el\('newPin'\)|pinHash: h/.test(opJs));
 ok('the PIN is never sent in an API call', !/pin["']?\s*:\s*(el\('pinInput'\)|pin)/.test(opJs.replace(/pinHash[\s\S]{0,400}?}/g, '')));
 const authLib = read('functions/_lib/auth.mjs');
 /* The point is that no server code COMPARES the PIN — mentioning it in a

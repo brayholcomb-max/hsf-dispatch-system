@@ -25,16 +25,18 @@ export const DRIVER_ACTOR = 'DRIVER';
 
 /* 5.0C — OPERATOR DEVICE TOKENS.
 
-   Why not just use the PIN: 3131 is four digits. As an internet-facing API
-   credential it would be brute-forced in seconds. So it never leaves the phone.
+   A short human secret is never an API credential: four digits would be
+   brute-forced in seconds. The device token is the only thing the server checks.
 
-   The flow instead:
-     1. ONE-TIME enrollment on a device, authorised by the high-entropy admin
-        secret, choosing identity BRAY or OPERATOR.
+   The flow:
+     1. ONE-TIME enrollment on a device: a tap on a name (name-enroll, when
+        switched on), an already-enrolled device approving, or the high-entropy
+        admin secret; identity BRAY or OPERATOR.
      2. The server mints a 32-byte device token and stores ONLY its SHA-256 hash.
-     3. The phone keeps the token in local storage.
-     4. Day to day the human sees only the local 3131 gate, which unlocks the
-        stored token. The PIN is never transmitted and never checked server-side.
+     3. The phone keeps the token in local storage and opens straight in. The old
+        local PIN gate (never transmitted, never checked here) was removed in
+        Operator 5.0H.134 at the owner's request; nothing server-side changed.
+     4. Every /api/operator call is checked by operatorAuth() below.
      5. Any device can be revoked from MORE → Operator devices.
 
    Every operator write records which identity did it. */

@@ -46,7 +46,7 @@ async function enroll() {
     var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       document.getElementById('deviceLabel').value='Screens '+Date.now();
-      document.getElementById('newPin').value='3131';document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
+document.getElementById('secretInput').value=${JSON.stringify(ADMIN)};
       document.getElementById('enrollBtn').click();
       return new Promise(function(r){setTimeout(function(){r('ENROLLED')},3200)})}
     return 'OPEN';})()`);

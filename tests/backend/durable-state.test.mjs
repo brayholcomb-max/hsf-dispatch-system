@@ -91,8 +91,8 @@ ok('checkpoints are coalesced rather than queued one per tap',
 
 console.log('\n== the Operator app ==');
 ok('TODAY is the default screen', /screen: 'today'/.test(opJs));
-ok('LOCK NOW keeps the device enrolled', /the device stays enrolled/.test(opJs));
-ok('REMOVE THIS DEVICE revokes on the server first', /Revoke server-side FIRST/.test(opJs));
+ok('there is no LOCK NOW: no PIN to lock behind (5.0H.134)', !/data-act="lock-now"/.test(opJs));
+ok('SIGN OUT OF THIS PHONE revokes on the server first', /Revoke this phone's own record first/.test(opJs));
 ok('an unsent order is kept and labelled', /UNSAVED DRAFT/.test(opJs));
 ok('an offline write is refused, not faked', /the order was NOT sent/.test(opJs));
 ok('a repeated tap on any action is dropped', /lastOpTap/.test(opJs));
