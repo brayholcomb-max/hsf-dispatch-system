@@ -22,8 +22,9 @@ ok('the driver-phone revoke goes through api() with DELETE',
    /api\('\/operator\/driver-devices\?id=' \+ encodeURIComponent\(id\), \{ method: 'DELETE' \}\)/.test(op));
 ok('  and a refusal says the phone still has access', /Not revoked: ' \+ err\.message \+ '\. That phone still has access\./.test(op));
 ok('the device revoke says the device still has access', /Not revoked: ' \+ err\.message \+ '\. That device still has access\./.test(op));
-ok('remove-this-device revokes through api() before forgetting the token',
-   /\? api\('\/operator\/enroll\?id=' \+ encodeURIComponent\(target\), \{ method: 'DELETE' \}\)[\s\S]{0,200}return revoke\.then\(function \(\) \{\s*forgetDevice\(\);/.test(op));
+/* REMOVE THIS DEVICE went with the PIN (operator-no-pin-1, 5.0H.134); SIGN OUT OF THIS PHONE is the revoke now. */
+ok('sign-out-phone revokes through api() before forgetting the token',
+   /\? api\('\/operator\/enroll\?id=' \+ encodeURIComponent\(mine\.deviceId\), \{ method: 'DELETE' \}\)[\s\S]{0,200}return revoke\.then\(function \(\) \{\s*forgetDevice\(\);/.test(op));
 ok('ADD REVENUE sends one write key per opened sheet',
    /var writeKey = 'rev-'[\s\S]{0,4000}source_type: 'MANUAL', write_key: writeKey/.test(op));
 

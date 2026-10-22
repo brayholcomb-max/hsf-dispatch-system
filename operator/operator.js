@@ -13035,7 +13035,7 @@
           state.token = '';
           location.reload();
         }).catch(function (err) {
-          toast('Could not sign out: ' + err.message + ' \u2014 this phone is still signed in');
+          toast('Could not sign out: ' + err.message + '. This phone is still signed in.');
         });
       });
     }
