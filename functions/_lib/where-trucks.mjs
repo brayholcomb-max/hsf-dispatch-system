@@ -16,6 +16,7 @@ import { closeSession } from './tracking.mjs';
 import { businessToday } from './business-date.mjs';
 import { customerSalutation } from './customer-name.mjs';
 import { latestReports, reportFor, judgeLocation } from './location-permission.mjs';
+import { trucksByDriver } from './trucks.mjs';
 
 /* THE CUSTOMER, AS LYLE'S NOW SCREEN NAMES THEM (ops-lane-1): the last name, or — when HSF has
    only one word for them (owner rule 2026-10-03) — that word. Never an invented surname, never
@@ -245,6 +246,9 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
   const drivers = [];
   /* What each phone last said it is allowed to do (release-c location), one read for everyone. */
   const permissionReports = await latestReports(db, routeRows.map((r) => r.driver_id)).catch(() => new Map());
+  /* THE TRUCK ON THE MAP TAG (map-visual-1): "Gunnar · F-150". The truck he is bringing that day, by its model (or
+     make); nothing when it is not known. One read for everyone; a failed read only drops the word. */
+  const trucks = await trucksByDriver(db, { date }).catch(() => new Map());
   for (const row of routeRows) {
     const driverId = row.driver_id;
     const model = await loadActivityModel(db, driverId, date);
@@ -325,8 +329,12 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       position: showPosition
         ? { lat: Number(last.lat), lng: Number(last.lng), at: last.recorded_at,
             accuracy_m: last.accuracy_m === null ? null : Number(last.accuracy_m),
-            current: !!seen.live, at_clock: clock(last.recorded_at) }
+            current: !!seen.live, at_clock: clock(last.recorded_at),
+            /* WHICH WAY HE IS FACING (map-visual-1): the phone's own heading, only while it is live and the truck is
+               actually moving (over ~4 mph); a parked phone's heading is noise. Same sample, nothing new stored. */
+            heading: mapHeading(last, seen) }
         : null,
+      truck: truckTag(trucks.get(driverId)),
       motion,
       activity,
       /* THE DAY'S STOPS, for the live map (operator-map-1): each in order, where it is, and whether it is done.
@@ -368,4 +376,18 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
   drivers.sort((a, b) => ((order[a.seen.state] ?? 9) - (order[b.seen.state] ?? 9)) ||
     String(a.driver_name).localeCompare(String(b.driver_name)));
   return drivers;
+}
+
+/* map-visual-1: the live map's heading arrow and truck word. Pure. */
+export function mapHeading(sample, seen) {
+  if (!sample || !seen || !seen.live) return null;
+  const h = Number(sample.heading), v = Number(sample.speed_mps);
+  if (sample.heading === null || sample.heading === undefined || !Number.isFinite(h) || h < 0) return null;
+  if (!Number.isFinite(v) || v < 1.8) return null;
+  return Math.round(h) % 360;
+}
+export function truckTag(t) {
+  if (!t) return null;
+  const w = String(t.model || t.make || '').replace(/\s+/g, ' ').trim();
+  return w ? w.slice(0, 18) : null;
 }
