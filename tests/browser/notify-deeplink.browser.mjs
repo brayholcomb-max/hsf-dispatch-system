@@ -30,7 +30,7 @@ import { ins, d1Over } from '../backend/_memory-db.mjs';
 import { raiseMany } from '../../functions/_lib/obligations.mjs';
 import { quoteOrder, raiseDistanceObligations } from '../../functions/api/operator/distance.js';
 import { syncOperatorEvents, eventFeed } from '../../functions/_lib/operator-events.mjs';
-import { businessToday, addDays, businessMinutes } from '../../functions/_lib/business-date.mjs';
+import { businessToday, addDays, businessMinutes, dayOfWeek } from '../../functions/_lib/business-date.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -59,6 +59,12 @@ const db = d1Over(raw);
 const RUN = 'zzdl' + String(Date.now()).slice(-5);
 const today = businessToday();
 const D1 = addDays(today, 1);
+/* THE DAY THE STAFFING ALERTS ARE ABOUT, two or more days out and never a Friday, Saturday or Sunday.
+   It used to be today + 2, which on a Thursday is the dev seed's Saturday: a driver already says YES
+   there, the day counts as covered, and the confirmed-driver-changed alert closes itself as DAY_COVERED
+   (correct product behaviour), so the deep link landed on "Already handled". 10/22 gate. */
+let D2 = addDays(today, 2);
+while ([0, 5, 6].includes(dayOfWeek(D2))) D2 = addDays(D2, 1);
 const NOW = new Date().toISOString();
 const nowMin = businessMinutes();
 const lateOk = nowMin >= 25;                       // a driver cannot be 25 minutes late before 12:25 AM
@@ -106,13 +112,13 @@ order('o4', 'Eve Issue', addDays(today, -1), { order_status: 'COMPLETED', title:
 ins(raw, 'service_recovery', { id: q('rec'), original_order_id: q('o4'), original_date: addDays(today, -1), reason: 'Short on wood', status: 'OPEN', data_mode: 'PRODUCTION', entered_by: 'BRAY', created_at: NOW, updated_at: NOW });
 /* a day that needs a driver (an order and nobody yet), a new plan the planner may not apply on its own, and a
    confirmed driver who changed plans */
-order('o5', 'Frank Future', addDays(today, 2), { order_status: 'ACKNOWLEDGED' });
+order('o5', 'Frank Future', D2, { order_status: 'ACKNOWLEDGED' });
 ins(raw, 'order_items', { id: q('o5i'), order_id: q('o5'), package: 'JUNIOR', quantity: 1, seq: 1, created_at: NOW });
-ins(raw, 'repair_attempts', { id: q('ra'), delivery_date: addDays(today, 2), trigger_kind: 'DRIVER_WITHDREW', verdict: 'NEEDS_APPROVAL', reasons_json: '[]', started_at: NOW, finished_at: NOW });
+ins(raw, 'repair_attempts', { id: q('ra'), delivery_date: D2, trigger_kind: 'DRIVER_WITHDREW', verdict: 'NEEDS_APPROVAL', reasons_json: '[]', started_at: NOW, finished_at: NOW });
 await raiseMany(db, [
-  { type: 'DAY_STAFFING', entityType: 'delivery_date', entityId: addDays(today, 2), urgency: 'HIGH', summary: 'STAFFING SHORT' },
-  { type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: addDays(today, 2), urgency: 'HIGH', summary: 'A new plan is ready' },
-  { type: 'DRIVER_COMMITMENT_CHANGED', entityType: 'driver_day', entityId: addDays(today, 2) + '|' + q('silas'), urgency: 'CRITICAL', summary: 'A confirmed driver changed plans' },
+  { type: 'DAY_STAFFING', entityType: 'delivery_date', entityId: D2, urgency: 'HIGH', summary: 'STAFFING SHORT' },
+  { type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: D2, urgency: 'HIGH', summary: 'A new plan is ready' },
+  { type: 'DRIVER_COMMITMENT_CHANGED', entityType: 'driver_day', entityId: D2 + '|' + q('silas'), urgency: 'CRITICAL', summary: 'A confirmed driver changed plans' },
   { type: 'SOURCE_STALLED', entityType: 'source', entityId: 'ORDER_SYNC', urgency: 'CRITICAL', summary: 'Order sync is off' }
 ]);
 /* deliveries done yesterday, owed a day-after text (on yesterday's own route, so today's route has not "started") */
@@ -179,8 +185,8 @@ const A = {
   payment: find('a payment mismatch', (r) => r.event_type === 'PAYMENT_MISMATCH' && r.subject_id === q('xp')),
   review: find('a low review', (r) => r.event_type === 'CUSTOMER_ISSUE' && r.source === 'OBLIGATION' && r.subject_id === q('rv')),
   issue: find('a customer with an issue', (r) => r.event_type === 'CUSTOMER_ISSUE' && r.source === 'RECOVERY' && r.subject_id === q('rec')),
-  need: find('a driver still needed', (r) => r.event_type === 'DRIVER_REQUIRED' && r.subject_id === addDays(today, 2)),
-  plan: find('a new plan awaiting approval', (r) => r.event_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && r.subject_id === addDays(today, 2)),
+  need: find('a driver still needed', (r) => r.event_type === 'DRIVER_REQUIRED' && r.subject_id === D2),
+  plan: find('a new plan awaiting approval', (r) => r.event_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && r.subject_id === D2),
   changed: find('a confirmed driver who changed plans', (r) => r.event_type === 'COMMITTED_DRIVER_CHANGED' && String(r.subject_id).indexOf(q('silas')) !== -1),
   sync: find('order sync off', (r) => r.event_type === 'SYSTEM_FAILURE')
 };
@@ -259,9 +265,9 @@ const lyle = [
   ['a driver who dropped out: the day, at who is available', urlOf(A.dropped),
     `document.getElementById('routeDate') && document.getElementById('routeDate').value === ${JSON.stringify(D1)} && ${inView('#availRegion')} && document.getElementById('availRegion').classList.contains('exc--focus')`],
   ['a driver still needed: the day, at who is available', urlOf(A.need),
-    `document.getElementById('routeDate') && document.getElementById('routeDate').value === ${JSON.stringify(addDays(today, 2))} && ${inView('#availRegion')}`],
+    `document.getElementById('routeDate') && document.getElementById('routeDate').value === ${JSON.stringify(D2)} && ${inView('#availRegion')}`],
   ['a new plan awaiting approval: the day, at the plan', urlOf(A.plan),
-    `document.getElementById('routeDate') && document.getElementById('routeDate').value === ${JSON.stringify(addDays(today, 2))} && ${inView('#planRegion')} && document.getElementById('planRegion').classList.contains('exc--focus')`],
+    `document.getElementById('routeDate') && document.getElementById('routeDate').value === ${JSON.stringify(D2)} && ${inView('#planRegion')} && document.getElementById('planRegion').classList.contains('exc--focus')`],
   ['a promise about to be missed: the text to the customer, finished, on NOW', urlOf(A.risk),
     `${sheetHas('/running about 12 minutes past the window/')} && !!document.querySelector('#opSheet .riskmsg') && /copy the text/i.test(document.getElementById('opSheet').innerText) && /i sent it/i.test(document.getElementById('opSheet').innerText) && /his day so far/i.test((document.getElementById('nowTitle')||{innerText:''}).innerText)`],
   ['a long-distance customer: the fee sheet for that order, with the text', urlOf(A.fee),
@@ -349,9 +355,9 @@ console.log('\n== after somebody handled it: the place opens and ONE plain line 
       ins(raw, 'route_departures', { id: q('dep'), route_id: q('r1'), driver_id: q('silas'), delivery_date: today, departed_at: new Date().toISOString(), created_at: NOW, updated_at: NOW });
     }, `${noteIs('/^Already handled: Silas left the barn at /')} && /his day so far/i.test((document.getElementById('nowTitle')||{innerText:''}).innerText)`],
     ['a day that now has its driver: the day, with the line', urlOf(A.need), async () => {
-      const id = raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'DAY_STAFFING' AND entity_id = ? AND completed_at IS NULL`).get(addDays(today, 2));
+      const id = raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'DAY_STAFFING' AND entity_id = ? AND completed_at IS NULL`).get(D2);
       await call('/api/operator/task-action', { body: { task_id: 'obl:' + id.id, action: 'RESOLVE' } });
-    }, `${noteIs('/^Already handled: this was marked done by the owner at /')} && document.getElementById('routeDate').value === ${JSON.stringify(addDays(today, 2))}`]
+    }, `${noteIs('/^Already handled: this was marked done by the owner at /')} && document.getElementById('routeDate').value === ${JSON.stringify(D2)}`]
   ];
   for (const [name, url, doIt, probe] of handled) {
     if (!url) continue;
