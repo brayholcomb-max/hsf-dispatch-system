@@ -138,7 +138,8 @@ try {
   const ms = Date.now() - t0;
   console.log('       TODAY answered in ' + ms + ' ms (server ' + (td.data && td.data.perf && td.data.perf.server_ms) + ' ms, present ' + (td.data && td.data.perf && td.data.perf.present_ms) + ' ms)');
   const books = (td.data.needs_you || []).find((n) => n.type === 'BOOKS_TO_CLOSE');
-  ok('  the server sends one Books to close card', !!books && /^Books to close: \d+ days?, \$\d+(\.\d\d)?\+? owed to \d+ drivers?$/.test(books.title), books && books.title);
+  /* The amounts are worked out beside TODAY's answer; on the first look at newly open days the card says "N days" only. */
+  ok('  the server sends one Books to close card', !!books && /^Books to close: \d+ days?(, \$\d+(\.\d\d)?\+? owed to \d+ drivers?|, hours needed for \d+ drivers?)?$/.test(books.title), books && books.title);
   ok('  and folds the open days\u2019 back-office cards into it (tagged, not dropped)', (td.data.needs_you || []).some((n) => n.folded_under === 'BOOKS') &&
     (td.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW' && n.folded_under !== 'BOOKS' && n.folded_under !== 'DAY_CARD').length === 0,
     (td.data.needs_you || []).filter((n) => n.obligation_type === 'DAY_REVIEW').map((n) => n.folded_under));

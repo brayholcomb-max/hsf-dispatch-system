@@ -118,14 +118,18 @@ export const onRequestGet = handler(async (context) => {
   /* THE BOOKS CARD (books-rhythm-1): the open days and what is owed, read beside everything else, and only for a viewer
      whose TODAY carries the back office (Bray, or a view of everything). Lyle's TODAY never asks. */
   const booksWanted = viewAll || identity !== OWNERS.LYLE;
-  /* Kept, not worked out on every load (books.mjs): the kept answer for today, or (first load of the day) worked out here. */
-  let booksFromCache = false;
   /* The kept answer is used only while the open days are the same days (one cheap read, batched with the others): a day
      that just became owed, or was closed somewhere else, is worked out again here rather than shown one load late. */
+  /* When the kept answer is missing or about other days, TODAY never works it out while Lyle or Bray waits (it reads every
+     open day's close-out: a dozen round trips a day). It says what it knows now, "Books to close: N days", and the amounts
+     are worked out beside the response for the next load. */
+  let booksRefresh = false;
   const booksP = booksWanted
     ? quiet(Promise.all([readBooksSummary(db, { today: businessToday() }), openBookDays(db, { today: businessToday() })]).then(([s, open]) => {
-        if (s && JSON.stringify(s.dates || []) === JSON.stringify(open)) { booksFromCache = true; return s; }
-        return storeBooksSummary(db, { today: businessToday() }); }).catch(() => null))
+        booksRefresh = true;
+        if (s && JSON.stringify(s.dates || []) === JSON.stringify(open)) return s;
+        return open.length ? { days: open.length, dates: open, from: open[0], to: open[open.length - 1], owed_cents: null, drivers: null, hours_missing: 0, provisional: true }
+          : { days: 0, dates: [], owed_cents: 0, drivers: 0, hours_missing: 0 }; }).catch(() => null))
     : Promise.resolve(null);
 
   /* ---- PHASE 2: every read the cards are made from, started together ---- */
@@ -1761,8 +1765,8 @@ export const onRequestGet = handler(async (context) => {
     cycle_also: day ? day.also : null
   };
 
-  /* The kept books summary is brought up to date beside the response, on the plain binding, for the next load. */
-  if (booksFromCache && typeof context.waitUntil === 'function') {
+  /* The kept books summary is worked out (or brought up to date) beside the response, on the plain binding, for the next load. */
+  if (booksRefresh && typeof context.waitUntil === 'function') {
     context.waitUntil(storeBooksSummary(rawDb, { today: businessToday() }).catch(() => null));
   }
   return ok({

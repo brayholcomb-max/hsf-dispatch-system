@@ -426,7 +426,8 @@ export async function booksSummary(db, { today = businessToday(), now = Date.now
    is a dozen round trips TODAY must not wait for on every load (today-round-trips: production paid ~45 ms each). The
    answer is kept in operator_settings for the business day it was worked out on: TODAY shows it and refreshes it in the
    background after answering; every write in CLOSE THE BOOKS refreshes it at once, so a send clears the card straight
-   away. On a new day (or the first load) TODAY works it out itself and keeps it. */
+   away. When the open days changed (or on a new day) TODAY shows "Books to close: N days" and works the amounts out in
+   the background. */
 export const BOOKS_SUMMARY_KEY = 'books_summary';
 export async function storeBooksSummary(db, { today = businessToday(), now = Date.now() } = {}) {
   const summary = await booksSummary(db, { today, now });
@@ -443,7 +444,10 @@ export async function readBooksSummary(db, { today = businessToday() } = {}) {
 
 export function booksCardTitle(s) {
   const days = s.days + (s.days === 1 ? ' day' : ' days');
-  if (!s.drivers) return 'Books to close: ' + days;
+  /* Not worked out yet (TODAY's first look at newly open days): what is known, nothing guessed. */
+  if (s.owed_cents === null || s.owed_cents === undefined || !s.drivers) return 'Books to close: ' + days;
+  /* Nothing can be added up until somebody says the hours: say that, never "$0 owed". */
+  if (!s.owed_cents && s.hours_missing) return 'Books to close: ' + days + ', hours needed for ' + s.drivers + (s.drivers === 1 ? ' driver' : ' drivers');
   return 'Books to close: ' + days + ', ' + textMoney(s.owed_cents) + (s.hours_missing ? '+' : '') + ' owed to ' + s.drivers + (s.drivers === 1 ? ' driver' : ' drivers');
 }
 

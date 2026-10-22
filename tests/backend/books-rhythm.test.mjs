@@ -397,6 +397,8 @@ console.log('\n== PART T: TODAY shows what needs someone, the books as one card 
   eq('the books summary once everything is paid and closed: nothing open', [s.days, s.owed_cents, s.drivers], [0, 0, 0]);
   eq('  the card title', booksCardTitle({ days: 1, owed_cents: 5600, drivers: 1, hours_missing: 0 }), 'Books to close: 1 day, $56 owed to 1 driver');
   eq('  several days read in the plural', booksCardTitle({ days: 4, owed_cents: 41200, drivers: 3, hours_missing: 1 }), 'Books to close: 4 days, $412+ owed to 3 drivers');
+  eq('  with nothing added up yet because hours are missing, it says so (never "$0 owed")', booksCardTitle({ days: 2, owed_cents: 0, drivers: 2, hours_missing: 2 }), 'Books to close: 2 days, hours needed for 2 drivers');
+  eq('  and before the amounts are worked out, only what is known', booksCardTitle({ days: 3, owed_cents: null, drivers: null }), 'Books to close: 3 days');
   eq('  it is Bray’s card', ownerOf({ type: 'BOOKS_TO_CLOSE' }).owner, 'BRAY');
 
   const mk = (n) => n.map(([type, extra]) => ({ severity: 'WARN', type, title: type, ...(extra || {}) }));
