@@ -79,6 +79,9 @@ export async function reevaluateMatches(db, { now, limit = 500 } = {}) {
         /* A review pasted into the day close-out has its own lifecycle (review-paste.mjs: matched against the deliveries of
            the days before the review, and kept open until Bray resolves it). Judging it again by name alone would undo that. */
         AND COALESCE(e.source, '') <> 'GOOGLE_PASTE'
+        /* Nor a review read from Google's API (google-reviews-feed.mjs): it is decided only against deliveries on or before
+           its own date. decideMatch has no date rule, and an old review matched by name to a LATER delivery is the 8/29 trap. */
+        AND COALESCE(e.source, '') <> 'GOOGLE_API'
         AND (m.decided_candidates IS NULL OR m.decided_candidates != ?)
       LIMIT ?`
   ).bind(n, limit).all().catch(() => ({ results: [] }));
@@ -146,9 +149,10 @@ export async function reevaluateMatches(db, { now, limit = 500 } = {}) {
 export async function pendingReevaluation(db) {
   const n = (await completedDeliveries(db)).length;
   const row = await db.prepare(
-    `SELECT COUNT(*) AS n FROM review_matches
-      WHERE resolved_by IS NULL AND status != 'REJECTED'
-        AND (decided_candidates IS NULL OR decided_candidates != ?)`
+    `SELECT COUNT(*) AS n FROM review_matches m
+      WHERE m.resolved_by IS NULL AND m.status != 'REJECTED'
+        AND NOT EXISTS (SELECT 1 FROM review_events e WHERE e.id = m.review_event_id AND e.source = 'GOOGLE_API')
+        AND (m.decided_candidates IS NULL OR m.decided_candidates != ?)`
   ).bind(n).first().catch(() => null);
   return { candidates: n, owed_a_look: Number((row && row.n) || 0) };
 }

@@ -55,7 +55,11 @@ export const TYPES = [
      an open one with a different date, quantity or note; add-on packages the old form asks for in words; a
      package nobody could read. Raised once, at intake, in the import's own batch (intakeCheckStatements);
      closed by RESOLVE on the card, or by the order closing. */
-  'ORDER_INTAKE_CHECK'
+  'ORDER_INTAKE_CHECK',
+  /* review-feed-1 - a Google review read automatically (google-reviews-feed.mjs) that might be one of Lyle's customers
+     but is not certain: "Is '<reviewer>' <customer> (<day>)? YES / NO / SOMEONE ELSE". One small card per review, closed
+     by his answer (the match stops being NEEDS_REVIEW). */
+  'CONFIRM_REVIEWER'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -84,6 +88,7 @@ const GRACE_HOURS = {
      less credible. */
   THANK_REVIEWER: 48,
   MATCH_REVIEWER: 48,
+  CONFIRM_REVIEWER: 0,
   REVIEW_SERVICE_FOLLOW_UP: 4,
   /* The morning after. Present the moment the day is over, because the owner is looking for it
      then — and because money nobody has counted gets harder to reconstruct every day it waits. */
@@ -402,9 +407,11 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
             AND route_stop_id IS NOT NULL`
       ).all()),
     reviews: quiet(db.prepare(
-        `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone,
-                m.status AS match_status, m.confidence, m.order_id,
+        `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone, re.source,
+                m.status AS match_status, m.confidence, m.order_id, m.route_stop_id,
                 o.customer_name, o.phone AS order_phone,
+                (SELECT r.route_date FROM route_stops s JOIN routes r ON r.id = s.route_id
+                  WHERE s.id = m.route_stop_id AND re.source = 'GOOGLE_API' AND m.status = 'NEEDS_REVIEW') AS candidate_date,
                 (SELECT COUNT(*) FROM review_thankyous t WHERE t.review_event_id = re.id) AS thanked
            FROM review_events re
            LEFT JOIN review_matches m ON m.review_event_id = re.id
@@ -623,6 +630,28 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
   const { results: reviews = [] } = await pre.reviews;
 
   for (const rv of reviews) {
+    /* A REVIEW READ FROM GOOGLE'S API (review-feed-1) has its own path. The first fetch brings the whole history, and
+       most reviews are from people HSF has no delivery for in the 30 days before them: they are not work for anybody, so
+       they never join the "not matched yet" count. A SURE match is already marked and paid (google-reviews-feed.mjs); an
+       UNSURE one is ONE small card for Lyle; anything else asks nobody. A matched poor review still gets its real reply
+       below, like every other source. */
+    if (rv.source === 'GOOGLE_API' && rv.match_status !== 'MATCHED') {
+      closing.push({ type: 'MATCH_REVIEWER', entityType: 'review_event', entityId: rv.id });
+      closing.push({ type: 'THANK_REVIEWER', entityType: 'review_event', entityId: rv.id });
+      if (rv.match_status === 'NEEDS_REVIEW' && rv.order_id) {
+        pending.push({
+          type: 'CONFIRM_REVIEWER', entityType: 'review_event', entityId: rv.id, urgency: 'NORMAL',
+          summary: 'Is \u201c' + (rv.reviewer_name || 'A reviewer') + '\u201d ' + (rv.customer_name || 'this customer') +
+            (rv.candidate_date ? ' (' + rv.candidate_date + ')' : '') + '?',
+          detail: 'A new ' + (rv.rating ? rv.rating + '-star ' : '') + 'Google review. YES marks it as their review' +
+            (Number(rv.rating) === 5 ? ' and credits the driver $5' : '') + '; the follow-up then skips the review ask.'
+        });
+      } else {
+        closing.push({ type: 'CONFIRM_REVIEWER', entityType: 'review_event', entityId: rv.id });
+      }
+      continue;
+    }
+    if (rv.source === 'GOOGLE_API') closing.push({ type: 'CONFIRM_REVIEWER', entityType: 'review_event', entityId: rv.id });
     if (Number(rv.thanked) > 0) {
       closing.push({ type: 'THANK_REVIEWER', entityType: 'review_event', entityId: rv.id });
       closing.push({ type: 'REVIEW_SERVICE_FOLLOW_UP', entityType: 'review_event', entityId: rv.id });

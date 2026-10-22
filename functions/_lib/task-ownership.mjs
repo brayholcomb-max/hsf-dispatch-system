@@ -116,6 +116,9 @@ const AREA_BY_TYPE = {
   OBLIGATION_THANK_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_REVIEW_SERVICE_FOLLOW_UP: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_MATCH_REVIEWER: AREAS.FINANCIAL_BACK_OFFICE,
+  /* review-feed-1 (owner 2026-10-21): "Is '<reviewer>' <customer>?" for a review read from Google that HSF is not sure
+     about is Lyle's: he knows the customers. One small card, YES / NO / SOMEONE ELSE. */
+  OBLIGATION_CONFIRM_REVIEWER: AREAS.OPERATIONS,
   /* A DRIVER WHO DROPPED OUT IS BRAY'S (owner rule 2026-10-11; was Lyle's): he finds the replacement by asking
      drivers. Approving the repaired route (OBLIGATION_ROUTE_REPAIR_NEEDS_APPROVAL) stays Lyle's. */
   DRIVER_DROPPED_OUT: AREAS.ASKS_AND_TEXTS,

@@ -3,6 +3,8 @@
 # It shares the Pages app's D1 so there is exactly one definition of "due".
 # The VAPID private key is a secret and is never in this file:
 #   npx wrangler secret put HSF_VAPID_PRIVATE_KEY
+# The Google review feed (review-feed-1) needs three more, set by scripts/connect-google-reviews.sh:
+#   GBP_CLIENT_ID, GBP_CLIENT_SECRET, GBP_REFRESH_TOKEN   (docs/ops/GOOGLE_REVIEWS_FEED.md)
 name = "hsf-notifier"
 main = "index.mjs"
 compatibility_date = "2026-01-01"

@@ -17,7 +17,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.129.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.130.0';
 
   var state = {
     screen: 'today',
@@ -5346,6 +5346,91 @@
   }
 
   var helpSettings = null;
+
+  /* ---------- THE GOOGLE REVIEW FEED (review-feed-1, owner 2026-10-21) ----------
+     New Google reviews are read every 15 minutes and matched to customers on the server (google-reviews-feed.mjs). The
+     phone only shows the one status line, offers CHECK REVIEWS NOW, and answers the "Is this them?" card. */
+  var helpReviewFeed = null;
+  function reviewFeedValue(st) {
+    var w = String((st && st.words) || '').replace(/^Google reviews:\s*/, '');
+    return w ? w.charAt(0).toUpperCase() + w.slice(1) : '';
+  }
+  function loadReviewFeedStatus() {
+    return api('/operator/review-feed').then(function (r) {
+      helpReviewFeed = (r && r.status) || { words: 'Google reviews: not connected' };
+      var v = document.querySelector('#helpReviews .lrow-v');
+      if (state.screen === 'help') { if (v) v.textContent = reviewFeedValue(helpReviewFeed); else renderHelp(); }
+      return helpReviewFeed;
+    }).catch(function () { return null; });
+  }
+  function reviewFeedSheet() {
+    var st = helpReviewFeed || { words: 'Google reviews: checking…' };
+    openSheet({
+      title: 'Google reviews',
+      subtitle: st.words,
+      okLabel: st.connected ? 'CHECK REVIEWS NOW' : null,
+      body: st.connected
+        ? '<p class="sub">New reviews come in by themselves every 15 minutes and are matched to the customer delivered to ' +
+            'in the 30 days before. A sure match counts as “They left a review” and earns the driver $5 for five stars. ' +
+            'When HSF is not sure, Lyle gets one card: “Is this them?”.</p>'
+        : '<p class="sub">Not connected yet. The owner connects it once (docs/ops/GOOGLE_REVIEWS_FEED.md). Until then, ' +
+            'paste reviews in the day close-out or tap “They left a review”.</p>',
+      onSave: function () {
+        return api('/operator/review-feed', { method: 'POST', body: { action: 'check' } }).then(function (r) {
+          helpReviewFeed = (r && r.status) || helpReviewFeed;
+          var x = (r && r.result) || {};
+          toast(x.skipped ? 'Checked a moment ago. Try again in a minute.'
+            : (x.ok === false ? 'Google did not answer: ' + (x.error || 'try again later')
+              : (x.new ? x.new + (x.new === 1 ? ' new review' : ' new reviews') : 'No new reviews') +
+                (x.sure ? ', ' + x.sure + ' matched' : '') + (x.unsure ? ', ' + x.unsure + ' to confirm' : '')));
+          if (state.screen === 'help') renderHelp();
+          if (state.screen === 'today') renderToday({ quiet: true });
+        });
+      }
+    });
+  }
+  function reviewFeedAction(act, t) {
+    var id = t.getAttribute('data-id');
+    if (!id) return false;
+    var done = function (words) {
+      return function () { closeSheet(); toast(words); if (state.screen === 'today') renderToday({ quiet: true }); };
+    };
+    var fail = function (e) { toast('Not recorded: ' + e.message); };
+    if (act === 'rvf-yes') {
+      api('/operator/review-feed', { method: 'POST', body: { action: 'yes', review_event_id: id } })
+        .then(done('Recorded: they left a review')).catch(fail);
+      return true;
+    }
+    if (act === 'rvf-no') {
+      api('/operator/review-feed', { method: 'POST', body: { action: 'no', review_event_id: id } })
+        .then(done('Recorded: not that customer')).catch(fail);
+      return true;
+    }
+    if (act === 'rvf-pick') {
+      api('/operator/review-feed', { method: 'POST', body: { action: 'pick', review_event_id: id, route_stop_id: t.getAttribute('data-stop') } })
+        .then(done('Recorded: they left a review')).catch(fail);
+      return true;
+    }
+    if (act === 'rvf-other') {
+      api('/operator/review-feed?review_event_id=' + encodeURIComponent(id)).then(function (r) {
+        var list = (r && r.choices) || [];
+        openSheet({
+          title: 'Who is “' + ((r && r.reviewer_name) || 'this reviewer') + '”?',
+          subtitle: 'Deliveries in the 30 days before the review. Tap the customer.',
+          okLabel: null, cancelLabel: 'Close', staticActions: true,
+          body: list.length ? '<div class="lrows" id="rvfChoices">' + list.map(function (c) {
+            return '<button type="button" class="lrow lrow--tap" data-act="rvf-pick" data-id="' + esc(id) + '" data-stop="' + esc(c.route_stop_id) + '">' +
+              '<span class="lrow-l lrow-l--ink">' + esc(c.customer_name || 'A customer') + '</span>' +
+              '<span class="lrow-v lrow-v--muted">' + esc(c.route_date || '') + (c.driver_name ? ' · ' + esc(c.driver_name) : '') + '</span></button>';
+          }).join('') + '</div>'
+            : '<p class="sub">Nobody was delivered to in the 30 days before this review. Tap NO on the card if it is not a customer.</p>'
+        });
+      }).catch(fail);
+      return true;
+    }
+    return false;
+  }
+
   function renderHelp() {
     var app = textingApp();
     var bray = state.identity === 'BRAY';
@@ -5371,9 +5456,11 @@
       '<div class="card lrows" id="helpMore">' +
         (ab && !ab.hidden ? row('help-alerts', 'Notifications on this phone', ab.getAttribute('data-on') === '1' ? 'On' : 'Off') : '') +
         row('help-more', 'Settings and data', '') +
+        row('help-reviews', 'Google reviews', helpReviewFeed ? reviewFeedValue(helpReviewFeed) : '', ' id="helpReviews"') +
         (lb && !lb.hidden ? row('help-lock', 'Lock this phone', '') : '') +
       '</div>' +
       '<p class="pg-sub" id="helpWho">Signed in as ' + esc(IDENTITY_NAME[state.identity] || state.identity || '') + '</p>';
+    if (!helpReviewFeed) loadReviewFeedStatus();
     if (!helpSettings) {
       api('/operator/settings').then(function (r) {
         helpSettings = (r && r.settings) || {};
@@ -5424,6 +5511,7 @@
     if (act === 'help-driver-stats') { state.screen = 'driverstats'; render(); return true; }
     if (act === 'help-alerts') { el('alertsBtn').click(); return true; }
     if (act === 'help-more') { el('moreBtn').click(); return true; }
+    if (act === 'help-reviews') { reviewFeedSheet(); if (!helpReviewFeed || !helpReviewFeed.connected) loadReviewFeedStatus(); return true; }
     if (act === 'help-lock') { el('lockBtn').click(); return true; }
     if (act === 'help-call') {
       var key = ownerPhoneKey();
@@ -6211,6 +6299,14 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="more-open" ' +
             'data-id="sources">OPEN ORDER SOURCES</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'CONFIRM_REVIEWER') {
+      /* A NEW GOOGLE REVIEW HSF IS NOT SURE ABOUT (review-feed-1): "Is '<reviewer>' <customer> (<day>)?". YES marks it as
+         their review (and the driver's $5 for five stars); NO closes it; SOMEONE ELSE lists the deliveries before it. */
+      actions = '<div class="rowcard-actions">' +
+          '<button type="button" class="btn btn--primary" data-act="rvf-yes" data-id="' + esc(nx.entity_id) + '">YES</button>' +
+          '<button type="button" class="btn btn--quiet" data-act="rvf-no" data-id="' + esc(nx.entity_id) + '">NO</button>' +
+          '<button type="button" class="btn btn--quiet" data-act="rvf-other" data-id="' + esc(nx.entity_id) + '">SOMEONE ELSE</button>' +
         '</div>';
     } else if (nx.obligation_type === 'MATCH_REVIEWER') {
       /* Deliberately no send action: we do not know who this is, and a button
@@ -11671,7 +11767,9 @@
     'cc-open': 1, 'cc-copy-num': 1, 'cc-text': 1, 'cc-copy-text': 1, 'run-copy': 1, 'run-next': 1,
     /* referral-followup-1: opening the names form, adding a row, cancelling only change the screen. Save names records. */
     'cc-names': 1, 'cc-names-add': 1, 'cc-names-cancel': 1,
-    'help-texting': 1, 'help-batch': 1, 'help-add-order': 1, 'help-call': 1, 'help-learn': 1, 'help-alerts': 1, 'help-more': 1, 'help-lock': 1 };
+    'help-texting': 1, 'help-batch': 1, 'help-add-order': 1, 'help-call': 1, 'help-learn': 1, 'help-alerts': 1, 'help-more': 1, 'help-lock': 1,
+    /* review-feed-1: the Google reviews row and SOMEONE ELSE only open a sheet. YES / NO / a pick record something. */
+    'help-reviews': 1, 'rvf-other': 1 };
 
   /* THE ACTION DISPATCHER LISTENS WHERE THE BUTTONS ACTUALLY ARE (5.0H.19).
 
@@ -11794,6 +11892,7 @@
     /* THE CUSTOMER CARD (follow-up-card-1). */
     if (act.indexOf('cc-') === 0 && ccAction(act, t)) return;
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
+    if (act.indexOf('rvf-') === 0 && reviewFeedAction(act, t)) return;
     if (act.indexOf('dstats-') === 0 && driverStatsAction(act, t)) return;
     /* THE MAPS (operator-map-1): a stop says its name and time; a driver brings his row up. Nothing is recorded. */
     if ((act === 'map-stop' || act === 'map-driver') && mapAction(act, t)) return;

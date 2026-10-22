@@ -359,8 +359,17 @@ console.log('\n== where review content actually comes from ==');
       hits.push(f.slice(root.length + 1));
     }
   }
-  ok('no Google Business Profile API client exists, so no provider content is stored at all',
-     hits.length === 0, hits);
+  /* ANSWERED ON PURPOSE (review-feed-1, owner 2026-10-21). The owner asked for the automatic feed, so there is now exactly
+     ONE Business Profile client, google-reviews-feed.mjs, and the storage question is answered in it: the review's WORDS are
+     erased after TEXT_KEEP_DAYS (30, the same rule as the pasted list), and only the rating, the reviewer's name, the date
+     and the match are kept, because the $5 and the follow-up need them. A second client, or this one keeping words longer,
+     fails here. */
+  ok('the only Google Business Profile API client is the review feed',
+     hits.length === 1 && hits[0].replace(/\\/g, '/') === 'functions/_lib/google-reviews-feed.mjs', hits);
+  const feedSrc = readFileSync(join(root, 'functions/_lib/google-reviews-feed.mjs'), 'utf8');
+  ok('  and it erases the review words after 30 days on every pass',
+     /export const TEXT_KEEP_DAYS = 30;/.test(feedSrc) && /await purgeFeedText\(db/.test(feedSrc) &&
+     /UPDATE review_events SET review_text = NULL WHERE source = \? AND review_text IS NOT NULL AND imported_at < \?/.test(feedSrc));
   ok('  and the review source is the owner\u2019s own sheet, read through his own script',
      /spreadsheet_id/.test(readFileSync(join(root, 'functions/api/reviews/bridge.js'), 'utf8')));
 }
