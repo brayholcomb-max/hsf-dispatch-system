@@ -29,6 +29,8 @@
  * and says so rather than printing a proposal a driver never agreed to.
  */
 
+import { toldClockOfSchedule } from '../../_lib/told-barn-time.mjs';
+const frozenTold = (json) => { try { const p = JSON.parse(json || 'null'); return p && p.told_barn_at ? toldClockOfSchedule(p) : null; } catch { return null; } };
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -261,7 +263,9 @@ export const onRequestGet = handler(async (context) => {
       driver_phone: r.driver_phone || null,
       truck_name: r.truck_name || null,
       /* THE BARN TIME AS APPROVED (daily-plan-1). */
-      barn_at: barnAtOf(r.planned_schedule_json),
+      /* The one told barn time (operator-walkthrough-fixes-1): the paper says what the crew text said, the told time frozen
+         with the route; a route sent before that was frozen keeps the plan's own time, which its crew text used. */
+      barn_at: frozenTold(r.planned_schedule_json) || barnAtOf(r.planned_schedule_json),
       money_expected: money(driverCents),
       money_expected_cents: driverCents,
       route_version: r.version,

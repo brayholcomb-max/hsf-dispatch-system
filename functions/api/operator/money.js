@@ -504,7 +504,11 @@ export const onRequestPost = handler(async (context) => {
          bad debt, so the amount stays and the receipt is zero — but the
          DECISION has been made, and ADJUSTED with a classified difference is
          how this ledger says that. */
-      const nextStatus = writeOff || entry.status === 'ADJUSTED'
+      /* A $0 / COMPLIMENTARY delivery stays NO_PAYMENT_DUE whatever is confirmed about it (production 2026-10-22). */
+      const nothingDue = String(entry.charge_kind || '').toUpperCase() === 'COMPLIMENTARY' ||
+        (entry.status === 'NO_PAYMENT_DUE' && !(Number(receivedCents) > 0));
+      const nextStatus = nothingDue && !writeOff ? 'NO_PAYMENT_DUE'
+        : writeOff || entry.status === 'ADJUSTED'
         ? 'ADJUSTED'
         : (toStatus === 'RECONCILED'
             ? statusFor(entry.amount_cents, receivedCents, { reportedMethod: entry.payment_method })

@@ -131,6 +131,8 @@ async function openAs(identity) {
         /* operator-redesign-1: the paths read their own lists; the empty state empties them too. */
         d.owed = 0; d.rows = []; if (d.older) { d.older.count = 0; d.older.rows = []; d.older.skippable = []; } d.due = []; d.days = []; if (Array.isArray(d.leads)) { d.leads = []; d.count = 0; }
         if (d.saturday && d.saturday.cycle) { d.saturday.cycle.action = null; d.saturday.cycle.waiting_on = null; }
+        /* 'ALL': no open day either (operator-walkthrough-fixes-1: an open day is never "Nothing to do"). */
+        if (window.__tfEmpty === 'ALL' && d.saturday) { d.saturday.cycle = null; }
         return new Response(JSON.stringify(j), { status: r.status, headers: { 'Content-Type': 'application/json' } }); }); });
     }; return 1; })()`);
 }
@@ -415,7 +417,22 @@ await checkIdentity('BRAY');
 console.log('\n== 4. nothing to do ==');
 for (const identity of ['BRAY', 'OPERATOR']) {
   if (identity === 'OPERATOR') await openAs('OPERATOR');
+  /* 4a. Nothing for this person, but a day is still open (walkthrough 2026-10-22: Lyle's laptop said "Nothing to do right
+     now." while Saturday still needed a driver): it says so, names the day, and opens it. */
   await js(`window.__tfEmpty = true; 1`);
+  await goToday();
+  const opened = await waitFor(`/Nothing (for you|to do) right now/i.test(document.getElementById('main').innerText)`, 15000);
+  const o = await js(`(function(){ var c=document.getElementById('todayClear'); return c ? { open: c.getAttribute('data-open-day'),
+    text: c.innerText.replace(/\s+/g,' '), btn: !!c.querySelector('[data-act="go-routes"][data-date]') } : null; })()`);
+  if (o && o.open) {
+    ok(identity + ': 4a. an open day is never "Nothing to do": "Nothing for you right now", the day, and a way in',
+      opened && /Nothing for you right now/.test(o.text) && !/Nothing to do right now/.test(o.text) && o.btn, o);
+    await chrome.screenshot('opfix-today-open-day-' + identity.toLowerCase() + '-390');
+  } else {
+    ok(identity + ': 4a. (no open day in this fixture: the plain empty state)', opened, o);
+  }
+  /* 4b. Nothing open anywhere: the plain empty state. */
+  await js(`window.__tfEmpty = 'ALL'; 1`);
   await goToday();
   await waitFor(`/Nothing to do right now/i.test(document.getElementById('main').innerText)`, 15000);
   const e = await js(`(function(){ var m=document.getElementById('main');

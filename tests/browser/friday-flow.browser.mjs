@@ -144,8 +144,8 @@ try {
   await chrome.setViewport(390, 844);
   await inject(MORNING); await reload();
   const m = await card();
-  ok('TODAY (the morning is one calm line): who comes first, and each driver\'s barn time, departure, reload and return', m.line === true && m.plan.length === 3 && /First at the barn: Lowell 7:30 AM/.test(m.plan[0]) &&
-    /Lowell barn 7:30 AM · out 7:50 AM · reloads 10:40 AM, out 11:05 AM · back 1:20 PM/.test(m.plan[1]) && /Wren barn 8:15 AM · out 8:35 AM · back 12:05 PM/.test(m.plan[2]), m.plan);
+  ok('TODAY (the morning is one calm line): who comes first, and each driver\'s TOLD barn time (operator-walkthrough-fixes-1), departure, reload and return', m.line === true && m.plan.length === 3 && /First at the barn: Lowell 7:15 AM/.test(m.plan[0]) &&
+    /Lowell barn 7:15 AM · out 7:50 AM · reloads 10:40 AM, out 11:05 AM · back 1:20 PM/.test(m.plan[1]) && /Wren barn 8:00 AM · out 8:35 AM · back 12:05 PM/.test(m.plan[2]), m.plan);
   ok('  no sideways scroll', m.sw <= m.vw + 1);
   await chrome.screenshot('friday-flow-morning-390');
   /* operator-redesign-1 (Claude Design O8): NOW is trucks and road problems only; the morning is TODAY's (the plan

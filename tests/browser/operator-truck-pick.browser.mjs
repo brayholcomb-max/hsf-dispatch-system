@@ -113,7 +113,9 @@ document.getElementById('secretInput').value=${J(ADMIN)};
   ok('  it opens his truck sheet', await waitFor(`document.querySelector('#opSheet [data-day-truck-sheet=${J(DRV)}]')`));
   let s = await sheet();
   ok('  asking which truck he is bringing', /^Which truck is Lowell bringing\?$/.test(s.title), s.title);
-  eq('  one button per truck, by name', s.options.map((o) => o.text).sort(), ['2016 Nissan Frontier', "Dad's Silverado"].sort());
+  /* Each truck by name with what it carries (operator-walkthrough-fixes-1: "PICK THE TRUCK lacks capacity"). */
+  eq('  one button per truck, by name, with what it carries', s.options.map((o) => o.text).sort(),
+    ['2016 Nissan Frontiercarries 3 Juniors', "Dad's Silveradocarries 3 Juniors"].sort());
   ok('  big enough to tap', s.options.every((o) => o.h >= 44), s.options);
   ok('  nothing picked, so nothing to clear', s.options.every((o) => !o.on) && !s.clear, s);
   await chrome.screenshot('op-truck-pick-1-sheet');

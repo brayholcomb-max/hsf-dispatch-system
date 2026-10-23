@@ -96,6 +96,9 @@ sql(`INSERT INTO day_packets (id, delivery_date, kind, plan_version, fingerprint
      VALUES ('pk_bk_${stamp}', ${lit(PAST)}, 'DRIVER_GROUP', 1, 'fpbk${stamp}', 'x', ${lit(PAST + 'T01:00:00.000Z')}, 'SENT', ${lit(PAST + 'T01:00:00.000Z')}, 'bray',
      ${lit('Drivers.\n' + FIRST + ': at the barn 4:00 PM, out 4:20 PM.')}, 'PRODUCTION');`);
 sql(`DELETE FROM route_departures WHERE route_id IN (SELECT id FROM routes WHERE route_date = ${lit(PAST2)} AND driver_id = ${lit(wren.driver_id)});`);
+/* "Nothing at all" includes the told time frozen with his route (operator-walkthrough-fixes-1: an approved route carries
+   the barn time his phone showed, which is a told time). A route from before that freeze has none: Wren's is made so. */
+sql(`UPDATE routes SET planned_schedule_json = NULL WHERE route_date = ${lit(PAST2)} AND driver_id = ${lit(wren.driver_id)};`);
 ok('and both days are over', true);
 
 /* ------------------------------------------------------------------ the phone */

@@ -17,6 +17,7 @@ import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { normalizeName } from '../../_lib/canonical.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 import { attributionAudit, auditWords, matchTier, tierWords, bonusDecision, createBonus }
   from '../../_lib/review-attribution.mjs';
 import { reevaluateMatches, reviewSourceTruth, sourceTruthWords }
@@ -27,6 +28,8 @@ import { reevaluateMatches, reviewSourceTruth, sourceTruthWords }
    matched exactly one completed delivery. A name match is only POSSIBLE (review-attribution.mjs): two people can share a name,
    and Google's reviewer name can differ from the order. The bonus is created when a person confirms the match below
    (createBonus: five stars, a confident match, the driver who confirmed the delivery in the app, once per review). */
+
+export const EXACT_NAME_CONFIRM_DAYS = 30;
 
 async function tryMatch(db, review) {
   /* Candidate deliveries: completed stops whose customer name normalizes to the
@@ -67,6 +70,44 @@ async function tryMatch(db, review) {
 
   const id = newId('rvm');
   const ts = nowIso();
+
+  /* AN EXACT FULL NAME WITHIN 30 DAYS OF THAT CUSTOMER'S DELIVERY CONFIRMS ITSELF (owner, walkthrough 2026-10-22). "Rebecca
+     Lang" reviewing two weeks after Rebecca Lang's delivery was only "Possibly this customer", so every review needed a
+     person. When the reviewer's whole name (first AND last) is the name on one customer's delivery, that delivery was
+     0 to 30 days before the review (the import day when Google gave no date), and one driver delivered it, the match is
+     CONFIDENT (NAME_AND_DELIVERY_WINDOW, the same tier the Google paste uses). A one-word name, two customers with the
+     name, or a delivery outside the 30 days still goes to a person. */
+  const reviewDay = String(review.review_date || '').slice(0, 10) || businessToday();
+  const daysBefore = (routeDate) => Math.round((Date.parse(reviewDay + 'T12:00:00Z') - Date.parse(String(routeDate).slice(0, 10) + 'T12:00:00Z')) / 86400000);
+  const fullName = target.split(' ').filter(Boolean).length >= 2;
+  const recent = exact.filter((c) => { const n = daysBefore(c.route_date); return Number.isFinite(n) && n >= 0 && n <= EXACT_NAME_CONFIRM_DAYS; });
+  const oneCustomer = new Set(exact.map((c) => normalizeName(c.customer_name))).size === 1;
+  const oneDriver = new Set(recent.map((c) => c.driver_id)).size === 1;
+  if (fullName && oneCustomer && recent.length && oneDriver) {
+    const c = recent.slice().sort((a, b) => String(b.route_date).localeCompare(String(a.route_date)))[0];
+    evidence.confirmed_by = 'EXACT_FULL_NAME_WITHIN_' + EXACT_NAME_CONFIRM_DAYS + '_DAYS';
+    await db.prepare(
+      `INSERT INTO review_matches
+         (id, review_event_id, order_id, route_stop_id, driver_id, status, confidence, evidence_json, created_at, resolved_at)
+       VALUES (?, ?, ?, ?, ?, 'MATCHED', 'NAME_AND_DELIVERY_WINDOW', ?, ?, ?)`
+    ).bind(id, review.id, c.order_id, c.route_stop_id, c.driver_id, JSON.stringify(evidence), ts, ts).run();
+    /* A five-star review of a confident match earns the driver his $5 the way the Google paste does (createBonus still
+       refuses unless the driver confirmed the delivery in the app, once per review). */
+    let made = null;
+    /* ONE $5 PER DELIVERY: a second review that names the same customer (one display name on two review entries) is
+       matched, never paid again (the operator-core audit case). */
+    const paidForStop = await db.prepare(
+      `SELECT b.id FROM driver_bonuses b JOIN review_matches m ON m.id = b.review_match_id
+        WHERE m.route_stop_id = ? AND m.id <> ? LIMIT 1`).bind(c.route_stop_id, id).first().catch(() => null);
+    if (Number(review.rating) === 5 && !paidForStop) {
+      const full = await db.prepare(
+        `SELECT m.*, e.rating, e.review_date, e.confirmed_date, e.review_date_basis
+           FROM review_matches m JOIN review_events e ON e.id = m.review_event_id WHERE m.id = ?`).bind(id).first();
+      made = full ? await createBonus(db, full, { newId, now: ts, actor: 'operator', confirmedByPerson: true }).catch(() => null) : null;
+    }
+    return { match_id: id, status: 'MATCHED', confidence: 'NAME_AND_DELIVERY_WINDOW', driver_id: c.driver_id,
+      bonus_id: made && made.bonus_id ? made.bonus_id : null, bonus_created: !!(made && made.created) };
+  }
 
   if (exact.length === 1) {
     const c = exact[0];

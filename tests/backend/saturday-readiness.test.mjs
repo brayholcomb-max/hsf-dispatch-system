@@ -187,8 +187,10 @@ console.log('\n==== PART W: five words, in order, quieter as it completes ====')
     { driver_id: 'a', driver_name: 'ZZ Lowell Ashby', starts_at_barn: '7:30 AM', finishes: '1:40 PM', load_segments: [
       { segment: 1, is_reload: false, at_home_base: true, loading_starts: '7:30 AM', leaves_barn: '7:50 AM', back_at_barn: '10:40 AM' },
       { segment: 2, is_reload: true, at_home_base: true, loading_starts: '10:40 AM', leaves_barn: '11:05 AM', back_at_barn: '1:20 PM' }] }] });
-  eq('earliest arrival first, with the plan\'s own times', planLines.map((l) => [l.first_name, l.barn_at, l.out_at, l.reloads.map((r) => r.at + '>' + r.out_at), l.back_at]),
-    [['Lowell', '7:30 AM', '7:50 AM', ['10:40 AM>11:05 AM'], '1:20 PM'], ['Wren', '8:15 AM', '8:35 AM', [], '12:05 PM']]);
+  /* The barn time is the TOLD one (operator-walkthrough-fixes-1): the plan's start a quarter down, 15 earlier; the plan's own
+     start rides beside it. */
+  eq('earliest arrival first, with the told barn time and the plan\'s own times', planLines.map((l) => [l.first_name, l.barn_at, l.plan_barn_at, l.out_at, l.reloads.map((r) => r.at + '>' + r.out_at), l.back_at]),
+    [['Lowell', '7:15 AM', '7:30 AM', '7:50 AM', ['10:40 AM>11:05 AM'], '1:20 PM'], ['Wren', '8:00 AM', '8:15 AM', '8:35 AM', [], '12:05 PM']]);
   const morning = cyc(ready({ day_plan: planLines, routes: { n: 2, approved: 2, stops: 5, terminal: 0, closed: 0, departed: 0, reapprove_open: false }, packet: undefined }), LYLE, SAT);
   eq('the morning card carries the plan lines (and only on the day itself)', [!!morning.plan_today, morning.plan_today && morning.plan_today[0].first_name, cyc(ready({ day_plan: planLines }), LYLE, NOW).plan_today], [true, 'Lowell', null]);
 }

@@ -40,8 +40,8 @@ export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, {
    "dumped". It never says "a closer time". Two things can sit between the thanks:
 
      A FEE (a far order): the fee sentence, the fee sheet's own (long-distance.mjs feeQuoteSentence, main's wording), which ends
-       "Just reply YES and we will get you on the schedule." It REPLACES the day-before/ETA promise: nothing is promised
-       until the customer says yes.
+       "Just reply YES and we will get you on the schedule." The day-before line follows it (walkthrough 2026-10-22: it used
+       to replace it, and the customer was never told a text comes the day before).
      NO PROMISED TIME: "What's the earliest and latest time that works for you?" before the final thanks. A question promises
        nothing; the answer is what the owner records as a time window (and the WAITING box tracks it until then).
      AN UNMEASURABLE ADDRESS: "Can you confirm the full delivery address, including the city?" instead of the fee, and nothing
@@ -75,11 +75,22 @@ export const ACK_ASK_ADDRESS = 'Can you confirm the full delivery address, inclu
    weekday and promises none: the answer is a day the customer offers, which Lyle sets on the order. */
 export const ACK_ASK_DAY = 'What day works best for your delivery?';
 export const ACK_THANKS_START = (ctx) => 'Thank you so much for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '!';
+/* THE CONFIRMATION NAMES THE DAY (owner 10/17: "All we need to do is just confirm things", the order AND the day; walkthrough
+   2026-10-22, finding 14: Harold's, Wendy's and Chris's confirmations never said Saturday, Oct 31 although it was on the
+   page). "Your delivery is on Saturday, October 31." Never a time: the window goes only in the day-before text. */
+export const ACK_DAY = (dayWords) => 'Your delivery is on ' + dayWords + '.';
+/* The order's delivery day: the planned day, else the day the customer asked for. Null when it has none. */
+export const ackDeliveryDate = (o) => String((o && (o.planned_date || o.requested_date)) || '').slice(0, 10) || null;
 
-/* "Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior! <middle> <ask> Thanks again...".
-   `middle` is the promise (plain), the fee sentence (a far order) or the address question (cannot be measured). */
+/* "Hi <greeting>, this is <sender> with High School Firewood. Thank you so much for your order of a Junior! Your delivery is on
+   Saturday, October 31. <middle> <promise> <ask> Thanks again...".
+   `middle` is the fee sentence (a far order) or the address question (cannot be measured), else nothing. THE DAY-BEFORE LINE
+   STAYS IN EVERY VERSION (walkthrough finding 14: the fee and address versions dropped it): the customer always hears when
+   the next text comes. */
 function confirmation(o, actor, ctx, middle) {
-  const parts = [hi(o) + senderPhrase(actor), ACK_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null }), middle];
+  const day = hasNoDay(o) ? null : ackDayWords(ackDeliveryDate(o));
+  const parts = [hi(o) + senderPhrase(actor), ACK_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null }),
+    day ? ACK_DAY(day) : null, middle, ACK_PROMISE];
   if (hasNoDay(o)) parts.push(ACK_ASK_DAY);
   if (!hasTimePromised(o)) parts.push(ACK_ASK_TIME);
   parts.push(ACK_THANKS_END);
@@ -96,7 +107,7 @@ export const ACK_VARIANTS = [
       const ctx = o && o.ack_ctx;
       if (ctx && ctx.kind === 'FEE') return confirmation(o, actor, ctx, feeQuoteSentence({ feeCents: ctx.fee_cents, totalCents: ctx.total_cents }));
       if (ctx && ctx.kind === 'ADDRESS') return confirmation(o, actor, ctx, ACK_ASK_ADDRESS);
-      return confirmation(o, actor, ctx, ACK_PROMISE);
+      return confirmation(o, actor, ctx, null);
     }
   }
 ];
@@ -133,9 +144,12 @@ export const FORBIDDEN_ACK_PATTERNS = [
 const SANCTIONED_QUESTION = /what[\u2019']s the earliest and latest time that works for you\?/i;
 const SANCTIONED_DAY_QUESTION = /what day works best for your delivery\?/i;
 const SANCTIONED_PROMISE = new RegExp(ACK_PROMISE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "[\u2019']"), 'i');
+/* The day sentence names a weekday on purpose; it is the one place a confirmation may (operator-walkthrough-fixes-1). */
+const SANCTIONED_DAY = /your delivery is on (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday), [a-z]+ \d{1,2}\./i;
 export function acknowledgmentCopyProblems(text) {
   /* The fee sentence is the owner's own fee text, word for word (it says "work for you" and "the schedule" on purpose). */
   const t = String(text || '').replace(FEE_SENTENCE_RE, ' ').replace(SANCTIONED_QUESTION, ' ').replace(SANCTIONED_DAY_QUESTION, ' ')
+    .replace(SANCTIONED_DAY, ' ')
     .replace(SANCTIONED_PROMISE, ' ').toLowerCase();
   return FORBIDDEN_ACK_PATTERNS.filter((re) => re.test(t)).map((re) => re.source);
 }

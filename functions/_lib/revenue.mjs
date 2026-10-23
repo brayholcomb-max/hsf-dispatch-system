@@ -66,6 +66,10 @@ export function normalizeMode(raw) {
 export function statusFor(amountCents, receivedCents, opts = {}) {
   const amt = Number(amountCents) || 0;
   const got = Number(receivedCents) || 0;
+  /* NOTHING CHARGED, NOTHING RECEIVED: NO PAYMENT DUE, NEVER UNPAID (production 2026-10-22). A $0 COMPLIMENTARY delivery
+     whose amount was re-confirmed as 0 (AMOUNT_CORRECTED) went from NO_PAYMENT_DUE to UNPAID through here, and TODAY
+     raised a CRITICAL "Unpaid delivery · 0.00". */
+  if (amt <= 0 && got <= 0) return 'NO_PAYMENT_DUE';
   if (got <= 0) {
     /* 5.0H — the owner's rule: a driver saying "Venmo" is not money arriving.
        A delivery where a payment was REPORTED but nobody has confirmed it sits

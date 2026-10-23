@@ -49,7 +49,7 @@ import { feeSaid } from './long-distance.mjs';
    driver early at an empty house helps nobody. So the range opens a little
    before the plan and closes rather further after it.
 
-   A TWO-HOUR WINDOW (owner, 2026-10-17: "make the ranges a little bit bigger
+   A WIDER WINDOW (two hours on 10-17, about two and a half since operator-walkthrough-fixes-1) (owner, 2026-10-17: "make the ranges a little bit bigger
    ... so we have more leeway"). It used to be ninety minutes, thirty before and
    fifty-five after. Then a driver dropped out the night before, the re-plan
    moved arrivals outside ninety-minute promises already sent, and those
@@ -57,11 +57,12 @@ import { feeSaid } from './long-distance.mjs';
    The extra half hour goes on the LATE side, for the same reason the range was
    asymmetric to begin with: running late is the failure that happens. */
 export const EARLY_MINUTES = 30;
-/* Eighty after, not ninety, because both ends are rounded OUTWARD to five-minute
-   boundaries (30 + 60 + rounding once produced a ninety-five-minute window over
-   a ninety-minute promise). 30 + 80 is 110, and rounding outward adds at most
-   five more: the window is 110 or 115 minutes, never more than two hours. */
-export const LATE_MINUTES = 80;
+/* ABOUT TWO AND A HALF HOURS (owner 10/17, "make the ranges a little bit bigger ... so we have more leeway"; the walkthrough
+   of 2026-10-22, finding 14, still found 1 h 55 min texts against the ~2.5 h he asked for). A hundred and fifteen after,
+   not a hundred and twenty, because both ends are rounded OUTWARD to five-minute boundaries: 30 + 115 is 145, and rounding
+   adds at most five more, so the window is 145 or 150 minutes, never more than two and a half hours. The Operator's plan
+   review shows this same window (route-view.mjs customer_window), so the plan and the text agree. */
+export const LATE_MINUTES = 115;
 
 /* Rounded outward to five-minute boundaries, because "between 8:42 and 10:12"
    reads like a machine wrote it and invites precision nobody promised. */
@@ -154,7 +155,7 @@ export function arrivalRange({ plannedArrivalMin, commitmentText = null } = {}) 
    message a customer keeps, and it throws away the slack HSF needs on the day: a stop that takes
    longer, a reload, a truck that holds less, an added order, work moved between drivers. Every
    one of those becomes a second text when the promise is ninety minutes wide. (The canonical range
-   is two hours since 2026-10-17; that is still far narrower than the customer's own window.)
+   is about two and a half hours (operator-walkthrough-fixes-1); that is still far narrower than the customer's own window.)
 
    THE OWNER'S POLICY, in priority order:
      1. never promise beyond the customer's real availability;

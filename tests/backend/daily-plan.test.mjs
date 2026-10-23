@@ -42,7 +42,9 @@ const route = (id, driver, date, barn, extra = {}) => ins(raw, 'routes', { id, r
   data_mode: 'PRODUCTION', version: 2, approved_at: TS, created_at: TS, updated_at: TS,
   planned_schedule_json: JSON.stringify({ frozen_at: TS, route_version: 2, starts_at_barn: barn, finishes: '1:00 PM' }), ...extra });
 route('rte_a', 'drv_a', DAY, '6:45 AM');
-route('rte_b', 'drv_b', DAY, '7:30 AM');
+/* Ben's route was sent after operator-walkthrough-fixes-1: its schedule froze the told time. */
+route('rte_b', 'drv_b', DAY, '7:30 AM', { planned_schedule_json: JSON.stringify({ frozen_at: TS, route_version: 2, starts_at_barn: '7:30 AM',
+  told_barn_at: '7:15 AM', finishes: '1:00 PM' }) });
 /* Never on the plan: a practice route and a non-production route on the same day. */
 ins(raw, 'practice_sessions', { id: 'prs_1', started_at: TS });
 route('rte_p', 'drv_p', DAY, '6:00 AM', { practice_session_id: 'prs_1' });
@@ -89,8 +91,9 @@ const P = r.data || {};
 const drivers = P.drivers || [];
 eq('two drivers, the practice and non-production routes left off', drivers.map((d) => d.driver_name), ['Ana Plan', 'Ben Plan']);
 const A = drivers[0] || {}, B = drivers[1] || {};
-eq('Ana\'s barn time is the approved one', A.barn_at, '6:45 AM');
-eq('Ben\'s barn time is the approved one', B.barn_at, '7:30 AM');
+/* A route sent before operator-walkthrough-fixes-1 froze no told time: the paper keeps the plan's time its crew text used. */
+eq('Ana\'s barn time is the approved one (sent before the told time was frozen)', A.barn_at, '6:45 AM');
+eq('Ben\'s barn time is the told time frozen with his route (his phone and crew text say the same)', B.barn_at, '7:15 AM');
 eq('every stop is numbered 1, 2, 3 in driving order (Ana)', (A.stops || []).map((s) => s.number), [1, 2, 3]);
 eq('  and the cancelled stop is not on it (Ben)', (B.stops || []).map((s) => s.number), [1, 2]);
 eq('the planner split says which truckload', (A.stops || []).map((s) => s.trip), [null, 'Trip 1 of 2', 'Trip 2 of 2']);

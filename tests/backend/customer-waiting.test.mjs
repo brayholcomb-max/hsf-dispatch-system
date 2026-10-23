@@ -16,7 +16,7 @@ import * as newDayApi from '../../functions/api/operator/new-day.js';
 import * as waitingApi from '../../functions/api/operator/waiting.js';
 import { onRequestPost as messagesDuePost } from '../../functions/api/operator/messages-due.js';
 import { customerMessagesDue } from '../../functions/_lib/messages.mjs';
-import { acknowledgmentText, acknowledgmentCopyProblems, ACK_THANKS_END } from '../../functions/_lib/acknowledgment.mjs';
+import { acknowledgmentText, acknowledgmentCopyProblems, ACK_THANKS_END, ackDayWords } from '../../functions/_lib/acknowledgment.mjs';
 import { nudgeSchedule, nudgeText, newDayText, waitingBox, agoWords, WAIT_KINDS } from '../../functions/_lib/customer-waits.mjs';
 import { feeQuoteText } from '../../functions/_lib/long-distance.mjs';
 import { dayBeforeRouteText } from '../../functions/_lib/day-before.mjs';
@@ -35,6 +35,8 @@ const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !==
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 
 const today = businessToday();
+/* The confirmation names the order's day (operator-walkthrough-fixes-1); every order here is booked five days out. */
+const DAY_LINE = () => 'Your delivery is on ' + ackDayWords(addDays(today, 5)) + '.';
 const NOW = new Date().toISOString();
 const HOUR = 3600000;
 const LYLE_T = 'hsfo_wt_lyle', BRAY_T = 'hsfo_wt_bray';
@@ -87,7 +89,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   await w.measure(plain, 20);
   const a = await w.ack(plain, { identity: 'BRAY' });
   eq('a time already promised: exactly the owner’s shape (the owner’s example: Mr. McFarrow)', a.suggested_text,
-    'Hi Mr. McFarrow, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' +
+    'Hi Mr. McFarrow, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE() + ' ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'Thanks again for choosing High School Firewood!');
   eq('  ONE draft, no variants to choose between', a.variants.length, 1);
@@ -99,7 +101,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   await w.measure(noTime, 20);
   const b = await w.ack(noTime);
   eq('no promised time: it asks the earliest and latest before the final thanks, two packages, a DUMPED order says nothing of dumping', b.suggested_text,
-    'Hi Ms. Rimm, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' +
+    'Hi Ms. Rimm, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + ' ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  clean', acknowledgmentCopyProblems(b.suggested_text).length === 0);
@@ -107,12 +109,15 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const far = w.order('Silas McFarrow', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }] });
   await w.measure(far, 51);
   const c = await w.ack(far);
-  eq('a far order with no promised time: thanks, the fee sentence (with YES), the ask for a time, the final thanks', c.suggested_text,
-    'Hi Mr. McFarrow, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' +
+  eq('a far order with no promised time: thanks, the day, the fee sentence (with YES), the day-before line, the ask for a time, the final thanks', c.suggested_text,
+    'Hi Mr. McFarrow, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + ' ' +
     'Because your address is more than a 45-minute drive from us, delivery to you has a $35 long-distance delivery fee, so your total would be $330. ' +
     'Does that work for you? Just reply YES and we will get you on the schedule. ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
-  ok('  the fee confirmation does NOT also promise the day-before text and ETA (nothing is promised until they say yes)', !/day before|ETA/.test(c.suggested_text));
+  /* walkthrough 2026-10-22, finding 14: the fee version used to drop the day-before line; the owner wants it in every one. */
+  ok('  the fee confirmation keeps the day-before line, once', (c.suggested_text.match(/We'll text you the day before/g) || []).length === 1, c.suggested_text);
+  ok('  and names the delivery day, never a time window', c.suggested_text.includes(DAY_LINE()) && !/between \d/.test(c.suggested_text));
   const farTimed = w.order('Silas McFarrow', { extra: { time_commitment: '9:00 AM-11:00 AM' } });
   await w.measure(farTimed, 51);
   const d = await w.ack(farTimed);
@@ -122,7 +127,8 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   await w.measure(unmapped, null);
   const e = await w.ack(unmapped);
   eq('the address variant likewise', e.suggested_text,
-    'Hi Ms. Lovelace, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! Can you confirm the full delivery address, including the city? ' +
+    'Hi Ms. Lovelace, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE() + ' Can you confirm the full delivery address, including the city? ' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and the checker refuses the words the owner ruled out',
     ['stacked', 'unstacked', 'dumped', 'a closer time'].every((x) => acknowledgmentCopyProblems('Thank you for your order of a Junior, ' + x + '.').length > 0));

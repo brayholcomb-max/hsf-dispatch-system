@@ -45,8 +45,29 @@ export const STATUS = Object.freeze({
   READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', SENT: 'SENT', SKIPPED: 'SKIPPED',
   STALE: 'STALE', SUPPRESSED: 'SUPPRESSED'
 });
+/* 12-HOUR TIMES AND DAYS IN WORDS (walkthrough 2026-10-22, finding 14: "Delivery tomorrow, send before 18:00"). The
+   setting is stored as "18:00"; a person reads "6 PM". */
+export function twelveHour(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return String(hhmm || '');
+  const h = Number(m[1]), mm = Number(m[2]);
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return h12 + (mm ? ':' + String(mm).padStart(2, '0') : '') + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+const QW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const QM = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/* "Sat, Oct 24" from 2026-10-24; anything else as it came. */
+export function queueDayWords(date) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
+  if (!m) return String(date || '');
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12));
+  return QW[d.getUTCDay()] + ', ' + QM[+m[2] - 1] + ' ' + (+m[3]);
+}
+
 export const BUCKETS = Object.freeze({ OVERDUE: 'OVERDUE', TODAY: 'TODAY', UPCOMING: 'UPCOMING' });
-const BUCKET_RANK = { OVERDUE: 0, TODAY: 1, UPCOMING: 2 };
+/* WAITING_ANSWER (operator-walkthrough-fixes-1): a check-in went out and the customer has not answered. Nothing is owed to
+   them, so it is never "due today" or "4 days late": Customer messages lists it apart, as the follow-up path does. */
+const BUCKET_RANK = { OVERDUE: 0, TODAY: 1, UPCOMING: 2, WAITING_ANSWER: 3 };
 
 /* Consent as recorded lives in contact-consent.mjs (the follow-up queue reads it too). */
 export { PROMOTIONAL, consentByPhone, suppressionFor } from './contact-consent.mjs';
@@ -174,8 +195,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       due_date: kind === 'ACK' ? geoDay(m.created_at, today) : today,
       why_due: kind === 'ACK' ? 'New order, not acknowledged yet'
         : (isUpdate ? 'Plan changed after the day-before text: ' + (m.change_summary || '')
-          : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : m.delivery_date) +
-            (m.send_by ? ', send before ' + m.send_by : '')),
+          : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : queueDayWords(m.delivery_date)) +
+            (m.send_by ? ', send before ' + twelveHour(m.send_by) : '')),
       auto_draft: m.suggested_text || null, draft_version: version,
       plan_version: m.route_version !== undefined && m.route_version !== null ? Number(m.route_version) : null,
       blocked_reason: m.blocked_reason || null,
@@ -196,7 +217,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       bucket: tomorrow || dueDate <= today ? BUCKETS.TODAY : BUCKETS.UPCOMING, urgent: false,
       due_date: dueDate,
       /* The status pill already says WAITING ON APPROVED PLAN; the line says which day and why. */
-      why_due: 'Delivery ' + (tomorrow ? 'tomorrow' : w.delivery_date) +
+      why_due: 'Delivery ' + (tomorrow ? 'tomorrow' : queueDayWords(w.delivery_date)) +
         (w.route_status ? ' (route is ' + String(w.route_status).toLowerCase() + ')' : ' (not on a route yet)'),
       auto_draft: null, draft_version: null, plan_version: null,
       blocked_reason: null, source: { order_id: w.id, delivery_date: w.delivery_date }
@@ -219,8 +240,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       key: step + ':' + f.order_id, type: step, order_id: f.order_id, route_stop_id: null, reorder_id: null,
       customer: g.ok ? g.salutation : null, customer_name: f.customer_name || null, phone: f.phone || null,
       delivery_date: f.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
-      bucket: late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: f.band === 'OPEN_ISSUE',
-      due_date: dueDate, age_days: late > 0 ? late : 0,
+      /* A customer HSF had to fix something for still leads (owner 2026-10-06), even while their answer is awaited. */
+      bucket: waiting && f.band !== 'OPEN_ISSUE' ? 'WAITING_ANSWER' : (late > 0 ? BUCKETS.OVERDUE : BUCKETS.TODAY), urgent: f.band === 'OPEN_ISSUE',
+      due_date: dueDate, age_days: late > 0 && !(waiting && f.band !== 'OPEN_ISSUE') ? late : 0,
       overdue_words: reviewed || waiting ? '' : (f.overdue_words || ''),
       why_due: (f.band === 'OPEN_ISSUE' ? 'HSF had to fix something for them. ' : '') +
         (waiting ? 'Waiting for their answer \u00b7 Delivered ' + (f.weekday || f.delivered_words || '')
@@ -367,7 +389,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       waiting_on_plan: live.filter((i) => i.status === STATUS.WAITING_ON_PLAN).length,
       stale: live.filter((i) => i.status === STATUS.STALE).length,
       reorders: live.filter((i) => PROMOTIONAL.has(i.type)).length,
-      follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type)).length,
+      follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type) && i.bucket !== 'WAITING_ANSWER').length,
+      waiting_answer: live.filter((i) => i.bucket === 'WAITING_ANSWER').length,
       suppressed: items.length - notSuppressed.length
     },
     /* Behind an expand on the screen. */

@@ -143,7 +143,10 @@ export async function staleStaffingDays(db, opts = {}) {
     const [fp, last] = seen[i];
     /* An answer kept before DO1 has a fingerprint but no decision: outreach cannot read it, so it
        is worked out again once even though nothing changed. */
-    if (!last || !last.decision || last.fingerprint !== fp || forced.has(date)) stale.push({ date, fingerprint: fp });
+    if (!last || !last.decision || last.fingerprint !== fp || forced.has(date)) {
+      stale.push({ date, fingerprint: fp, computed_at: (last && last.computed_at) || null,
+        failed_at: (last && last.failed_at) || null, forced: forced.has(date) });
+    }
   });
   return { stale, past };
 }
@@ -159,8 +162,22 @@ export async function refreshStaffing(db, env, { today = businessToday(), max = 
     await dischargeMany(db, past.map((d) => ({ type: 'DAY_STAFFING', entityType: 'delivery_day',
       entityId: d, evidence: 'DAY_PASSED' }))).catch(() => null);
   }
-  const todo = stale.filter((s) => !only || s.date === only);
-  for (const s of todo.slice(0, max)) {
+  /* NO DAY IS STARVED (production 2026-10-22: "TRUCK NEEDED FOR REED, Sun 10/25" stayed after Reed's truck was ready).
+     One day was worked out per run, nearest first, so a nearer day that was always stale (its solve failing, or its inputs
+     moving) took every run and Sunday's answer was never recomputed. Now: nearest first still (Friday night needs the
+     nearest day fast), except that a day whose last attempt FAILED goes after the others; a failure moves on to the next day
+     in the same run; and every run also works out ONE more day, the stale day answered longest ago (never answered first),
+     so no day waits forever behind nearer ones. A forced day (a reader found it disagreeing) still goes first. */
+  const failedLast = (x) => !!(x.failed_at && (!x.computed_at || x.failed_at > x.computed_at));
+  const pool = stale.filter((x) => !only || x.date === only);
+  const nearest = pool.slice().sort((a, b) =>
+    ((b.forced ? 1 : 0) - (a.forced ? 1 : 0)) ||
+    ((failedLast(a) ? 1 : 0) - (failedLast(b) ? 1 : 0)) ||
+    a.date.localeCompare(b.date));
+  const oldest = pool.filter((x) => !failedLast(x)).sort((a, b) =>
+    String(a.computed_at || '').localeCompare(String(b.computed_at || '')) || a.date.localeCompare(b.date))[0] || null;
+  const todo = nearest;
+  const solve = async (s) => {
     const prev = await lastAnswer(db, s.date);
     let decision = null;
     try {
@@ -182,7 +199,7 @@ export async function refreshStaffing(db, env, { today = businessToday(), max = 
       await putAnswer(db, s.date, { ...(prev || {}), failed_at: nowIso(),
         failure: String((e && e.message) || e).slice(0, 200) });
       out.failed = (out.failed || []).concat([s.date]);
-      continue;
+      return false;
     }
     /* The answer itself is kept (DO1): outreach reads who to ask and each person's shift from here
        and never runs the optimizer while Bray waits. */
@@ -191,7 +208,17 @@ export async function refreshStaffing(db, env, { today = businessToday(), max = 
        staffing answer itself. */
     await syncOutreachObligations(db, s.date, { today }).catch(() => null);
     out.refreshed.push({ date: s.date, state: decision.state });
+    return true;
+  };
+  const tried = new Set();
+  let attempts = 0;
+  for (const s of nearest) {
+    if (out.refreshed.length >= max || attempts >= max + 2) break;
+    attempts += 1; tried.add(s.date);
+    await solve(s);
   }
+  /* The fairness slot. */
+  if (oldest && !tried.has(oldest.date)) await solve(oldest);
   out.remaining = Math.max(0, todo.length - out.refreshed.length);
   return out;
 }

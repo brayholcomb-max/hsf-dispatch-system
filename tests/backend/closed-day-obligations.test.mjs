@@ -28,6 +28,16 @@ const held = (id, date) => ins(raw, 'repair_attempts', { id, delivery_date: date
 const openCards = (date) => raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations
   WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND entity_id = ? AND completed_at IS NULL`).get(date).n;
 
+/* A repair is for a SENT day with a stop still to do (operator-walkthrough-fixes-1: a fully delivered day asks nothing):
+   each day here has an approved route with one pending stop. */
+ins(raw, 'drivers', { id: 'drv_cd', display_name: 'ZZ Closed Day', active: 1, training_status: 'READY', driver_tier: 1, role: 'DRIVER', created_at: ts, updated_at: ts });
+const sent = (date) => {
+  ins(raw, 'routes', { id: 'rte_' + date, route_date: date, driver_id: 'drv_cd', status: 'APPROVED', version: 1, created_at: ts, updated_at: ts });
+  ins(raw, 'orders', { id: 'ord_' + date, canonical_key: 'k' + date, customer_name: 'ZZ Closed ' + date, package: 'JUNIOR', service: 'STACKED',
+    order_status: 'ASSIGNED', requested_date: date, amount_due_cents: 29500, created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
+  ins(raw, 'route_stops', { id: 'stp_' + date, route_id: 'rte_' + date, order_id: 'ord_' + date, stop_sequence: 1, status: 'PENDING', created_at: ts, updated_at: ts });
+};
+for (const d of [DAY, OTHER, '2031-05-31']) sent(d);
 held('rpa_closed', DAY);
 held('rpa_open', OTHER);
 await deriveObligations(db, { date: DAY });

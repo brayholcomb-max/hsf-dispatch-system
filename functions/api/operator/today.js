@@ -850,7 +850,10 @@ export const onRequestGet = handler(async (context) => {
     const method = String(row.method || '').toUpperCase();
     const verified = row.verified_amount_cents;
 
-    if (!method || method === 'UNPAID') {
+    /* A $0 delivery (a COMPLIMENTARY make-good, or an amount corrected to 0) owes nothing: no payment row is not
+       "unpaid" (production 2026-10-22: CRITICAL "Unpaid delivery · 0.00"). An unknown amount still asks. */
+    const owesNothing = due !== null && due !== undefined && Number(due) <= 0;
+    if ((!method || method === 'UNPAID') && !owesNothing) {
       add('CRITICAL', 'MONEY_UNPAID', 'Unpaid delivery',
         row.customer_name + ' · ' + dollarStringFromCents(due), { route_stop_id: row.route_stop_id });
     } else if (verified !== null && verified !== undefined && verified !== due) {
@@ -1765,7 +1768,9 @@ export const onRequestGet = handler(async (context) => {
     /* ONE DAY CARD (OS1-C): the focus day's stage, concern and one action, for this viewer, and
        one quiet line for the other live day. `folded` counts the cards now under it. */
     cycle: day && day.cycle ? { ...day.cycle, folded: folded.length } : null,
-    cycle_also: day ? day.also : null
+    cycle_also: day ? day.also : null,
+    /* What the also line opens when tapped (operator-walkthrough-fixes-1). */
+    cycle_also_action: day ? (day.also_action || null) : null
   };
 
   /* The kept books summary is worked out (or brought up to date) beside the response, on the plain binding, for the next load. */

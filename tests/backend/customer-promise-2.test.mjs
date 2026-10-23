@@ -93,7 +93,7 @@ console.log('\n== the widest honest window ==');
   const old = arrivalRange({ plannedArrivalMin: H(14, 15), commitmentText: '8:00am-6:00pm' });
   ok('11. a broad window and an approved arrival give about five to six hours',
      wide.minutes_wide >= 300 && wide.minutes_wide <= 360, wide);
-  ok('    where the canonical range gives at most two hours', old.minutes_wide <= 120, old);
+  ok('    where the canonical range gives at most two and a half hours (operator-walkthrough-fixes-1)', old.minutes_wide <= 150, old);
 
   const none = w(H(10, 37), 20, null);
   const canon = arrivalRange({ plannedArrivalMin: H(10, 37) });
@@ -252,8 +252,8 @@ let items = [];
   eq('   and shows their own window beside it', broad && broad.customer_window_start_min, H(8));
   ok('11. 10 to 12: the whole of their window, service-contained', twoHour && !twoHour.needs_review &&
      twoHour.range_start_min === H(10) && twoHour.range_end_min <= H(12), twoHour && { s: twoHour.range_start_min, e: twoHour.range_end_min });
-  ok('12. no window: the canonical range, at most two hours', noWin && noWin.range_policy === 'CANONICAL_RANGE' &&
-     noWin.range_end_min - noWin.range_start_min <= 120, noWin && { policy: noWin.range_policy, s: noWin.range_start_min, e: noWin.range_end_min });
+  ok('12. no window: the canonical range, at most two and a half hours', noWin && noWin.range_policy === 'CANONICAL_RANGE' &&
+     noWin.range_end_min - noWin.range_start_min <= 150, noWin && { policy: noWin.range_policy, s: noWin.range_start_min, e: noWin.range_end_min });
   ok('   every draft gives a window and never a planner minute', items.every((m) =>
      !m.suggested_text || /between .+ and .+\./.test(m.suggested_text)), items.map((m) => m.suggested_text));
   ok('   and no draft has an em dash', items.every((m) => !/—/.test(m.suggested_text || '')));

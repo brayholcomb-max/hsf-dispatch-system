@@ -691,9 +691,11 @@ console.log('\n== REVIEWS → DRIVER CREDIT ==');
   eq('review imported', imp.data.imported, 1);
   const res = imp.data.results[0];
   eq('exact unique reviewer matched the delivery', res.status, 'MATCHED');
-  eq('with its confidence recorded', res.confidence, 'EXACT_UNIQUE');
-  /* Owner rule 2026-10-11: a name match alone is only POSSIBLE and needs a person (it used to pay $5 outright). */
-  ok('a name-only match pays nobody by itself', res.bonus_id === null && res.bonus_needs_a_person === true, res);
+  /* Owner 2026-10-22 (operator-walkthrough-fixes-1): an EXACT full name within 30 days of that customer's delivery is a
+     confident match on its own (it was only POSSIBLE since 2026-10-11), so the driver who confirmed the delivery in the app
+     earns the $5 once. A name match outside the 30 days still waits for a person (driver-pay-rules). */
+  eq('with its confidence recorded', res.confidence, 'NAME_AND_DELIVERY_WINDOW');
+  ok('an exact full name on the review day pays the delivering driver once', !!res.bonus_id && res.bonus_created === true, res);
   eq('and the match names the RIGHT driver', res.driver_id, driverX);
   const confirmedBonus = await req('/api/operator/reviews', { method: 'POST',
     body: { review_match_id: res.match_id, route_stop_id: myStop.id, confirm_bonus: true } });

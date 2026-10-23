@@ -258,16 +258,36 @@ console.log('\n== review bonus: five stars, linked to a delivery, the driver who
   eq('a driver who was only assigned (the app never saw the delivery) is not paid', [d.eligible, d.blockers.includes('DRIVER_ASSIGNED_ONLY_NOT_CONFIRMED')], [false, true]);
 }
 {
-  /* The older import path used to credit a name-only match outright; a name match alone now waits for a person. */
+  /* The older import path used to credit a name-only match outright. A name match whose delivery is MORE than 30 days
+     before the review still waits for a person. */
   const { raw, db } = reviewWorld();
-  const res = await reviewsPost({ request: new Request('https://hsf.test/api/operator/reviews', { method: 'POST',
-    headers: { Authorization: 'Bearer test-admin', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ reviews: [{ reviewer_name: 'Kathryn Hillingham', rating: 5, external_id: 'x1', source: 'MANUAL' }] }) }),
-    env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 'test-admin' }, params: {}, waitUntil: () => {} });
-  const j = await res.json();
+  const post = (body) => reviewsPost({ request: new Request('https://hsf.test/api/operator/reviews', { method: 'POST',
+    headers: { Authorization: 'Bearer test-admin', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 'test-admin' }, params: {}, waitUntil: () => {} }).then((r) => r.json());
+  const j = await post({ reviews: [{ reviewer_name: 'Kathryn Hillingham', rating: 5, external_id: 'x1', source: 'MANUAL', review_date: '2026-12-20' }] });
   const r0 = ((j.data || j).results || [])[0] || {};
-  eq('an imported 5-star review that matches only by name is matched and pays nobody yet', [r0.status, r0.confidence, r0.bonus_id], ['MATCHED', 'EXACT_UNIQUE', null]);
+  eq('an imported 5-star review matching only by name, 71 days after the delivery, is matched and pays nobody yet', [r0.status, r0.confidence, r0.bonus_id], ['MATCHED', 'EXACT_UNIQUE', null]);
   eq('  no bonus row exists', raw.prepare(`SELECT COUNT(*) AS n FROM driver_bonuses`).get().n, 0);
+  eq('  and it is only "possibly" this customer', matchTier(raw.prepare(`SELECT * FROM review_matches WHERE id = ?`).get(r0.match_id)), TIER.POSSIBLE);
+}
+{
+  /* OWNER (walkthrough 2026-10-22): an EXACT full name within 30 days of that customer's delivery confirms on its own. */
+  const { raw, db } = reviewWorld();
+  const post = (body) => reviewsPost({ request: new Request('https://hsf.test/api/operator/reviews', { method: 'POST',
+    headers: { Authorization: 'Bearer test-admin', 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 'test-admin' }, params: {}, waitUntil: () => {} }).then((r) => r.json());
+  const j = await post({ reviews: [{ reviewer_name: 'Kathryn Hillingham', rating: 5, external_id: 'x2', source: 'MANUAL', review_date: '2026-10-17' }] });
+  const r0 = ((j.data || j).results || [])[0] || {};
+  eq('an exact full name 7 days after her delivery is CONFIDENT on its own', [r0.status, r0.confidence], ['MATCHED', 'NAME_AND_DELIVERY_WINDOW']);
+  eq('  "Confidently this customer"', matchTier(raw.prepare(`SELECT * FROM review_matches WHERE id = ?`).get(r0.match_id)), TIER.CONFIDENT);
+  eq('  and the driver who delivered it (confirmed in the app) earns his $5, once', raw.prepare(`SELECT COUNT(*) AS n FROM driver_bonuses`).get().n, 1);
+  const one = await post({ reviews: [{ reviewer_name: 'Kathryn', rating: 5, external_id: 'x3', source: 'MANUAL', review_date: '2026-10-17' }] });
+  const r1 = ((one.data || one).results || [])[0] || {};
+  eq('  a one-word name never confirms itself', r1.status, 'NEEDS_REVIEW');
+  const dup = await post({ reviews: [{ reviewer_name: 'Kathryn Hillingham', rating: 5, external_id: 'x4', source: 'MANUAL', review_date: '2026-10-18' }] });
+  const r2 = ((dup.data || dup).results || [])[0] || {};
+  eq('  a second review under the same name for the same delivery is matched, never paid a second $5',
+    [r2.status, r2.bonus_id, raw.prepare(`SELECT COUNT(*) AS n FROM driver_bonuses`).get().n], ['MATCHED', null, 1]);
 }
 {
   /* ... and the bonus reaches the pay record. */

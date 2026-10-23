@@ -144,7 +144,7 @@ console.log('\n== the message comes from the approved route, not the order form 
         m.suggested_text.replace(/\(\d{3}\)|\d{3}-\d{4}/g, '').replace(/\$[\d,]+(\.\d\d)?/g, '')), m.suggested_text);
       /* THE RANGE IS WIDE ENOUGH TO BE HONEST AND NARROW ENOUGH TO BE USEFUL. */
       const wide = m.range_end_min - m.range_start_min;
-      ok('  the window is between an hour and two hours', wide >= 55 && wide <= 120, wide);
+      ok('  the window is between an hour and two and a half hours (owner 10/17, operator-walkthrough-fixes-1)', wide >= 55 && wide <= 150, wide);
       ok('  and it brackets the frozen planned arrival',
          m.planned_arrival_min >= m.range_start_min && m.planned_arrival_min <= m.range_end_min,
          { planned: m.planned_arrival_min, range: [m.range_start_min, m.range_end_min] });

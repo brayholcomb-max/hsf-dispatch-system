@@ -39,7 +39,8 @@ import { daySettlement } from './day-review.mjs';
 import { addDays } from './business-date.mjs';
 import { committedPlan } from './committed-plan.mjs';
 import { weekday } from './day-packet.mjs';
-import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
+import { trucksByDriver, planningCapacityOf, allTrucksByDriver, describeTruck } from './trucks.mjs';
+import { toldClockFromPlan } from './told-barn-time.mjs';
 import { loadDayPacket } from './day-packet-store.mjs';
 import { properFirstName } from './customer-name.mjs';
 import { stageOwner, ownerOf, OWNERS } from './task-ownership.mjs';
@@ -68,7 +69,8 @@ export const STAGE_OWNER = Object.freeze(Object.fromEntries(STAGES.map((s) => [s
 const PERSON = { [LYLE]: 'Lyle', [BRAY]: 'Bray' };
 /* Acts that keep their button for either person (said, never a lock): the long-distance fee texts and the
    driver / Lyle texts, which either owner may need to send when the other is unreachable. */
-const NO_LOCK_ACTS = new Set(['distance-open', 'fee-text-open', 'day-packet']);
+/* PICK THE TRUCK is either person's to answer (operator-walkthrough-fixes-1): Bray picked Jake's truck on the walkthrough. */
+const NO_LOCK_ACTS = new Set(['distance-open', 'fee-text-open', 'day-packet', 'day-truck-open']);
 
 const DONE_LIKE = new Set(['DONE', 'NOT_NEEDED']);
 const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
@@ -343,6 +345,16 @@ function stepRoutes(f) {
      the preflight answer can only ever agree with the cheap one or say more before sending. */
   /* A SENT DAY WHOSE DRIVER HAS NO TRUCK HSF CAN PLAN WITH IS NOT READY (TRUCKS KNOWN). */
   const noTruck = approved && !r.reapprove_open && f.trucks && Array.isArray(f.trucks.unknown) ? f.trucks.unknown : [];
+  const choose = noTruck.filter((x) => x.needs_choice);
+  if (choose.length) {
+    const who = firstOf(choose[0].name);
+    const opts = (choose[0].trucks || []).map((t) => t.described_as + ' (' + juniorsWords(t.capacity_juniors) + ')');
+    return { state: 'NOW', concern: { code: 'TRUCK_CHOICE', count: choose.length,
+      head: 'WHICH TRUCK IS ' + up(who) + ' BRINGING?',
+      says: who + ' has ' + (opts.length === 2 ? 'two' : opts.length) + ' measured trucks' + (opts.length ? ': ' + opts.join(' and ') : '') +
+        '. Pick the one he is bringing so the day is planned with it.' },
+      action: { label: 'PICK THE TRUCK', act: 'day-truck-open', id: choose[0].driver_id } };
+  }
   if (noTruck.length) {
     const who = firstOf(noTruck[0].name);
     return { state: 'NOW', concern: { code: 'TRUCK_UNKNOWN', count: noTruck.length,
@@ -566,7 +578,7 @@ export const FLOW_WORDS = ['BLOCKERS', 'READY TO SEND', 'CUSTOMER TEXTS', 'DRIVE
 export function flowStageWords(date) { return [...FLOW_WORDS, weekdayUp(date) + ' READY']; }
 /* Only what STOPS a send is a blocker. A day that simply has not been planned yet (or has a delivery on no
    route) is the next thing to do on the way to READY TO SEND, not a blocker. */
-const ROUTES_AS_BLOCKERS = new Set(['ROUTES_BLOCKED', 'TRUCK_UNKNOWN']);
+const ROUTES_AS_BLOCKERS = new Set(['ROUTES_BLOCKED', 'TRUCK_UNKNOWN', 'TRUCK_CHOICE']);
 export function flowIndexOf(stage, concern) {
   switch (stage) {
     case 'ORDERS': case 'DRIVERS_NEEDED': case 'DRIVERS_CONTACTED': case 'DRIVERS_CONFIRMED': return 0;
@@ -600,7 +612,7 @@ function readinessFrom(f, rel, st) {
   const truckBlocked = !!((f.trucks && Array.isArray(f.trucks.unknown) && f.trucks.unknown.length) ||
     (st.needed.concern && st.needed.concern.code === 'DRIVER_TRUCK_NEEDED'));
   const planConcern = st.routes.concern && st.routes.concern.code;
-  const planState = planConcern === 'TRUCK_UNKNOWN' ? 'DONE' : st.routes.state;
+  const planState = planConcern === 'TRUCK_UNKNOWN' || planConcern === 'TRUCK_CHOICE' ? 'DONE' : st.routes.state;
   const gate = (key, label, flow, state, extra = {}) => ({ key, label, flow, state, done: done(state), ...extra });
   const gates = [
     gate('ORDERS_VALID', 'Orders valid', 0, !g ? 'UNKNOWN' : (g.orders_valid ? 'DONE' : 'NOW'),
@@ -927,11 +939,20 @@ export async function sentDayFacts(db, date, { today, currentGeneration = null }
   const packetP = loadDayPacket(db, date, { now: Date.now() });
   packetP.catch(() => {});
   const truckMap = await trucksByDriver(db, { date }).catch(() => new Map());
+  /* A DRIVER WITH TWO MEASURED TRUCKS IS NOT A DRIVER WITH NO TRUCK SIZE (walkthrough 2026-10-22, finding 6). Nobody has
+     said which one he brings on this day, so `trucksByDriver` resolves none; the question is "which truck", never "add the
+     truck". Each such driver carries his measured trucks so the card can say so. */
+  const allTrucks = await allTrucksByDriver(db).catch(() => new Map());
   const unknown = plan.assignments.filter((a) => {
     const t = truckMap.get(a.driver_id);
     const cap = t ? planningCapacityOf(t) : null;
     return cap === null || cap === undefined;
-  }).map((a) => ({ driver_id: a.driver_id, name: a.driver_name }));
+  }).map((a) => {
+    const measured = (allTrucks.get(a.driver_id) || []).filter((t) => planningCapacityOf(t) !== null)
+      .map((t) => ({ truck_id: t.id, described_as: describeTruck(t), capacity_juniors: planningCapacityOf(t) }));
+    return { driver_id: a.driver_id, name: a.driver_name,
+      needs_choice: !truckMap.get(a.driver_id) && measured.length >= 2, trucks: measured };
+  });
   let packet = null;
   try {
     const { states } = await packetP;
@@ -942,12 +963,24 @@ export async function sentDayFacts(db, date, { today, currentGeneration = null }
 }
 
 /* THE DELIVERY MORNING, IN THE PLAN'S OWN WORDS. Earliest arrival first. Times are the sent plan's own. */
+/* "2 Juniors" / "1 Junior" / "2.5 Juniors": what a measured truck carries, in the words on the order. */
+export function juniorsWords(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return 'size not known';
+  const shown = Math.round(v * 10) / 10;
+  return shown + (shown === 1 ? ' Junior' : ' Juniors');
+}
+
 export function dayPlanLines(plan) {
   const min = (t) => { const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(String(t || '').trim()); return m ? (Number(m[1]) % 12 + (m[3].toUpperCase() === 'PM' ? 12 : 0)) * 60 + Number(m[2]) : null; };
   return plan.assignments.map((a) => {
     const segs = a.load_segments || [];
     const name = String(a.driver_name || '').replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'Driver';
-    return { driver_id: a.driver_id, first_name: name, barn_at: a.starts_at_barn || null,
+    /* The barn time the driver was TOLD (operator-walkthrough-fixes-1), the same one his phone shows; the plan's own start
+       is kept beside it. */
+    return { driver_id: a.driver_id, first_name: name,
+      barn_at: (a.told_barn_at !== undefined ? a.told_barn_at : (a.starts_at_barn ? toldClockFromPlan(a.starts_at_barn) : null)) || null,
+      plan_barn_at: a.starts_at_barn || null,
       out_at: (segs[0] && segs[0].leaves_barn) || null,
       reloads: segs.filter((s) => s.is_reload).map((r) => {
         const prev = segs.find((x) => x.segment === r.segment - 1);
@@ -1175,5 +1208,17 @@ export async function dayCard(db, { today, viewer = null, obligations = [], toda
       tomorrowReady: !!(!tc || tc.stage === 'READY_FOR_TOMORROW' || tc.empty),
       openPastDays: openPast, nextDay });
   }
-  return { cycle: cycles.get(pick.focus) || null, also: pick.also ? alsoLine(cycles.get(pick.also)) : null, focus: pick.focus };
+  /* THE "ALSO:" LINE IS A WAY IN (walkthrough 2026-10-22, finding 6): it named tomorrow's day-before texts and could not
+     open them. It carries the other day's own action (or opens that day), so a tap goes where it says. */
+  const alsoCycle = pick.also ? cycles.get(pick.also) : null;
+  const alsoText = alsoCycle ? alsoLine(alsoCycle) : null;
+  const alsoAction = alsoText
+    ? (alsoCycle.action ? { ...alsoCycle.action, date: alsoCycle.action.date || pick.also }
+      : (alsoCycle.concern && alsoCycle.concern.code === 'DAY_NOT_CLOSED_HISTORICAL'
+        ? { act: 'day-review', date: pick.also, label: 'OPEN THE CLOSE-OUT' }
+        : (alsoCycle.concern && alsoCycle.concern.code === 'TEXTS_READY'
+          ? { act: 'texts-open', date: pick.also, label: 'OPEN THE TEXTS' }
+          : { act: 'go-routes', date: pick.also, label: 'OPEN THE DAY' })))
+    : null;
+  return { cycle: cycles.get(pick.focus) || null, also: alsoText, also_action: alsoAction, focus: pick.focus };
 }

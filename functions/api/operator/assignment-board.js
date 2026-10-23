@@ -25,7 +25,7 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
 import { readItems, itemsSummary, canonicalPricing } from '../../_lib/order-items.mjs';
-import { trucksByDriver, allTrucksByDriver, dayTruckChoices, describeTruck, readiness, chosenByWords } from '../../_lib/trucks.mjs';
+import { trucksByDriver, allTrucksByDriver, dayTruckChoices, describeTruck, readiness, chosenByWords, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { packLoads } from '../../_lib/loads.mjs';
@@ -112,7 +112,7 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- candidate drivers, with everything that decides eligibility ---- */
   const { results: drivers = [] } = await db.prepare(
-    `SELECT d.id, d.display_name, d.training_status, d.driver_tier, d.created_at, d.preferred_group,
+    `SELECT d.id, d.display_name, d.phone, d.training_status, d.driver_tier, d.created_at, d.preferred_group,
             (SELECT response FROM driver_availability a
               WHERE a.driver_id = d.id AND a.delivery_date = ?) AS availability,
             (SELECT requested_start FROM driver_availability a
@@ -328,6 +328,8 @@ export const onRequestGet = handler(async (context) => {
     driverRows.push({
       driver_id: d.id,
       driver_name: d.display_name,
+      /* For "Tell him he isn't needed" (operator-walkthrough-fixes-1): the text goes to this number. Operator-only. */
+      phone: d.phone || null,
       /* When they joined the roster, so a list of people nobody has asked yet can
          put the newest first — the driver being set up this week (5.0H.81D). */
       created_at: d.created_at || null,
@@ -359,6 +361,9 @@ export const onRequestGet = handler(async (context) => {
       needs_truck_choice: needsTruckChoice,
       truck_choices: myTrucks.length > 1
         ? myTrucks.map((t) => ({ id: t.id, described_as: describeTruck(t),
+                                 /* What it carries, so PICK THE TRUCK can show which helps the day
+                                    (operator-walkthrough-fixes-1). Null when it is not measured. */
+                                 capacity_juniors: planningCapacityOf(t),
                                  chosen: !!(truck && truck.id === t.id) }))
         : null,
       truck_chosen_by: myTrucks.length > 1 && truck && dayChoices.get(d.id) ? dayChoices.get(d.id).chosen_by : null,

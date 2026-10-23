@@ -657,6 +657,12 @@ export async function recordOutreach(db, { date, driver_id: driverId, action, ki
       await writeAvailability(db, date, driverId, { response: 'MAYBE', soft_level: 'AVAILABLE', commit_offer_id: null,
         note: ((prev.note ? prev.note + ' ' : '') + '(Work released by ' + actor + ' on ' + businessDate(ts) + '.)').trim() }, ts);
       await db.prepare(`UPDATE driver_outreach SET withdrawn_at = ? WHERE id = ?`).bind(ts, prev.commit_offer_id).run();
+    } else if (prev && String(prev.response).toUpperCase() === 'YES' && confirm_release) {
+      /* A PLAIN YES THE PLAN DID NOT USE (operator-walkthrough-fixes-1): Bray told him he is not needed ("I TOLD HIM"). He
+         stays someone who could drive (MAYBE, available), not a yes the plan may count on, so the day and the prompt both
+         know he was released. A plain withdraw without confirm_release still changes nothing, as before. */
+      await writeAvailability(db, date, driverId, { response: 'MAYBE', soft_level: 'AVAILABLE',
+        note: ((prev.note ? prev.note + ' ' : '') + '(Told not needed by ' + actor + ' on ' + businessDate(ts) + '.)').trim() }, ts);
     }
     if (liveRow) await db.prepare(`UPDATE driver_outreach SET state = 'WITHDRAWN', withdrawn_at = ? WHERE id = ?`).bind(ts, liveRow.id).run();
     await audit(db, { actorType, actorId: actor, action: 'OUTREACH_WITHDRAWN', entityType: 'driver', entityId: driverId, after: { date } });
