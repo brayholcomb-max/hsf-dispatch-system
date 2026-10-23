@@ -214,8 +214,22 @@ async function req(path, { method, body, headers } = {}) {
   const res = await fetch(API + path, { method: method || (body ? 'POST' : 'GET'),
     headers: { Authorization: 'Bearer ' + OP, 'Content-Type': 'application/json', ...(headers || {}) },
     body: body ? JSON.stringify(body) : undefined });
-  let j = null; try { j = await res.json(); } catch { j = null; }
-  return { status: res.status, data: j && j.data && typeof j.data === 'object' && !Array.isArray(j.data) ? { ...j, ...j.data } : j };
+  const raw = await res.text();
+  let j = null; try { j = JSON.parse(raw); } catch { j = null; }
+  return { status: res.status, raw: j ? null : raw,
+    data: j && j.data && typeof j.data === 'object' && !Array.isArray(j.data) ? { ...j, ...j.data } : j };
+}
+/* WRANGLER'S DEV PROXY CAN DROP A WRITE (tests/browser/_dev-proxy.mjs; gate 2026-10-23: "wrangler's dev proxy failed
+   POST /api/operator/crew-intent (Network connection lost.)"). Its own text/plain 500 is not an app reply. A write
+   is sent again ONLY when that is what came back AND the server's own read-back says the write did not land: the
+   server provably never received it. Anything else is returned as it is, and the assertions decide. */
+const isProxyDrop = (r) => r.status === 500 && !r.data && /^Error: Network connection lost\./.test(r.raw || '');
+async function write(path, opts, landed) {
+  const r = await req(path, opts);
+  if (!isProxyDrop(r)) return r;
+  if (await landed().catch(() => false)) return { ...r, status: 200, resent: false, proxy_drop: true };
+  console.log('   (dev proxy dropped ' + (opts.method || 'POST') + ' ' + path + ' and it did not land: sent once more)');
+  return { ...(await req(path, opts)), proxy_drop: true };
 }
 const up = (await req('/api/health').catch(() => ({ status: 0 }))).status === 200;
 if (!up) {
@@ -272,14 +286,18 @@ if (!up) {
   const fresh = (env) => { const e = env.search_effort || {}; return e.solves > 0 && e.memo_hits < e.solves; };
   const stopsOf = (env) => ((env.plan && env.plan.assignments) || []).flatMap((a) => (a.stops || []).map((st) => st.order_id));
   {
-    await req('/api/operator/orders/' + ORD[0], { method: 'PATCH', body: { time_commitment: '2:00pm-4:00pm' } });
+    const w = await write('/api/operator/orders/' + ORD[0], { method: 'PATCH', body: { time_commitment: '2:00pm-4:00pm' } },
+      async () => /2:00pm-4:00pm|14:00/.test(JSON.stringify(((await req('/api/operator/orders/' + ORD[0])).data || {}))));
+    ok('the window change is stored', w.status === 200, [w.status, w.raw && w.raw.slice(0, 120)]);
     const env = await plan();
     const st = ((env.plan && env.plan.assignments) || []).flatMap((a) => a.stops || []).find((x) => x.order_id === ORD[0]);
     ok('a changed time window: solved afresh, and the stop keeps the new window', fresh(env) &&
       (!st || (st.planned_arrival_min >= 14 * 60 && st.planned_departure_min <= 16 * 60)), [env.search_effort, st && [st.planned_arrival_min, st.planned_departure_min]]);
   }
   {
-    await req('/api/operator/availability', { body: { date: DAY, driver_id: drivers[2], response: 'YES', requested_start: '11:00' } });
+    const w = await write('/api/operator/availability', { body: { date: DAY, driver_id: drivers[2], response: 'YES', requested_start: '11:00' } },
+      async () => /11:00/.test(JSON.stringify(((await req('/api/operator/availability?date=' + DAY)).data || {}))));
+    ok('the new hours are stored', w.status === 200, [w.status, w.raw && w.raw.slice(0, 120)]);
     const env = await plan();
     const a = ((env.plan && env.plan.assignments) || []).find((x) => x.driver_id === drivers[2]);
     ok('a driver\'s new hours: solved afresh, and he starts no earlier', fresh(env) &&
@@ -287,25 +305,30 @@ if (!up) {
   }
   {
     /* The customer promised 8 to 10 goes first: a pin the server accepts (an unsafe one is refused before it is kept). */
-    const r = await req('/api/operator/route-pins', { method: 'POST', body: { date: DAY, order_id: ORD[12], action: 'FIRST', reason: 'CUSTOMER_PRIORITY' } });
+    const r = await write('/api/operator/route-pins', { method: 'POST', body: { date: DAY, order_id: ORD[12], action: 'FIRST', reason: 'CUSTOMER_PRIORITY' } },
+      async () => JSON.stringify(((await req('/api/operator/route-pins?date=' + DAY)).data || {})).includes(ORD[12]));
     const env = await plan();
     const firsts = ((env.plan && env.plan.assignments) || []).map((a) => (a.stops || [])[0] && a.stops[0].order_id);
     ok('a pin: solved afresh, and the pinned customer is first', r.status === 200 && fresh(env) && firsts.includes(ORD[12]),
       [r.status, r.data && (r.data.error || r.data.message), env.search_effort, firsts]);
   }
   {
-    const o = await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'plancpu-' + tail + '-late',
+    const lateBody = { source_type: 'MANUAL', source_key: 'plancpu-' + tail + '-late',
       customer_name: 'ZZ Plancpu Late ' + tail, phone: '(555) 018-' + String(Number(tail) + 40).padStart(4, '0').slice(-4),
       address: '990 Invented Quarry Rd, Cumming, GA 30040', service: 'STACKED', requested_date: DAY, planned_date: DAY,
       payment_preference: 'CASH', expected_home: 'YES', source_timestamp: new Date().toISOString(),
-      items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+      items: [{ package: 'SOPHOMORE', quantity: 1 }] };
+    /* An order sent twice with the same source key is the same order (intake dedup), so this write is safe to resend. */
+    const o = await write('/api/operator/orders', { body: lateBody }, async () => false);
     const env = await plan();
     const late = o.data && o.data.order_id;
     ok('a new order: solved afresh, and it is on the plan or named as left out', fresh(env) &&
       (stopsOf(env).includes(late) || ((env.plan && env.plan.unassigned) || []).some((u) => u.order_id === late)), env.search_effort);
   }
   {
-    await req('/api/operator/crew-intent', { body: { date: DAY, mode: 'USE_ALL', include: [], exclude: [] } });
+    const w = await write('/api/operator/crew-intent', { body: { date: DAY, mode: 'USE_ALL', include: [], exclude: [] } },
+      async () => (((await req('/api/operator/crew-intent?date=' + DAY)).data || {}).intent || {}).mode === 'USE_ALL');
+    ok('the crew choice is stored', w.status === 200, [w.status, w.raw && w.raw.slice(0, 120)]);
     const env = await plan();
     ok('a crew choice: solved afresh, and the screen\'s crew says so', fresh(env) && env.crew && env.crew.intent && env.crew.intent.mode === 'USE_ALL',
       [env.search_effort, env.crew && env.crew.intent]);
