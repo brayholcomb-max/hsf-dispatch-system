@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { giveTruck } from '../backend/_approve-helper.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -40,6 +41,19 @@ await api('/api/intake/bridge', { token: BRIDGE, body: { source_id: 'SOURCE_A', 
     'Line Items': 'Custom — Fill the space shown on arrival — measured and priced on delivery',
     'Has Custom': 'Yes — Fill the space shown on arrival — measured and priced on delivery' } }] } });
 const OID = sql(`SELECT id FROM orders WHERE customer_name = ${lit(NAME)}`);
+/* ITS OWN DRIVER (release-l-1). This suite used to lean on the dev seed's demo route for the "somebody said YES" half of the
+   preflight: the seed's driver said YES for TODAY's Saturday, so the only blocker left was this order's planning quantity.
+   On a Friday the seed now books the Saturday after (scripts/seed-day.mjs), TODAY's Saturday had no YES driver, and the
+   preflight correctly stopped at NO_DRIVER first. The suite records its own YES driver with a truck on that Saturday. */
+{
+  const call = (p, o = {}) => api(p, { method: o.method, body: o.body });
+  const drv = await api('/api/operator/drivers', { body: { display_name: 'ZZ Fillsheet Driver ' + stamp, phone: '(555) 017-2301',
+    training_status: 'READY', driver_tier: 1 } });
+  const did = drv.data && (drv.data.driver_id || (drv.data.data && drv.data.data.driver_id));
+  await giveTruck(call, did, { evidence_note: 'fill-my-space-sheet fixture. Not a real measurement.' });
+  const yes = await api('/api/operator/availability', { body: { date: SAT, driver_id: did, response: 'YES', requested_start: '08:00', estimated_end: '17:00' } });
+  ok('setup: a driver of its own said YES for Saturday', !!did && yes.status === 200, [did, yes.status]);
+}
 const lines = () => sql(`SELECT COALESCE(group_concat(package||':'||quantity||':'||COALESCE(custom_pieces,'-'), ','), '') FROM order_items WHERE order_id=${lit(OID)}`);
 ok('the unmeasured fill-my-space order exists', !!OID);
 eq('  one CUSTOM line, no count, $0, for the Wednesday',
