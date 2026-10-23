@@ -218,28 +218,29 @@ try {
   await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); s.flow.parked = true; s.flow.startedDriving = true; s.flow.present = true; s.flow.cardReviewed = true;
     s.flow.enoughWood = true; s.flow.step = 'agenda'; s.flow.far = 'agenda'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(s2)}; HSFApp.render(); return 1; })()`);
   await wait(500);
-  const pts = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-say="agenda"] .rd-tick'), function (b) {
-    return { key: b.getAttribute('data-key'), text: b.innerText.replace(/\\s+/g, ' ').trim(), on: b.getAttribute('aria-pressed'), imp: b.classList.contains('rd-tick--standout'),
-      size: parseFloat(getComputedStyle(b.querySelector('.rd-tick-txt')).fontSize), folded: !!b.closest('details') }; }))`));
-  eq('the agenda is on the screen, five points in the owner\'s order', pts.map((p) => p.key), ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment', 'agenda_works']);
-  ok('  in the owner\'s example words, not folded away, 18px or more', pts.length === 5 && /In order to make the best use of your time/.test(pts[0].text) && /show you to the truck and talk a little bit about the wood/.test(pts[1].text) &&
-    /show me where you want the wood/.test(pts[2].text) && /do the stacking, and after you.re 100% satisfied, we.ll collect payment/.test(pts[3].text) &&
-    /Does that work for you\? Let me know if you have any questions\./.test(pts[4].text) && pts.every((p) => !p.folded && p.size >= 18) && pts.every((p) => p.text.indexOf('\u2014') === -1), pts);
-  ok('  the payment point, and only it, stands out', pts.map((p) => p.imp).join() === 'false,false,false,true,false', pts);
-  ok('  none ticked yet', pts.every((p) => p.on === 'false'));
-  ok('  and placement is a later page with its own tap (the agenda comes first)', !(await js(`!!document.querySelector('[data-act="rd-placement"]')`)));
-  ok('no sideways scroll on the agenda step at 390', !(await hScroll()));
+  /* Owner walkthrough round 2 (2026-10-22): the agenda is the one statement shown big on the door page before he walks
+     up, in the owner's words; the agenda page asks one question, "Did you say it?", Yes or No. */
+  await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); s.flow.step = 'door'; s.flow.present = null; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
+  const stmt = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-agenda-statement]'); if (!b) return null;
+    return { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize), folded: !!b.closest('details') }; })())`));
+  ok('the agenda is on the door page, in the owner\'s words, big, not folded away', !!stmt && /In order to make the best use of your time/.test(stmt.text) &&
+    /show me where you want the wood/.test(stmt.text) && /100% satisfied, we.ll collect payment/.test(stmt.text) && /Does that work for you\?/.test(stmt.text) &&
+    stmt.size >= 24 && !stmt.folded && stmt.text.indexOf('\u2014') === -1, stmt);
+  ok('no sideways scroll on the door at 390', !(await hScroll()));
   await chrome.screenshot('agenda-step-390');
-  for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(350); }
-  const stuck = await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); var b = document.querySelector('#actionbar .btn--primary'); return { step: s.flow.step, agenda: !!s.flow.checks.agenda, bar: b ? b.innerText.trim() : '', dis: b ? b.disabled : null }; })()`);
-  ok('four of five points do not move on: the agenda is not said yet', stuck.step === 'agenda' && !stuck.agenda && /Tick all 5 to go on/.test(stuck.bar) && stuck.dis === true, stuck);
+  await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
+  const q = await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); return JSON.stringify({ step: s.flow.step, h1: (document.querySelector('#main h1') || {}).textContent,
+    yes: !!document.querySelector('#actionbar [data-act="agenda-said"][data-v="yes"]'), no: !!document.querySelector('#actionbar [data-act="agenda-said"][data-v="no"]'),
+    placement: !!document.querySelector('[data-act="rd-placement"]') }); })()`).then((x) => JSON.parse(x));
+  ok('then one question, "Did you say it?", Yes / No; placement is a later page', q.step === 'agenda' && q.h1 === 'Did you say it?' && q.yes && q.no && !q.placement, q);
   await chrome.goto(API + '/#/stop/' + s2); await wait(2000);
-  ok('a reload keeps the four ticks', await js(`document.querySelectorAll('[data-say="agenda"] .rd-tick[aria-pressed="true"]').length`) === 4);
-  await click('[data-key="agenda_payment"]'); await wait(500);
-  eq('with all five ticked the page waits for Done, next', [await js(`HSFApp.stopById(${J(s2)}).flow.step`), await js(`(document.querySelector('#actionbar .btn--primary') || {}).innerText`)], ['agenda', 'Done, next']);
-  await click('#actionbar [data-act="step-next"]'); await wait(500);
-  eq('  Done, next moves on to the moisture test', await js(`HSFApp.stopById(${J(s2)}).flow.step`), 'moisture');
-  eq('  and the agenda counts as said', await js(`!!HSFApp.stopById(${J(s2)}).flow.checks.agenda`), true);
+  ok('a reload keeps him on the question', await js(`HSFApp.stopById(${J(s2)}).flow.step`) === 'agenda');
+  await click('#actionbar [data-act="agenda-said"][data-v="no"]'); await wait(500);
+  eq('  "No" is recorded and the stop goes on to the moisture test', [await js(`HSFApp.stopById(${J(s2)}).flow.agendaSaid`), await js(`HSFApp.stopById(${J(s2)}).flow.step`)], ['NO', 'moisture']);
+  eq('  and the agenda does not count as said', await js(`!!HSFApp.stopById(${J(s2)}).flow.checks.agenda`), false);
+  await js(`(function(){ var s = HSFApp.stopById(${J(s2)}); s.flow.step = 'agenda'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(300);
+  await click('#actionbar [data-act="agenda-said"][data-v="yes"]'); await wait(500);
+  eq('  "Yes" (said after all): recorded, counted as said', [await js(`HSFApp.stopById(${J(s2)}).flow.agendaSaid`), await js(`!!HSFApp.stopById(${J(s2)}).flow.checks.agenda`)], ['YES', true]);
   const ms = await js(`(function(){ var b = document.querySelector('[data-say="moisture"]'); if (!b) return null; return { words: b.textContent, folded: !!b.closest('details'),
     size: parseFloat(getComputedStyle(b).fontSize), bg: getComputedStyle(b).backgroundColor }; })()`);
   ok('the moisture words are on the screen, large, not folded away, on a light card', !!ms && !ms.folded && ms.size >= 19 && /use the moisture meter yourself/.test(ms.words) && ms.bg !== 'rgb(22, 24, 29)', ms);
@@ -255,8 +256,8 @@ try {
   for (const [w, h] of [[390, 844], [320, 700]]) {
     await chrome.setViewport(w, h);
     await render('#/resources'); await wait(500);
-    ok(w + ': the pictures are buttons for a screen reader', await js(`(function(){ var i = document.querySelector('.refphoto img'); return !!i && i.getAttribute('role') === 'button' && i.getAttribute('tabindex') === '0' && /Show full screen/.test(i.getAttribute('aria-label')); })()`));
-    await click('.refphoto img'); await wait(300);
+    ok(w + ': the pictures are buttons for a screen reader', await js(`(function(){ var i = document.querySelector('.rd-res-row img'); return !!i && i.getAttribute('role') === 'button' && i.getAttribute('tabindex') === '0' && /Show full screen/.test(i.getAttribute('aria-label')); })()`));
+    await click('.rd-res-row img'); await wait(300);
     const pz = await js(`(function(){ var z = document.getElementById('zoomView'); var i = z && z.querySelector('.zoom-img'); if (!z || z.hidden || !i) return null; var r = i.getBoundingClientRect(); var zr = z.getBoundingClientRect();
       return { w: r.width, h: r.height, vw: innerWidth, vh: innerHeight, full: zr.width >= innerWidth - 1 && zr.height >= innerHeight - 1, bg: getComputedStyle(z).backgroundColor, role: z.getAttribute('role'),
         close: (function(){ var c = z.querySelector('.zoom-close'); var cr = c.getBoundingClientRect(); return c.textContent.indexOf('CLOSE') === 0 && cr.right <= innerWidth + 1 && cr.top >= 0 && cr.height >= 44; })() }; })()`);
@@ -264,14 +265,14 @@ try {
     ok(w + ':   no sideways scroll', !(await hScroll()));
     await click('#zoomView .zoom-img'); await wait(300);
     ok(w + ':   a tap on the picture closes it', await js(`document.getElementById('zoomView').hidden`));
-    await click('figure.qr img'); await wait(300);
+    await click('.rd-qr img'); await wait(300);
     const qz = await js(`(function(){ var z = document.getElementById('zoomView'); var i = z && z.querySelector('.zoom-img--qr'); if (!z || z.hidden || !i) return null; var r = i.getBoundingClientRect(); var cs = getComputedStyle(i);
       return { w: r.width, vw: innerWidth, bg: cs.backgroundColor, pad: parseFloat(cs.paddingLeft), natural: i.naturalWidth }; })()`);
     ok(w + ': a QR code opens large (at least 90% of the width) on a white quiet zone', !!qz && qz.w >= qz.vw * 0.9 - 24 && qz.bg === 'rgb(255, 255, 255)' && qz.pad >= 16, qz);
     if (w === 390) await chrome.screenshot('fullscreen-qr-390');
     await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`); await wait(300);
     ok(w + ':   Escape closes it', await js(`document.getElementById('zoomView').hidden`));
-    await click('figure.qr img'); await wait(300);
+    await click('.rd-qr img'); await wait(300);
     await js(`history.back()`); await wait(600);
     ok(w + ':   Back closes it and stays on the same screen', (await js(`document.getElementById('zoomView').hidden`)) && (await js('location.hash')) === '#/resources');
   }

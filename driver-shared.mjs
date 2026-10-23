@@ -1407,8 +1407,8 @@ export const RETURN_ITEMS_LOCAL = [
   { key: 'OTHER_EQUIPMENT', label: 'Any other HSF equipment returned', ownership: 'HSF_OWNED', optional: true },
   { key: 'EXTRA_WOOD', label: 'Extra firewood returned or accounted for', ownership: 'HSF_OWNED' },
   { key: 'CASH_CHECKS', label: 'Cash and checks handed over', ownership: 'HSF_OWNED' },
-  { key: 'ELECTRONIC', label: 'Electronic payments confirmed — who paid and how much', ownership: 'DRIVER_OWNED' },
-  { key: 'PHOTOS', label: 'Completion photos uploaded', ownership: 'DRIVER_OWNED' },
+  { key: 'ELECTRONIC', label: 'Venmo and Zelle payments told to the owner (who paid, how much)', ownership: 'DRIVER_OWNED' },
+  { key: 'PHOTOS', label: 'Completion photos uploaded', ownership: 'DRIVER_OWNED', optional: true },
   { key: 'PROBLEMS', label: 'Anything that went wrong reported', ownership: 'DRIVER_OWNED' },
   { key: 'LOCATION_OFF', label: 'Location sharing ended', ownership: 'DRIVER_OWNED', optional: true }
 ];
@@ -2046,8 +2046,11 @@ function dayCloseState(routeId) {
 /* FINISH DAY. Local first, always. */
 async function closeDay({ routeId, returnKind, returnAt, returnLabel,
                           moneyHandoff, moneyNote, propertyHandoff, propertyNote,
-                          stopsTotal, stopsSettled }) {
-  const closedAt = new Date().toISOString();
+                          stopsTotal, stopsSettled, closedAt: endAt, endNote }) {
+  /* THE OFFICIAL END (owner 2026-10-22): the driver confirms when his day ended (his last event, or a time he typed
+     with a reason) and that is the close time pay runs to. Never later than now. */
+  const endMs = Date.parse(endAt || '');
+  const closedAt = Number.isFinite(endMs) && endMs <= Date.now() + 2 * 60000 ? new Date(endMs).toISOString() : new Date().toISOString();
   const rec = {
     route_id: routeId || '',
     closed_at: closedAt,
@@ -2060,6 +2063,7 @@ async function closeDay({ routeId, returnKind, returnAt, returnLabel,
     property_note: propertyNote || '',
     stops_total: stopsTotal == null ? null : Number(stopsTotal),
     stops_settled: stopsSettled == null ? null : Number(stopsSettled),
+    end_note: endNote || '',
     /* Derived once, here, so a replay is the same close however many times the
        queue delivers it. */
     write_key: 'dayclose:' + (routeId || 'local') + ':' + closedAt,
@@ -2136,6 +2140,7 @@ async function flushDayClose() {
       money_handoff: rec.money_handoff, money_note: rec.money_note,
       property_handoff: rec.property_handoff, property_note: rec.property_note,
       stops_total: rec.stops_total, stops_settled: rec.stops_settled,
+      end_note: rec.end_note || '',
       write_key: rec.write_key
     });
   } catch (e) {
@@ -2192,7 +2197,7 @@ function flushBarnOutboxes() {
   return barnFlush;
 }
 
-async function sync({ manual = false } = {}) {
+async function sync({ manual = false, nextAfterClose = false } = {}) {
   if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
   const a = app();
   if (!a) return { ok: false, error: 'NO_APP' };
@@ -2304,7 +2309,9 @@ async function sync({ manual = false } = {}) {
      shift stays: the closeout record, the unsent events and the unsent messages have their own storage. */
   const replacement = replaceFinishedDayPlan(shift, result.remote, plan, {
     today: (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) ? HSFBusinessDate.today() : '',
-    dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } }
+    dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } },
+    /* The driver tapped "Prepare for <next day>" on a day he has closed (driver-walkthrough-fixes-1). */
+    allowToday: !!nextAfterClose
   });
   if (replacement) {
     const everything = replacement;
@@ -3402,6 +3409,8 @@ function panelHtml(routeName) {
     const sync = state.truckSync;
     const ready = state.truckReady;
     const draft = state.truckDraft;
+    /* My truck already lists every truck by name and what it carries; with no list (no signal yet) the card says it. */
+    const onMine = routeName === 'mytruck' && typeof document !== 'undefined' && !!document.querySelector('[data-my-trucks]');
 
     const pill = sync === 'SYNCED' ? '<span class="pill pill--ok">SYNCED</span>'
       : sync === 'PENDING SYNC' ? '<span class="pill pill--warn">PENDING SYNC</span>'
@@ -3471,13 +3480,15 @@ function panelHtml(routeName) {
         '</div>';
     } else if (t) {
       const desc = [t.year, t.make, t.model, t.trim].filter(Boolean).join(' ');
-      body =
-        (desc ? '<p><strong>' + esc(desc) + '</strong></p>' : '') +
+      body = onMine
+        ? '<p class="small muted">Not your truck any more, or it carries a different amount? Change it here, or call the owner.</p>' +
+          '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-truck-edit">Change my truck</button>'
+        : (desc ? '<p><strong>' + esc(desc) + '</strong></p>' : '') +
         (t.describes ? '<p class="small muted">' + esc(t.describes) + '</p>' : '') +
         '<p class="' + (ready ? 'note' : 'note note--warn') + '"><strong>' +
-          esc(t.strength || '') + '</strong>' +
+          esc(String(t.strength || '').replace(/\s*\u2014\s*/g, '. ')) + '</strong>' +
           (t.capacity_juniors
-            ? '<br>' + esc(t.capacity_juniors) + ' junior-equivalents.'
+            ? '<br>About ' + esc(t.capacity_juniors) + ' Juniors.'
             : '') +
           (t.evidence_note ? '<br><span class="small">' + esc(t.evidence_note) + '</span>' : '') +
         '</p>' +
@@ -3505,8 +3516,11 @@ function panelHtml(routeName) {
           'ADD MY TRUCK</button>';
     }
 
+    /* On My truck the page already names every truck (driver-walkthrough-fixes-1): the card is the way to change one,
+       and its sync state shows only when something is wrong (owner rule). */
+    const quietPill = onMine && sync === 'SYNCED' ? '' : pill;
     bits.push('<div class="card">' +
-      '<div class="card-head"><h3>My truck</h3>' + pill + '</div>' + body +
+      '<div class="card-head"><h3>' + (onMine ? 'Something wrong here?' : 'My truck') + '</h3>' + quietPill + '</div>' + body +
       (draft && sync === 'PENDING SYNC'
         ? '<p class="small muted">Saved on this phone. It goes up on the next sync — ' +
           'the Operator cannot plan with it until then.</p>'
@@ -3581,7 +3595,10 @@ function afterRender(routeName) {
      itself in place instead — see paintNameRegion(). */
   const active = typeof document !== 'undefined' ? document.activeElement : null;
   if (active && active.id === 'driverName') { paintNameRegion(); return; }
-  host.innerHTML = panelHtml(routeName);
+  /* MY TRUCK draws its card UNDER the page's title and truck list (driver-walkthrough-fixes-1). */
+  const slot = routeName === 'mytruck' ? document.getElementById('myTruckSlot') : null;
+  if (slot) { host.innerHTML = ''; slot.innerHTML = panelHtml(routeName); }
+  else host.innerHTML = panelHtml(routeName);
 
   /* An unpaired phone needs the name list, and needs to keep checking whether
      someone approved it. Both start themselves — there is nothing for a driver

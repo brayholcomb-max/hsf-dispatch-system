@@ -144,7 +144,8 @@ try {
   })()`)));
   eq('the header now carries the driver\'s name (for a screen reader)', after.headerName, DRIVER_NAME);
   eq('  and the names are gone', after.stillAsking, false);
-  eq('  and the phone went straight to Home: tapping a name is the whole setup', after.hash, '#/home');
+  /* driver-walkthrough-fixes-1: tapping a name is still the whole setup; a new driver sees Start here once. */
+  eq('  and the phone is set up at once, on Start here (Add to Home Screen, then PRACTICE)', after.hash, '#/welcome');
 
   await chrome.screenshot('pair-2-paired');
 

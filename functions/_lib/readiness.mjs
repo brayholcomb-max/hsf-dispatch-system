@@ -72,8 +72,10 @@ export const RETURN_ITEMS = [
   { key: 'OTHER_EQUIPMENT',label: 'Any other HSF equipment returned', ownership: 'HSF_OWNED', optional: true },
   { key: 'EXTRA_WOOD',     label: 'Extra firewood returned or accounted for', ownership: 'HSF_OWNED' },
   { key: 'CASH_CHECKS',    label: 'Cash and checks handed over', ownership: 'HSF_OWNED' },
-  { key: 'ELECTRONIC',     label: 'Electronic payments confirmed — who paid and how much', ownership: 'DRIVER_OWNED' },
-  { key: 'PHOTOS',         label: 'Completion photos uploaded',  ownership: 'DRIVER_OWNED' },
+  { key: 'ELECTRONIC',     label: 'Venmo and Zelle payments told to the owner (who paid, how much)', ownership: 'DRIVER_OWNED' },
+  /* Optional since driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): production has no photo upload, so a
+     driver could never truthfully answer it and FINISH DAY waited on it. The after photo is still recorded per stop. */
+  { key: 'PHOTOS', label: 'Completion photos uploaded', ownership: 'DRIVER_OWNED', optional: true },
   { key: 'PROBLEMS',       label: 'Anything that went wrong reported', ownership: 'DRIVER_OWNED' },
   { key: 'LOCATION_OFF',   label: 'Location sharing ended',      ownership: 'DRIVER_OWNED', optional: true }
 ];
@@ -306,7 +308,9 @@ export function confirmStatements(db, {
            state = excluded.state, note = excluded.note,
            returned_at = excluded.returned_at, updated_at = excluded.updated_at`
       ).bind(newId('cus'), itemKey, def ? def.label : itemKey, driverId, date,
-        state === 'CONFIRMED' ? 'RETURNED' : 'MISSING', note || null,
+        /* KEPT FOR NEXT TIME (driver-walkthrough-fixes-1, owner 2026-10-22) is NOT_APPLICABLE at the return: the item
+           stays OUT with him, never MISSING. Cash he keeps for Lyle to collect is the same. */
+        state === 'CONFIRMED' ? 'RETURNED' : (state === 'NOT_APPLICABLE' ? 'OUT' : 'MISSING'), note || null,
         state === 'CONFIRMED' ? ts : null, actorId || actorType, writeKey || null, ts, ts));
     }
   }

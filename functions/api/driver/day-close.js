@@ -24,7 +24,7 @@
 import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, requireDb }
   from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
-import { newId, nowIso } from '../../_lib/db.mjs';
+import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
 import { recordRouteActuals } from '../operator/plan-actuals.js';
@@ -166,6 +166,16 @@ export const onRequestPost = handler(async (context) => {
   ).run();
 
   const close = await dayCloseFor(db, routeId);
+
+  /* THE END HE TYPED, AND WHY (driver-walkthrough-fixes-1, owner 2026-10-22): when the driver changed the end time the
+     phone proposed (his last event), his reason is kept beside the close so the owner sees it with the hours. */
+  const endNote = String(body.end_note || '').trim();
+  if (endNote) {
+    try {
+      await audit(db, { actorType: 'DRIVER', actorId: who.driverId, action: 'DRIVER_END_TIME_CHANGED',
+        entityType: 'route_day_close', entityId: routeId, after: { closed_at: closedAt, note: endNote.slice(0, 500) } });
+    } catch (e) { /* the day is closed; the note is a courtesy */ }
+  }
 
   /* THE BARN RETURN AS ITS OWN FACT (timekeeping-1). FINISH DAY's BACK AT THE BARN, kept in shift_events beside the tap's
      own RETURNED_TO_BARN, so the return is known when either one reached the server. Only a return on the route's own

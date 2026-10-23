@@ -143,7 +143,8 @@ try {
         return e ? e.innerText : ''; })(),
       /* DP1: the departure items are asked ON the start screen, once, as the server's list. */
       strapStillHuman: !!document.querySelector('[data-act="rdy-toggle"][data-key="STRAPS"]'),
-      departureRows: document.querySelectorAll('[data-act="rdy-toggle"]').length,
+      departureRows: document.querySelectorAll('[data-gear="barn"] [data-act="rdy-toggle"]').length,
+      checklistRows: document.querySelectorAll('[data-checklist] [data-act="rdy-toggle"]').length,
       duplicateAsks: document.querySelectorAll('[data-act="toggle-start"][data-key="tank"],' +
         '[data-act="toggle-start"][data-key="strap"],[data-act="toggle-start"][data-key="shirt"],' +
         '[data-act="toggle-start"][data-key="meter"],[data-act="toggle-start"][data-key="barrow"]').length
@@ -153,6 +154,8 @@ try {
      as the server's rows; the rest of the departure checklist is on Help, one tap away, and works as it did. */
   /* ...and, since the owner's decision 2026-10-18, the moisture meter: START TODAY's three are the departure check. */
   eq('START TODAY asks the wheelbarrow, the strap and the moisture meter, as the server\'s rows', entry.departureRows, 3);
+  /* Owner round 2 (2026-10-22): the rest of the server's checklist is on the same page, tap-to-check, not required. */
+  ok('  and the rest of the server\'s checklist below them, tap each one', entry.checklistRows >= 5, entry.checklistRows);
   eq('  and does not ask the same things a second time from the SOP list', entry.duplicateAsks, 0);
   eq('FR1: no box asks the driver to vouch for offline photos or QR codes', entry.photoTicks, 0);
   ok('  the physical checks stay the driver\'s', entry.strapStillHuman, entry);
@@ -287,11 +290,17 @@ try {
     window.HSFApp.render();
     return 1; })()`);
   await wait(2000);
+  /* driver-walkthrough-fixes-1 (owner 2026-10-22): Finish the day is one task per page; the whole return list is the gear
+     page's "Something else did not come back". */
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="confirm-return-barn"]'); if (b) b.click(); return 1; })()`);
+  await wait(1500);
+  await chrome.eval(`(function(){ var b = document.querySelector('[data-act="finish-cash"]'); if (b) b.click(); return 1; })()`);
+  await wait(1500);
   const closeout = JSON.parse(await chrome.eval(`(function(){
     var text = document.getElementById('main').innerText;
     return JSON.stringify({
-      /* DP1: the return list is the one closeout, named on the FINISH card. */
-      card: /Still to hand over/i.test(text),
+      /* DP1: the return list is the one closeout; its HSF things are the gear page. */
+      card: /HSF gear/i.test(text) && /HSF shirt/.test(text),
       button: !!document.querySelector('[data-act="goto-return"]')
     });
   })()`));
@@ -347,14 +356,17 @@ try {
        all. The element is unambiguous. */
     return JSON.stringify({
       confirmedPills: document.querySelectorAll('#main .pill--ok').length }); })()`));
-  eq('  and the screen shows nothing as returned yet', beforeShown.confirmedPills, 0);
+  /* driver-walkthrough-fixes-1: the cash page before it recorded the Venmo/Zelle list (ELECTRONIC), so "nothing yet" is
+     counted from what was already there. */
+  const confirmedBefore = (beforeReturn.data.return_items || []).filter((i) => i.state === 'CONFIRMED').map((i) => i.key);
+  eq('  and the screen shows nothing else as returned yet', beforeShown.confirmedPills, confirmedBefore.length);
 
   await chrome.eval(`(function(){
     document.querySelector('[data-act="rdy-return"]').click(); return 1; })()`);
   await wait(2500);
 
   const afterReturn = await api('/api/driver/readiness?date=' + date, { token: driverToken });
-  const returned = (afterReturn.data.return_items || []).filter((i) => i.state === 'CONFIRMED');
+  const returned = (afterReturn.data.return_items || []).filter((i) => i.state === 'CONFIRMED' && confirmedBefore.indexOf(i.key) === -1);
   eq('tapping RETURNED records exactly that one item on the server', returned.length, 1);
   eq('  and it is the first item on the return list',
     returned[0] && returned[0].key, (beforeReturn.data.return_items || [])[0].key);
@@ -367,7 +379,7 @@ try {
       returnStates: rd && rd.return_items
         ? rd.return_items.filter(function(i){ return i.state === 'CONFIRMED'; }).length : 0
     }); })()`));
-  eq('  and the screen shows exactly one item as returned', afterShown.confirmedPills, 1);
+  eq('  and the screen shows exactly one more item as returned', afterShown.confirmedPills, confirmedBefore.length + 1);
 
   /* Departing is untouched by returning: the two records are separate. */
   const stillDeparted = await api('/api/driver/readiness?date=' + date, { token: driverToken });

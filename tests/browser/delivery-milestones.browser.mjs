@@ -225,8 +225,8 @@ console.log('\n== the delivery becomes durable the moment it is true ==');
      continue. The count is what makes the delivery true. */
   /* The agenda is five points since 4.20.14 (owner 2026-10-15), each its own tap, and first since release-c-1. */
   /* driver-redesign-1 (owner-approved design 2026-10-18): the five points and Done, next; the moisture test; placement. */
-  for (const k of ['time', 'truck', 'where', 'payment', 'works']) await tap('[data-act="flow-work-check"][data-key="agenda_' + k + '"]');
-  await tap('#actionbar [data-act="step-next"]');
+  /* Owner round 2 (2026-10-22): the statement is on the door page; the agenda step is one question, "Did you say it?". */
+  await tap('#actionbar [data-act="agenda-said"][data-v="yes"]');
   await tap('#actionbar .btn--primary[data-act="rd-moisture"]');
   await tap('#actionbar [data-act="rd-placement"]');
   await sleep(500);
@@ -294,6 +294,10 @@ console.log('\n== the payment becomes durable when he chooses, not at the end ==
   s = await state();
   eq('choosing a method does not by itself record it', s.paymentRecordedAt, null);
   eq('  the choice is held locally', s.payMethod, 'CASH');
+  /* driver-walkthrough-fixes-1: cash goes on with the amount he has (one tap). */
+  await tap('[data-act="rd-pay-exact"]');
+  s = await state();
+  eq('  "I have the $..." is not a payment record either', s.paymentRecordedAt, null);
 
   const before = s.taps;
   await tap('#actionbar [data-act="step-next"]');
@@ -329,9 +333,8 @@ console.log('\n== the measured cost of one ordinary stop ==');
   const before = JSON.parse(String(await chrome.eval('JSON.stringify({t: window.__taps||0})')));
 
   const seq = [
-    /* the agenda: five points, one tap each, then Done, next (design D6) */
-    ...['time', 'truck', 'where', 'payment', 'works'].map((k) => '[data-act="flow-work-check"][data-key="agenda_' + k + '"]'),
-    '#actionbar [data-act="step-next"]',
+    /* the agenda: "Did you say it?" Yes (owner round 2, 2026-10-22) */
+    '#actionbar [data-act="agenda-said"][data-v="yes"]',
     '#actionbar .btn--primary[data-act="rd-moisture"]',
     '#actionbar [data-act="rd-placement"]'
   ];

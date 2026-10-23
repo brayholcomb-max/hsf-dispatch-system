@@ -49,7 +49,8 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 
 /* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
    wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
-const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.';
+/* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING; its tick went on 10/18. */
+const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.';
 const tail = String(Date.now()).slice(-6);
 const DRIVER_NAME = 'ZZ Gear ' + tail;
 const chrome = await Chrome.launch(ART);
@@ -163,7 +164,11 @@ try {
   ok('the phone is paired', paired);
   await wait(4200);
   eq('the header carries the driver\'s name (for a screen reader)', await ev(`(document.getElementById('appbarName')||{}).textContent||''`), DRIVER_NAME);
-  eq('  and the phone is on Home: one tap was the whole setup', await ev(`location.hash`), '#/home');
+  /* driver-walkthrough-fixes-1: one tap is still the whole setup; a new driver then sees Start here once (Add to Home
+     Screen, PRACTICE), never a gate. "Later" goes Home. */
+  eq('  and the phone is set up, on Start here', await ev(`location.hash`), '#/welcome');
+  await ev(`(function(){ var b = document.querySelector('[data-act="welcome-done"]'); if (b) b.click(); return 1; })()`); await wait(800);
+  eq('  "Later" goes Home: one tap was the whole setup', await ev(`location.hash`), '#/home');
 
   /* ------------------------------------------- the phone is set up; home */
   await ev(`(function(){ var s = JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}'); s.configured = true; s.settingsVersion = 3;

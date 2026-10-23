@@ -78,9 +78,12 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   ok('the grooming item says no piercings (owner 2026-10-13)', /clean-shaven/i.test(shaven.text || '') && /no piercings/i.test(shaven.text || ''), shaven.text);
   /* YOU BRING (owner 2026-10-14): HSF provides no wheelbarrow, strap or cleanup tool. One sentence, in the SOP data, shown word for word on three screens. */
   /* release-c gear (owner 2026-10-17): the "you do not leave" half is now the red must line over the wheelbarrow and strap. */
-  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.');
-  eq('  and the red line over the two is the owner\'s plain words', (sop.YOU_BRING || {}).must, 'No wheelbarrow or strap = you can\u2019t drive');
-  eq('  the wheelbarrow and the strap are the must items, the blower or broom is not', ((sop.YOU_BRING || {}).items || []).map((i) => !!i.must), [true, true, false]);
+  /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING (its tick went 10/18,
+     the words still named it), and the red line says "means", not an equals sign. */
+  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.');
+  ok('  and never names the leaf blower', !/blower/i.test((sop.YOU_BRING || {}).text || ''));
+  eq('  and the red line over the two is the owner\'s plain words', (sop.YOU_BRING || {}).must, 'No wheelbarrow or strap means you can\u2019t drive');
+  eq('  the wheelbarrow and the strap are the must items, and the only ones', ((sop.YOU_BRING || {}).items || []).map((i) => !!i.must), [true, true]);
   eq('  headed YOU BRING', (sop.YOU_BRING || {}).title, 'YOU BRING');
   ok('  no em dash', !/[\u2014\u2013]/.test((sop.YOU_BRING || {}).text || ''));
   const gear = ['barrow', 'strap', 'cleanup'].map((id) => sop.START_CHECKLIST.filter((i) => i.id === id)[0] || {});
@@ -88,9 +91,9 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
     gear[0].text === 'Wheelbarrow is in my truck right now' && gear[1].text === 'Strap is in my truck right now' && gear[0].today === true &&
     gear[1].today === true && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
   /* Driver 4.20.10: the notice is a check-off. Three tick boxes, the owner's plain words, in the SOP data. */
-  eq('the YOU BRING check-off has three tick boxes with the exact labels',
+  eq('the YOU BRING check-off has two tick boxes with the exact labels',
     ((sop.YOU_BRING || {}).items || []).map((i) => i.text),
-    ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have a leaf blower or broom']);
+    ['I have my own wheelbarrow', 'I have my own tie-down strap']);
   ok('  no em dash in them', ((sop.YOU_BRING || {}).items || []).every((i) => !/[\u2014\u2013]/.test(i.text)));
   /* START TODAY is already the required check-off for the same three, on the server departure list. */
   const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
@@ -130,10 +133,18 @@ console.log('\n== one closeout ==');
   const fin = (app.match(/'finish-day': function[\s\S]*?\n    \},/) || [''])[0];
   ok('FINISH DAY reads the same blockers the screen shows', /finishBlockers\(\)/.test(fin), fin.slice(0, 200));
   ok('  and no longer requires the phone-only SOP closeout list', !/END_CHECKLIST\.every/.test(fin));
-  const blockers = (app.match(/function finishBlockers\(\)[\s\S]*?\n  \}\n/) || [''])[0];
+  const blockers = (app.match(/function finishBlockers\([^)]*\)[\s\S]*?\n  \}\n/) || [''])[0];
   ok('  a blocker names the exact items still out', /Still to hand over: /.test(blockers) && /i\.label/.test(blockers));
   const screen = (app.match(/Screens\.endroute = function[\s\S]*?\n  \};\n/) || [''])[0];
-  ok('  and each one is answerable on the FINISH card itself', /stillOut\.map[\s\S]{0,200}'rdy-return'/.test(screen));
+  /* driver-walkthrough-fixes-1 (owner 2026-10-22): Finish the day is one task per page (where, cash, gear, time); the
+     cash and gear pages answer the items still out, each through the same return-list write a row used to make. */
+  ok('  and they are answered on the cash and gear pages', /'finish-cash'/.test(screen) && /'finish-gear'/.test(screen));
+  const cash = (app.match(/'finish-cash': function[\s\S]*?\n    \},/) || [''])[0];
+  const gear = (app.match(/'finish-gear': function[\s\S]*?\n    \},/) || [''])[0];
+  ok('  cash: only what is still out, on the return list; cash he keeps stays NOT_APPLICABLE (with him), never handed over',
+     /returnItemOut\('CASH_CHECKS'\)/.test(cash) && /state: 'NOT_APPLICABLE'/.test(cash) && /phase: 'RETURN'/.test(cash), cash.slice(0, 300));
+  ok('  gear: returned, kept for next time or missing, each a return-list state', /'CONFIRMED' : \(d\.v === 'KEPT' \? 'NOT_APPLICABLE' : 'PROBLEM'\)/.test(gear), gear.slice(0, 300));
+  ok('  the photo upload is not asked any more (production has none)', /key: 'PHOTOS'[^\n]*optional: true/.test(read('functions/_lib/readiness.mjs')));
   ok('a PROBLEM on the return list is sent as a return item', /phase: d\.phase === 'RETURN' \? 'RETURN' : 'DEPARTURE'/.test(app) &&
      /'rdy-problem', 'btn--ghost btn--sm',\s*\{ item: item\.key, date: date, route: routeId, phase: phase \}/.test(app));
 }

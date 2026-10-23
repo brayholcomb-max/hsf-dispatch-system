@@ -298,6 +298,14 @@ console.log('\n== the phone: a closed earlier day does not hold today\u2019s rou
   eq('  and today\u2019s route as its route', applied.sharedRoute.route_id, 'rte_sun');
   eq('a day that was NOT closed on the phone is never discarded', replaceFinishedDayPlan(phone, sunday, plan, { today: DAY, dayClosed: open }), null);
   eq('nor is a route dated today or later replaced this way', replaceFinishedDayPlan({ ...phone, sharedRoute: { route_id: 'rte_x', route_date: DAY, version: 1 } }, sunday, plan, { today: DAY, dayClosed: closed }), null);
+  /* driver-walkthrough-fixes-1: after FINISH DAY, Home offers "Prepare for <next day>"; that tap (allowToday) is the
+     driver saying today is over, so a CLOSED day dated today is replaced by the later route. Never on its own. */
+  const todayPhone = { ...phone, sharedRoute: { route_id: 'rte_x', route_date: DAY, version: 1 } };
+  const later = { ...sunday, route: { ...sunday.route, route_date: '2099-12-31' } };
+  const tapped = replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed, allowToday: true });
+  ok('the "Prepare for <next day>" tap replaces a closed day dated today with the later route', !!tapped && tapped.remove.length === 2, tapped);
+  eq('  but never a day that is not closed, tap or no tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: open, allowToday: true }), null);
+  eq('  and never without the tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when the server\u2019s route is not a later day', replaceFinishedDayPlan(phone, { ...sunday, route: { ...sunday.route, route_date: SAT } }, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when it is only a new version of the same route', replaceFinishedDayPlan(phone, sunday, { ...plan, differentRoute: false }, { today: DAY, dayClosed: closed }), null);
 }

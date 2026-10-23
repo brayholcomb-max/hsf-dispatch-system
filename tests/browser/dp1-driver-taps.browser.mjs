@@ -203,10 +203,8 @@ try {
         await tap('#actionbar [data-act="start-driving"]', 'I sent it. Start driving');
       } else await tap('[data-act="rd-parked"]', 'I\'m parked');
     } else if (st === 'door') await tap('#actionbar [data-act="flow-present"][data-v="yes"]', 'they answered');
-    else if (st === 'agenda') {
-      for (let k = 0; k < 6 && await q('[data-say="agenda"] [aria-pressed="false"]'); k++) await tap('[data-say="agenda"] [aria-pressed="false"]', 'agenda point');
-      await tap('#actionbar [data-act="step-next"]', 'Done, next');
-    } else if (st === 'moisture') await tap('#actionbar .btn--primary[data-act="rd-moisture"]', 'they tested a piece');
+    /* Owner round 2: the agenda is shown on the door page; here one question, "Did you say it?". */
+    else if (st === 'agenda') await tap('#actionbar [data-act="agenda-said"][data-v="yes"]', 'I said it'); else if (st === 'moisture') await tap('#actionbar .btn--primary[data-act="rd-moisture"]', 'they tested a piece');
     else if (st === 'placement') await tap('#actionbar [data-act="rd-placement"]', 'right spot');
     else if (st === 'count') {
       /* THE COUNT AT THE DOOR: still asked. The counter starts at 0 (owner 2026-10-20); he types what he stacked. */
@@ -235,6 +233,8 @@ try {
       await setBind('stop.' + id + '.result.amountCollected', due);
       await tap('#actionbar .btn--primary', 'paid in cash');
     } else if (st === 'review') {
+      /* driver-walkthrough-fixes-1: the referral question (only the answer) ends the review step. */
+      if (await q('#actionbar [data-act="rd-referral"][data-v="no"]')) { await tap('#actionbar [data-act="rd-referral"][data-v="no"]', 'no referral'); continue; }
       await tap('#actionbar .btn--primary[data-act="rd-review"]', 'I asked');
       await tap('.rd-choice[data-act="review-agreed"][data-v="scanned"]', 'they scanned the code');
       await wait(600);

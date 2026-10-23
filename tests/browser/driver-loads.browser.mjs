@@ -276,6 +276,7 @@ try {
         capacityShown: /of 2 Juniors/i.test(text),
         headroomShown: /\\d(\\.\\d)? left|\u00b7 full/i.test(text),
         pieces: /Pieces to load/i.test(text),
+        piecesNeed: /need about \\d+ pieces, so a full truck is enough/.test(text),
         comesBack: /come back to the barn/i.test(text),
         confirmBtn: !!document.querySelector('[data-act="load-confirm"]'),
         notRoadOrder: /NOT ROAD ORDER/i.test(text)
@@ -285,13 +286,16 @@ try {
     eq('  titled as load 1 of 2', man.title, 'Load 1 of 2');
     eq('  listing both of load 1\'s customers', man.mineShown, 2);
     eq('  and NOT load 2\'s customer — that wood stays at the barn', man.theirsShown, 0);
-    eq('  naming only the stop being worked, the rest by address', man.namesShown, 1);
+    /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): every customer on the load by name, the address under it. */
+    eq('  naming every customer on it (the address under each)', man.namesShown, 2);
     ok('  it states the fit against the recorded capacity', man.fits && man.capacityShown, man);
   ok('  and how much room is left, so nobody does the subtraction',
      man.headroomShown, man);
-    ok('  and how many pieces go on', man.pieces, man);
+    /* driver-walkthrough-fixes-1: a NO COUNT load says what its customers need inside the one instruction, never a
+       separate "Pieces to load" beside "FILL THE TRUCK". */
+    ok('  and how many pieces its customers need, inside the one instruction', man.piecesNeed && !man.pieces, man);
     ok('  and says the driver comes back for load 2', man.comesBack, man);
-    ok('  and still labels the order as not a road order', man.notRoadOrder, man);
+    ok('  and no planner words (NOT ROAD ORDER)', !man.notRoadOrder, man);
     ok('  with CONFIRM THIS LOAD as a real control', man.confirmBtn, man);
     artifacts.push(await chrome.screenshot('gate4-load1-manifest'));
 

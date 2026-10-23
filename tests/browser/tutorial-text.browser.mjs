@@ -336,7 +336,8 @@ console.log('\n== the tutorial walks the real stop: the arrival-time text first,
   ok('"I sent it. Start driving" records the ETA and the drive, and shows Drive to', after.eta && after.driving && /^Drive to Tutorial Customer$/.test(after.h1), after);
   /* Finish at once: the score must say what was skipped. */
   await chrome.eval(`(function(){ var a = window.HSFApp; var st = a.getShift().stops[0]; st.flow.step = 'complete'; st.flow.pulledAway = true;
-    st.result.payMethod = 'CASH'; st.result.reviewOutcome = 'ALREADY REVIEWED'; a.saveShift(); a.render(); return 1; })()`);
+    /* driver-walkthrough-fixes-1: cash is recorded with the amount he has, or the stop does not finish. */
+    st.result.payMethod = 'CASH'; st.result.amountCollected = st.amountDue || '255.00'; st.result.reviewOutcome = 'ALREADY REVIEWED'; a.saveShift(); a.render(); return 1; })()`);
   await sleep(400);
   await tap('#actionbar [data-act="finish-stop"]');
   await sleep(800);

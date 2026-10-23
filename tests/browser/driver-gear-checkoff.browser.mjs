@@ -62,7 +62,8 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 
 /* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
    wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
-const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.';
+/* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING; its tick went on 10/18. */
+const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.';
 const LABELS_PRACTICE = ['I have my own wheelbarrow', 'I have my own tie-down strap'];
 const LABELS_NIGHT = ['My wheelbarrow', 'My strap'];
 const KEYS = ['barrow', 'strap'];
@@ -206,7 +207,10 @@ try {
   ok('the name list has driver A under his id', await pickDriver(A));
   ok('the phone is paired as A', await pairedAs(A));
   await wait(1500);
-  eq('  and goes straight to Home, set up, with no tick gate on the way', [await hash(), await configured()], ['#/home', true]);
+  /* driver-walkthrough-fixes-1: set up at once; Start here (once, never a gate), then Home. */
+  eq('  and is set up at once, on Start here, with no tick gate on the way', [await hash(), await configured()], ['#/welcome', true]);
+  await ev(`(function(){ var b = document.querySelector('[data-act="welcome-done"]'); if (b) b.click(); return 1; })()`); await wait(800);
+  eq('  "Later" goes Home', await hash(), '#/home');
   eq('  nothing was ticked for him', (await recorded() || {}).items ? Object.values((await recorded()).items).filter(Boolean).length : 0, 0);
 
   /* ------------------------------------------- (b) the night before */
@@ -226,8 +230,9 @@ try {
     await ev(`(function(){ var b = document.querySelector('[data-act="run-app-check"]'); if (b) b.click(); return !!b; })()`);
     await wait(4500);
   };
-  /* The verdict is the one main button: grey "Tick both to finish", or red "I'm ready". */
-  const verdict = () => ev(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.replace(/\\s+/g,' ').trim() : ''; })()`);
+  /* The verdict is the one main button: grey "I'm ready" with the reason under it (driver-walkthrough-fixes-1), or red. */
+  const verdict = () => ev(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); var w = document.querySelector('#actionbar .rd-why');
+    return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.replace(/\\s+/g,' ').trim() + (w ? ' / ' + w.textContent.trim() : '') : ''; })()`);
   const receipt = async () => {
     const tok = await ev(`localStorage.getItem('hsfDriverDeviceToken_v1')`);
     const r = await api('/api/driver/phone-ready', { token: tok });
@@ -238,13 +243,13 @@ try {
   eq('the ticks are empty for this date', await ticked(), [false, false]);
   await ev(`HSF.shared.reportReadiness()`); await wait(2500);
   let v = await verdict();
-  ok('with nothing ticked the button is grey and says what is missing', v === 'OFF Tick both to finish', v);
+  ok('with nothing ticked the button is grey and says what is missing', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
   let rc = await receipt();
   ok('  the receipt Lyle reads says the driver has not ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') !== -1, rc && rc.reason_codes);
   await layout('Prepare for tomorrow, nothing ticked', 'tomorrow-unticked', 0);
   await tick('barrow');
   v = await verdict();
-  ok('one tick: still grey, same words', v === 'OFF Tick both to finish', v);
+  ok('one tick: still grey, same words', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
   await tick('strap');
   v = await verdict();
   ok('both ticked: I\'m ready, red', v === 'ON I\u2019m ready', v);
@@ -260,7 +265,7 @@ try {
   await wait(500);
   eq('next route date: both are empty again', await ticked(), [false, false]);
   v = await verdict();
-  ok('  and the button is grey again', v === 'OFF Tick both to finish', v);
+  ok('  and the button is grey again', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
   for (const k of KEYS) await tick(k);
   v = await verdict();
   ok('  ticking the two for the new date gives I\'m ready', v === 'ON I\u2019m ready', v);
@@ -275,7 +280,9 @@ try {
   ok('  and "Strap is in my truck right now"', /Strap is in my truck right now/.test(start), start.slice(0, 500));
   eq('  and the night-before tick boxes are NOT repeated there', Number(await ev(`document.querySelectorAll('[data-gear="youbring"]').length`)), 0);
   ok('  the two rows stand out (the owner\'s "can\'t drive" pair)', Number(await ev(`document.querySelectorAll('#main [data-gear="barn"] .rd-tick--standout').length`)) >= 2);
-  ok('  the rest of the departure checklist (fuel, the blower or broom) is not on the way; it is on Help', !/blower or broom|Full tank/i.test(start), start.slice(0, 500));
+  /* Owner round 2 (2026-10-22): the whole checklist is in front of him before GO, tap-to-check, below the two that decide it. */
+  ok('  the rest of the departure checklist is on the page too, tap each one (owner round 2)', /The rest of the checklist/.test(start) &&
+    Number(await ev(`document.querySelectorAll('#main [data-checklist] .rd-tick').length`)) >= 5, start.slice(0, 500));
 
   /* ------------------------------------------------ (c) Practice Mode */
   console.log('\n== (c) Practice Mode ==');

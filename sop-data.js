@@ -78,16 +78,19 @@ HSF.PACKAGE_META = {
    THE WHEELBARROW AND THE STRAP COME FIRST (owner 2026-10-17, after Bowman came to the barn with no
    wheelbarrow): `must` items are drawn first, big and red, under the `must` words; the leaf blower
    or broom stays, quieter, after them. */
+/* THE LEAF BLOWER IS GONE FROM HERE (driver-walkthrough-fixes-1, owner walkthrough 2026-10-22: the words still said "and a
+   leaf blower or broom" over two ticks, since the owner removed the blower tick on 10/18). The blower or broom is still
+   named on the cleanup tick at every stop and stays the optional BLOWER_BROOM departure item. The red line says
+   "means", never an equals sign. */
 HSF.YOU_BRING = {
   title: 'YOU BRING',
-  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap, and a leaf blower or broom.',
-  must: 'No wheelbarrow or strap = you can\u2019t drive',
-  /* The three tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
+  text: 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.',
+  must: 'No wheelbarrow or strap means you can\u2019t drive',
+  /* The tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
      they have to bring"). Ids are the Driver's own; START TODAY keeps its server items. */
   items: [
     { id: 'barrow', text: 'I have my own wheelbarrow', short: 'My wheelbarrow', must: true },
-    { id: 'strap',  text: 'I have my own tie-down strap', short: 'My strap', must: true },
-    { id: 'blower', text: 'I have a leaf blower or broom' }
+    { id: 'strap',  text: 'I have my own tie-down strap', short: 'My strap', must: true }
   ]
 };
 

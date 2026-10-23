@@ -39,7 +39,7 @@ console.log('\n== sync() awaits one ordered flush ==');
   const body = (shared.match(/let barnFlush = null;[\s\S]*?\n}\n/) || [''])[0];
   ok('the ordered flush sends readiness, then departures, then load events, each awaited',
      /await flushReadiness\(\);[\s\S]*await flushDepartures\(\);[\s\S]*await flushLoadEvents\(\);/.test(body), body.slice(0, 300));
-  const sync = (shared.match(/async function sync\(\{ manual = false \} = \{\}\) \{[\s\S]*?\n}\n/) || [''])[0];
+  const sync = (shared.match(/async function sync\(\{ manual = false[^}]*\} = \{\}\) \{[\s\S]*?\n}\n/) || [''])[0];
   ok('sync() awaits it', /await flushBarnOutboxes\(\)/.test(sync));
   ok('  and no longer fires the three outboxes side by side',
      !/\n\s*flushDepartures\(\);\s*\n\s*flushLoadEvents\(\);\s*\n\s*flushReadiness\(\);/.test(sync));

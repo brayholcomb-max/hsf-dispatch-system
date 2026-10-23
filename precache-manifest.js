@@ -91,8 +91,16 @@
    form, which now also puts that truck on his list; the card shows "Truck: ..." with Change afterwards.
    v88: 4.25.1 - schedule-calendar-1 (owner 2026-10-22): a driver with two windows ("tryouts 12 to 2:30") sees the
    break on his route: "Break until 2:30 PM. Be back at the barn by then for load 3." before the load after it.
+   v89: 4.26.1 - driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22; round 1 was built as 4.26.0 and never
+   shipped under its own label). Round 1: Finish the day in steps (where are you, hand over with the exact cash and
+   the Venmo/Zelle list, gear, time, finish); one counter design; names on every load; "Are you sure? Target is N"
+   over 120%; cash needs its amount; Start here after picking a name; no dead Home button; grey buttons say why; GO
+   opens the next stop; My truck lists every truck; Home keeps the next route after Finish the day. Round 2: Apple
+   Maps beside Google Maps and Waze, remembered; the materials and QR page redone; the whole checklist on Prepare and
+   Start today; no "2-3 houses" with the map; the door agenda big, then "Did you say it?"; referrals only for
+   reviewers; the Venmo/Zelle code full screen at once with "Paid, continue".
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v88';
+self.HSF_CACHE = 'hsf-driver-v89';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

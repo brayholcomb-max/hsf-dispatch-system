@@ -124,10 +124,11 @@ try {
     eq('Home shows Turn on alerts, one button', [card && card.kind, card && card.buttons], ['off', 1]);
     eq('  Turn on alerts', card && card.label, 'Turn on alerts');
     ok('  big enough to hit with a thumb (48px or more), quiet (not red)', !!card && card.h >= 48 && !/btn--primary/.test(card.cls), card);
-    eq('  and Home still has ONE red button: the day\'s next step', await js(`document.querySelectorAll('#main .btn--primary, #actionbar .btn--primary').length`), 1);
-    const order = await js(`(function(){ var m = document.getElementById('actionbar'); var a = m.querySelector('[data-alerts]'); var p = m.querySelector('.btn--primary');
-      return a && p ? !!(a.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) : null; })()`);
-    ok('  a second choice, above the red button in the bottom bar', order === true, order);
+    /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): with no route yet Home has no red button at all ("No
+       route yet. It'll be here the night before." instead of a dead "Get today's route"), so Turn on alerts is one of
+       the quiet choices in the bottom bar and never competes with a red one. */
+    eq('  and Home has no red button while there is no route (never a dead one)', await js(`document.querySelectorAll('#main .btn--primary, #actionbar .btn--primary').length`), 0);
+    ok('  Turn on alerts is a quiet choice in the bottom bar', await js(`!!document.querySelector('#actionbar [data-alerts] .rd-quiet')`));
     await chrome.screenshot('driver-alerts-button-390');
     await js(`document.querySelector('#actionbar [data-act="alerts-on"]').click()`);
     ok('one tap: alerts are on', await waitFor(`HSF.shared.alertsState().state === 'ON'`, 15000), await js(`JSON.stringify(HSF.shared.alertsState())`));

@@ -87,7 +87,10 @@ try {
   /* The extra wood is a problem, reported on the return list through the real PROBLEM button. */
   await chrome.eval(`(function(){ return Promise.resolve(HSF.shared.loadReadiness(${J(DAY)})).then(function(){ return 1; }); })()`);
   await wait(1200);
-  eq('the whole return list is one tap away', await tap('[data-act="goto-return"]'), 'OK');
+  /* driver-walkthrough-fixes-1: the whole return list is the gear page's "Something else did not come back" (driver-readiness
+     holds that link); with the cash still out the day is on the cash page, so the list is opened by its address here. */
+  await chrome.eval(`(function(){ if (HSF.shared.loadReadiness) HSF.shared.loadReadiness(${J(DAY)}); location.hash = '#/readiness/return'; HSFApp.render(); return 1; })()`);
+  ok('the whole return list opens', /#\/readiness\/return/.test(await chrome.eval('location.hash')));
   await wait(1500);
   eq('PROBLEM on the extra wood', await tap('[data-act="rdy-problem"][data-item="EXTRA_WOOD"]'), 'OK');
   await wait(400);
@@ -101,18 +104,22 @@ try {
   eq('the server return list has exactly one thing still out', outServer, ['Cash and checks handed over']);
 
   await chrome.eval(`(function(){ location.hash = '#/endroute'; HSFApp.render(); return 1; })()`); await wait(1200);
+  /* driver-walkthrough-fixes-1 (owner 2026-10-22): Finish the day is one task per page (where, cash, gear, time). With
+     the cash still out, the day is on page 2, the cash: FINISH DAY is not offered yet, and what is out is named. */
   const blocked = JSON.parse(await chrome.eval(`(function(){
-    var b = document.querySelector('[data-act="finish-day"]');
     var list = document.getElementById('finishBlockers');
-    return JSON.stringify({ disabled: !!(b && b.disabled), blockers: list ? list.innerText : '',
-      rows: Array.prototype.map.call(document.querySelectorAll('#main [data-act="rdy-return"]'), function (x) { return x.getAttribute('data-item'); }),
+    return JSON.stringify({ finish: !!document.querySelector('[data-act="finish-day"]'), step: (document.querySelector('[data-finish-step]') || {}).textContent || '',
+      blockers: list ? list.textContent : '',
+      parts: Array.prototype.map.call(document.querySelectorAll('#main [data-handover]'), function (x) { return x.getAttribute('data-handover'); }),
+      oneTap: !!document.querySelector('#actionbar [data-act="finish-cash"]'),
       localList: document.querySelectorAll('[data-act="toggle-end"]').length,
       text: document.getElementById('main').innerText }); })()`));
   console.log('\n== 10. a blocked FINISH DAY names the exact missing item ==');
-  eq('FINISH DAY waits', blocked.disabled, true);
+  ok('FINISH DAY waits: the day is on page 2, the cash', !blocked.finish && blocked.step === 'Step 2 of 4', blocked);
   ok('  and says exactly what is missing: the cash', /Still to hand over: Cash and checks handed over\./.test(blocked.blockers), blocked.blockers);
-  ok('  and nothing already answered', !/HSF shirt|Moisture meter|Extra firewood|Electronic/.test(blocked.blockers), blocked.blockers);
-  eq('  with the one-tap answer right there on the FINISH card', blocked.rows, ['CASH_CHECKS']);
+  ok('  and nothing already answered', !/HSF shirt|Moisture meter|Extra firewood|Venmo and Zelle payments/.test(blocked.blockers), blocked.blockers);
+  eq('  the page shows the cash to hand in', blocked.parts, ['cash']);
+  ok('  with the one-tap answer right there', blocked.oneTap);
   console.log('\n== 9. one closeout state ==');
   eq('no second, phone-only closeout list on the screen', blocked.localList, 0);
   ok('  and no "Closeout checklist" heading', !/Closeout checklist/.test(blocked.text));
@@ -121,8 +128,14 @@ try {
   await chrome.screenshot('dp1-finish-blocked-390');
 
   console.log('\n== 11. answering it enables FINISH DAY, and nothing else is asked ==');
-  eq('one tap: the cash is handed over', await tap('#main [data-act="rdy-return"][data-item="CASH_CHECKS"]'), 'OK');
+  eq('one tap: the cash is handed over (to Lyle, in person)', await tap('#actionbar [data-act="finish-cash"][data-v="handed"]'), 'OK');
   await wait(1500);
+  /* The gear page shows what the return list already says (shirt and meter back, the wood reported), then Next. */
+  const gearSeen = JSON.parse(await chrome.eval(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear-row]'), function (r) {
+    var on = r.querySelector('[aria-pressed="true"]'); return r.getAttribute('data-gear-row') + ':' + (on ? on.getAttribute('data-v') : ''); }))`));
+  eq('the gear page already holds the answers from the return list', gearSeen, ['HSF_SHIRT:RETURNED', 'MOISTURE_METER:RETURNED', 'EXTRA_WOOD:MISSING']);
+  eq('  Next', await tap('#actionbar [data-act="finish-gear-next"]'), 'OK');
+  await wait(1000);
   const ready = JSON.parse(await chrome.eval(`(function(){ var b = document.querySelector('[data-act="finish-day"]');
     return JSON.stringify({ disabled: !!(b && b.disabled), blockers: (document.getElementById('finishBlockers')||{}).innerText || '' }); })()`));
   eq('FINISH DAY is enabled', ready.disabled, false);

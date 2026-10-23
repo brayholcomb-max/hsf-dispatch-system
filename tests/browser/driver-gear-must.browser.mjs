@@ -50,7 +50,8 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
   console.log('\nNOT RUN — no dev server'); console.log('PASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
 
-const MUST = 'No wheelbarrow or strap = you can’t drive';
+/* driver-walkthrough-fixes-1: "means", never an equals sign as a word. */
+const MUST = 'No wheelbarrow or strap means you can’t drive';
 const tail = String(Date.now()).slice(-6);
 const NAME = 'ZZ Gearmust ' + tail;
 const chrome = await Chrome.launch(ART);
@@ -189,7 +190,10 @@ try {
   ok('the phone is paired as him', picked && paired);
   token = await ev(`localStorage.getItem('hsfDriverDeviceToken_v1')`);
   await wait(1500);
-  eq('  and it is on Home, set up', await ev(`location.hash`), '#/home');
+  /* driver-walkthrough-fixes-1: Start here once after the name (never a gate), then Home. */
+  eq('  and it is set up, on Start here', await ev(`location.hash`), '#/welcome');
+  await ev(`(function(){ var b = document.querySelector('[data-act="welcome-done"]'); if (b) b.click(); return 1; })()`); await wait(800);
+  eq('  "Later": Home', await ev(`location.hash`), '#/home');
   eq('  no gear block was on the way', await ev(`document.querySelectorAll('[data-gear="youbring"]').length`), 0);
   await chrome.screenshot('gear-setup-390');
 
@@ -271,7 +275,10 @@ try {
   ok('START TODAY also asks the moisture meter, fresh', await ev(`!!document.querySelector('[data-gear="barn"] [data-key="MOISTURE_METER"][aria-pressed="false"]')`));
   await ev(`document.querySelector('[data-gear="barn"] [data-key="MOISTURE_METER"]').click()`); await wait(700);
   let sb = await startBtn();
-  ok('everything else done: the route still cannot start, the button says what is missing', !!sb && sb.disabled && /^Tick (both|all \d) to start$/.test(sb.text), sb);
+  /* driver-walkthrough-fixes-1: the grey button names its action and says what is missing in one line under it. */
+  const startWhy = await ev(`(document.querySelector('#actionbar .rd-why') || {}).textContent || ''`);
+  ok('everything else done: the route still cannot start, the reason is under the button', !!sb && sb.disabled && /^(Start the route|Load the truck)$/.test(sb.text) &&
+    /^Tick (both|all \d) first\. They have to be in your truck right now\.$/.test(startWhy), { sb, startWhy });
   ok('  a forced tap does not start it', await ev(`(function(){ var b = document.querySelector('[data-act="start-route-now"]'); b.removeAttribute('disabled'); b.click(); return !HSFApp.getShift().startRouteSent; })()`));
   await wait(600); await render();
   await ev(`(function(){ var b = document.querySelector('[data-gear="barn"]'); window.scrollTo(0, Math.max(0, b.getBoundingClientRect().top + window.pageYOffset - 70)); return 1; })()`); await wait(250);

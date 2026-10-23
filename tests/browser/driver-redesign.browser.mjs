@@ -66,6 +66,7 @@ const screen = async () => JSON.parse(await js(`JSON.stringify((function(){
     main: mains.map(function (b) { return { label: b.innerText.replace(/\\s+/g, ' ').trim(), off: !!b.disabled, act: b.getAttribute('data-act') }; }),
     help: vis('helpBtn'), back: vis('backBtn'), mark: vis('appbarMark'),
     text: ((document.getElementById('main') || {}).innerText || '') + '\\n' + ((bar && !bar.hidden && bar.innerText) || ''),
+    why: Array.prototype.map.call(document.querySelectorAll('#actionbar .rd-why'), function (p) { return p.textContent.trim(); }),
     tiles: document.querySelectorAll('.hubgrid, .statline, .shiftline, .stepper, .qtools').length,
     banners: Array.prototype.map.call(document.querySelectorAll('[data-problem]'), function (b) { return b.getAttribute('data-problem'); }) }; })())`));
 const mainLabel = (s) => (s.main[s.main.length - 1] || {}).label || '';
@@ -144,10 +145,12 @@ try {
   const gearRows = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear="youbring"] [data-gear-item]'), function (l) { return [l.getAttribute('data-gear-item'), l.querySelector('.rd-tick-txt').textContent.trim()]; }))`));
   eq('  only the wheelbarrow and the strap (the leaf blower tick is gone)', gearRows, [['barrow', 'My wheelbarrow'], ['strap', 'My strap']]);
   ok('  "Bring your wheelbarrow and your strap"', /Bring your wheelbarrow and your strap/.test(s.text));
-  ok('  the main button is grey and says what is missing', mainLabel(s) === 'Tick both to finish' && s.main[s.main.length - 1].off, s.main);
+  /* driver-walkthrough-fixes-1: a grey button names its action, and says why in one line under it. */
+  ok('  the main button is grey "I\'m ready" and says what is missing under it', mainLabel(s) === 'I’m ready' && s.main[s.main.length - 1].off &&
+    J(s.why) === J(['Tick both first: your wheelbarrow and your strap.']), s);
   await click('[data-gear="youbring"] input[data-key="barrow"]'); await wait(400);
   s = await screen();
-  ok('  one ticked: still "Tick both to finish"', mainLabel(s) === 'Tick both to finish' && s.main[s.main.length - 1].off, s.main);
+  ok('  one ticked: still grey, the same reason', mainLabel(s) === 'I’m ready' && s.main[s.main.length - 1].off && s.why.length === 1, s);
   await chrome.screenshot('redesign-D3-prepare-for-tomorrow');
   await click('[data-gear="youbring"] input[data-key="strap"]'); await wait(400);
   s = await screen();
@@ -167,8 +170,12 @@ try {
   await click('#actionbar [data-act="goto-start"]'); await wait(1200);
   s = await screen();
   eq('  the start page asks what is in the truck right now', s.h1, 'In your truck right now?');
-  ok('  the route cannot start until the wheelbarrow and the strap are ticked today', s.main.length === 1 && s.main[0].off && /^Tick (both|all \d) to start$/.test(s.main[0].label), s.main);
-  ok('  no departure checklist on the way (fuel, water, shirt are on Help)', !/Full tank|Water|HSF shirt/.test(s.text), s.text.slice(0, 400));
+  ok('  the route cannot start until the wheelbarrow and the strap are ticked today (grey, the reason under it)', s.main.length === 1 && s.main[0].off &&
+    s.main[0].label === 'Start the route' && /^Tick (both|all \d) first\. They have to be in your truck right now\.$/.test(s.why[0] || ''), s);
+  /* Owner round 2 (2026-10-22): the whole checklist is in front of him before GO, every item tap-to-check; the two
+     required items still decide the button. */
+  ok('  the rest of the checklist is on the page, tap each one (fuel, water, shirt...)', /The rest of the checklist/.test(s.text) &&
+    (await js(`document.querySelectorAll('#main [data-checklist] .rd-tick').length`)) >= 5, s.text.slice(0, 600));
   await chrome.screenshot('redesign-D4a-start-today');
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
   for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
@@ -219,27 +226,17 @@ try {
   eq('  Step 2 of 12, Walk to the door', [s.step, s.h1], ['Step 2 of 12', 'Walk to the door']);
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
 
-  console.log('\n== D6. say this ==');
+  console.log('\n== D6. the agenda: said at the door, then one question (owner round 2) ==');
   s = await screen();
   eq('  Step 3 of 12', s.step, 'Step 3 of 12');
-  eq('  Say this to <first name>', s.h1, 'Say this to Harold');
-  const rows = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-say="agenda"] .rd-tick'), function (b) {
-    return { key: b.getAttribute('data-key'), txt: b.innerText.replace(/\\s+/g, ' ').trim(), standout: b.classList.contains('rd-tick--standout') }; }))`));
-  eq('  five tick rows', rows.length, 5);
-  ok('  in the SOP\'s own words (the agenda example)', rows.length === 5 && /In order to make the best use of your time/.test(rows[0].txt) &&
-    /show you to the truck/.test(rows[1].txt) && /show me where you want the wood/.test(rows[2].txt) &&
-    /100% satisfied, we.ll collect payment/.test(rows[3].txt) && /Does that work for you\?/.test(rows[4].txt), rows);
-  ok('  the payment one stands out, labelled', rows[3] && rows[3].standout && /WHEN THEY PAY/.test(rows[3].txt), rows[3]);
-  ok('  grey "Tick all 5 to go on"', mainLabel(s) === 'Tick all 5 to go on' && s.main[s.main.length - 1].off, s.main);
-  await click('[data-key="agenda_time"]'); await wait(300); await click('[data-key="agenda_truck"]'); await wait(300);
-  await chrome.screenshot('redesign-D6-say-this');
-  for (const k of ['agenda_where', 'agenda_payment', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(300); }
-  s = await screen();
-  eq('  all five: still on the page (no jump), the button says Done, next', [await js(`HSFApp.stopById(${J(sid)}).flow.step`), mainLabel(s)], ['agenda', 'Done, next']);
+  eq('  Did you say it?', s.h1, 'Did you say it?');
+  ok('  Yes / No, no script, no ticks', mainLabel(s) === 'Yes' && /\bNo\b/.test(s.text) && (await js(`document.querySelectorAll('#main .rd-tick').length`)) === 0, s);
   noDash('D6', s);
-  await click('#actionbar [data-act="step-next"]'); await wait(500);
+  await chrome.screenshot('redesign-D6-say-this');
+  await click('#actionbar [data-act="agenda-said"][data-v="yes"]'); await wait(500);
   st = await stopNow(sid);
-  ok('  Done, next: the customer is here, on to the moisture test', st.flow.present === true && st.flow.step === 'moisture' && st.flow.checks.agenda === true, st.flow);
+  ok('  Yes: the customer is here, the agenda said and recorded, on to the moisture test', st.flow.present === true && st.flow.step === 'moisture' &&
+    st.flow.checks.agenda === true && st.flow.agendaSaid === 'YES', st.flow);
 
   console.log('\n== D7. moisture ==');
   s = await screen();
@@ -280,7 +277,9 @@ try {
   eq('  on to the photo match', st.flow.step, 'photomatch');
 
   console.log('\n== D10. trip 1 of 2: no payment this trip ==');
-  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 1, final: false, orderAmountDueCents: 88500 }; s.paymentObligation = 'NO_PAYMENT_DUE'; s.flow.step = 'nopay'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
+  /* The stop is rewritten as trip 1 of 2, which a real stop is from its first page: the step total it showed so far
+     (a single trip's) is dropped, as for a new stop (driver-walkthrough-fixes-1 keeps a total from moving mid-stop). */
+  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 1, final: false, orderAmountDueCents: 88500 }; s.paymentObligation = 'NO_PAYMENT_DUE'; s.flow.step = 'nopay'; delete s.flow.stepTotal; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
   eq('  Step 10 of 11 · Trip 1 of 2 (no review step on an earlier trip)', s.step, 'Step 10 of 11 · Trip 1 of 2');
   eq('  No payment this trip.', s.h1, 'No payment this trip.');
@@ -291,17 +290,32 @@ try {
   await chrome.screenshot('redesign-D10-trip-1-of-2');
 
   console.log('\n== D11. the last trip: payment ==');
-  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 2, final: true, orderAmountDueCents: 88500 }; s.paymentObligation = 'PAYMENT_DUE'; s.flow.step = 'payment'; s.result.payMethod = ''; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
+  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 2, final: true, orderAmountDueCents: 88500 }; s.paymentObligation = 'PAYMENT_DUE'; s.flow.step = 'payment'; s.result.payMethod = ''; delete s.flow.stepTotal; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
   eq('  Step 10 of 12 · Trip 2 of 2', s.step, 'Step 10 of 12 · Trip 2 of 2');
   ok('  Harold owes $', /Harold owes/.test(s.text) && /\$\d+\.\d\d/.test(s.text), s.text.slice(0, 200));
+  /* Owner round 2 (2026-10-22): Harold's order says Venmo, so the Venmo code is up at once, full screen, with the
+     amount, one "Paid, continue" and the small "Paying another way?". */
+  const venmoCode = async () => JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('[data-pay-code="VENMO"]'); if (!c) return null; var r = c.getBoundingClientRect(), d = document.documentElement;
+    return { full: r.left <= 0 && r.top <= 0 && r.width >= d.clientWidth - 1 && r.height >= d.clientHeight - 1, qr: !!c.querySelector('img.paycode-qr'), amt: (c.querySelector('[data-pay-code-amount]') || {}).textContent,
+      paid: !!c.querySelector('[data-act="pay-code-paid"]'), other: !!c.querySelector('[data-act="pay-method-change"]') }; })())`));
+  let code = await venmoCode();
+  ok('  the order says Venmo: the Venmo code is up at once, full screen: QR, amount, Paid, continue, Paying another way?', !!code && code.full && code.qr && /^\$\d+\.\d\d$/.test(code.amt || '') && code.paid && code.other, code);
+  await chrome.screenshot('redesign-D11-venmo-code');
+  await click('[data-pay-code] [data-act="pay-method-change"]'); await wait(400);
+  s = await screen();
+  ok('  Paying another way? closes the code', !(await js(`!!document.querySelector('[data-pay-code]')`)));
   eq('  the five choices', JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('.rd-choice[data-act="pay-method"]'), function (b) { return b.textContent.trim(); }))`)),
     ['Cash', 'Check', 'Venmo', 'Zelle', 'Didn’t pay']);
-  ok('  grey "Pick one" until one is picked', mainLabel(s) === 'Pick one' && s.main[s.main.length - 1].off, s.main);
+  ok('  grey "Next" until one is picked, with "Pick how Harold paid." under it', mainLabel(s) === 'Next' && s.main[s.main.length - 1].off &&
+    s.why[0] === 'Pick how Harold paid.', s);
   await click('.rd-choice[data-v="VENMO"]'); await wait(400);
+  code = await venmoCode();
+  ok('  picking Venmo puts the code up again, full screen', !!code && code.full && code.paid, code);
+  await click('[data-act="pay-code-paid"]'); await wait(400);
   s = await screen();
-  eq('  then it names it: Paid by Venmo', [mainLabel(s), s.main[s.main.length - 1].off], ['Paid by Venmo', false]);
-  ok('  and the Venmo code is one tap away', /Show the Venmo code/.test(s.text));
+  eq('  Paid, continue: then it names it: Paid by Venmo', [mainLabel(s), s.main[s.main.length - 1].off], ['Paid by Venmo', false]);
+  ok('  and the five choices fold to one line, with Change', await js(`!!document.querySelector('[data-pay-chosen="VENMO"] [data-act="pay-method-change"]') && !document.querySelector('.rd-choice[data-act="pay-method"]')`));
   noDash('D11', s);
   await chrome.screenshot('redesign-D11-payment');
   await click('#actionbar [data-act="step-next"]'); await wait(700);
@@ -317,8 +331,11 @@ try {
   await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(600);
   await click('.rd-choice[data-act="review-agreed"][data-v="scanned"]'); await wait(600);
   st = await stopNow(sid);
-  ok('  I asked, then what happened: ASKED + SCANNED, on to the referral question (driver-fixes-2)', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'SCANNED' && st.flow.step === 'referral', st.result);
+  /* driver-walkthrough-fixes-1: the referral question is the end of the review step, only the answer at the door. */
+  ok('  I asked, then what happened: ASKED + SCANNED, then the referral question in the same step', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'SCANNED' &&
+    st.flow.step === 'review' && (await screen()).h1 === 'Ask Harold to refer friends', st.result);
   await click('#actionbar [data-act="rd-referral"][data-v="no"]'); await wait(500);
+  eq('  No: on to pulling away', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'complete');
   await click('#actionbar [data-act="flow-pulledaway"]'); await wait(500);
   await click('#actionbar [data-act="finish-stop"]'); await wait(1500);
   st = await stopNow(sid);

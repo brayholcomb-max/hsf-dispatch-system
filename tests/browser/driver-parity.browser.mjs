@@ -72,6 +72,7 @@ const screen = async () => JSON.parse(await js(`JSON.stringify((function(){
     step: ((document.querySelector('#main .rd-step') || {}).textContent || '').trim(),
     main: mains.map(function (b) { return { label: b.innerText.replace(/\\s+/g, ' ').trim(), off: !!b.disabled, act: b.getAttribute('data-act') }; }),
     text: ((document.getElementById('main') || {}).innerText || '') + '\\n' + ((bar && !bar.hidden && bar.innerText) || ''),
+    why: Array.prototype.map.call(document.querySelectorAll('#actionbar .rd-why'), function (p) { return p.textContent.trim(); }),
     show: !!document.querySelector('#main [data-show-customer]') }; })())`));
 const mainLabel = (s) => (s.main[s.main.length - 1] || {}).label || '';
 const noDash = (where, s) => ok(where + ': no em dash on the screen', s.text.indexOf('—') === -1, s.text.slice(0, 300));
@@ -129,7 +130,8 @@ try {
   await render('#/start'); await wait(1500);
   let s = await screen();
   ok('  Start today keeps the old start\'s other parts, quietly: the truck, the rest of the checklist, the start notice',
-    /Truck:/.test(s.text) && /The rest of the checklist/.test(s.text) && /Starting away from the barn\?/.test(s.text), s.text.slice(0, 600));
+    /Truck:/.test(s.text) && /The rest of the checklist/.test(s.text) && /Starting away from the barn\?/.test(s.text) &&
+    (await js(`document.querySelectorAll('[data-checklist] .rd-tick').length`)) >= 5, s.text.slice(0, 600));
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
   for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
   await click('#actionbar [data-act="start-route-now"]'); await wait(2500);
@@ -145,7 +147,9 @@ try {
   ok('  Step 1 of 12 (drive, door, agenda, moisture, placement, count, photo match, photo, show, pay, review, thank-you)', /^Step 1 of 12$/.test(s.step), s.step);
   ok('  open the map first: Google Maps and Waze are here', /Google Maps/.test(s.text) && /Waze/.test(s.text));
   ok('  no "I\'m parked" before the text', !/I.m parked/.test(s.text));
-  ok('  the red button waits for the map\'s time', mainLabel(s) === 'Type the time your map shows' && s.main[s.main.length - 1].off, s.main);
+  /* driver-walkthrough-fixes-1: a grey button names its action and says why in one line under it. */
+  ok('  the red button waits for the map\'s time, and says so under it', mainLabel(s) === 'Text Harold' && s.main[s.main.length - 1].off &&
+    s.why[0] === 'Type the time your map shows first.', s);
   let st = await stopNow(sid);
   ok('  nothing said yet: not driving, no ETA', !st.flow.startedDriving && !st.flow.etaTextSent);
   await showCustomerCheck('ETA');
@@ -192,16 +196,18 @@ try {
   console.log('\n== DOOR: knock and say who you are ==');
   s = await screen();
   eq('  Walk to the door', s.h1, 'Walk to the door');
-  ok('  knock or ring, then the words', /Knock or ring the bell/.test(s.text) && /Hi Mr\. Zzbrandt\d*, I’m Jake with High School Firewood\. I’m here with your firewood delivery\./.test(s.text), s.text.slice(0, 400));
+  /* Owner round 2: the one agenda statement, big, before he walks up (the owner's door agenda). */
+  ok('  knock, say who you are, then the agenda statement, big', /Knock, say who you are/.test(s.text) &&
+    /In order to make the best use of your time/.test(await js(`(document.querySelector('[data-agenda-statement]') || {}).textContent || ''`)), s.text.slice(0, 400));
   ok('  "Harold isn\'t here" is the way to the not-home pages', /Harold isn.t here/.test(s.text));
   eq('  Harold answered', mainLabel(s), 'Harold answered');
   noDash('DOOR', s);
   await chrome.screenshot('parity-05-door');
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(600);
 
-  console.log('\n== SCROLL: the agenda holds its place ==');
+  console.log('\n== AGENDA: one question (owner round 2) ==');
   s = await screen();
-  eq('  then the agenda', s.h1, 'Say this to Harold');
+  eq('  then the agenda question', s.h1, 'Did you say it?');
   const scrollCheck = async (where) => {
     await js(`window.scrollTo(0, document.documentElement.scrollHeight)`); await wait(300);
     const before = await js(`window.pageYOffset`);
@@ -216,18 +222,8 @@ try {
       return { lastBottom: Math.round(last.bottom), barTop: Math.round(bar.top), redBottom: Math.round(red.bottom), vh: window.innerHeight }; })())`));
     ok(where + ': the last point ends above the bar, and the red button is on screen', vis.lastBottom <= vis.barTop && vis.redBottom <= vis.vh, vis);
   };
-  await scrollCheck('agenda');
-  /* THE CAUSE, MEASURED. An iPhone with a home indicator adds 34px of safe area under the bar. The page's bottom padding
-     was a fixed 160px; this bar (a text button over the red one) is taller than that on such a phone, so the last
-     point sat under the bar and the end of the page bounced back up. */
-  await js(`document.documentElement.style.setProperty('--safe-b', '34px')`); await js(`HSFApp.render()`); await wait(300);
-  await scrollCheck('agenda on an iPhone-sized safe area');
-  await js(`document.documentElement.style.fontSize = '125%'`); await js(`HSFApp.render()`); await wait(300);
-  await scrollCheck('agenda at large text');
-  await js(`document.documentElement.style.fontSize = ''`); await js(`HSFApp.render()`); await wait(300);
-  await chrome.screenshot('parity-06-agenda-bottom');
-  for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(250); }
-  await click('#actionbar [data-act="step-next"]'); await wait(500);
+  await click('#actionbar [data-act="agenda-said"][data-v="yes"]'); await wait(500);
+  eq('  Yes: recorded', await js(`HSFApp.stopById(${J(sid)}).flow.agendaSaid`), 'YES');
 
   console.log('\n== MOIST: the moisture words ==');
   s = await screen();
@@ -237,9 +233,15 @@ try {
   /* The bar the owner saw on both pages (4.23 agenda and moisture): a text button over the red one. With an iPhone's
      34px home-indicator area it is taller than the old fixed 160px bottom padding, so the last lines sat under it and
      the end of the page bounced back up. Placement, with one button, was not affected, which matches the report. */
+  await scrollCheck('moisture');
+  await js(`document.documentElement.style.setProperty('--safe-b', '34px')`); await js(`HSFApp.render()`); await wait(300);
+  /* Measured on the iPhone-sized safe area (before round 2 the agenda page had set it already by this point). */
   const barH = await js(`Math.round(document.getElementById('actionbar').getBoundingClientRect().height)`);
   ok('  the cause, measured: this two-button bar is ' + barH + 'px on an iPhone-sized safe area, taller than the old fixed 160px padding', barH > 160, barH);
-  await scrollCheck('moisture');
+  await scrollCheck('moisture on an iPhone-sized safe area');
+  await js(`document.documentElement.style.fontSize = '125%'`); await js(`HSFApp.render()`); await wait(300);
+  await scrollCheck('moisture at large text');
+  await js(`document.documentElement.style.fontSize = ''`); await js(`HSFApp.render()`); await wait(300);
   await chrome.screenshot('parity-07-moisture');
   await click('#actionbar .btn--primary[data-act="rd-moisture"]'); await wait(500);
   s = await screen();
@@ -252,7 +254,8 @@ try {
   const target = Number(await js(`(document.querySelector('[data-of="0"]') || {}).textContent.split(' of ')[1]`));
   eq('  the counter starts at 0', await js(`Number(document.querySelector('.rd-counter input').value)`), 0);
   ok('  "0 of ' + target + '"', target > 0 && await js(`(document.querySelector('[data-of="0"]') || {}).textContent === '0 of ${target}'`));
-  ok('  nothing counted: the red button waits', mainLabel(s) === 'Count what you stack' && s.main[s.main.length - 1].off, s.main);
+  ok('  nothing counted: the red button waits, and says why', mainLabel(s) === '0 stacked' && s.main[s.main.length - 1].off &&
+    s.why[0] === 'Count what you stack first.', s);
   const first = Math.floor(target / 2), second = target - first;
   for (const n of [first, second]) {
     await js(`(function(){ var i = document.getElementById('rdload-${sid}-0'); i.value = '${n}'; return 1; })()`);
@@ -280,7 +283,8 @@ try {
   console.log('\n== PHOTO: clean up, then one tap opens the camera ==');
   s = await screen();
   eq('  Clean up, then take the after photo', s.h1, 'Clean up, then take the after photo');
-  ok('  the camera waits for the cleanup', mainLabel(s) === 'Clean up first' && s.main[s.main.length - 1].off, s.main);
+  ok('  the camera waits for the cleanup, and says so', mainLabel(s) === 'Take the after photo' && s.main[s.main.length - 1].off &&
+    s.why[0] === 'Tick “I cleaned up” first.', s);
   await click('[data-key="cleanup"]'); await wait(400);
   s = await screen();
   ok('  cleaned up: the red button opens the camera', mainLabel(s) === 'Take the after photo' &&
@@ -334,8 +338,9 @@ try {
   await click('.rd-choice[data-act="review-agreed"][data-v="link"]'); await wait(600);
   st = await stopNow(sid);
   /* driver-fixes-2: a customer who said yes to the review is asked for referrals next (here: No). */
-  ok('  ASKED + NEEDS_LINK recorded, on to the referral question', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'NEEDS_LINK' && st.flow.step === 'referral', st.result);
-  await click('#actionbar [data-act="rd-referral"][data-v="no"]'); await wait(500);
+  /* Owner round 2: a referral is asked only of a customer who reviewed; wanting the link texted is not a review yet. */
+  ok('  ASKED + NEEDS_LINK recorded, and no referral question (no review yet)', st.result.reviewOutcome === 'ASKED' && st.result.reviewDetail === 'NEEDS_LINK' &&
+    st.flow.step === 'complete', st.result);
   ok('  No: on to the last page', (await stopNow(sid)).flow.step === 'complete');
 
   console.log('\n== LAST: pull away, thank them, finish ==');
@@ -374,7 +379,8 @@ try {
   }
 
   console.log('\n== SHOWCUST: the customer\'s materials ==');
-  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.status = 'PENDING'; s.flow.step = 'payment'; HSFApp.saveShift(); location.hash = '#/stop/${sid}'; HSFApp.render(); return 1; })()`); await wait(500);
+  /* (The payment page has no Show customer chip any more: its code screen is the customer's. Opened from Show the result.) */
+  await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.status = 'PENDING'; s.flow.step = 'final'; HSFApp.saveShift(); location.hash = '#/stop/${sid}'; HSFApp.render(); return 1; })()`); await wait(500);
   await click('#main [data-show-customer]'); await wait(500);
   const mats = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-materials] [data-show-material]'), function (b) { return b.getAttribute('data-show-material'); }))`));
   eq('  their order, every package photo and every code', mats, ['order', 'pkg-FRESHMAN', 'pkg-SOPHOMORE', 'pkg-JUNIOR', 'qr-review', 'qr-venmo', 'qr-zelle']);
@@ -422,7 +428,7 @@ try {
   await wait(400);
   ok('  and I\'m parked is refused until the text is sent, in Practice too', await js(`!HSFApp.getShift().stops[0].flow.parked`));
   /* Finish it quickly, as a driver who skipped most of it would. */
-  await js(`(function(){ var st = HSFApp.getShift().stops[0]; st.flow.step = 'complete'; st.flow.pulledAway = true; st.result.payMethod = 'CASH'; st.result.reviewOutcome = 'ALREADY REVIEWED';
+  await js(`(function(){ var st = HSFApp.getShift().stops[0]; st.flow.step = 'complete'; st.flow.pulledAway = true; st.result.payMethod = 'CASH'; st.result.amountCollected = st.amountDue; st.result.reviewOutcome = 'ALREADY REVIEWED';
     HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(500);
   await click('#actionbar [data-act="finish-stop"]'); await wait(1200);
   s = await screen();

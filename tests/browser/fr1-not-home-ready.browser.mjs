@@ -230,8 +230,10 @@ try {
   await sleep(400);
   const vid = await screen();
   ok('the not-home page asks for the completion photo', /COMPLETION PHOTO TAKEN AND TEXTED/i.test(vid), vid.slice(0, 500));
-  const blocked = await chrome.eval(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.trim() : ''; })()`);
-  eq('  and he cannot move on without it', blocked, 'OFF Take the completion photo first');
+  const blocked = await chrome.eval(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); var w = document.querySelector('#actionbar .rd-why');
+    return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.trim() + (w ? ' / ' + w.textContent.trim() : '') : ''; })()`);
+  /* driver-walkthrough-fixes-1: the grey button names its action and says why under it. */
+  eq('  and he cannot move on without it', blocked, 'OFF Done, next / Take the completion photo first.');
   eq('he takes it and texts it', await tap('[data-act="flow-photo"][data-v="sent"]'), 'OK');
   await sleep(400);
   const open = await chrome.eval(`(function(){ var b = document.querySelector('#actionbar .btn--primary'); return b ? (b.disabled ? 'OFF ' : 'ON ') + b.innerText.trim() : ''; })()`);
@@ -243,17 +245,19 @@ try {
   eq('he stands at payment on the absent branch', await standAt(A, 'payment', false,
     { checks: { delivered: true, neat: true, cleanup: true, photo: true }, videoSent: true, photoSent: true }), 'OK');
   await sleep(400);
+  /* Owner round 2: the order says Venmo, so the Venmo code is up at once, full screen, for the customer. */
+  ok('the order says Venmo: its code is up at once, full screen', await chrome.eval(`!!document.querySelector('[data-pay-code="VENMO"] img.paycode-qr')`));
+  eq('  "Paying another way?"', await tap('[data-act="pay-method-change"]'), 'OK');
+  await sleep(400);
   const pay = await screen();
   ok('it asks how they paid', /How did .+ pay\?/i.test(pay), pay.slice(0, 300));
   for (const m of ['CASH', 'CHECK', 'VENMO', 'ZELLE']) ok('  ' + m + ' is offered', new RegExp('\\b' + m + '\\b', 'i').test(pay));
   eq('he picks VENMO', await tap('[data-act="pay-method"][data-v="VENMO"]'), 'OK');
   await sleep(400);
-  eq('  the Venmo code is one tap away', await tap('[data-act="qt-qrshow"][data-v="venmo"]'), 'OK');
-  await sleep(400);
-  const qr = await chrome.eval(`(function(){ var i = document.querySelector('img[src*="qr-venmo"]');
+  const qr = await chrome.eval(`(function(){ var i = document.querySelector('[data-pay-code] img[src*="qr-venmo"]');
     if (!i) return false; var r = i.getBoundingClientRect(); return r.width > 80; })()`);
-  ok('  and the Venmo QR is on screen to hand over', qr === true);
-  await chrome.eval(`(function(){ var c = document.querySelector('#modalActions button'); if (c) c.click(); return 1; })()`);
+  ok('  and the Venmo QR is on screen at once to hand over', qr === true);
+  eq('  Paid, continue', await tap('[data-act="pay-code-paid"]'), 'OK');
   await sleep(300);
   await chrome.screenshot('fr1-nothome-3-absent-payment-390');
 
@@ -274,7 +278,13 @@ try {
   eq('  he shows them', await tap('#actionbar [data-act="rd-shown"]'), 'OK');
   await sleep(300);
   eq('  and is back at payment', (await stopFor(A)).step, 'payment');
+  /* driver-walkthrough-fixes-1: a picked method folds to one line; Change brings the choices back. */
+  eq('he changes Venmo', await tap('[data-act="pay-method-change"]'), 'OK');
+  await sleep(300);
   eq('he records cash in hand', await tap('[data-act="pay-method"][data-v="CASH"]'), 'OK');
+  await sleep(300);
+  /* driver-walkthrough-fixes-1: and the amount he has, one tap. */
+  eq('  "I have the $..."', await tap('[data-act="rd-pay-exact"]'), 'OK');
   await sleep(300);
   eq('and continues', await tap('#actionbar [data-act="step-next"]'), 'OK');
   await sleep(400);
@@ -286,7 +296,7 @@ try {
   await sleep(400);
   eq('  what happened: they scanned the code', await tap('.rd-choice[data-act="review-agreed"][data-v="scanned"]'), 'OK');
   await sleep(400);
-  eq('  the referral question (driver-fixes-2): no', await tap('#actionbar [data-act="rd-referral"][data-v="no"]'), 'OK');
+  eq('  the referral question, at the end of the review step: no', await tap('#actionbar [data-act="rd-referral"][data-v="no"]'), 'OK');
   await sleep(400);
   eq('  pull away', await tap('#actionbar [data-act="flow-pulledaway"]'), 'OK');
   await sleep(300);
@@ -328,14 +338,11 @@ try {
   ok('  the knock and the text stay on the record', s4.knocked === true && s4.absentTextSent === true, s4);
   ok('  and the moved-on reason is gone from the issue', !/insufficient placement/i.test(String(s4.issue || '')), s4);
   const pl = await screen();
-  ok('  the agenda is what he says first', /Say this to/.test(pl), pl.slice(0, 400));
-  for (let i = 0; i < 5; i++) {
-    await tap('[data-act="flow-work-check"][data-key^="agenda_"][aria-pressed="false"]');
-    await sleep(250);
-  }
-  await tap('#actionbar [data-act="step-next"]');
+  /* Owner round 2: one question, "Did you say it?", with the agenda one tap away for a driver who never saw the door page. */
+  ok('  the agenda is what he says first', /Did you say it\?/.test(pl), pl.slice(0, 400));
+  await tap('#actionbar [data-act="agenda-said"][data-v="yes"]');
   await sleep(400);
-  eq('  the five agenda points said and Done, next: the moisture test (design order), then placement', (await stopFor(B)).step, 'moisture');
+  eq('  Yes: the moisture test (design order), then placement', (await stopFor(B)).step, 'moisture');
   await chrome.screenshot('fr1-nothome-6-movedon-back-390');
 
   console.log('\n== back and forth at the door loses nothing ==');

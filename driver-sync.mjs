@@ -186,6 +186,11 @@ export function stopSeedFromSnapshot(remoteStop) {
        A route downloaded by an older build simply lacks them; `paymentDue()`
        in app.js falls back to the amount, which is the same answer. */
     paymentObligation: remoteStop.payment_obligation || '',
+    /* How the customer said they would pay, as one of the phone's methods (round 2): VENMO / ZELLE / CASH / CHECK, else ''. */
+    payMethodKnown: (() => {
+      const p = String(remoteStop.payment_preference || '').toUpperCase();
+      return /VENMO/.test(p) ? 'VENMO' : /ZELLE/.test(p) ? 'ZELLE' : /CASH/.test(p) ? 'CASH' : /CHECK/.test(p) ? 'CHECK' : '';
+    })(),
     workKind: remoteStop.work_kind || '',
     service: unknownToBlank(s.service),
     expectedHome: unknownToBlank(s.expected_home),
@@ -385,8 +390,12 @@ export function pruneStaleLocalStops(local) {
    When the server offers a LATER day than the phone holds, the phone's own day is before today, and that old day
    was closed on this phone, there is nothing in progress to protect. Returns the plan to apply, with every stop
    of the old day set to go (started or not), or null when the usual rules apply. The closeout record, unsent
-   events and unsent messages are not in the shift; they have their own storage and survive. */
-export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed } = {}) {
+   events and unsent messages are not in the shift; they have their own storage and survive.
+
+   allowToday (driver-walkthrough-fixes-1): the driver closed TODAY's day and tapped "Prepare for <next day>" on Home.
+   That tap is the answer the automatic rule waits for, so a closed day dated today is replaced too. Never set by
+   an automatic sync. */
+export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, allowToday = false } = {}) {
   try {
     if (!plan || plan.action !== 'UPDATE_AVAILABLE' || !plan.differentRoute) return null;
     const lr = (local && local.sharedRoute) || null;
@@ -396,7 +405,7 @@ export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed }
     const remoteDate = String(rr.route_date || '');
     const DATE = /^\d{4}-\d{2}-\d{2}$/;
     if (!DATE.test(localDate) || !DATE.test(remoteDate) || !DATE.test(String(today || ''))) return null;
-    if (!(localDate < remoteDate) || !(localDate < String(today))) return null;
+    if (!(localDate < remoteDate) || !(localDate < String(today) || (allowToday && localDate === String(today)))) return null;
     if (typeof dayClosed !== 'function' || !dayClosed(lr.route_id || lr.routeId || '')) return null;
     const remoteOrders = new Set((remote.stops || []).map(syncKeyRemote));
     return Object.assign({}, plan, {

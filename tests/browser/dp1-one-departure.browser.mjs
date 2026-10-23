@@ -148,7 +148,9 @@ try {
   eq('ONE tap: Go', await tap('#actionbar .btn--primary'), 'OK');
   await wait(3500);
   eq('  nothing else is asked', await modal(), '');
-  ok('  and the driver is on the route', (await hash()).indexOf('#/stops') === 0, await hash());
+  /* driver-walkthrough-fixes-1: GO lands on the next stop (its arrival-time text), not the stop list. */
+  /* (A fixture stop with an unfinished card opens on its card first, exactly as "Go to <name>" does.) */
+  ok('  and the driver is on the route, at the next stop', /^#\/(stop|stopedit)\//.test(await hash()), await hash());
   const afterGo = await api('/api/driver/readiness?date=' + D1, { token: A.token });
   eq('that one tap recorded the departure on the server', afterGo.data.departed, true);
   ok('  at the time of the tap', Math.abs(Date.parse(afterGo.data.departed_at) - tapAt) < 5000, { at: afterGo.data.departed_at, tapAt });

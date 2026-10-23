@@ -130,7 +130,10 @@ try {
   await click('#actionbar [data-act="start-driving"]'); await wait(900);
   s = await screen();
   eq('  Drive to <name>', s.h1, 'Drive to ' + NAME);
-  ok('  the old PARK FIRST words', /Drive until you are about 2–3 houses away\. Pull over and park safely, out of the road\./.test(s.text), s.text.slice(0, 500));
+  /* Owner round 2: the "2-3 houses away" line is gone from the hand-off to the map app; the order check stays. */
+  ok('  no "2-3 houses" line with the map; check the order before you pull up', !/2–3 houses/.test(s.text) && /Check the order before you pull up\./.test(s.text), s.text.slice(0, 500));
+  ok('  one map button (his map app) and the other two one tap away, Apple Maps among them',
+    await js(`!!document.querySelector('.rd-nav [data-nav-app]') && /Apple Maps/.test(document.querySelector('.rd-nav').innerText) && /Google Maps/.test(document.querySelector('.rd-nav').innerText) && /Waze/.test(document.querySelector('.rd-nav').innerText)`));
   const check = await js(`(document.querySelector('[data-order-check]') || {}).innerText || ''`);
   ok('  the order check: the package and count, stacked, where', /Deliver:\s*1×? ?Junior, about \d+ pieces/.test(check) && /How:\s*Stacked/.test(check) && /Where:\s*Lower veranda/.test(check), check);
   eq('  and what they owe, the fee said', await js(`(document.querySelector('[data-owes-line]') || {}).textContent`),
@@ -146,6 +149,10 @@ try {
   s = await screen();
   ok('  Cash: the amount received is asked in sight, not folded', await js(`(function(){ var i = document.querySelector('input[data-bind$=".result.amountCollected"]'); return !!i && i.offsetParent !== null && !i.closest('details'); })()`));
   ok('  "I have the ' + $(total) + '" is one tap', new RegExp('I have the \\' + $(total)).test(s.text), s.text.slice(0, 600));
+  /* Owner 2026-10-22 (Mr. Bollingham): the one tap is the frozen customer total, and the line under it says what is in it. */
+  const split = await js(`(document.querySelector('[data-pay-exact] [data-pay-breakdown]') || {}).textContent || ''`);
+  ok('  under "I have the ' + $(total) + '": "' + split + '" (the product + the accepted long-distance fee)',
+    new RegExp('^\\' + $(wood) + ' .*Junior.* \\+ \\$20\\.00 long-distance fee$').test(split), split);
   await chrome.screenshot('fixes2-2-payment');
   await click('[data-act="rd-pay-exact"]'); await wait(400);
   eq('  and fills in exactly what is owed', await js(`HSFApp.stopById(${J(sid)}).result.amountCollected`), (total / 100).toFixed(2));
@@ -163,57 +170,79 @@ try {
   ok('  Amount due is the same total, and the fee is listed', new RegExp('Delivery fee\\s*\\$20\\.00', 'i').test(shown) && new RegExp('Amount due\\s*\\' + $(total), 'i').test(shown), shown);
   await click('#zoomView'); await wait(300);
 
-  console.log('\n== REFER: asked only after a yes to the review ==');
+  console.log('\n== REFER: asked only after a yes to the review; the answer at the door, the note after pulling away ==');
+  /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the referral note opened Messages at the door, one screen
+     before "pull away before you touch the phone". The question is now the end of the review step (Yes / No, and who),
+     and the note is offered on the last page, after pulling away, with the thank-you text. */
   await setStep(sid, 'review'); await wait(300);
   await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(400);
-  const noRef = JSON.parse(await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var d = s.result.reviewDetail; s.result.reviewDetail = 'NO_COMMIT';
-    var seq = HSFApp.stepSequenceForTest(s); s.result.reviewDetail = d; return JSON.stringify(seq); })()`));
-  ok('  "They didn\'t say yes": no referral step', noRef.indexOf('referral') === -1, noRef);
-  const absentSeq = JSON.parse(await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var p = s.flow.present, rs = s.reviewStatus;
-    s.flow.present = false; s.reviewStatus = 'ALREADY'; var a = HSFApp.stepSequenceForTest(s); s.reviewStatus = 'ASK'; var b = HSFApp.stepSequenceForTest(s);
-    s.flow.present = p; s.reviewStatus = rs; return JSON.stringify([a, b]); })()`));
-  ok('  nobody home with a review on file: the note by text (a referral step); without one, none',
-    absentSeq[0].indexOf('referral') !== -1 && absentSeq[1].indexOf('referral') === -1, absentSeq);
+  const seqs = JSON.parse(await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var p = s.flow.present, rs = s.reviewStatus;
+    s.flow.present = false; s.reviewStatus = 'ALREADY'; var a = HSFApp.stepSequenceForTest(s); s.flow.present = p; s.reviewStatus = rs;
+    var b = HSFApp.stepSequenceForTest(s); return JSON.stringify([a, b]); })()`));
+  ok('  never a referral PAGE (the step count is known before the stop starts)', seqs.every((q) => q.indexOf('referral') === -1), seqs);
+  /* Owner round 2 (his latest word): the referral question only for a customer who REVIEWED, at the door, after the
+     review; only the answer is recorded there. The text goes with the thank-you, after pulling away. */
+  await click('.rd-choice[data-act="review-agreed"][data-v="link"]'); await wait(600);
+  ok('  they want the review link (not reviewed yet): no referral question', (await screen()).h1 !== 'Ask Richard to refer friends' && (await stopNow(sid)).flow.step === 'complete');
+  await setStep(sid, 'review', 's.result.reviewOutcome = "ASKED"; s.result.reviewDetail = "";'); await wait(300);
   await click('.rd-choice[data-act="review-agreed"][data-v="scanned"]'); await wait(600);
   let st = await stopNow(sid);
-  eq('  they scanned the code: the referral step is next', st.flow.step, 'referral');
+  eq('  they scanned the review code: the referral question, inside the review step', st.flow.step, 'review');
   s = await screen();
   eq('  Ask <name> to refer friends', s.h1, 'Ask Richard to refer friends');
   ok('  in the owner\'s words', /“Would you be willing to refer us to your friends\? If so, we can send you our contact information\.”/.test(s.text), s.text.slice(0, 400));
-  ok('  Yes / No', mainLabel(s) === 'Yes, send them our information' && /\bNo\b/.test(s.text));
+  ok('  Yes / No, and who they named (optional)', mainLabel(s) === 'Yes' && /\bNo\b/.test(s.text) && await js(`!!document.querySelector('input[data-bind$=".flow.referralWho"]')`));
+  ok('  no note and no Text button at the door', !(await js(`!!document.querySelector('textarea[data-bind$=".flow.referralText"], [data-act="rd-referral-text"]')`)));
   await chrome.screenshot('fixes2-3-referral-ask');
-  await click('#actionbar [data-act="rd-referral"][data-v="yes"]'); await wait(500);
-  const note = await js(`(document.querySelector('textarea[data-bind="stop.${sid}.flow.referralText"]') || {}).value || ''`);
-  ok('  the note: our contact information to share, what HSF is, the website and the phone, nothing about the driver',
-    /Here’s our contact information\. Would you be willing to share this with a couple friends\?/.test(note) &&
-    /high school students delivering seasoned firewood, stacked/.test(note) && /highschoolfirewood\.com/.test(note) && /\(404\) 698-1463/.test(note) &&
-    !/Gunnar|Zzmiley|referred|mention/i.test(note) && !/discount|% off|percent/i.test(note) && note.indexOf('—') === -1 && !/barn/i.test(note), note);
-  await chrome.screenshot('fixes2-4-referral-note');
-  await click('#actionbar [data-act="rd-referral-text"]'); await wait(800);
-  const refSms = await js(`JSON.stringify([(window.__sms || []).slice(-1)[0] || '', HSFApp.lastSmsUrl ? HSFApp.lastSmsUrl() : ''])`);
-  ok('  Text opens Messages with the note filled in', JSON.parse(refSms).some((u) => /^sms:\d+[?&]body=Hi%20/.test(u || '')), refSms.slice(0, 300));
-  await click('#actionbar [data-act="rd-referral"][data-v="sent"]'); await wait(800);
+  const smsAtDoor = await js(`(window.__sms || []).length`);
+  await click('#actionbar [data-act="rd-referral"][data-v="yes"]'); await wait(800);
   st = await stopNow(sid);
-  ok('  "I sent it": recorded, on to the last page', st.flow.referralAnswer === 'SENT' && st.flow.step === 'complete', st.flow);
-  if (sharedStop) {
-    await wait(2500);
-    const n = sql(`SELECT json_extract(event_payload_json, '$.kind') || '|' || json_extract(event_payload_json, '$.answer') || '|' || json_extract(event_payload_json, '$.sent') FROM completion_events WHERE route_stop_id = ${lit(sharedStop)} AND event_type = 'NOTE' LIMIT 1`);
-    eq('  the server holds the referral ask and the answer', n, 'REFERRAL_ASK|YES|1');
-  }
+  ok('  Yes: recorded, nothing opened, on to pulling away', st.flow.referralAnswer === 'YES' && st.flow.step === 'complete' && (await js(`(window.__sms || []).length`)) === smsAtDoor, st.flow);
 
-  console.log('\n== DONE: pull away, thank them, then the route ==');
+  console.log('\n== DONE: pull away, thank them (and the referral note), then the route ==');
   s = await screen();
   ok('  Pull away first, in the old words', /Pull a few houses away and park safely, out of the customer’s direct view, before you touch the phone\./.test(s.text) &&
     mainLabel(s) === 'I have pulled away and parked safely', s.text.slice(0, 300));
   await click('#actionbar [data-act="flow-pulledaway"]'); await wait(400);
   s = await screen();
   ok('  then the thank-you, with the payment recorded', s.h1 === 'Text Richard thank you' && new RegExp('Payment recorded: CASH \\' + $(total)).test(s.text), s.text.slice(0, 400));
+  const note = await js(`(document.querySelector('[data-referral-text] textarea[data-bind="stop.${sid}.flow.referralText"]') || {}).value || ''`);
+  ok('  and the referral note on the same page: our contact information to share, what HSF is, the website and the phone, nothing about the driver',
+    /Here’s our contact information\. Would you be willing to share this with a couple friends\?/.test(note) &&
+    /high school students delivering seasoned firewood, stacked/.test(note) && /highschoolfirewood\.com/.test(note) && /\(404\) 698-1463/.test(note) &&
+    !/Gunnar|Zzmiley|referred|mention/i.test(note) && !/discount|% off|percent/i.test(note) && note.indexOf('—') === -1 && !/barn/i.test(note), note);
+  await chrome.screenshot('fixes2-4-referral-note');
+  await click('[data-referral-text] [data-act="rd-referral-text"]'); await wait(800);
+  const refSms = await js(`JSON.stringify([(window.__sms || []).slice(-1)[0] || '', HSFApp.lastSmsUrl ? HSFApp.lastSmsUrl() : ''])`);
+  ok('  Text opens Messages with the note filled in', JSON.parse(refSms).some((u) => /^sms:\d+[?&]body=Hi%20/.test(u || '')), refSms.slice(0, 300));
+  await click('[data-key="referralSent"]'); await wait(800);
+  st = await stopNow(sid);
+  ok('  "I sent our information": recorded, still on the last page', st.flow.referralAnswer === 'SENT' && st.flow.step === 'complete', st.flow);
+  if (sharedStop) {
+    await wait(2500);
+    const n = sql(`SELECT group_concat(x, ',') FROM (SELECT json_extract(event_payload_json, '$.kind') || '|' || json_extract(event_payload_json, '$.answer') || '|' || json_extract(event_payload_json, '$.sent') AS x FROM completion_events WHERE route_stop_id = ${lit(sharedStop)} AND event_type = 'NOTE' ORDER BY server_received_at, rowid)`);
+    eq('  the server holds the answer at the door, then the note sent', n, 'REFERRAL_ASK|YES|0,REFERRAL_ASK|YES|1');
+  }
+  /* No review, no referral text (owner round 2). */
+  const reviewed = JSON.parse(await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var keep = JSON.stringify({ d: s.result.reviewDetail, ra: s.flow.referralAnswer });
+    s.result.reviewDetail = 'NEEDS_LINK'; s.flow.referralAnswer = 'YES'; HSFApp.render();
+    var out = { note: !!document.querySelector('[data-referral-text]') };
+    var k = JSON.parse(keep); s.result.reviewDetail = k.d; s.flow.referralAnswer = k.ra; HSFApp.saveShift(); HSFApp.render(); return JSON.stringify(out); })()`));
+  ok('  a customer who has not reviewed gets no referral text', !reviewed.note, reviewed);
   await click('#actionbar [data-act="finish-stop"]'); await wait(1500);
   s = await screen();
   ok('  the last stop done: head back to the barn, with the map', /Head back to the barn/.test(s.text) &&
     await js(`!!document.querySelector('#main a[href*="Timber%20Ridge"], #main a[href*="Timber+Ridge"]')`), s.text.slice(0, 400));
   eq('  and Finish the day', mainLabel(s), 'Finish the day');
   await chrome.screenshot('fixes2-5-done-barn');
+  /* Finish the day's cash page (owner 2026-10-22): the exact cash, the fee included, and what is in it. */
+  await click('#actionbar [data-act="goto-endroute"]'); await wait(1200);
+  await click('#actionbar [data-act="confirm-return-barn"]'); await wait(1800);
+  const cashPage = JSON.parse(await js(`JSON.stringify({ h1: (document.querySelector('#main h1') || {}).textContent,
+    total: (document.querySelector('[data-cash-total]') || { getAttribute: function () { return ''; } }).getAttribute('data-cash-total'),
+    split: (document.querySelector('[data-handover-split]') || {}).textContent || '' })`));
+  ok('  Finish the day, cash: the total to hand in is ' + $(total) + ', with "' + cashPage.split + '"', cashPage.h1 === 'Cash to hand in' &&
+    '$' + cashPage.total === $(total) && /\+ \$20\.00 long-distance fee$/.test(cashPage.split), cashPage);
   console.log('\n== PRACTICE: the on-my-way text is shown and required (practice-eta-1) ==');
   await setToday(null);
   await js(TICK_GEAR_JS);

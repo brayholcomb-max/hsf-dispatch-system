@@ -238,7 +238,8 @@ try {
         .map(function(e){ return e.getAttribute('data-act'); });
       return { text: t, acts: acts };
     })()`);
-    ok('it asks where they ended up', /where did you end up/i.test(seen.text), seen.text.slice(0, 200));
+    /* driver-walkthrough-fixes-1 (owner 2026-10-22): Finish the day is one task per page; page 1 is "Where are you?". */
+    ok('it asks where they ended up (step 1 of 4, Where are you?)', /Step 1 of 4/.test(seen.text) && /Where are you\?/.test(seen.text), seen.text.slice(0, 200));
     ok('  the barn is offered', seen.acts.indexOf('confirm-return-barn') !== -1, seen.acts);
     ok('  and so is a hand-off', seen.acts.indexOf('confirm-return-handoff') !== -1, seen.acts);
     ok('  and it tells them when to tap it',
@@ -249,8 +250,7 @@ try {
       var b = document.querySelector('[data-act="finish-day"]');
       return b ? { present: true, disabled: b.disabled === true || b.hasAttribute('disabled') } : { present: false };
     })()`);
-    ok('FINISH DAY is visible', fin.present, fin);
-    eq('  but not yet available', fin.disabled, true);
+    ok('FINISH DAY is not offered yet: the return is the one next action', !fin.present || fin.disabled, fin);
     ok('the RETURN NEEDED state was photographed',
        !!(await chrome.screenshot('finish-day-1-return-needed')));
   }
@@ -261,8 +261,7 @@ try {
       var b = document.querySelector('[data-act="clear-shift"]');
       return b ? { present: true, disabled: b.disabled === true || b.hasAttribute('disabled') } : { present: false };
     })()`);
-    ok('the clear button exists', clear.present, clear);
-    eq('  and is not available', clear.disabled, true);
+    ok('clearing is not available before the day is closed', !clear.present || clear.disabled, clear);
 
     /* THE RENDER GUARD IS NOT THE GUARD. Somebody who reaches the action
        directly — a stale bundle, a deep link, a future refactor — must be
@@ -315,17 +314,17 @@ try {
        /back at the barn/i.test(st.text), st.text.slice(0, 300));
   }
 
-  console.log('\n== FINISH DAY still waits for the closeout checklist ==');
+  console.log('\n== FINISH DAY still waits for the cash and the gear ==');
   {
     const fin = await chrome.eval(`(function(){
       var b = document.querySelector('[data-act="finish-day"]');
-      return { disabled: !!(b && (b.disabled || b.hasAttribute('disabled'))),
+      return { present: !!b, disabled: !!(b && (b.disabled || b.hasAttribute('disabled'))),
+               cash: !!document.querySelector('[data-act="finish-cash"], [data-act="cash-text-lyle"]'),
                text: document.body.innerText || '' };
     })()`);
-    eq('still not available', fin.disabled, true);
-    /* DP1: one closeout state, the return list, named item by item on the FINISH card itself. */
-    ok('  and it names what is missing, each with its answer', /still to hand over/i.test(fin.text) &&
-       /TAP WHEN HANDED OVER: HSF shirt returned/.test(fin.text), fin.text.slice(0, 600));
+    ok('still not available: step 2, the cash', (!fin.present || fin.disabled) && /Step 2 of 4/.test(fin.text) && /Cash to hand in/.test(fin.text), fin.text.slice(0, 300));
+    /* DP1: one closeout state, the return list. driver-walkthrough-fixes-1: one page per thing, each answered there. */
+    ok('  and the page has its answer', fin.cash, fin.text.slice(0, 600));
     ok('  with no second, phone-only closeout list anywhere on the screen',
        !/Closeout checklist/.test(fin.text) &&
        (await chrome.eval(`document.querySelectorAll('[data-act="toggle-end"]').length`)) === 0);
@@ -338,14 +337,16 @@ try {
      ================================================================ */
   console.log('\n== the day closes at a barn with no signal ==');
   {
-    /* Answer the return list the way a driver does: one tap per item, on the FINISH card (DP1). */
-    for (let i = 0; i < 12; i++) {
-      const r = await chrome.eval(`(function(){
-        var b = document.querySelector('[data-act="rdy-return"]'); if (!b) return 'none'; b.click(); return 'tap'; })()`);
-      if (r === 'none') break;
-      await wait(500);
+    /* Answer the return list the way a driver does, page by page (driver-walkthrough-fixes-1): the cash, then each piece
+       of gear returned, then the time page. */
+    await chrome.eval(`(function(){ var b = document.querySelector('[data-act="finish-cash"]'); if (b) b.click(); return 1; })()`);
+    await wait(1500);
+    for (const k of ['HSF_SHIRT', 'MOISTURE_METER', 'EXTRA_WOOD']) {
+      await chrome.eval(`(function(){ var b = document.querySelector('[data-act="finish-gear"][data-key="${k}"][data-v="RETURNED"]'); if (b) b.click(); return 1; })()`);
+      await wait(700);
     }
-    await wait(600);
+    await chrome.eval(`(function(){ var b = document.querySelector('[data-act="finish-gear-next"]'); if (b) b.click(); return 1; })()`);
+    await wait(1200);
 
     /* THE BARN HAS NO SIGNAL. This is the ordinary case, not the edge case.
 
@@ -375,7 +376,8 @@ try {
     ok('  with the return it was given', st.record && st.record.return_kind === 'BARN', st.record);
     ok('  and it has not synced', !!(st.record && !st.record.synced_at), st.record);
     ok('the driver is told it is closed here and waiting',
-       /WAITING TO SYNC/i.test(st.text), st.text.slice(0, 400));
+       /Day closed/.test(st.text) && /saved on this phone/i.test(st.text) &&
+       (await chrome.eval(`!!document.querySelector('[data-close-sync="waiting"]')`)), st.text.slice(0, 400));
     ok('  and told they can put the phone away',
        /close the app|on its own/i.test(st.text), st.text.slice(0, 500));
     /* THE STATUS IS A LABEL, NOT PROSE. A shouted sentence in a paragraph is

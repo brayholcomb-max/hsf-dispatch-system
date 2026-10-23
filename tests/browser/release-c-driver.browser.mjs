@@ -170,29 +170,23 @@ try {
     s.flow.cardReviewed = true; s.flow.step = 'navigate'; s.flow.far = 'navigate'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(sid)}; HSFApp.render(); return 1; })()`);
   await wait(400);
   await click('#actionbar [data-act="rd-parked"]'); await wait(500);
-  /* driver-parity-1 (owner 2026-10-20): first the door (knock, say who you are), then the agenda. */
-  eq('"I\'m parked" lands on the door: knock and say who you are', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'door');
-  await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
-  eq('  they answered: the agenda (said at the door, before anything else)', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'agenda');
-  const ag = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-say="agenda"]'); if (!b) return null;
-    var imp = b.querySelector('.rd-tick--standout'); var flag = imp && imp.querySelector('.rd-tick-flag');
-    return { head: (document.querySelector('#main h1') || {}).textContent, rows: b.querySelectorAll('.rd-tick').length,
-      placementTap: !!document.querySelector('[data-act="rd-placement"]'),
-      flag: flag ? { text: flag.textContent, size: parseFloat(getComputedStyle(flag).fontSize), color: getComputedStyle(flag).color } : null,
-      impBorder: imp ? parseFloat(getComputedStyle(imp).borderLeftWidth) : 0, impKey: imp ? imp.getAttribute('data-key') : null,
-      others: b.querySelectorAll('.rd-tick--standout').length }; })())`));
-  ok('  headed "Say this to" the customer, five tick rows', !!ag && /^Say this to /.test(ag.head) && ag.rows === 5, ag);
-  ok('  the agenda is its own page: no placement tap on it yet', !!ag && !ag.placementTap, ag);
-  ok('  the payment point stands out (red, a 3px border, labelled), and only it', !!ag && ag.impKey === 'agenda_payment' && !!ag.flag &&
-    /WHEN THEY PAY/.test(ag.flag.text) && ag.flag.color === 'rgb(186, 12, 47)' && ag.impBorder >= 3 && ag.others === 1, ag);
-  ok('no sideways scroll on the agenda at 390', !(await hScroll()));
+  /* Owner walkthrough round 2 (2026-10-22): the door page shows the one agenda statement, big, before he walks up; the
+     agenda page asks one question, "Did you say it?", Yes or No, recorded. */
+  eq('"I\'m parked" lands on the door', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'door');
+  const door = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-agenda-statement]');
+    return b ? { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize) } : null; })())`));
+  ok('  the door shows the owner\'s agenda statement, big (24px or more), before he walks up', !!door &&
+    /In order to make the best use of your time/.test(door.text) && /we.ll collect payment/.test(door.text) && door.size >= 24, door);
+  ok('no sideways scroll on the door at 390', !(await hScroll()));
   await chrome.screenshot('release-c-agenda-390');
-  for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment']) { await click('[data-key="' + k + '"]'); await wait(300); }
-  ok('  four of five ticks: still on the agenda, the button still grey', await js(`HSFApp.stopById(${J(sid)}).flow.step`) === 'agenda' &&
-    await js(`!!document.querySelector('#actionbar .btn--primary[disabled]')`));
-  await click('[data-key="agenda_works"]'); await wait(400);
-  await click('#actionbar [data-act="step-next"]'); await wait(500);
-  eq('  the fifth tick and Done, next: on to the moisture test (design order)', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'moisture');
+  await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
+  eq('  they answered: the agenda question (before anything else)', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'agenda');
+  const ag = JSON.parse(await js(`JSON.stringify({ head: (document.querySelector('#main h1') || {}).textContent,
+    yes: !!document.querySelector('#actionbar [data-act="agenda-said"][data-v="yes"]'), no: !!document.querySelector('#actionbar [data-act="agenda-said"][data-v="no"]'),
+    ticks: document.querySelectorAll('#main .rd-tick').length, placementTap: !!document.querySelector('[data-act="rd-placement"]') })`));
+  ok('  one question, "Did you say it?", Yes / No, no script and no ticks', ag.head === 'Did you say it?' && ag.yes && ag.no && ag.ticks === 0 && !ag.placementTap, ag);
+  await click('#actionbar [data-act="agenda-said"][data-v="yes"]'); await wait(500);
+  eq('  Yes: recorded, on to the moisture test (design order)', [await js(`HSFApp.stopById(${J(sid)}).flow.step`), await js(`HSFApp.stopById(${J(sid)}).flow.agendaSaid`)], ['moisture', 'YES']);
   ok('  the moisture words are the app\'s own', /We try to differentiate ourselves/.test(await mainText()));
   await click('#actionbar .btn--primary[data-act="rd-moisture"]'); await wait(500);
   eq('  then placement, its own one tap', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'placement');
@@ -201,7 +195,9 @@ try {
   eq('  and placement moves on to the count', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'count');
 
   console.log('\n== 4. the review is asked on the last trip only ==');
-  const stepsOf = (later) => js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = ${later ? 'true' : 'false'}; HSFApp.saveShift();
+  /* Each is a different stop shape from its first page, so the step total the stop showed so far is dropped
+     (driver-walkthrough-fixes-1 keeps a total from moving mid-stop). */
+  const stepsOf = (later) => js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = ${later ? 'true' : 'false'}; delete s.flow.stepTotal; HSFApp.saveShift();
     s.flow.step = 'payment'; HSFApp.render(); return JSON.stringify([Array.prototype.map.call(document.querySelectorAll('#actionbar .btn--primary'), function (b) { return b.getAttribute('data-act'); }),
       (document.querySelector('#main .rd-step') || {}).textContent || '']); })()`).then((x) => JSON.parse(x));
   await render('#/stop/' + sid); await wait(300);
@@ -243,18 +239,20 @@ try {
   await everyPictureOpens('the upgrade choices');
   eq('  looking at a picture picks nothing', await js(`(HSFApp.stopById(${J(sid)}).change || {}).newPkg || null`), null);
   console.log('\n== 6. an earlier trip says payment is on the last trip (coordinator walk, 10/17) ==');
+  /* Round 2 (owner walkthrough 2026-10-22): the agenda is one big statement on the door page, said before he walks up;
+     the agenda page only asks "Did you say it?". The last-trip payment wording is in that statement. */
   const agendaWords = async (later) => {
-    await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = ${later ? 'true' : 'false'}; s.flow.step = 'agenda'; s.flow.far = 'agenda';
+    await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = ${later ? 'true' : 'false'}; s.flow.step = 'door'; s.flow.far = 'door';
       HSFApp.saveShift(); location.hash = '#/stop/' + ${J(sid)}; HSFApp.render(); return 1; })()`);
     await wait(400);
-    const p4 = await js(`((document.querySelector('.rd-tick[data-key="agenda_payment"] .rd-tick-txt') || {}).innerText || '').replace(/\\s+/g, ' ')`);
-    return { p4: p4, ex: p4, imp: await js(`!!document.querySelector('.rd-tick--standout[data-key="agenda_payment"]')`) };
+    const p4 = await js(`((document.querySelector('[data-agenda-statement]') || {}).innerText || '').replace(/\\s+/g, ' ')`);
+    return { p4: p4, big: await js(`!!document.querySelector('.rd-say--big[data-agenda-statement]')`) };
   };
   const early = await agendaWords(true);
-  ok('on a trip after which another trip follows, point 4 says payment is collected on the last trip, still standing out',
-    /we.ll collect payment on the last trip/.test(early.p4) && early.imp && !/after you.re 100% satisfied, we.ll collect payment\./.test(early.p4), early);
+  ok('on a trip after which another trip follows, the door statement says payment is collected on the last trip, big',
+    /we.ll collect payment on the last trip/.test(early.p4) && early.big && !/after you.re 100% satisfied, we.ll collect payment\./.test(early.p4), early);
   const last = await agendaWords(false);
-  ok('the last (paying) trip keeps the ordinary words', /after you.re 100% satisfied, we.ll collect payment\./.test(last.p4) && last.imp, last);
+  ok('the last (paying) trip keeps the ordinary words', /after you.re 100% satisfied, we.ll collect payment\./.test(last.p4) && last.big, last);
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.step = 'count'; HSFApp.saveShift(); return 1; })()`);
 
   console.log('\n== 7. the wheelbarrow and the strap ticked the evening before count for that route day ==');
@@ -277,7 +275,8 @@ try {
   console.log('\n== 8. the day\'s summary never says [LOCATION] ==');
   await js(`(function(){ var s = HSFApp.getShift(); s.returningTo = ''; HSFApp.saveShift(); return 1; })()`);
   await render('#/endroute'); await wait(500);
-  const endText = await mainText();
+  /* driver-walkthrough-fixes-1: the end-of-day update is in the folded day summary. */
+  const endText = await js(`(document.querySelector('[data-day-summary]') || {}).textContent || ''`);
   ok('with no return place typed, the route-complete message says "Returning to: the barn"', /Returning to: the barn/.test(endText) && !/\[LOCATION\]/.test(endText), endText.slice(0, 600));
 
   await render('#/home'); await wait(400);

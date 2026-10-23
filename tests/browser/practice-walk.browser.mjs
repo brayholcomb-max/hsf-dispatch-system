@@ -102,9 +102,8 @@ try {
   await click('#actionbar [data-act="rd-parked"]'); await wait(500);
   s = await screen(); eq('  the door', s.h1, 'Walk to the door'); await snap('door');
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
-  s = await screen(); eq('  the agenda', s.h1, 'Say this to Sam'); await snap('agenda');
-  for (const k of ['agenda_time', 'agenda_truck', 'agenda_where', 'agenda_payment', 'agenda_works']) { await click('[data-key="' + k + '"]'); await wait(200); }
-  await click('#actionbar [data-act="step-next"]'); await wait(400);
+  s = await screen(); eq('  the agenda: one question (owner round 2)', s.h1, 'Did you say it?'); await snap('agenda');
+  await click('#actionbar [data-act="agenda-said"][data-v="yes"]'); await wait(400);
   s = await screen(); eq('  the moisture test', s.h1, 'Let them test the wood'); await snap('moisture');
   await click('#actionbar .btn--primary[data-act="rd-moisture"]'); await wait(400);
   s = await screen(); eq('  placement', s.h1, 'Put the wood where Sam showed you'); await snap('placement');
@@ -127,20 +126,25 @@ try {
   s = await screen(); eq('  show the result', s.h1, 'Show Sam the finished wood'); await snap('show-result');
   await click('#actionbar [data-act="rd-shown"]'); await wait(400);
   await click('.rd-choice[data-v="CASH"]'); await wait(300);
+  /* driver-walkthrough-fixes-1: cash needs the amount he has, one tap. */
+  ok('  cash: the one tap "I have the $..." is required before Paid in cash', (await screen()).main.slice(-1)[0].off);
+  await click('[data-act="rd-pay-exact"]'); await wait(300);
   await snap('payment');
   await click('#actionbar [data-act="step-next"]'); await wait(400);
   s = await screen(); eq('  the review', s.h1, 'Ask for a review'); await snap('review');
   await click('#actionbar .btn--primary[data-act="rd-review"]'); await wait(300);
   await click('.rd-choice[data-act="review-agreed"][data-v="scanned"]'); await wait(400);
   s = await screen(); eq('  the referral question (they reviewed)', s.h1, 'Ask Sam to refer friends'); await snap('referral-ask');
+  /* driver-walkthrough-fixes-1: only the answer at the door; the note is texted after pulling away, with the thank-you. */
   await click('#actionbar [data-act="rd-referral"][data-v="yes"]'); await wait(300);
-  await click('#actionbar [data-act="rd-referral-text"]'); await wait(400);
-  ok('  the referral note is copied in Practice, nothing opens', /Here’s our contact information/.test(await js(`(window.__clip || []).slice(-1)[0] || ''`)) && (await js(`(window.__sms || []).length`)) === 0);
-  await snap('referral-note');
-  await click('#actionbar [data-act="rd-referral"][data-v="sent"]'); await wait(400);
   s = await screen(); eq('  pull away first', s.h1, 'Pull away first'); await snap('pull-away');
   await click('#actionbar [data-act="flow-pulledaway"]'); await wait(300);
   s = await screen(); eq('  the thank-you text', s.h1, 'Text Sam thank you');
+  /* Owner round 2: Sam reviewed (scanned) and said yes, so our contact note goes with the thank-you, after pulling away. */
+  await click('[data-act="rd-referral-text"]'); await wait(400);
+  ok('  the referral note, on the same last page, is copied in Practice, nothing opens', /Here’s our contact information/.test(await js(`(window.__clip || []).slice(-1)[0] || ''`)) && (await js(`(window.__sms || []).length`)) === 0);
+  await snap('referral-note');
+  await click('[data-key="referralSent"]'); await wait(400);
   await click('#actionbar [data-act="rd-thanks-text"]'); await wait(400);
   ok('  the thank-you is copied in Practice, nothing opens', /^Thank you, Mr\. Carter/.test(await js(`(window.__clip || []).slice(-1)[0] || ''`)) && (await js(`(window.__sms || []).length`)) === 0);
   await click('[data-key="thankYouSent"]'); await wait(300);

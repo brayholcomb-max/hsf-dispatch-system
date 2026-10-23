@@ -166,7 +166,7 @@ export const onRequestGet = handler(async (context) => {
             s.planned_arrival_min, s.planned_departure_min,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
-            o.customer_name AS live_customer_name, o.title AS live_title,
+            o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -484,6 +484,9 @@ export const onRequestGet = handler(async (context) => {
              payment record, and used to show "Payment: UNPAID $295.00" for a stop that was paid. The recorded method
              and verified amount are sent for a stop that is done, so the phone shows what HSF has, or nothing; it
              never invents UNPAID. Null for a stop still to do and for a done stop with no payment row. */
+          /* HOW THE CUSTOMER SAID THEY WOULD PAY (owner walkthrough round 2, 2026-10-22): a Venmo or Zelle customer's
+             code opens full screen the moment the driver reaches payment. Read live from the order. */
+          payment_preference: s.payment_preference ? String(s.payment_preference).toUpperCase().trim() : null,
           recorded_payment: (isDone && s.pay_method)
             ? { method: String(s.pay_method).toUpperCase(),
                 verified_amount_cents: s.pay_verified_cents === null || s.pay_verified_cents === undefined

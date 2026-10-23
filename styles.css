@@ -1056,7 +1056,7 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 .rd-choice[aria-pressed="true"] .rd-choice-dot { border: 8px solid var(--ink); }
 
 /* Counter: minus, the number, plus. 72px tall. The number is an input: tap it to type. */
-.rd-counter { display: grid; grid-template-columns: 72px 1fr 72px; gap: 10px; align-items: stretch; }
+.rd-counter { display: grid; grid-template-columns: min(72px, 28%) minmax(0, 1fr) min(72px, 28%); gap: 10px; align-items: stretch; }
 .rd-counter .btn { margin: 0; height: 72px; min-height: 72px; padding: 0; border: 2px solid var(--line); border-radius: var(--r); font-size: 30px; font-weight: 800; }
 .rd-counter input {
   width: 100%; min-width: 0; height: 72px; box-sizing: border-box; text-align: center;
@@ -1128,7 +1128,7 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
   .rd-h1 { font-size: 28px; }
   .rd--home .rd-h1 { font-size: 32px; }
   .rd-money { font-size: 44px; }
-  .rd-counter { grid-template-columns: 60px 1fr 60px; }
+  .rd-counter { grid-template-columns: min(60px, 28%) minmax(0, 1fr) min(60px, 28%); }
 }
 
 /* ---------- driver-parity-1 (Driver 4.24.0) ---------- */
@@ -1171,3 +1171,44 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
   line-height: 1.2; white-space: normal; overflow-wrap: anywhere; border: 0.125rem solid var(--line-strong);
 }
 .rd-truckopt.is-on { border-color: var(--brand); background: var(--surface); }
+
+/* driver-walkthrough-fixes-1: a grey main button says why, in one line under it. */
+.rd-why { margin: 6px 0 0; text-align: center; font-size: 16px; line-height: 1.3; color: var(--ink-2); overflow-wrap: anywhere; }
+.actionbar .rd-why { margin-bottom: 2px; }
+.rd-steps li { margin: 4px 0; }
+.rd-referral-text { margin-top: 6px; }
+
+/* driver-walkthrough-fixes round 2: the map app (one button, the other two as small links). */
+.rd-nav .rd-quiet { width: 100%; }
+.rd-nav-other { margin: 8px 0 0; text-align: center; }
+.btn.rd-linkbtn { display: inline; width: auto; min-height: 0; margin: 0; padding: 6px 4px; border: 0; border-radius: 0; background: none;
+  color: var(--brand); font-weight: 700; font-size: inherit; text-decoration: underline; cursor: pointer; }
+
+/* Package photos and QR codes (round 2): one item per row, the codes in a grid, nothing overflows. */
+.rd--resources .rd-sec { margin: 22px 0 8px; }
+.rd-res-list { display: flex; flex-direction: column; gap: 10px; }
+.rd-res-row { display: flex; align-items: center; gap: 14px; padding: 10px; border: 2px solid var(--line); border-radius: var(--r); min-width: 0; }
+.rd-res-row img { flex: 0 0 auto; width: 88px; height: 66px; object-fit: cover; border-radius: 8px; }
+.rd-res-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.rd-res-txt b { font-family: var(--font-head); font-size: 19px; }
+.rd-res-txt span { font-size: 17px; color: var(--ink-2); }
+.rd-res-break { word-break: break-all; }
+.rd-qr-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 12px; }
+.rd-qr { margin: 0; padding: 10px; border: 2px solid var(--line); border-radius: var(--r); background: #fff; text-align: center; min-width: 0; }
+.rd-qr img { display: block; width: 100%; height: auto; aspect-ratio: 1 / 1; object-fit: contain; }
+.rd-qr figcaption { margin-top: 6px; font-family: var(--font-head); font-weight: 700; font-size: 16px; color: #16181d; overflow-wrap: anywhere; }
+
+/* The door agenda, big (round 2). */
+.rd-say--big { font-size: 24px; line-height: 1.25; font-weight: 700; padding: 14px 16px; }
+
+/* The payment code, full screen, for the customer (round 2). */
+/* The page behind the code does not scroll (or show a scrollbar) while the code is up. */
+html:has(.paycode) { overflow: hidden; }
+.paycode { position: fixed; inset: 0; margin: 0; z-index: 90; background: #fff; color: #16181d; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.paycode-in { max-width: 520px; margin: 0 auto; padding: calc(18px + var(--safe-t, 0px)) 16px calc(24px + var(--safe-b, 0px)); text-align: center; }
+.paycode-title { margin: 0 0 8px; font-family: var(--font-head); font-weight: 800; font-size: 22px; }
+.paycode-qr { display: block; width: 100%; max-width: 420px; height: auto; margin: 0 auto; aspect-ratio: 1 / 1; object-fit: contain; }
+.paycode-amt { margin: 10px 0 0; font-family: var(--font-head); font-weight: 800; font-size: 44px; line-height: 1.1; }
+.paycode-sub { margin: 4px 0 0; font-size: 17px; color: #39404c; overflow-wrap: anywhere; }
+.paycode-handle { margin: 8px 0 16px; font-size: 18px; overflow-wrap: anywhere; word-break: break-word; }
+.paycode .rd-main { margin-bottom: 8px; }
