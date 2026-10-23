@@ -64,15 +64,15 @@ const T0 = crew(facts()).text;
   eq('the day, each driver, the not-needed line, the closing line: five blocks', blocks.length, 5);
   eq('the header names the day', blocks[0], 'Saturday May 17 schedule');
   eq('Silas: barn time and loads first, his stops in order with the town, the reload where it falls, done about', blocks[1],
-    'Silas: at the barn 7:00 AM, loads first.\n1. Mike D. (Cumming) around 8:10\n2. Ann S. around 9:05\nReload at the barn around 10:40\n3. Bo (Canton) around 11:40\nDone about 1:20 PM.');
+    'Silas: at the barn 6:45 AM, loads first.\n1. Mike D. (Cumming) around 8:10\n2. Ann S. around 9:05\nReload at the barn around 10:40\n3. Bo (Canton) around 11:40\nDone about 1:20 PM.');
   eq('Warrick: no "loads first", no reload, a town with no ZIP still read, an address with no town said without one', blocks[2],
-    'Warrick: at the barn 7:30 AM.\n1. Silas M. (Ball Ground) around 9:20\n2. Pat L. around 10:40\nDone about 12:05 PM.');
+    'Warrick: at the barn 7:15 AM.\n1. Silas M. (Ball Ground) around 9:20\n2. Pat L. around 10:40\nDone about 12:05 PM.');
   eq('every driver who said YES and got no route is answered', blocks[3], 'Tobin: not needed this time, thanks!');
   eq('one closing line, exactly the owner’s', blocks[4], CREW_CLOSING);
   eq('  which is', CREW_CLOSING, 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.');
   ok('no em or en dash anywhere, even from a customer’s name', !DASH.test(T0), T0);
   ok('no order id, street or ZIP reaches the chat', !/o[1-5]\b|Zzfixture|Academy|30028|Timber/.test(T0), T0);
-  ok('the barn line keeps the shape pay reads ("Silas: at the barn 7:00 AM")', /^Silas: at the barn 7:00 AM\b/m.test(T0) && /^Warrick: at the barn 7:30 AM\b/m.test(T0));
+  ok('the barn line keeps the shape pay reads ("Silas: at the barn 6:45 AM")', /^Silas: at the barn 6:45 AM\b/m.test(T0) && /^Warrick: at the barn 7:15 AM\b/m.test(T0));
   const w = crew(facts({ weather: 'Cold — frost at dawn' })).text;
   ok('the weather line, when there is one, comes last and loses its dash', w.endsWith('\nCold, frost at dawn') && !DASH.test(w), w.slice(-60));
   const one = crew(facts({ plan: { plan_kind: 'ROUTE', plan_version: 3, assignments: [WARRICK()] }, notNeeded: [] })).text;
@@ -105,7 +105,7 @@ console.log('\n==== PART M: what counts as a change ====');
   for (const [what, f] of Object.entries({ 'a barn time': barn, 'two stops swapped': swap, 'a stop dropped': drop, 'a stop added': add,
     'a new YES driver to answer': yes, 'HSF gear for a driver': gear })) ok('changes on ' + what, fp(f) !== base);
   eq('the weather line never changes it', fp(facts({ weather: 'Rain after 2 PM' })), base);
-  ok('the material is the units without estimates', !/around|Done about/.test(crewMaterial(T0)) && /Silas: at the barn 7:00 AM/.test(crewMaterial(T0)), crewMaterial(T0));
+  ok('the material is the units without estimates', !/around|Done about/.test(crewMaterial(T0)) && /Silas: at the barn 6:45 AM/.test(crewMaterial(T0)), crewMaterial(T0));
 }
 
 console.log('\n==== PART U: the re-offer says only what changed ====');
@@ -113,12 +113,12 @@ console.log('\n==== PART U: the re-offer says only what changed ====');
   const barn = facts(); barn.plan.assignments[1].starts_at_barn = '7:45 AM';
   const u = crewUpdateText(SAT, T0, crew(barn).text);
   eq('Warrick’s barn time moved: only Warrick’s block, then the closing line', u,
-    'Update for Saturday May 17, only what changed\n\nWarrick: at the barn 7:45 AM.\n1. Silas M. (Ball Ground) around 9:20\n2. Pat L. around 10:40\nDone about 12:05 PM.\n\n' + CREW_CLOSING);
+    'Update for Saturday May 17, only what changed\n\nWarrick: at the barn 7:30 AM.\n1. Silas M. (Ball Ground) around 9:20\n2. Pat L. around 10:40\nDone about 12:05 PM.\n\n' + CREW_CLOSING);
   ok('  Silas and Tobin hear nothing', !/Silas:|Tobin:/.test(u), u);
   const off = facts({ plan: { plan_kind: 'ROUTE', plan_version: 4, assignments: [SILAS()] } });
   const u2 = crewUpdateText(SAT, T0, crew(off).text);
   ok('Warrick taken off the day: "Warrick: not needed this time, thanks!", Silas (now the only truck) gets his block again',
-    /^Warrick: not needed this time, thanks!$/m.test(u2) && /^Silas: at the barn 7:00 AM\.$/m.test(u2), u2);
+    /^Warrick: not needed this time, thanks!$/m.test(u2) && /^Silas: at the barn 6:45 AM\.$/m.test(u2), u2);
   const newYes = facts({ notNeeded: [{ driver_id: 'drv_t', driver_name: 'ZZ Tobin Long' }, { driver_id: 'drv_g', driver_name: 'Gunnar Minton' }] });
   eq('a new YES driver with no route: just his line, no closing (nobody’s route changed)', crewUpdateText(SAT, T0, crew(newYes).text),
     'Update for Saturday May 17, only what changed\n\nGunnar: not needed this time, thanks!');
@@ -143,7 +143,7 @@ console.log('\n==== PART P: the stored lifecycle ====');
   const barn = facts(); barn.plan.assignments[1].starts_at_barn = '7:45 AM'; barn.plan.plan_version = 4;
   s = packetStates(buildDayPacket(barn), [sent]);
   const k = s.kinds.DRIVER_GROUP;
-  eq('Warrick’s barn time changed: re-offered, as only what changed', [k.state, k.draft.changes_only, /^Update for Saturday May 17, only what changed\n\nWarrick: at the barn 7:45 AM\./.test(k.draft.text)], ['STALE_NEW_PLAN', true, true]);
+  eq('Warrick’s barn time changed: re-offered, as only what changed', [k.state, k.draft.changes_only, /^Update for Saturday May 17, only what changed\n\nWarrick: at the barn 7:30 AM\./.test(k.draft.text)], ['STALE_NEW_PLAN', true, true]);
   ok('  the text that was sent is kept as the record', k.previous_sent.text === T0 && k.previous_sent.sent_by === 'BRAY');
   const sentUpdate = row(k.fingerprint, 'SENT', { plan_version: 4, text: buildDayPacket(barn).texts.DRIVER_GROUP.text, sent_text: k.draft.text, sent_at: '2031-05-16T23:00:00.000Z', sent_by: 'BRAY' });
   eq('the update sent: SENT again, and the card closes', packetStates(buildDayPacket(barn), [sent, sentUpdate]).kinds.DRIVER_GROUP.state, 'SENT');
@@ -191,8 +191,8 @@ console.log('\n==== PART D: pay reads the told barn time across an update ====')
   ins(raw, 'day_packets', { ...base, id: 'dpk_1', plan_version: 3, fingerprint: 'f1', text: full, sent_at: '2031-05-16T22:00:00.000Z', sent_text: full });
   ins(raw, 'day_packets', { ...base, id: 'dpk_2', plan_version: 4, fingerprint: 'f2', text: crew(barn).text, sent_at: '2031-05-16T23:00:00.000Z', sent_text: upd });
   const rows = await withToldBarnTimes(db, [{ route_date: SAT, driver_id: 'drv_s', driver_name: 'ZZ Silas Maddox' }, { route_date: SAT, driver_id: 'drv_w', driver_name: 'ZZ Warrick Cleland' }]);
-  eq('Silas (not in the update) was told 7:00 AM by the first text; Warrick was told 8:00 AM by the update',
-    rows.map((r) => [r.told_barn_clock, r.told_barn_source]), [['7:00 AM', 'DRIVER_GROUP_TEXT'], ['8:00 AM', 'DRIVER_GROUP_TEXT']]);
+  eq('Silas (not in the update) was told 6:45 AM by the first text; Warrick was told 7:45 AM by the update',
+    rows.map((r) => [r.told_barn_clock, r.told_barn_source]), [['6:45 AM', 'DRIVER_GROUP_TEXT'], ['7:45 AM', 'DRIVER_GROUP_TEXT']]);
 }
 
 console.log('\n==== PART S: HSF sends nothing; COPY keeps the line breaks ====');

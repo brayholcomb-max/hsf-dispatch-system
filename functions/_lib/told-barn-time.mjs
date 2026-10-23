@@ -22,14 +22,61 @@ import { businessInstant, businessClock } from './business-date.mjs';
 
 export const TOLD_SOURCE = Object.freeze({
   DRIVER_GROUP_TEXT: 'DRIVER_GROUP_TEXT',
+  ROUTE_FROZEN: 'ROUTE_FROZEN',
   APPROVED_PLAN: 'APPROVED_PLAN',
   CLOSEOUT_EDIT: 'CLOSEOUT_EDIT'
 });
 export const TOLD_SOURCE_WORDS = Object.freeze({
   DRIVER_GROUP_TEXT: 'the driver group text you sent',
+  ROUTE_FROZEN: 'the barn time on his phone, frozen when the route was sent',
   APPROVED_PLAN: 'the approved plan; the group text was not recorded as sent',
   CLOSEOUT_EDIT: 'the barn time you set on the day close-out'
 });
+
+/* ONE TOLD BARN TIME (operator-walkthrough-fixes-1, walkthrough 2026-10-22 finding 7).
+ *
+ * The walkthrough found three barn times for one driver-day: his phone said 12:15, the Operator plan said 12:30 and the
+ * close-out had none, so pay had no start. The owner asked (10/16) for the phone to show the barn time "a little
+ * overestimated so they arrive early", and pays (10/11) from the time the driver was TOLD. Those are one time:
+ *
+ *   TOLD = the plan's barn start rounded DOWN to the quarter hour, then 15 minutes earlier (6:45 -> 6:30, 6:52 -> 6:30,
+ *          7:00 -> 6:45). The Driver app's barnByMin (app.js) is the same rule; tests/backend/told-time-one.test.mjs runs
+ *          that function against this one so they cannot drift.
+ *
+ * It is FROZEN with the approved route (routes.planned_schedule_json.told_barn_at, day-commit.mjs) and every surface reads
+ * it from here: the driver group text's "at the barn" line, the Operator plan and TODAY's plan lines, NOW, and the
+ * close-out, which pays from it. A route frozen before this field existed has the plan's starts_at_barn in the same
+ * schedule, and the rule gives the same time the phone already showed. */
+export const TOLD_EARLY_MINUTES = 15;
+export function toldMinutesFromPlan(startMin) {
+  if (startMin === null || startMin === undefined || startMin === '') return null;
+  const m = Number(startMin);
+  if (!Number.isFinite(m)) return null;
+  return Math.max(0, Math.floor(m / 15) * 15 - TOLD_EARLY_MINUTES);
+}
+/* 750 -> "12:30 PM". */
+export function clockOfMinutes(min) {
+  if (min === null || min === undefined || !Number.isFinite(Number(min))) return null;
+  const h24 = Math.floor(Number(min) / 60) % 24, mm = Number(min) % 60;
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return h12 + ':' + String(mm).padStart(2, '0') + ' ' + (h24 < 12 ? 'AM' : 'PM');
+}
+/* The plan's barn start ("12:30 PM") -> the time the driver is told ("12:15 PM"). Null when it is not a clock. */
+export function toldClockFromPlan(planClock) {
+  const hhmm = hhmmOfClock(planClock);
+  if (!hhmm) return null;
+  const [h, m] = hhmm.split(':').map(Number);
+  return clockOfMinutes(toldMinutesFromPlan(h * 60 + m));
+}
+/* The told time a frozen route schedule holds (routes.planned_schedule_json): the frozen told time, else the rule applied to
+   the frozen plan start (a route sent before the told time was frozen). Null when the route has neither. */
+export function toldClockOfSchedule(plannedScheduleJson) {
+  let p = null;
+  try { p = typeof plannedScheduleJson === 'string' ? JSON.parse(plannedScheduleJson || 'null') : plannedScheduleJson; } catch { p = null; }
+  if (!p) return null;
+  if (p.told_barn_at && hhmmOfClock(p.told_barn_at)) return String(p.told_barn_at);
+  return p.starts_at_barn ? toldClockFromPlan(String(p.starts_at_barn)) : null;
+}
 
 /* "7:00 AM" -> "07:00"; anything else -> null. */
 export function hhmmOfClock(t) {
@@ -68,12 +115,24 @@ export function toldFromPlanJson(planJson, driverId) {
 }
 
 /* Attach the told time to fact rows ({ route_date, driver_id, driver_name, ... }), in place, and return them.
-   `told_barn_at` is the ISO instant of that wall clock on the route's business date. */
+   `told_barn_at` is the ISO instant of that wall clock on the route's business date.
+   THE ORDER: the close-out edit (a person typed it), the sent group text (the words a person sent), the time frozen with
+   the sent route (what his phone showed), the approved plan (a day sent before routes carried a schedule). */
 export async function withToldBarnTimes(db, rows) {
   const list = (rows || []).filter(Boolean);
   const dates = [...new Set(list.map((r) => r.route_date).filter(Boolean))];
   if (!dates.length) return rows;
-  const packets = new Map(), plans = new Map();
+  const packets = new Map(), plans = new Map(), frozen = new Map();
+  try {
+    const found = await selectIn(db, (q) =>
+      `SELECT route_date, driver_id, planned_schedule_json FROM routes
+        WHERE status = 'APPROVED' AND planned_schedule_json IS NOT NULL AND route_date IN (${q})
+        ORDER BY version ASC, rowid ASC`, dates);
+    for (const r of found) {
+      const clock = toldClockOfSchedule(r.planned_schedule_json);
+      if (clock) frozen.set(r.route_date + '|' + r.driver_id, clock);
+    }
+  } catch { /* no schedule column or an unreadable row: the texts and the plan stand */ }
   try {
     const found = await selectIn(db, (q) =>
       `SELECT delivery_date, COALESCE(sent_text, text) AS t FROM day_packets
@@ -94,6 +153,10 @@ export async function withToldBarnTimes(db, rows) {
     if (packets.has(r.route_date)) {
       for (const t of packets.get(r.route_date)) { clock = toldFromPacketText(t, r.driver_name); if (clock) break; }
       if (clock) source = TOLD_SOURCE.DRIVER_GROUP_TEXT;
+    }
+    if (!clock && frozen.has(r.route_date + '|' + r.driver_id)) {
+      clock = frozen.get(r.route_date + '|' + r.driver_id);
+      source = TOLD_SOURCE.ROUTE_FROZEN;
     }
     if (!clock && plans.has(r.route_date)) {
       clock = toldFromPlanJson(plans.get(r.route_date), r.driver_id);

@@ -94,14 +94,14 @@ console.log('\n== Drivers & trucks: the roster draws at once, with four separate
 await js(`(function(){var b=document.getElementById('moreBtn');if(b)b.click();return 1;})()`);
 ok('MORE opens', await waitFor(`document.querySelector('[data-act="more-open"][data-id="drivers"]')`, 10000));
 await js(`window.__hsfRosterTiming = null; document.querySelector('[data-act="more-open"][data-id="drivers"]').click()`);
-ok('the roster table is on screen', await waitFor(`document.querySelector('#rosterBody table.roster-grid')`, 15000));
+ok('the roster is on screen: one card per driver, no table (walkthrough 2026-10-22, finding 4)', await waitFor(`document.querySelector('#rosterBody .roster-cards [data-roster-driver]') && !document.querySelector('#rosterBody table')`, 15000));
 const timing = await js(`JSON.stringify(window.__hsfRosterTiming || {})`);
 const tm = JSON.parse(timing || '{}');
 ok('14 the roster became usable inside two seconds (' + tm.table_ms + ' ms)', Number.isFinite(tm.table_ms) && tm.table_ms < 2000, tm);
 ok('  staffing, phones and trucks filled in after it, none holding it back', await waitFor(`window.__hsfRosterTiming && window.__hsfRosterTiming.trucks_ms !== null && window.__hsfRosterTiming.staffing_ms !== null`, 15000), await js(`JSON.stringify(window.__hsfRosterTiming)`));
 {
-  const headers = await js(`Array.from(document.querySelectorAll('#rosterBody table.roster-grid th')).map(function(h){return h.textContent;})`);
-  ok('  staffing and training are two columns', headers.some((h) => /^Staffing/.test(h)) && headers.includes('Training') && headers.includes('Truck'), headers);
+  const labels = await js(`Array.from(document.querySelectorAll('#rosterBody [data-roster-driver] .roster-facts dt')).map(function(h){return h.textContent;})`);
+  ok('  staffing and training are two separate lines on each card', labels.some((h) => /^Staffing/.test(h)) && labels.includes('Training'), labels.slice(0, 6));
   const row = (id) => js(`(function(){var tr=document.querySelector('[data-roster-driver=${JSON.stringify(id)}]');if(!tr)return null;return {s:tr.querySelector('[data-staff-for]').textContent,tr:tr.querySelector('[data-truck-for]').textContent,btn:!!tr.querySelector('[data-act="fix-truck"]'),label:(tr.querySelector('[data-act="fix-truck"]')||{}).textContent||null};})()`);
   const k = await row(KNOWN.id), n = await row(NONE.id), u = await row(UNK.id);
   ok('  the committed drivers read COMMITTED (YES) for this day', k && /COMMITTED \(YES\)/.test(k.s) && n && /COMMITTED \(YES\)/.test(n.s), { k, n });

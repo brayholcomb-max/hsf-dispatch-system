@@ -200,7 +200,7 @@ console.log('\n== the client: the name screen, no PIN for a signed-in phone, a m
   const js = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const html = readFileSync(join(ROOT, 'operator/index.html'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('the build says 5.0H.141.0', /OPERATOR_BUILD = 'Operator 5\.0H\.141\.0'/.test(js), null);
+  ok('the build says 5.0H.142.0', /OPERATOR_BUILD = 'Operator 5\.0H\.142\.0'/.test(js), null);
   ok('there is no PIN anywhere in the client (operator-no-pin-1): no PIN card, no PIN field, no PIN check',
     !/id="pinCard"|id="pinInput"|id="newPin"|id="lockBtn"/.test(html) && !/function showPin|function pinHash|pinHash\(/.test(js), null);
   ok('an old PIN phone is migrated in place: same token, pinHash dropped, marked open',

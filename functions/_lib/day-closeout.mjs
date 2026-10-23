@@ -319,7 +319,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     const hasRoute = facts.length > 0;
 
     /* start: his edit, else the barn time Bray told him, else the barn tap, else the truck leaving */
-    let startAt = null, startWords = null, startSource = null;
+    let startAt = null, startWords = null, startSource = null, startTold = null;
     if (hasRoute) {
       const starts = facts.map((f) => payStartFrom(f, policy.basis)).filter((s) => s.at);
       const best = starts.slice().sort((a, b) => ms(a.at) - ms(b.at))[0] || null;
@@ -327,8 +327,15 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
         startAt = best.at;
         startSource = row && row.told_start_at ? 'EDITED' : (best.used === 'TOLD_BARN_TIME' ? (best.told && best.told.source) || 'TOLD' : best.used);
         startWords = startSource === 'DRIVER_GROUP_TEXT' ? 'the group text you sent' : startSource === 'APPROVED_PLAN' ? 'the plan'
+          : startSource === 'ROUTE_FROZEN' ? 'the barn time on his phone, set when the route was sent'
           : startSource === 'CLOSEOUT_EDIT' || startSource === 'EDITED' ? 'you set it' : startSource === 'BARN_ARRIVAL' ? 'he got to the barn (nobody told him a time)'
-          : startSource === 'ROUTE_DEPARTURE' ? 'the truck left the barn (no told time, no barn tap)' : null;
+          : startSource === 'ROUTE_DEPARTURE'
+            ? (best.told_after_departure && best.told
+              ? 'the truck left the barn before his told time (' + (best.told.clock || '') + ')'
+              : 'the truck left the barn (no told time, no barn tap)')
+          : null;
+        /* The told time itself, so the close-out shows the same time his phone and the plan did (finding 7). */
+        if (best.told && best.told.clock) startTold = best.told.clock;
       }
       if (row && row.told_start_at) { startAt = row.told_start_at; startSource = 'EDITED'; startWords = 'you set it'; }
     }
@@ -419,6 +426,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       date, driver_id: driverId, first_name: first, has_route: hasRoute,
       start_at: startAt, start_clock: clockOf(startAt), start_source: startSource, start_words: startWords,
       told_edited: !!(row && row.told_start_at),
+      told_clock: startTold,
       proposed_end_at: proposedEnd, proposed_end_clock: clockOf(proposedEnd), proposed_words: proposedWords,
       official_end_at: officialEnd, official_end_clock: clockOf(officialEnd), end_confirmed: endConfirmed,
       end_clock: clockOf(endUsed), minutes, hours_kind: hoursKind, hours_words: minutes === null ? null : hoursWords(minutes),

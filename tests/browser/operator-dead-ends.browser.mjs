@@ -176,9 +176,9 @@ await back();
 
 /* DRIVER_FIRST_ROUTES -> his roster row (where Lyle marks him TRAINED after the ride-along) */
 await tap('DRIVER_FIRST_ROUTES', 'roster-open');
-ok('DRIVER_FIRST_ROUTES opens DRIVERS & TRUCKS', await waitFor(`document.getElementById('rosterBody') && document.querySelector('tr[data-roster-driver]')`, 30000));
-ok('  with that driver’s row outlined', await waitFor(`document.querySelector('tr.row--focus[data-roster-driver="${DRV}"]')`, 10000));
-ok('  and MARK TRAINED is on that row', await js(`!!document.querySelector('tr.row--focus [data-act="mark-trained"]')`));
+ok('DRIVER_FIRST_ROUTES opens DRIVERS & TRUCKS', await waitFor(`document.getElementById('rosterBody') && document.querySelector('[data-roster-driver]')`, 30000));
+ok('  with that driver’s row outlined', await waitFor(`document.querySelector('.row--focus[data-roster-driver="${DRV}"]')`, 10000));
+ok('  and MARK TRAINED is on that row', await js(`!!document.querySelector('.row--focus [data-act="mark-trained"]')`));
 await chrome.screenshot('operator-dead-ends-roster-390');
 await goToday();
 

@@ -38,6 +38,7 @@
  * Pure builders: no write, no send. The crew text names a stop as first name, last initial and town (owner 10/17);
  * Lyle's text names a customer only on a referral line (owner 10/8). */
 import { committedPlan, repairSignals } from './committed-plan.mjs';
+import { toldClockFromPlan } from './told-barn-time.mjs';
 import { phoneReadinessForDay, currentDriverGeneration } from './phone-readiness.mjs';
 import { trucksByDriver, planningCapacityOf } from './trucks.mjs';
 import { businessToday } from './business-date.mjs';
@@ -192,7 +193,10 @@ export function driverFacts(a, f) {
   const deliveries = (a.stops || []).length;
   return {
     driver_id: a.driver_id, driver_name: a.driver_name, first_name: first, route_id: a.route_id, route_version: a.route_version,
-    barn_at: a.starts_at_barn || null, load_at: loadAt, out_at: outAt, back_at: back, last_delivery_at: lastDone,
+    /* THE ONE TOLD BARN TIME (operator-walkthrough-fixes-1): the group text, Lyle's text and pay all say the time his phone
+       shows, frozen with the route; `plan_barn_at` is the plan's own loading start, kept for the timeline. */
+    barn_at: (a.told_barn_at !== undefined ? a.told_barn_at : (a.starts_at_barn ? toldClockFromPlan(a.starts_at_barn) : null)) || null,
+    plan_barn_at: a.starts_at_barn || null, load_at: loadAt, out_at: outAt, back_at: back, last_delivery_at: lastDone,
     deliveries, loads: segs.length, reloads, about,
     first_load: loadWords(firstSeg),
     equipment: equipmentOf(f, a.driver_id),
@@ -448,7 +452,7 @@ export function dayTimeline(f) {
   const add = (at, who, what) => { const m = clockMin(at); if (m !== null) ev.push({ min: m, at, who, what }); };
   for (const a of f.plan.assignments) {
     const who = firstName(a.driver_name);
-    add(a.starts_at_barn, who, 'at the barn');
+    add(a.told_barn_at !== undefined ? a.told_barn_at : (a.starts_at_barn ? toldClockFromPlan(a.starts_at_barn) : null), who, 'at the barn');
     const segs = a.load_segments || [];
     for (const s of segs) {
       const lw = loadWords(s);

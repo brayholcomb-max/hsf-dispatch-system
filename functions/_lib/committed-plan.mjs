@@ -39,6 +39,8 @@
  * would let an edit made at four o'clock silently change what a driver was sent
  * at eight. */
 
+import { toldClockOfSchedule } from './told-barn-time.mjs';
+const frozenToldOf = (json) => { try { const p = JSON.parse(json || 'null'); return !!(p && p.told_barn_at); } catch { return false; } };
 import { itemsSummary } from './order-items.mjs';
 import { reloadChoicesFor } from './reload-points.mjs';
 import { hhmmToMinutes, minutesToHHMM } from './optimizer/adapter.mjs';
@@ -105,7 +107,7 @@ async function committedPlanRead(db, date) {
     `SELECT driver_id, truck_type, truck_size, capacity_juniors, capacity_evidence
        FROM trucks WHERE active = 1`).all().catch(() => ({ results: [] })));
   const { results: routes = [] } = await db.prepare(
-    `SELECT r.id, r.driver_id, r.version, r.barn_events_json, d.display_name AS driver_name
+    `SELECT r.id, r.driver_id, r.version, r.barn_events_json, r.planned_schedule_json, d.display_name AS driver_name
        FROM routes r JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date = ? AND r.status = 'APPROVED'
       ORDER BY d.display_name`
@@ -274,6 +276,13 @@ async function committedPlanRead(db, date) {
       loads: segments.length,
       reloads,
       starts_at_barn: stored.starts_at_barn || null,
+      /* The one told barn time (operator-walkthrough-fixes-1, told-barn-time.mjs): from the sent plan's own barn start, so a
+         changed plan changes it (and the group text goes stale); the route's frozen copy only when the plan has none. */
+      /* A route sent BEFORE the told time was frozen (no told_barn_at in its schedule) keeps the barn time its crew text
+         already said, the plan's own, so this release does not re-offer every sent day's crew text 15 minutes earlier. */
+      told_barn_at: frozenToldOf(r.planned_schedule_json)
+        ? (toldClockOfSchedule(stored) || toldClockOfSchedule(r.planned_schedule_json))
+        : (stored.starts_at_barn || null),
       finishes: stored.finishes || null,
       paid_minutes: stored.paid_minutes === undefined ? null : stored.paid_minutes,
       route_id: r.id,

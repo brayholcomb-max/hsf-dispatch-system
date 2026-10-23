@@ -167,8 +167,9 @@ try {
     const opened = await openAckSheet(FAR.id);
     ok(tag + ' the confirmation\u2019s send sheet opens (as an alert or the day card opens it)', opened === 'OK', opened);
     const sh = await waitFor(sheetInfo, 40);
-    ok(tag + ' the box holds the finished text with the owner’s fee sentence and the total',
-      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\./.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
+    /* operator-walkthrough-fixes-1: the day is named, and the day-before line follows the fee (walkthrough finding 14). */
+    ok(tag + ' the box holds the finished text with the day, the owner’s fee sentence and the total, then the day-before line',
+      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! Your delivery is on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\. Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\. We'll text you the day before with your driver and arrival window/.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
     ok(tag + '   a note above it says this text also tells them the fee and that sending it records the fee',
       !!sh && sh.note === 'FEE' && /ALSO TELLS THEM THE LONG-DISTANCE FEE: \$20 \(total \$315\)/.test(sh.noteText) && /records the fee as texted/.test(sh.noteText), sh && sh.noteText);
     ok(tag + '   I SENT THIS TEXT is there', !!sh && sh.sentLabel === 'I SENT THIS TEXT', sh);

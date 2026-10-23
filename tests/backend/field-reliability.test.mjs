@@ -252,7 +252,7 @@ ok('and a splitter is not counted as a driver needing training',
   roster.data.counts.splitters_only >= 1);
 
 ok('the roster UI hides driver controls for a splitter',
-  /Splitter — not a delivery driver/.test(opJs));
+  /Splitter, not a delivery driver\./.test(opJs) && /data-roster-splitter/.test(opJs));
 ok('and shows what the role actually is', /function roleLabel/.test(opJs));
 
 const badRole = await req('/api/operator/roster', { body: { driver_id: splitterId, role: 'WIZARD' } });

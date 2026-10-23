@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.141.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.142.0';
 
   var state = {
     screen: 'today',
@@ -548,6 +548,8 @@
 
   function showApp() {
     var ec = el('enrollCard'); if (ec) ec.hidden = true;
+    /* FIRST SIGN-IN (walkthrough 2026-10-22, finding 11): tapping a name on "Who's using this phone?" lands
+       here, and the name card used to stay drawn above TODAY until the app was reopened. */
     var nc = el('nameCard'); if (nc) nc.hidden = true;
     setLocked(false);
     var who = el('barIdentity');
@@ -1821,7 +1823,18 @@
     var oid = (c.concern && c.concern.order_id) || (c.action && CYCLE_ORDER_ACTS[c.action.act] ? c.action.id : null);
     return oid && referrals[oid] ? '<p class="ref-line">' + refBadge(oid) + '</p>' : '';
   }
-  function cycleCardHtml(c, also, foldedHtml) {
+  /* THE "ALSO:" LINE OPENS WHAT IT NAMES (walkthrough 2026-10-22, finding 6): "Also: Fri 10/23: CUSTOMER TEXTS 2 READY"
+     was plain text, so tomorrow's day-before texts could not be reached while today's blocker was up. The server sends the
+     other day's own action with it (cycle_also_action); the line is a quiet button that does exactly that. */
+  function cycleAlsoHtml(also, a) {
+    if (!also) return '';
+    if (!a || !a.act) return '<p class="cycle-also">' + esc(also) + '</p>';
+    return '<button type="button" class="linkbtn linkbtn--tap cycle-also cycle-also--tap" data-also="1" data-act="' + esc(a.act) + '"' +
+      (a.id ? ' data-id="' + esc(a.id) + '"' : '') + (a.mtype ? ' data-mtype="' + esc(a.mtype) + '"' : '') +
+      (a.date ? ' data-date="' + esc(a.date) + '"' : '') + (a.driver ? ' data-driver="' + esc(a.driver) + '"' : '') + '>' +
+      esc(also) + ' <span aria-hidden="true">\u203a</span></button>';
+  }
+  function cycleCardHtml(c, also, foldedHtml, alsoAction) {
     if (!c || !c.concern) return '';
     var a = c.action;
     var btn = a
@@ -1860,7 +1873,7 @@
       cycleRefLine(c) +
       (c.concern.says ? '<p class="cycle-says">' + esc(c.concern.says) + '</p>' : '') +
       planToday + btn + extra +
-      (also ? '<p class="cycle-also">' + esc(also) + '</p>' : '') +
+      cycleAlsoHtml(also, alsoAction) +
     '</section>' + cycleFoldedHtml(foldedHtml);
   }
   /* THE CARDS THE SERVER FOLDED UNDER THE DAY CARD (owner-review-train-3): they used to sit inside it behind
@@ -2407,7 +2420,30 @@
     state.outreachDate = date;
     openSheet({ title: 'Drivers for ' + satDateWords(date), subtitle: 'Who to text, and what they said.', okLabel: null,
       cancelLabel: 'Done', staticActions: true, body: '<p class="empty">Loading…</p>' });
+    /* DONE BRINGS THE DAY UP TO DATE (walkthrough 2026-10-22, finding 5). Three YES answers were recorded here, and the day
+       workspace behind the sheet still said "Nobody has said yes yet" until the day was reopened from Schedule: the
+       workspace never re-reads while a sheet is open, and closing this one re-read nothing. Now, when the sheet goes, the
+       day it was about re-reads its availability and its plan (and TODAY re-reads itself as before). */
+    afterSheetCloses(function () {
+      if (dayOnScreen() && state.routeDate === date) {
+        lastAutoRefreshAt = Date.now();
+        refreshDay('the drivers sheet was closed');
+      }
+    });
     return refreshOutreachSheet();
+  }
+  /* Run `fn` once the sheet now open has gone, however it went (Done, the backdrop, a caller's closeSheet). */
+  function afterSheetCloses(fn) {
+    var t0 = Date.now(), seen = false;
+    var tick = function () {
+      var open = !!document.getElementById('opSheet');
+      if (open) seen = true;
+      if (seen && !open) { try { fn(); } catch (e) { /* the screen stays as it was */ } return; }
+      if (!seen && Date.now() - t0 > 10000) return;
+      if (Date.now() - t0 > 60 * 60 * 1000) return;
+      setTimeout(tick, 300);
+    };
+    setTimeout(tick, 150);
   }
   function refreshOutreachSheet() {
     var date = state.outreachDate;
@@ -2685,6 +2721,11 @@
       var items = d.items || [];
       var c = d.counts || {};
       var sum = el('msgqSummary');
+      /* A CUSTOMER WAITING TO ANSWER IS OWED NOTHING (walkthrough 2026-10-22). After the follow-up path said "All follow-up
+         texts done", this list still showed those customers as "Review request · Due today / 4 days late". They are listed
+         apart, under "Waiting for their answer", and counted nowhere as something to send. */
+      var waitingAns = items.filter(function (i) { return i.bucket === 'WAITING_ANSWER'; });
+      items = items.filter(function (i) { return i.bucket !== 'WAITING_ANSWER'; });
       var dayN = items.filter(function (i) { return MSGQ_DAY_AFTER[i.type]; }).length;
       var startEl = el('msgqDayAfter');
       if (startEl) {
@@ -2698,15 +2739,25 @@
         : 'Nobody is owed a message right now.';
       /* Blocking today's deliveries first, then the rest by when it was due (owner 2026-10-06). */
       var blocking = items.filter(function (i) { return i.blocks_today; });
+      /* "BLOCKING TODAY'S DELIVERIES" sat over tomorrow's day-before texts (finding small). The heading names the day the
+         messages are for: today's, tomorrow's, or both. */
+      var todayIsoQ = HSFBusinessDate.today();
+      var blkToday = blocking.some(function (i) { return !i.delivery_date || i.delivery_date <= todayIsoQ; });
+      var blkLater = blocking.some(function (i) { return i.delivery_date && i.delivery_date > todayIsoQ; });
+      var blockTitle = blkToday && blkLater ? 'Needed for today\u2019s and tomorrow\u2019s deliveries'
+        : (blkLater ? 'Needed for tomorrow\u2019s deliveries' : 'Needed for today\u2019s deliveries');
       var by = function (b) { return items.filter(function (i) { return !i.blocks_today && i.bucket === b; }); };
       var up = by('UPCOMING');
       var awaiting = d.awaiting_reply || [], held = d.reorders_on_hold || [];
       el('msgqList').innerHTML =
-        msgqGroupHtml('Blocking today\u2019s deliveries', blocking, 'BLOCKING') +
+        msgqGroupHtml(blockTitle, blocking, 'BLOCKING') +
         msgqGroupHtml('Overdue', by('OVERDUE'), 'OVERDUE') +
         msgqGroupHtml('Due today', by('TODAY'), 'TODAY') +
         (up.length ? '<section class="card msgq-group" data-bucket="UPCOMING"><details class="det"><summary>Upcoming · ' + up.length +
           '</summary>' + up.map(msgqRowHtml).join('') + '</details></section>' : '') +
+        (waitingAns.length ? '<section class="card msgq-group" data-bucket="WAITING_ANSWER"><details class="det"><summary>Waiting for their answer \u00b7 ' +
+          waitingAns.length + '</summary><p class="sub">They got the check-in. Nothing to send until they answer.</p>' +
+          waitingAns.map(msgqRowHtml).join('') + '</details></section>' : '') +
         msgqBatchHtml(d, filter) +
         (awaiting.length || held.length ? '<section class="card msgq-history">' +
           (awaiting.length ? '<details class="det"><summary>Sent, what did they say? · ' + awaiting.length + '</summary>' +
@@ -4075,7 +4126,13 @@
       (d.next ? '<p class="sub trk-next">Next: stop ' + d.next.stop_number +
         (d.next.customer_name ? ' · ' + esc(d.next.customer_name) : '') +
         (d.next.eta ? ' · <strong>about ' + esc(d.next.eta) + '</strong>' + (d.next.eta_basis === 'ESTIMATE' ? ' (estimated)' : '') : '') +
-        (d.next.planned ? ' · planned ' + esc(d.next.planned) : '') + '</p>' : '') +
+        /* THE TIME THE CUSTOMER WAS TOLD, not the stale plan time (walkthrough 2026-10-22): his on-my-way text when he sent
+           one; the plan's time only before that, said as the plan's. */
+        (d.next.told ? ' · <span data-told-eta="' + esc(d.next.told) + '">told the customer ' + esc(d.next.told) + '</span>'
+          : (d.next.planned ? ' · planned ' + esc(d.next.planned) : '')) + '</p>' : '') +
+      /* The one told barn time (finding 7), while he has not left the barn. */
+      (d.told_barn_at && (act.code === 'NOT_STARTED' || act.code === 'AT_BARN_LOADING')
+        ? '<p class="sub trk-told" data-told-barn="' + esc(d.told_barn_at) + '">Told to be at the barn ' + esc(d.told_barn_at) + '</p>' : '') +
       (d.stops ? '<p class="sub trk-count">' + d.stops_done + ' delivered · ' + left + ' left</p>' : '') +
       ((normal || pos) ? '<p class="sub trk-pos">' +
           (normal ? '<span class="trk-seenok">' + esc(d.seen.says) + '</span>' + (pos ? ' · ' : '') : '') +
@@ -4705,6 +4762,23 @@
         : '<span class="path-go" aria-hidden="true">›</span>') +
     '</button>';
   }
+  /* NEVER "NOTHING TO DO" WHILE A DAY IS SHORT (walkthrough 2026-10-22: Lyle's laptop TODAY said "Nothing to do right now."
+     while Saturday still needed a driver; the step was Bray's, so Lyle had no path). With nothing for THIS person, a day that
+     is still not ready says so in one line with a way in, and who it is waiting on. Only a day with nothing open is clear. */
+  function todayClearHtml() {
+    var d = state.todayData || {};
+    var c = d.saturday && d.saturday.cycle;
+    var open = c && c.date && !c.empty && !c.terminal && c.concern &&
+      c.stage !== 'READY_FOR_TOMORROW' && c.state !== 'DONE' && c.state !== 'LATER';
+    if (!open) return '<section class="card card--clear today-clear" id="todayClear"><h2>Nothing to do right now.</h2></section>';
+    var who = c.waiting_on === 'BRAY' ? 'Bray' : (c.waiting_on === 'LYLE' ? 'Lyle' : null);
+    return '<section class="card today-clear today-clear--open" id="todayClear" data-open-day="' + esc(c.date) + '">' +
+      '<h2>Nothing for you right now.</h2>' +
+      '<p class="sub">' + esc(longDayWords(c.date)) + ': ' + esc(sentenceCase(String(c.concern.head || 'not ready yet').replace(/\s*\u2014\s*/g, ', '))) +
+        (who ? '. ' + esc(who) + ' is on it.' : '.') + '</p>' +
+      '<button type="button" class="btn btn--quiet" data-act="go-routes" data-date="' + esc(c.date) + '">OPEN ' +
+        esc(String(longDayWords(c.date)).split(',')[0].toUpperCase()) + '</button></section>';
+  }
   function paintTodayBlocks() {
     var box = el('todayBlocks');
     if (!box) return;
@@ -4714,7 +4788,7 @@
     /* "Nothing to do right now." only once every path has answered, so it never flashes before Follow-up texts. */
     var settled = state.fuLoaded && state.dueLoaded;
     var html = m.length ? m.map(pathBlockHtml).join('')
-      : (urgent || !settled ? '' : '<section class="card card--clear today-clear" id="todayClear"><h2>Nothing to do right now.</h2></section>');
+      : (urgent || !settled ? '' : todayClearHtml());
     /* Redrawn only when something changed: a block replaced under a finger would swallow the tap. */
     if (box._html !== html) { box.innerHTML = html; box._html = html; }
     box.setAttribute('data-paths', m.map(function (p) { return p.id; }).join(' '));
@@ -6222,7 +6296,7 @@
       var nextLine = todayNextLineHtml(dayCard, sat, false);
       state.todayCycleLeads = cycleLeads;
       el('cycleBody').innerHTML = cycleLeads
-        ? cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (x) { return demotePrimary(todayExceptionHtml(x)); }))
+        ? cycleCardHtml(dayCard, d.saturday.cycle_also, foldedNeeds.map(function (x) { return demotePrimary(todayExceptionHtml(x)); }), d.saturday.cycle_also_action)
         : nextLine;
 
       /* ONE DOMINANT OBLIGATION (5.0H.58, Phase 4).
@@ -6310,7 +6384,7 @@
                 !!pc.action === !!dayCard.action) {
               var oldSec = cb.querySelector('.card--cycle:not(.cycle-line)');
               var fresh = document.createElement('div');
-              fresh.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, []);
+              fresh.innerHTML = cycleCardHtml(pc, d.saturday.cycle_also, [], d.saturday.cycle_also_action);
               var newSec = fresh.querySelector('.card--cycle');
               if (oldSec && newSec) oldSec.parentNode.replaceChild(newSec, oldSec);
             }
@@ -8743,6 +8817,8 @@
           trip: st.visit && st.visit.label ? st.visit.label : null,
           promise: st.time_commitment ? promiseWords(st.time_commitment) : null,
           keeps: st.keeps_promise, window: st.expected_window || null,
+          /* The window the day-before text will give (finding 14), and the plan's own arrival beside it. */
+          custWindow: st.customer_window || null, arrives: st.expected_arrival || null,
           amount: st.amount_due_cents, load: seg.load_number
         });
       });
@@ -8751,7 +8827,7 @@
     return {
       id: d.driver_id, name: d.driver_name || 'Driver', first: wsFirst(d.driver_name),
       deliveries: d.deliveries, loads: d.loads, reloads: d.reloads,
-      start: d.route_start, finish: d.route_end, atRisk: atRisk, promised: promised,
+      start: d.route_start, told: d.told_barn_at || null, finish: d.route_end, atRisk: atRisk, promised: promised,
       events: events,
       stops: events.filter(function (e) { return e.kind === 'STOP'; })
     };
@@ -8843,6 +8919,21 @@
         act: 'day-truck-open', id: d.driver_id, label: 'PICK THE TRUCK',
         block: !m.hasPlan || m.unassigned.length > 0 });
     });
+    /* A YES THE PLAN DOES NOT USE IS OWED AN ANSWER (owner rule 10/17: every availability offer gets an answer; walkthrough
+       2026-10-22: after PICK THE TRUCK the re-plan gave Jake six deliveries, dropped Mason, who had said yes, and nothing
+       told Bray to let him know). One quiet item per such driver; never a blocker. The sheet holds the text, and I TOLD
+       HIM records that HSF released him for the day (outreach withdraw), which clears the item. */
+    if (m.hasPlan && m.boardLoaded) {
+      var used = {};
+      m.drivers.forEach(function (d) { used[d.id] = true; });
+      m.yes.filter(function (d) { return !used[d.driver_id] && !d.needs_truck_choice && !(Number(d.assigned_stops) > 0); })
+        .forEach(function (d) {
+          var f = wsFirst(d.driver_name);
+          out.push({ key: 'nn-' + d.driver_id, title: f + ' said yes, and the plan does not use him',
+            says: 'Let ' + f + ' know he is not needed this time.',
+            act: 'tell-not-needed', id: d.driver_id, label: 'TELL ' + String(f).toUpperCase() + ' HE ISN\u2019T NEEDED', block: false });
+        });
+    }
     /* BIGGEST FIRST, IN HSF'S OWN WORDS (migration finding). The plan carries a
        list of reasons and the revenue each unplaced delivery is worth; the item
        read neither, so every one said the same generic sentence in no order. */
@@ -9479,6 +9570,8 @@
       '<h2 class="rt-name">' + esc(d.name) + '</h2>' +
       '<p class="rt-facts">' + esc(wsN(d.deliveries, 'delivery', 'deliveries')) + ' · ' +
         esc(wsN(d.loads, 'load', 'loads')) + (d.finish ? ' · done about ' + esc(d.finish) : '') + '</p>' +
+      (d.told ? '<p class="rt-told" data-told-barn="' + esc(d.told) + '">At the barn by <strong>' + esc(d.told) + '</strong>' +
+        (m.sent ? ' (what his phone says)' : ' (what he will be told)') + '</p>' : '') +
       (ride ? '<p class="rt-ridealong" data-ride-along="' + esc(d.id) + '">' + esc(ride) + '</p>' : '') +
       promise + '</div>';
     var body = d.events.map(function (e) {
@@ -9522,7 +9615,10 @@
           (referrals[e.order_id] ? '<span class="ev-sub">' + refBadge(e.order_id) + '</span>' : '') +
           '<span class="ev-sub"' + (e.trip ? ' data-trip="' + esc(e.trip) + '"' : '') + '>' + esc(e.wood) +
             (e.amount === 0 ? (e.trip ? ' · payment on the last trip' : ' · NO PAYMENT DUE') : '') + '</span>' +
-          (e.window ? '<span class="ev-sub">Arrives ' + esc(e.window) + '</span>' : '') + promiseBit +
+          (e.custWindow
+            ? '<span class="ev-sub" data-cust-window="' + esc(e.custWindow) + '">Customer window ' + esc(e.custWindow) +
+                (e.arrives ? ' \u00b7 plan arrives ' + esc(e.arrives) : '') + '</span>'
+            : (e.window ? '<span class="ev-sub">Arrives ' + esc(e.window) + '</span>' : '')) + promiseBit +
         '</button>' +
         (editing
           ? '<span class="ev-updown">' +
@@ -12455,11 +12551,11 @@
          leave by is a limit the planner keeps. Nothing is invented: blank means no limit. */
       var by = (d.until_is_hard ? d.available_until : '') || '';
       var said = [];
-      if (from) said.push('from ' + from);
-      if (by) said.push('must leave by ' + by);
+      if (from) said.push('from ' + clock12(from));
+      if (by) said.push('must leave by ' + clock12(by));
       /* A SECOND WINDOW (schedule-calendar-1): "7 to 12, then from 2:30". It follows the must-leave-by time. */
       var s2 = d.second_from || '', e2 = d.second_until || '';
-      if (s2) said.push('again from ' + s2 + (e2 ? ' to ' + e2 : ''));
+      if (s2) said.push('again from ' + clock12(s2) + (e2 ? ' to ' + clock12(e2) : ''));
       return '<details class="avl-limited"' + (said.length ? ' open' : '') + '><summary>Limited hours' +
           (said.length ? ': ' + esc(said.join(', ')) : '') + '</summary>' +
         '<div class="avl-hours" data-hours-for="' + esc(d.driver_id) + '" data-answer="' + esc(d.availability) + '">' +
@@ -12584,8 +12680,9 @@
      driver's capacity, which changes loads, reloads and who else can take a
      customer. Repainting only the row he tapped would leave the rest of the
      screen describing a day that no longer exists. */
-  function setDayTruck(driverId, truckId) {
-    var row = null, board = state.board;
+  function setDayTruck(driverId, truckId, date) {
+    var day = date || (state.truckSheet && state.truckSheet.driver_id === driverId && state.truckSheet.date) || state.routeDate;
+    var row = null, board = state.boardDate === day ? state.board : null;
     if (board && board.drivers) {
       for (var i = 0; i < board.drivers.length; i++) {
         if (board.drivers[i].driver_id === driverId) row = board.drivers[i];
@@ -12593,16 +12690,18 @@
     }
     /* truck-pick-1: the buttons live on a sheet with its own CLEAR, so a tap is always a choice (it no longer
        toggles: tapping the truck already chosen leaves it chosen, and undo is the CLEAR button). */
-    var already = row && row.truck_id === truckId;
+    var already = row ? row.truck_id === truckId
+      : !!(state.truckSheet && state.truckSheet.driver_id === driverId && state.truckSheet.truck_id === truckId);
     if (already) { closeSheet(); return Promise.resolve(); }
-    var body = { date: state.routeDate, driver_id: driverId, truck_id: truckId };
+    var body = { date: day, driver_id: driverId, truck_id: truckId };
     return api('/operator/day-truck', { method: 'POST', body: body })
       .then(function (res) {
         closeSheet();
         /* The truck changes what fits, so the plan is no longer about this day
            either. Everything reloads together, for the same reason the date
            does. */
-        refreshDay('a truck was chosen');
+        if (day === state.routeDate) refreshDay('a truck was chosen');
+        if (state.screen === 'today') renderToday({ quiet: true });
         toast(res && res.switched ? 'Recorded. Plan the day again.' : 'Recorded');
       })
       .catch(function (err) {
@@ -12620,11 +12719,13 @@
   }
 
   /* UNDO (truck-pick-1): the day goes back to asking which truck, and he gets no deliveries until somebody says. */
-  function clearDayTruck(driverId) {
-    return api('/operator/day-truck', { method: 'POST', body: { date: state.routeDate, driver_id: driverId, clear: true } })
+  function clearDayTruck(driverId, date) {
+    var day = date || state.routeDate;
+    return api('/operator/day-truck', { method: 'POST', body: { date: day, driver_id: driverId, clear: true } })
       .then(function () {
         closeSheet();
-        refreshDay('a truck choice was cleared');
+        if (day === state.routeDate) refreshDay('a truck choice was cleared');
+        if (state.screen === 'today') renderToday({ quiet: true });
         toast('Cleared. Pick a truck before you plan.');
       })
       .catch(function (err) { toast(err.message); });
@@ -12633,15 +12734,34 @@
   /* PICK THE TRUCK (truck-pick-1). One task: which of this driver's trucks is coming on this day. One button per
      truck; when a truck is already chosen it is marked, with "(Lowell chose)" when the driver picked it on his phone,
      and CLEAR THE CHOICE undoes it. */
-  function openDayTruckSheet(driverId) {
-    var board = state.board;
+  /* From ANY screen (operator-walkthrough-fixes-1, finding 6): TODAY's "WHICH TRUCK IS JAKE BRINGING?" opens this for its own
+     day, so when the day on screen is another one (or none) the board for that day is read first. Each truck says what it
+     carries ("carries 3 Juniors"), so the pick is made knowing which one helps the day. */
+  function dayTruckCapWords(c) {
+    var n = Number(c && c.capacity_juniors);
+    if (c && c.capacity_juniors !== null && c.capacity_juniors !== undefined && isFinite(n)) {
+      var v = Math.round(n * 10) / 10;
+      return 'carries ' + v + (v === 1 ? ' Junior' : ' Juniors');
+    }
+    return 'size not measured yet';
+  }
+  function openDayTruckSheet(driverId, date) {
+    var want = date || state.routeDate;
+    if (state.board && state.boardDate === want) return drawDayTruckSheet(driverId, state.board, want);
+    return api('/operator/assignment-board?date=' + encodeURIComponent(want)).then(function (board) {
+      if (want === state.routeDate) { state.board = board; state.boardDate = want; }
+      return drawDayTruckSheet(driverId, board, want);
+    }).catch(function (err) { toast('Could not read the trucks: ' + err.message); });
+  }
+  function drawDayTruckSheet(driverId, board, date) {
     var d = board && (board.drivers || []).find(function (x) { return x.driver_id === driverId; });
     if (!d || !d.truck_choices) return toast('Load the day first');
+    state.truckSheet = { driver_id: driverId, date: date, truck_id: d.truck_id || null };
     var first = String(d.driver_name || 'the driver').split(' ')[0];
     var chosen = d.truck_choices.filter(function (c) { return c.chosen; })[0] || null;
     openSheet({
       title: 'Which truck is ' + first + ' bringing?',
-      subtitle: satDateWords(board.delivery_date || state.routeDate),
+      subtitle: satDateWords(board.delivery_date || date),
       okLabel: null,
       staticActions: true,
       body:
@@ -12652,13 +12772,38 @@
         '<div class="trkpick-list" data-day-truck-sheet="' + esc(driverId) + '">' +
           d.truck_choices.map(function (c) {
             return '<button type="button" class="btn trkpick-opt' + (c.chosen ? ' is-on' : '') + '" data-act="truck-pick"' +
-              ' data-driver="' + esc(driverId) + '" data-truck="' + esc(c.id) + '" aria-pressed="' + (c.chosen ? 'true' : 'false') + '">' +
-              esc(c.described_as) + '</button>';
+              ' data-driver="' + esc(driverId) + '" data-truck="' + esc(c.id) + '" data-date="' + esc(date) + '" aria-pressed="' + (c.chosen ? 'true' : 'false') + '">' +
+              '<span class="trkpick-name">' + esc(c.described_as) + '</span>' +
+              '<span class="trkpick-cap" data-truck-cap="' + esc(c.id) + '">' + esc(dayTruckCapWords(c)) + '</span></button>';
           }).join('') +
         '</div>' +
         (chosen
-          ? '<button type="button" class="btn btn--quiet" data-act="truck-clear" data-driver="' + esc(driverId) + '">CLEAR THE CHOICE</button>'
+          ? '<button type="button" class="btn btn--quiet" data-act="truck-clear" data-driver="' + esc(driverId) + '" data-date="' + esc(date) + '">CLEAR THE CHOICE</button>'
           : '')
+    });
+  }
+
+  /* TELL HIM HE ISN'T NEEDED (operator-walkthrough-fixes-1). The words are the owner's release text (outreach.mjs
+     releaseText); HSF sends nothing: TEXT HIM opens Google Voice with them, I TOLD HIM records it. */
+  function openNotNeededSheet(driverId) {
+    var d = ((state.board && state.board.drivers) || []).find(function (x) { return x.driver_id === driverId; });
+    if (!d) return toast('Load the day first');
+    var first = wsFirst(d.driver_name);
+    var day = state.routeDate === HSFBusinessDate.addDays(HSFBusinessDate.today(), 1) ? 'tomorrow'
+      : 'on ' + String(longDayWords(state.routeDate)).split(',')[0];
+    var text = 'Hey ' + first + ', it turns out we won\u2019t need you ' + day +
+      ' after all. Sorry for the change, and thanks for being ready to help.';
+    state.notNeeded = { driver_id: driverId, date: state.routeDate, first: first, name: d.driver_name, phone: d.phone || null, text: text };
+    openSheet({
+      title: 'Tell ' + first + ' he isn\u2019t needed', subtitle: satDateWords(state.routeDate), okLabel: null, staticActions: true,
+      body: '<p class="sub">' + esc(first) + ' said yes. The plan does not use him, so he should hear that today.</p>' +
+        '<p class="note-inline" data-not-needed-text="1">' + esc(text) + '</p>' +
+        '<div class="rowcard-actions">' +
+          (phoneWords(d.phone)
+            ? '<button type="button" class="btn btn--primary" data-act="not-needed-text">TEXT ' + esc(first.toUpperCase()) + '</button>'
+            : '<p class="sub">No phone number on file for ' + esc(first) + '. Tell him another way.</p>') +
+          '<button type="button" class="btn btn--quiet" data-act="not-needed-told">I TOLD HIM</button>' +
+        '</div>'
     });
   }
 
@@ -13504,10 +13649,23 @@
                                    t.getAttribute('data-response'));
     }
     if (act === 'truck-pick') {
-      return setDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-truck'));
+      return setDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-truck'), t.getAttribute('data-date'));
     }
-    if (act === 'day-truck-open') return openDayTruckSheet(id);
-    if (act === 'truck-clear') return clearDayTruck(t.getAttribute('data-driver'));
+    if (act === 'day-truck-open') return openDayTruckSheet(id, t.getAttribute('data-date'));
+    if (act === 'tell-not-needed') return openNotNeededSheet(id);
+    if (act === 'not-needed-text') {
+      var nn = state.notNeeded;
+      if (!nn) return;
+      return textInGoogleVoice(nn.text, nn.phone, nn.name);
+    }
+    if (act === 'not-needed-told') {
+      var nt = state.notNeeded;
+      if (!nt) return;
+      return outreachPost({ date: nt.date, driver_id: nt.driver_id, action: 'withdraw', confirm_release: true })
+        .then(function () { closeSheet(); toast('Recorded: ' + nt.first + ' knows he is not needed'); refreshDay('a driver was released'); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+    }
+    if (act === 'truck-clear') return clearDayTruck(t.getAttribute('data-driver'), t.getAttribute('data-date'));
     if (act === 'ask-truck') return openAskTruckSheet(t.getAttribute('data-driver'));
     if (act === 'copy-ask-truck') {
       var box = el('askTruckText');
@@ -17343,7 +17501,16 @@
         (row.expected_trips > 1 ? ' \u00b7 ' + row.expected_trips + ' trips' : '') +
         (row.custom_quote_allowed ? ' \u00b7 custom quote allowed' : '') + '</span></div>';
       var waiting = row.phase === 'WAITING';
-      var textBlock = row.fee_text
+      /* THE FEE IS NOT OFFERED TWICE (walkthrough 2026-10-22, finding 13). "They answered" opened this sheet with the fee
+         text and COPY / OPEN GOOGLE VOICE again, although the fee had gone out in the confirmation Lyle had just sent.
+         Once the fee was texted (in the confirmation or on its own), the sheet only asks what they said. */
+      var alreadyTold = waiting && !!row.fee_quote;
+      var textBlock = alreadyTold
+        ? '<p class="note-inline" data-fee-already-sent="1">' + esc(row.first_name || 'They') + ' already has the ' +
+            esc(feeWordsClient(row.fee_quote.quoted_fee_cents)) + ' fee' +
+            (row.fee_quote.quoted_at ? ': it went out ' + esc(longDayWords(bizDayOf(row.fee_quote.quoted_at))) : '') +
+            '. Nothing more to send. Record what ' + esc(row.first_name || 'they') + ' said.</p>'
+        : row.fee_text
         ? '<label class="field"><span>The text to send ' + esc(row.first_name) + '</span>' +
             '<textarea id="fee_msg" rows="6">' + esc(row.fee_text) + '</textarea></label>' +
           '<div class="feetools">' +
@@ -17370,7 +17537,7 @@
       var working = (row.working || []).map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('');
       var body = '<p class="lead">' + esc(row.customer_name || 'This customer') + '</p>' +
         '<p class="sub">' + esc(row.area || '') + '</p>' + feeLine + textBlock + outcomes +
-        (row.estimated_cost_cents ? '<p class="sub">Estimated driver time for the extra minutes: ' +
+        (row.estimated_cost_cents && !waiting ? '<p class="sub">Estimated driver time for the extra minutes: ' +
           esc(feeWordsClient(row.estimated_cost_cents)) + ' (an estimate).</p>' : '') +
         (working ? '<details class="daydetail"><summary>HOW THAT FIGURE IS WORKED OUT</summary><ul class="list small">' + working + '</ul></details>' : '') +
         quiet;
@@ -19859,8 +20026,8 @@
     if (r === 'PENDING') return '<span class="pill pill--warn">ASKED, NO REPLY</span>';
     if (r === 'NO') return '<span class="pill pill--bad">NOT AVAILABLE</span>';
     /* "Not sure" is an answer, and it is not a yes: never shown as unasked, never as committed. */
-    if (r === 'MAYBE' || r === 'UNSURE') return '<span class="pill pill--warn">MAYBE \u2014 NOT COMMITTED</span>';
-    if (r !== 'NOT_ASKED') return '<span class="pill pill--warn">ANSWERED: ' + esc(r.replace(/_/g, ' ')) + ' \u2014 NOT COMMITTED</span>';
+    if (r === 'MAYBE' || r === 'UNSURE') return '<span class="pill pill--warn">MAYBE, NOT COMMITTED</span>';
+    if (r !== 'NOT_ASKED') return '<span class="pill pill--warn">ANSWERED: ' + esc(r.replace(/_/g, ' ')) + ', NOT COMMITTED</span>';
     return '<span class="pill">NOT ASKED</span>';
   }
   function rosterPhonesHtml(r, devices) {
@@ -19879,41 +20046,59 @@
           'data-id="' + esc(v.id) + '">Revoke</button></div>';
       }).join('');
   }
-  function rosterTableHtml(d, forDate) {
-    return '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' READY · ' +
-        d.counts.needs_training + ' need training · ' + d.counts.paired + ' phone(s) paired</p>' +
+  /* ONE CARD PER DRIVER (operator-walkthrough-fixes-1, finding 4). The roster was a six-column table, and on Lyle's phone
+     at 390 px every name and button broke one letter per line ("Etha n Broo ks", "TRU CK"). Each driver is now one card,
+     the same on a phone and a laptop (a laptop lays the cards out side by side): his full name and phone, what he said for
+     the day on ROUTES, training, his phone app, EVERY truck he has with what it carries, and which truck he is bringing
+     on his next days. The same four truths stay four separate things. */
+  function rosterPhoneHtml(r) {
+    var w = phoneWords(r.phone);
+    return w ? '<a class="roster-phone" href="tel:' + esc(String(r.phone).replace(/[^0-9+]/g, '')) + '">' + esc(w) + '</a>'
+      : '<span class="sub roster-phone">No phone on file</span>';
+  }
+  function rosterCardsHtml(d, forDate) {
+    return '<p class="sub">' + d.counts.total + ' active · ' + d.counts.ready + ' trained · ' +
+        d.counts.needs_training + ' need training · ' + d.counts.paired + (d.counts.paired === 1 ? ' phone' : ' phones') + ' paired</p>' +
       '<p class="sub">Staffing is for <strong>' + esc(satDateWords(forDate)) + '</strong> (the day on ROUTES). ' +
         'Training says whether somebody may drive; it never puts him on a day.</p>' +
-      '<table class="grid roster-grid"><tr><th>Driver</th><th>Staffing ' + esc(forDate.slice(5).replace('-', '/')) + '</th>' +
-        '<th>Training</th><th>Phone</th><th>Truck</th><th>Actions</th></tr>' +
+      '<div class="roster-cards">' +
       d.drivers.map(function (r) {
-        var who = '<td><b data-driver-name="' + esc(r.id) + '">' + esc(r.display_name) + '</b>' +
-          (r.preferred_group ? '<br><span class="pill pill--assigned">PREFERRED</span>' : '') +
-          '<br><span class="sub">' + esc(roleLabel(r)) + '</span>' +
-          (r.notes ? '<br><span class="sub">' + esc(r.notes) + '</span>' : '') +
-          /* RENAME (operator-release-b-3): the same person under a new name. Importing the new spelling would have made a
-             second driver; this changes the one name and nothing else. */
-          '<br><button type="button" class="btn btn--quiet btn--sm" data-act="rename-driver" data-id="' + esc(r.id) + '">EDIT NAME</button></td>';
+        var head = '<div class="roster-head"><b class="roster-name" data-driver-name="' + esc(r.id) + '">' + esc(r.display_name) + '</b>' +
+            (r.preferred_group ? ' <span class="pill pill--assigned">PREFERRED</span>' : '') + '</div>' +
+          '<p class="sub roster-role">' + esc(roleLabel(r)) + '</p>' + rosterPhoneHtml(r) +
+          (r.notes ? '<p class="sub">' + esc(r.notes) + '</p>' : '');
+        var rename = '<button type="button" class="btn btn--quiet btn--sm" data-act="rename-driver" data-id="' + esc(r.id) + '">EDIT NAME</button>';
         if (!drivesRole(r)) {
           /* A splitter has no delivery training status, no phone to pair and no truck. */
-          return '<tr>' + who + '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
-            '<td><span class="pill">—</span></td><td><span class="pill">—</span></td>' +
-            '<td><span class="sub">Splitter — not a delivery driver</span></td></tr>';
+          return '<article class="roster-card" data-roster-splitter="' + esc(r.id) + '">' + head +
+            '<p class="sub">Splitter, not a delivery driver.</p><div class="roster-actions">' + rename + '</div></article>';
         }
-        return '<tr data-roster-driver="' + esc(r.id) + '">' + who +
-          '<td data-staff-for="' + esc(r.id) + '">' + rosterStaffingHtml(undefined) + '</td>' +
-          '<td><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
-            (r.training_status === 'READY' ? 'TRAINED / READY' : 'NEEDS TRAINING') + '</span></td>' +
-          '<td data-phones-for="' + esc(r.id) + '">' + rosterPhonesHtml(r, state.driverDevices || []) + '</td>' +
-          '<td data-truck-for="' + esc(r.id) + '"><span class="sub">…</span></td>' +
-          '<td><button type="button" class="btn btn--primary btn--sm" data-act="fix-truck" data-id="' + esc(r.id) + '">EDIT TRUCK</button>' +
+        return '<article class="roster-card" data-roster-driver="' + esc(r.id) + '">' + head +
+          '<dl class="roster-facts">' +
+            '<div><dt>Staffing ' + esc(shortDayWords(forDate)) + '</dt><dd data-staff-for="' + esc(r.id) + '">' + rosterStaffingHtml(undefined) + '</dd></div>' +
+            '<div><dt>Training</dt><dd><span class="pill ' + (r.training_status === 'READY' ? 'pill--assigned' : 'pill--bad') + '">' +
+              (r.training_status === 'READY' ? 'TRAINED' : 'NEEDS TRAINING') + '</span></dd></div>' +
+            '<div><dt>HSF app</dt><dd data-phones-for="' + esc(r.id) + '">' + rosterPhonesHtml(r, state.driverDevices || []) + '</dd></div>' +
+          '</dl>' +
+          '<div class="roster-trucks" data-truck-for="' + esc(r.id) + '" data-truck-card="' + esc(r.id) + '">' +
+            '<p class="sub">Loading trucks…</p>' +
+            '<div class="roster-actions"><button type="button" class="btn btn--primary btn--sm" data-act="fix-truck" data-id="' + esc(r.id) + '">EDIT TRUCK</button></div>' +
+          '</div>' +
+          '<div class="roster-actions">' +
             '<button type="button" class="btn btn--quiet btn--sm" data-act="pair-driver" data-id="' + esc(r.id) + '">PAIR PHONE</button>' +
             (r.training_status === 'READY'
               ? '<button type="button" class="btn btn--quiet btn--sm" data-act="mark-needs-training" data-id="' + esc(r.id) + '">MARK NEEDS TRAINING</button>'
               : '<button type="button" class="btn btn--ok btn--sm" data-act="mark-trained" data-id="' + esc(r.id) + '">MARK TRAINED</button>') +
-          '</td></tr>';
-      }).join('') + '</table>' +
-      '<div id="rosterTrucks"><h3 class="h" style="margin-top:18px">Trucks</h3><p class="sub">Loading trucks…</p></div>';
+            rename +
+          '</div></article>';
+      }).join('') + '</div>';
+  }
+  /* "Sat 10/24" for a card label. */
+  function shortDayWords(iso) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    if (!m) return '';
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12));
+    return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + (+m[2]) + '/' + (+m[3]);
   }
   function fillRosterCells(selector, byDriver, html) {
     Array.prototype.forEach.call(document.querySelectorAll(selector), function (td) {
@@ -19948,13 +20133,13 @@
       if (!current()) return;
       state.roster = d.drivers;
       var host = el('rosterBody');
-      host.innerHTML = rosterTableHtml(d, forDate);
+      host.innerHTML = rosterCardsHtml(d, forDate);
       timing.table_ms = since();
       /* A card sent him here for one driver (roster-open): that row, outlined and in view. */
       if (state.rosterFocus) {
         var rfId = state.rosterFocus;
         state.rosterFocus = null;
-        Array.prototype.some.call(host.querySelectorAll('tr[data-roster-driver]'), function (tr) {
+        Array.prototype.some.call(host.querySelectorAll('[data-roster-driver]'), function (tr) {
           if (tr.getAttribute('data-roster-driver') !== rfId) return false;
           tr.classList.add('row--focus');
           landOn(tr);
@@ -20005,59 +20190,55 @@
     if (!p) return 'No truck on file.';
     var note = String(p.evidence_note || '');
     if (p.capacity_evidence === 'ESTIMATED' && /^VIN-DERIVED ESTIMATED/i.test(note)) {
-      return 'VIN-derived estimate — not measured. Confirm it on a real load.';
+      return 'VIN-derived estimate, not measured. Confirm it on a real load.';
     }
     return p.strength || '';
   }
+  /* EVERY TRUCK ON HIS CARD (operator-walkthrough-fixes-1, finding 4). The roster showed one truck per driver, so Jake's
+     second truck (his dad's Silverado) was missing and nothing said which one he brings. Each truck is its own line with what
+     it carries; a driver with two says which he is bringing on his next days, with PICK THE TRUCK for the day on ROUTES. */
+  function rosterTruckLineHtml(t) {
+    var cap = t.capacity_juniors !== null && t.capacity_juniors !== undefined && isFinite(Number(t.capacity_juniors))
+      ? 'carries ' + (Math.round(Number(t.capacity_juniors) * 10) / 10) + (Number(t.capacity_juniors) === 1 ? ' Junior' : ' Juniors')
+      : 'size not measured';
+    return '<li class="roster-truck" data-truck-id="' + esc(t.truck_id) + '"><strong>' + esc(t.described_as || 'Truck') + '</strong>' +
+      '<span class="pill ' + (t.ready ? 'pill--ok' : 'pill--warn') + '">' + esc(cap) + '</span></li>';
+  }
+  function rosterTrucksHtml(r, forDate) {
+    var id = r ? r.driver_id : null;
+    if (!r || !r.trucks || !r.trucks.length) {
+      return '<p class="sub"><span class="pill pill--warn">NO TRUCK ON FILE</span></p>' +
+        '<div class="roster-actions"><button type="button" class="btn btn--primary btn--sm" data-act="fix-truck" data-id="' + esc(id || '') + '">ADD TRUCK</button></div>';
+    }
+    var known = r.trucks.some(function (t) { return t.ready; });
+    var first = String(r.driver_name || '').replace(/^ZZ\s+/i, '').split(/\s+/)[0] || 'He';
+    var days = (r.day_trucks || []).map(function (x) {
+      return '<p class="sub roster-daytruck" data-day-truck="' + esc(x.date) + '">' + esc(shortDayWords(x.date)) + ': bringing <strong>' +
+        esc(x.described_as) + '</strong>' + (x.chosen_by_words ? ' (' + esc(x.chosen_by_words) + ')' : '') + '</p>';
+    }).join('');
+    var pickToday = r.trucks.length > 1 && !(r.day_trucks || []).some(function (x) { return x.date === forDate; });
+    return '<p class="roster-label">' + (r.trucks.length === 1 ? 'Truck' : r.trucks.length + ' trucks') +
+        (known ? '' : ' <span class="pill pill--warn">CAPACITY UNKNOWN</span>') + '</p>' +
+      '<ul class="roster-trucklist">' + r.trucks.map(rosterTruckLineHtml).join('') + '</ul>' +
+      (r.profile ? '<p class="sub">' + esc(truckEvidenceWords(r.profile)) + '</p>' : '') +
+      learningHtml(r.learning) + days +
+      '<div class="roster-actions">' +
+        (pickToday ? '<button type="button" class="btn btn--quiet btn--sm" data-act="day-truck-open" data-id="' + esc(id) + '" data-date="' + esc(forDate) + '">PICK ' + esc(first.toUpperCase()) + '\u2019S TRUCK FOR ' + esc(shortDayWords(forDate).toUpperCase()) + '</button>' : '') +
+        '<button type="button" class="btn ' + (known ? 'btn--quiet' : 'btn--primary') + ' btn--sm" data-act="fix-truck" data-id="' + esc(id) + '">EDIT TRUCK</button>' +
+      '</div>';
+  }
   function renderTruckList(d, rosterById) {
-    var host = el('rosterTrucks');
-    if (!host) return;
-    if (!d) { host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3><p class="err">Could not read the trucks.</p>'; return; }
-    var rows = (d.drivers || []);
+    var forDate = state.routeDate || todayIso();
+    if (!d) {
+      fillRosterCells('[data-truck-for]', {}, function () { return '<p class="err">Could not read the trucks.</p>'; });
+      return;
+    }
     var byDriver = {};
-    rows.forEach(function (r) { byDriver[r.driver_id] = r; });
-    /* The roster's Truck column, one line per driver. */
-    fillRosterCells('[data-truck-for]', byDriver, function (r) {
-      if (!r) return '<span class="pill pill--warn">NO TRUCK</span>';
-      var p = r.profile;
-      if (!p) return '<span class="pill pill--warn">NO TRUCK ON FILE</span>';
-      var known = p.capacity_display && p.capacity_display !== 'Not set';
-      return '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
-          (known ? esc(p.capacity_display) : 'CAPACITY UNKNOWN') + '</span>' +
-        (p.identity ? '<br><span class="sub">' + esc(p.identity) + '</span>' : '') +
-        '<br><span class="sub">' + esc(truckEvidenceWords(p)) + '</span>';
+    (d.drivers || []).forEach(function (r) { byDriver[r.driver_id] = r; });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-truck-for]'), function (box) {
+      var id = box.getAttribute('data-truck-for');
+      box.innerHTML = rosterTrucksHtml(byDriver[id] || { driver_id: id, trucks: [] }, forDate);
     });
-    if (!rows.length) { host.innerHTML = ''; return; }
-    host.innerHTML = '<h3 class="h" style="margin-top:18px">Trucks</h3>' +
-      '<p class="sub">What a truck IS and what it can safely carry are ' +
-      'different facts. A truck can be fully described and still not be ' +
-      'usable for planning.</p>' +
-      rows.map(function (r) {
-        var p = r.profile || null;
-        var known = !!(p && p.capacity_display && p.capacity_display !== 'Not set');
-        return '<div class="rowcard" data-truck-card="' + esc(r.driver_id) + '">' +
-          '<div class="rowcard-top"><strong>' + esc(r.driver_name) + '</strong>' +
-            '<span class="pill ' + (known ? 'pill--ok' : 'pill--warn') + '">' +
-              (known ? esc(p.capacity_display) : (p ? 'CAPACITY NOT SET' : 'NO TRUCK ON FILE')) + '</span></div>' +
-          (p && p.identity
-            ? '<p class="rowcard-meta">' + esc(p.identity) + '</p>'
-            : '<p class="rowcard-meta sub">No truck details on file yet.</p>') +
-          (p && p.configuration
-            ? '<p class="rowcard-meta sub">' + esc(p.configuration) + '</p>' : '') +
-          /* The identifier already received is shown, never asked for twice; only its last six. */
-          (p && p.has_vin ? '<p class="rowcard-meta sub">VIN on file (ends ' + esc(p.vin_last6 || '') + ')</p>' : '') +
-          (p && p.driver_notes ? '<p class="rowcard-meta sub">' + esc(p.driver_notes) + '</p>' : '') +
-          '<p class="rowcard-meta">Planning capacity: <strong>' +
-            esc((p && p.capacity_display) || 'Not set') + '</strong>' +
-            (p && p.capacity_basis ? ' <span class="sub">· ' + esc(p.capacity_basis) + '</span>' : '') + '</p>' +
-          '<p class="rowcard-meta sub">' + esc(truckEvidenceWords(p)) + '</p>' +
-          learningHtml(r.learning) +
-          '<div class="rowcard-actions">' +
-            '<button type="button" class="btn ' + (known ? 'btn--quiet' : 'btn--primary') + ' btn--sm" ' +
-              'data-act="fix-truck" data-id="' + esc(r.driver_id) + '">' + (p ? 'EDIT TRUCK' : 'ADD TRUCK') + '</button>' +
-          '</div>' +
-        '</div>';
-      }).join('');
   }
 
   /* CONNECTING A DRIVER'S PHONE (5.0H.14 → corrected in 5.0H.63).
@@ -20590,7 +20771,7 @@
           '</div>' +
           ''
         : '<p class="sub">' + esc(row.customer_name) +
-            (row.delivery_date ? ' · delivery ' + esc(row.delivery_date) : '') +
+            (row.delivery_date ? ' · delivery ' + esc(longDayWords(isoOf(row.delivery_date) || row.delivery_date)) : '') +
             (row.window ? ' · ' + esc(row.window) : '') +
             ' · <strong>' + esc(row.due_status) + '</strong></p>' +
           '<p class="note-inline"><strong>Read it before you send it.</strong> ' +
@@ -21320,6 +21501,14 @@
      also reads. (`not after 10:00am` parses as AFTER ten — the opposite of what
      it says — so it is never written.) */
 
+  /* "13:30" -> "1:30 PM" for anything a person reads (operator-walkthrough-fixes-1: 12-hour times everywhere). */
+  function clock12(v) {
+    var m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim());
+    if (!m) return String(v || '');
+    var h = Number(m[1]);
+    if (!isFinite(h) || h < 0 || h > 23) return String(v || '');
+    return (h % 12 === 0 ? 12 : h % 12) + ':' + m[2] + ' ' + (h >= 12 ? 'PM' : 'AM');
+  }
   function hhmmToWords(v) {
     var m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim());
     if (!m) return '';

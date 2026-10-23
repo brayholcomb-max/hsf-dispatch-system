@@ -4257,3 +4257,34 @@ a.btn-text { display: inline-flex; align-items: center; }
 .cal-short--quiet { color: var(--muted); border-left-color: var(--line); font-weight: 700; }
 .cal-week .cal-cant { margin: 0.25rem 0 0; font-size: 0.75rem; }
 .rowcard--focus { box-shadow: 0 0 0 0.1875rem #1d4ed8; border-radius: 0.625rem; }
+
+/* ===== operator-walkthrough-fixes-1 (Operator 5.0H.142.0). Phones first: rem only, nothing wider than the screen. ===== */
+/* The "Also:" line is a way in (finding 6): a full-width quiet button, left aligned. */
+.cycle-also--tap { display: block; width: 100%; text-align: left; margin: 0.75rem 0 0; padding: 0.625rem 0; min-height: 2.75rem;
+  font-size: 0.9375rem; color: var(--ink, #1f2430); text-decoration: underline; background: none; border: 0; overflow-wrap: anywhere; cursor: pointer; }
+/* PICK THE TRUCK shows what each truck carries (small item): the name, then the capacity on its own line. */
+.trkpick-opt .trkpick-name { display: block; }
+.trkpick-opt .trkpick-cap { display: block; font-size: 0.875rem; font-weight: 500; text-transform: none; opacity: 0.85; margin-top: 0.125rem; }
+/* Drivers & trucks: one card per driver (finding 4). One column on a phone, side by side from 48rem. */
+.roster-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; margin-top: 0.75rem; }
+@media (min-width: 48rem) { .roster-cards { grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr)); } }
+.roster-card { border: 0.0625rem solid var(--line, #e3e6ea); border-radius: 0.75rem; padding: 0.875rem; background: var(--card, #fff);
+  min-width: 0; overflow-wrap: anywhere; }
+.roster-card.row--focus { outline: 0.1875rem solid var(--brand); outline-offset: 0.125rem; scroll-margin-top: 6rem; }
+.roster-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.roster-name { font-size: 1.125rem; }
+.roster-role { margin: 0.125rem 0 0; }
+.roster-phone { display: inline-block; margin: 0.25rem 0; min-height: 2.75rem; line-height: 2.75rem; font-weight: 600; }
+.roster-facts { margin: 0.5rem 0; display: grid; gap: 0.5rem; }
+.roster-facts > div { display: flex; flex-wrap: wrap; gap: 0.25rem 0.5rem; align-items: flex-start; }
+/* The label and its answer share a line while both fit; at 200% text the answer drops under its label instead of
+   squeezing a pill to one letter per line. */
+.roster-facts dt { flex: 0 0 7.5rem; color: var(--muted, #5b6472); font-size: 0.875rem; }
+.roster-facts dd { margin: 0; flex: 1 1 10rem; min-width: 0; }
+.roster-card .pill { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.roster-trucks { border-top: 0.0625rem solid var(--line, #e3e6ea); padding-top: 0.5rem; margin-top: 0.5rem; }
+.roster-label { font-weight: 700; margin: 0 0 0.25rem; }
+.roster-trucklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; }
+.roster-truck { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
+.roster-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.roster-actions .btn { white-space: normal; }

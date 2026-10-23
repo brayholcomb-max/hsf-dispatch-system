@@ -20,6 +20,14 @@ import { isFillMySpace } from './order-items.mjs';
 import { customerAmountFor } from './price-truth.mjs';
 import { mentionedOrderIds, arePartners, isZeroTrip } from './split-trips.mjs';
 
+/* "18:00" -> "6 PM" (operator-walkthrough-fixes-1: 12-hour times everywhere a person reads). */
+function twelveHourClock(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return String(hhmm || '');
+  const h = Number(m[1]), mm = Number(m[2]);
+  return (h % 12 === 0 ? 12 : h % 12) + (mm ? ':' + String(mm).padStart(2, '0') : '') + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
 export const COMMS_DEFAULTS = {
   /* Hours an unacknowledged order may sit before it reads OVERDUE rather than
      DUE NOW. It is DUE NOW from the moment it arrives either way — this only
@@ -435,9 +443,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       recommended_action: needsReview
         ? reviewWhy
         : (tooLate
-          ? 'OVERDUE — send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
-          : (overdue ? 'Send this now — it is past ' + cfg.day_before_send_by + '.'
-                     : 'Send before ' + cfg.day_before_send_by + '.')),
+          ? 'OVERDUE: send or update first thing tomorrow morning, unless this customer is already expecting a late message.'
+          : (overdue ? 'Send this now. It is past ' + twelveHourClock(cfg.day_before_send_by) + '.'
+                     : 'Send before ' + twelveHourClock(cfg.day_before_send_by) + '.')),
       /* NO TEXT AT ALL WHEN THE TIMING CANNOT BE STATED TRUTHFULLY. An empty
          draft is better than a confident wrong one; the card says what to fix. */
       /* The trips of a planner-split order, in the order the driver reaches them. */

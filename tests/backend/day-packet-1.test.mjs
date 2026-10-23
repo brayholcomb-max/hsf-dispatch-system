@@ -18,6 +18,7 @@
  *
  *   node tests/backend/day-packet-1.test.mjs
  */
+import { toldClockFromPlan } from '../../functions/_lib/told-barn-time.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
@@ -68,15 +69,15 @@ const facts = (over = {}) => ({
   /* crew-text-1 (owner 10/17): the crew text is the schedule and nothing else; its own suite is crew-text.test.mjs. */
   ok('GROUP: opens with the day', /^Saturday May 17 schedule\n\n/.test(g), g);
   ok('GROUP: each driver\'s barn time (the exact line pay reads), and who loads first',
-    /^Lowell: at the barn 7:30 AM, loads first\.$/m.test(g) && /^Wren: at the barn 8:15 AM\.$/m.test(g), g);
+    /^Lowell: at the barn 7:15 AM, loads first\.$/m.test(g) && /^Wren: at the barn 8:00 AM\.$/m.test(g), g);
   ok('GROUP: a reload between the stops, with its time', /^2\. .*\nReload at the barn around 10:40\n3\. /m.test(g), g);
   ok('GROUP: done about, per driver', /^Done about 1:20 PM\.$/m.test(g) && /^Done about 12:05 PM\.$/m.test(g), g);
   ok('GROUP: the rules every driver knows are gone; one closing line instead',
     !/One truck in the barn|Tap GO|FINISH DAY|looks wrong/.test(g) && g.endsWith(CREW_CLOSING), g);
   ok('GROUP: no order ids', !/o1|o2|o3|o4|o5/.test(g), g);
   ok('GROUP: "about" only on the done time; the barn time is an instruction', (g.match(/\babout\b/g) || []).length === 2 && !/at the barn about/.test(g), g);
-  ok('LYLE: when he must arrive, the first driver, later arrivals', /Be at the barn by 7:30 AM, when Lowell arrives\./.test(j) &&
-    /First driver: Lowell 7:30 AM\. Later: Wren 8:15 AM\./.test(j), j);
+  ok('LYLE: when he must arrive, the first driver, later arrivals', /Be at the barn by 7:15 AM, when Lowell arrives\./.test(j) &&
+    /First driver: Lowell 7:15 AM\. Later: Wren 8:00 AM\./.test(j), j);
   ok('LYLE: loading order and one truck in the barn', /Loading order: Lowell, then Wren\. One truck in the barn at a time; the others park clear\./.test(j), j);
   ok('LYLE: what drivers handle themselves', /Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow and strap\./.test(j), j);
   ok('LYLE: owner-out is the end of the last load at the barn', /You are out of the barn 11:05 AM, after the last load at the barn\./.test(j) && p.texts.LYLE.owner_out.at === '11:05 AM', j);
@@ -89,7 +90,7 @@ const facts = (over = {}) => ({
   ok('drafts only', /^NOTHING/.test(p.sends));
   const est = buildDayPacket(facts({ plan: { ...facts().plan, plan_kind: 'CAPACITY_DRAFT' } }));
   ok('an estimated plan never says "about" for a barn arrival (it is an instruction)',
-    /^Lowell: at the barn 7:30 AM, loads first\.$/m.test(est.texts.DRIVER_GROUP.text), est.texts.DRIVER_GROUP.text);
+    /^Lowell: at the barn 7:15 AM, loads first\.$/m.test(est.texts.DRIVER_GROUP.text), est.texts.DRIVER_GROUP.text);
 }
 
 console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and marked ==');
@@ -109,7 +110,8 @@ console.log('\n== NOTHING INVENTED: what the plan does not hold is omitted and m
   ok('the gap count is on each draft', p.texts.DRIVER_GROUP.gaps >= 1 && p.texts.LYLE.gaps >= 2, [p.texts.DRIVER_GROUP.gaps, p.texts.LYLE.gaps]);
   ok('no time is made up: every clock in a text is a clock in the plan', (() => {
     const clocks = (g + '\n' + j).match(/\d{1,2}:\d{2} [AP]M/g) || [];
-    const plan = JSON.stringify(ex.plan.assignments);
+    /* The barn time is the TOLD time (operator-walkthrough-fixes-1): the plan's start a quarter earlier, never invented. */
+    const plan = JSON.stringify(ex.plan.assignments) + ' ' + ex.plan.assignments.map((a) => toldClockFromPlan(a.starts_at_barn)).join(' ');
     return clocks.every((c) => plan.includes(c));
   })());
   const lastOnly = facts(); lastOnly.plan.assignments[0].load_segments.forEach((s) => { s.back_at_barn = null; }); lastOnly.plan.assignments[0].finishes = null;
@@ -123,7 +125,7 @@ console.log('\n== THE EQUIPMENT EXCEPTION ==');
 {
   const e = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_b', hsf_wheelbarrow: 1, hsf_strap: 0, note: 'his own is broken' }] }));
   const g = e.texts.DRIVER_GROUP.text, j = e.texts.LYLE.text;
-  ok('GROUP: the driver with a recorded exception is told in his own block', /^Wren: at the barn 8:15 AM\.\nUsing HSF's wheelbarrow today\.$/m.test(g) && !/^Lowell:[^\n]*\nUsing/m.test(g), g);
+  ok('GROUP: the driver with a recorded exception is told in his own block', /^Wren: at the barn 8:00 AM\.\nUsing HSF's wheelbarrow today\.$/m.test(g) && !/^Lowell:[^\n]*\nUsing/m.test(g), g);
   ok('LYLE: told which driver has HSF gear', /\(Wren has HSF's wheelbarrow today\)/.test(j), j);
   ok('the driver\'s row carries the exception for the Operator\'s toggle', e.drivers[1].equipment.hsf_wheelbarrow === true && e.drivers[1].equipment.hsf_strap === false && e.drivers[0].equipment === null, e.drivers.map((d) => d.equipment));
   const both = buildDayPacket(facts({ equipment: [{ driver_id: 'drv_a', hsf_wheelbarrow: 1, hsf_strap: 1, note: null }, { driver_id: 'drv_b', hsf_wheelbarrow: 0, hsf_strap: 1, note: null }] }));
@@ -226,7 +228,7 @@ console.log('\n==== PART P: message truth (packetStates) ====');
   s = packetStates(nb, [row('DRIVER_GROUP', gf, 'SENT', { sent_at: '2031-05-16T22:00:00.000Z', sent_by: 'BRAY', sent_text: 'OLD WORDS' }), row('LYLE', jf, 'SENT', { sent_at: 'y', sent_by: 'OPERATOR', sent_text: 'OLD J' })]);
   eq('the plan changed after both were sent: STALE, NEW PLAN, never "sent"', [s.state, s.kinds.DRIVER_GROUP.state, s.kinds.DRIVER_GROUP.state_words, s.all_sent], ['STALE_NEW_PLAN', 'STALE_NEW_PLAN', 'STALE, NEW PLAN', false]);
   ok('   the old record is kept as what was sent', s.kinds.DRIVER_GROUP.previous_sent.text === 'OLD WORDS' && s.kinds.DRIVER_GROUP.previous_sent.sent_by === 'BRAY' && s.kinds.DRIVER_GROUP.sent === null);
-  ok('   and the regenerated draft is new, carries the new time, and is NOT sent', /at the barn 7:45 AM/.test(s.kinds.DRIVER_GROUP.draft.text) && s.kinds.DRIVER_GROUP.draft.plan_version === 4 && s.kinds.DRIVER_GROUP.draft.fingerprint !== gf);
+  ok('   and the regenerated draft is new, carries the new time, and is NOT sent', /at the barn 7:30 AM/.test(s.kinds.DRIVER_GROUP.draft.text) && s.kinds.DRIVER_GROUP.draft.plan_version === 4 && s.kinds.DRIVER_GROUP.draft.fingerprint !== gf);
   const undone = packetStates(buildDayPacket(facts()), [row('DRIVER_GROUP', gf, 'SENT', { sent_at: 'a', sent_by: 'BRAY' }), row('DRIVER_GROUP', 'ffffffffffffffff', 'SENT', { sent_at: 'b', sent_by: 'BRAY' })]);
   eq('words that were sent and are the day\'s words again (a change undone) are SENT again', undone.kinds.DRIVER_GROUP.state, 'SENT');
   const changing = packetStates(buildDayPacket(facts({ repair: { needed: true, reasons: [{ kind: 'K', what: 'w' }] } })), [row('DRIVER_GROUP', gf, 'SENT', { sent_at: 'a', sent_by: 'BRAY' })]);
@@ -308,11 +310,11 @@ for (const a of planned) {
   const segs = a.load_segments || [];
   /* crew-text-1: the crew text carries the barn time and the stops; the departure is the app's, not the chat's. */
   ok('exact times: ' + first + '\'s barn arrival is the sent plan\'s own',
-    new RegExp('^' + first + ': at the barn ' + a.starts_at_barn + '(, loads first)?\\.$', 'm').test(G0.draft.text), G0.draft.text);
+    new RegExp('^' + first + ': at the barn ' + toldClockFromPlan(a.starts_at_barn) + '(, loads first)?\\.$', 'm').test(G0.draft.text), G0.draft.text);
   const lastBack = segs.length ? segs[segs.length - 1].back_at_barn : null;
   if (lastBack) ok('exact times: ' + first + '\'s expected return is the sent plan\'s last back-at-barn', G0.draft.text.split('\n\n').some((b) => b.startsWith(first + ': at the barn') && b.includes('\nDone about ' + lastBack + '.')), [first, lastBack]);
 }
-ok('Lyle\'s text names the first arrival from the plan', J0.draft.text.includes('Be at the barn by ' + [...planned].map((a) => a.starts_at_barn).sort((x, y) => clockMin(x) - clockMin(y))[0]), J0.draft.text);
+ok('Lyle\'s text names the first arrival from the plan', J0.draft.text.includes('Be at the barn by ' + toldClockFromPlan([...planned].map((a) => a.starts_at_barn).sort((x, y) => clockMin(x) - clockMin(y))[0])), J0.draft.text);
 ok('no marker on a normally sent day, and no em dash', !G0.draft.text.includes(GAP) && !J0.draft.text.includes(GAP) && !DASH.test(G0.draft.text + J0.draft.text) && G0.gaps === 0);
 const rowsAfterApprove = Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)}`));
 eq('two stored drafts, one per kind', rowsAfterApprove, 2);
@@ -386,7 +388,7 @@ if (upd === 'SQL_ERROR') {
   eq('the sent plan\'s time changed: the group text is STALE, NEW PLAN', ps.packets.DRIVER_GROUP.state, 'STALE_NEW_PLAN');
   ok('the old record is exactly what was sent, and is not rewritten', ps.packets.DRIVER_GROUP.previous_sent.fingerprint === fpSentG &&
     sql(`SELECT sent_text FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`).endsWith('See you there.'));
-  ok('the regenerated draft carries the new time, is NOT SENT, and was not sent for anyone', ps.packets.DRIVER_GROUP.draft.text.includes(aBeta.starts_at_barn) && !ps.packets.DRIVER_GROUP.draft.text.includes(oldBarn + ', out') &&
+  ok('the regenerated draft carries the new time, is NOT SENT, and was not sent for anyone', ps.packets.DRIVER_GROUP.draft.text.includes(toldClockFromPlan(aBeta.starts_at_barn)) && !ps.packets.DRIVER_GROUP.draft.text.includes(oldBarn + ', out') &&
     Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND kind = 'DRIVER_GROUP' AND status = 'SENT'`)) === 1);
   eq('and the day is not "all sent" while a stale text is on file', ps.all_sent, false);
   const gen = await post({ action: 'GENERATE', date: D });

@@ -313,6 +313,10 @@ export { raise, raiseMany, raiseStatement, discharge, dischargeMany };
    keeps the list honest without a cron job to go wrong. */
 export async function deriveObligations(db, { date = null, noPackageSettleMinutes = NO_PACKAGE_SETTLE_MINUTES } = {}) {
   const today = date || businessToday();
+  /* A repair is for a day still ahead or under way. TODAY may be read for an earlier VIEW date; a day before the real
+     business day is never repaired whatever day is on screen (production 2026-10-22). */
+  const realToday = businessToday();
+  const repairFloor = today > realToday ? today : realToday;
   const tomorrow = new Date(Date.parse(today + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
 
   /* Everything this pass wants to raise, collected and written once.
@@ -381,7 +385,7 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
             AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`
       ).bind(today, tomorrow).all()),
     openApprovals: quiet(db.prepare(
-        `SELECT o.entity_id, r.route_date, r.status FROM operator_obligations o
+        `SELECT o.type, o.entity_id, r.route_date, r.status FROM operator_obligations o
            LEFT JOIN routes r ON r.id = o.entity_id
           WHERE o.type IN ('APPROVE_ROUTE', 'REAPPROVE') AND o.entity_type = 'route'
             AND o.completed_at IS NULL`
@@ -401,10 +405,17 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
            LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
           WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
       ).all()),
+    openUnpaid: quiet(db.prepare(
+        `SELECT b.entity_id, re.status, re.amount_cents, re.received_cents FROM operator_obligations b
+           LEFT JOIN revenue_entries re ON re.id = b.entity_id
+          WHERE b.type = 'FOLLOW_UP_UNPAID' AND b.entity_type = 'revenue_entry' AND b.completed_at IS NULL`
+      ).all()),
     unpaid: quiet(db.prepare(
         `SELECT id, customer_name, occurred_date FROM revenue_entries
           WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
-            AND route_stop_id IS NOT NULL`
+            AND route_stop_id IS NOT NULL
+            /* nothing charged is nothing to chase (production 2026-10-22) */
+            AND COALESCE(amount_cents, 0) > 0 AND COALESCE(charge_kind, '') <> 'COMPLIMENTARY'`
       ).all()),
     reviews: quiet(db.prepare(
         `SELECT re.id, re.reviewer_name, re.rating, re.phone AS sheet_phone, re.source,
@@ -443,7 +454,16 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
               AND NOT EXISTS (SELECT 1 FROM operator_obligations z
                                WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
                                  AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
-              AND a.delivery_date >= ?`).bind(today).all().catch(() => ({ results: [] }))),
+
+              /* A DAY THAT IS DONE NEEDS NO NEW PLAN (production 2026-10-22: "A new plan for 2026-10-22 is ready" stayed
+                 after every stop was delivered): a day whose approved routes have stops, every one of them finished, is
+                 never repaired. */
+              AND NOT (EXISTS (SELECT 1 FROM route_stops s8 JOIN routes r8 ON r8.id = s8.route_id
+                                WHERE r8.route_date = a.delivery_date AND r8.status = 'APPROVED')
+                       AND NOT EXISTS (SELECT 1 FROM route_stops s9 JOIN routes r9 ON r9.id = s9.route_id
+                                WHERE r9.route_date = a.delivery_date AND r9.status = 'APPROVED'
+                                  AND UPPER(COALESCE(s9.status, '')) NOT IN ('COMPLETE', 'CANCELED', 'SKIPPED', 'FAILED')))
+              AND a.delivery_date >= ?`).bind(repairFloor).all().catch(() => ({ results: [] }))),
     /* THE HELD REVIEW, by the same rule reviewHeldOpen blocks automatic applies with (route-repair-
        auto.mjs): the newest NEEDS_APPROVAL run for a trigger that always waits (hours, pin, truck, a new
        order) started since the day was last sent. While one is open it IS the card: a later automatic
@@ -457,8 +477,17 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
               AND NOT EXISTS (SELECT 1 FROM operator_obligations z
                                WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
                                  AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
+
+              /* A DAY THAT IS DONE NEEDS NO NEW PLAN (production 2026-10-22: "A new plan for 2026-10-22 is ready" stayed
+                 after every stop was delivered): a day whose approved routes have stops, every one of them finished, is
+                 never repaired. */
+              AND NOT (EXISTS (SELECT 1 FROM route_stops s8 JOIN routes r8 ON r8.id = s8.route_id
+                                WHERE r8.route_date = a.delivery_date AND r8.status = 'APPROVED')
+                       AND NOT EXISTS (SELECT 1 FROM route_stops s9 JOIN routes r9 ON r9.id = s9.route_id
+                                WHERE r9.route_date = a.delivery_date AND r9.status = 'APPROVED'
+                                  AND UPPER(COALESCE(s9.status, '')) NOT IN ('COMPLETE', 'CANCELED', 'SKIPPED', 'FAILED')))
               AND a.delivery_date >= ?
-            ORDER BY a.delivery_date, a.started_at DESC`).bind(...HOLDING_TRIGGERS, today).all().catch(() => ({ results: [] }))),
+            ORDER BY a.delivery_date, a.started_at DESC`).bind(...HOLDING_TRIGGERS, repairFloor).all().catch(() => ({ results: [] }))),
     openRepairs: quiet(db.prepare(
           `SELECT entity_id FROM operator_obligations
             WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))),
@@ -541,8 +570,17 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
      is a closeout question for Bray, not an approval for Lyle. */
   const stillDraft = new Set(draftRoutes.filter((r0) => Number(r0.stops)).map((r0) => r0.id));
   const { results: openApprovals = [] } = await pre.openApprovals;
+  /* A REAPPROVE THE DAY ANSWERED CLOSES (production 2026-10-22). After a MANUAL re-approval (route version moved on,
+     approved_at after the order change) the raise query below no longer matched, but the stored obligation was never
+     closed: "Re-approve the Fri, Oct 23 route" stayed for hours. Whatever is not still changed-after-approval is done. */
+  const { results: changedNow = [] } = await pre.changed;
+  const stillChanged = new Set(changedNow.map((c) => c.route_id));
   for (const ob of openApprovals) {
     const past = !ob.route_date || ob.route_date < today;
+    if (ob.type === 'REAPPROVE' && !past && !stillChanged.has(ob.entity_id)) {
+      closing.push({ type: 'REAPPROVE', entityType: 'route', entityId: ob.entity_id,
+        evidence: ob.status === 'APPROVED' ? 'ROUTE_APPROVED_AGAIN' : 'ROUTE_NOT_APPROVED:' + (ob.status || 'MISSING') });
+    }
     if (!stillDraft.has(ob.entity_id)) {
       closing.push({ type: 'APPROVE_ROUTE', entityType: 'route', entityId: ob.entity_id,
         evidence: past ? 'ROUTE_DATE_PASSED' : 'ROUTE_NOT_AWAITING_APPROVAL:' + (ob.status || 'MISSING') });
@@ -610,6 +648,18 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
 
   /* ---- FOLLOW_UP_UNPAID: delivered and still not paid ---- */
   const { results: unpaid = [] } = await pre.unpaid;
+  /* A CHASE THAT IS OVER CLOSES (production 2026-10-22: "Still unpaid: Raymond S Willingham" and "Shawn Bansworth" stayed on
+     TODAY with both entries ADJUSTED, received = amount, nothing outstanding). This section only ever raised; whatever is no
+     longer UNPAID / PARTIAL with something owed (settled, adjusted, written off, voided, $0) is discharged. */
+  {
+    const stillOwed = new Set(unpaid.map((u) => u.id));
+    const { results: openUnpaid = [] } = await pre.openUnpaid;
+    for (const o of openUnpaid) {
+      if (stillOwed.has(o.entity_id)) continue;
+      closing.push({ type: 'FOLLOW_UP_UNPAID', entityType: 'revenue_entry', entityId: o.entity_id,
+        evidence: o.status ? 'ENTRY_' + String(o.status).toUpperCase() : 'ENTRY_GONE' });
+    }
+  }
   for (const u of unpaid) {
     if (hoursSince(u.occurred_date + 'T12:00:00.000Z') < GRACE_HOURS.FOLLOW_UP_UNPAID) continue;
     pending.push({

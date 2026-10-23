@@ -33,6 +33,7 @@
 
    No `fetch()` anywhere in this path. */
 
+import { toldClockFromPlan } from './told-barn-time.mjs';
 import { newId, nowIso, selectIn } from './db.mjs';
 import { firstRouteDriverIds, RIDE_ALONG_WORDS } from './first-routes.mjs';
 import { sha256Hex } from './auth.mjs';
@@ -1377,6 +1378,9 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       frozen_at: ts,
       route_version: nextVersion,
       starts_at_barn: a.starts_at_barn || null,
+      /* THE ONE TOLD BARN TIME, frozen here (operator-walkthrough-fixes-1): the time his phone shows, the group text says,
+         and pay starts from. told-barn-time.mjs owns the rule. */
+      told_barn_at: a.starts_at_barn ? toldClockFromPlan(a.starts_at_barn) : null,
       finishes: a.finishes || null,
       paid_minutes: a.paid_minutes === undefined ? null : a.paid_minutes,
       /* ESTIMATED_FOR_HAND_ORDER when the Operator arranged the order and HSF only timed it
@@ -1470,6 +1474,20 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     committedState.routes = committedState.routes.filter((r) => !gone.has(r.route_id));
   }
   committedState.canceled_routes = canceledRoutes;
+
+  /* AN APPROVAL THAT INCLUDES A CHANGED STOP ANSWERS "CHANGED AFTER APPROVAL" (production 2026-10-22). After a MANUAL
+     re-approval of Fri, Oct 23 the ORDER_CHANGED_AFTER_APPROVAL exception an order edit raised stayed open for hours: only
+     the stop-correction paths ever resolved it. Re-approving the day with that stop on an approved route is the answer it
+     asked for, from any source (planner or MANUAL). Only the order-edit kind ("Changed after approval: ..."); a driver's
+     correction at the door is about money and keeps its own card. Same batch, so it closes only if the approval lands. */
+  statements.push(db.prepare(
+    `UPDATE exceptions SET resolved = 1, resolved_at = ?, resolved_by = 'SYSTEM',
+            resolution_note = 'Resolved automatically: the route was approved again with this stop on it.'
+      WHERE resolved = 0 AND type = 'ORDER_CHANGED_AFTER_APPROVAL' AND message LIKE 'Changed after approval:%'
+        AND created_at <= ?
+        AND route_stop_id IN (SELECT s.id FROM route_stops s JOIN routes r ON r.id = s.route_id
+                               WHERE r.route_date = ? AND r.status = 'APPROVED')`
+  ).bind(ts, ts, date));
 
   return { statements, committedState, ts, standardsRev: std.rev };
 }

@@ -91,7 +91,9 @@ const REJECTED = [
 ];
 for (const v of card.variants) {
   /* the sanctioned sentences (owner 2026-10-12): the promise of the day-before text and ETA, and the one question */
+  /* ...and the delivery day, named once in its own sentence (operator-walkthrough-fixes-1, walkthrough finding 14). */
   const lower = v.text.replace(/what[’']s the earliest and latest time that works for you\?/i, ' ')
+    .replace(/your delivery is on (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday), [a-z]+ \d{1,2}\./i, ' ')
     .replace(/we[’']ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\./i, ' ').toLowerCase();
   const bad = REJECTED.filter((re) => re.test(lower)).map((re) => re.source);
   ok(v.id + ' promises nothing it should not', bad.length === 0, bad);
@@ -106,7 +108,7 @@ for (const v of card.variants) {
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 /* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
 ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest before the final thanks',
-  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(rec.text), rec.text);
+  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! Your delivery is on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\. We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(rec.text), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');

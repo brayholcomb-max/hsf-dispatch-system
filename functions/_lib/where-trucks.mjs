@@ -8,6 +8,7 @@
  * READS ARE BOUNDED: one route's stops and events per driver, and that driver's positions for
  * that one day. Nothing here calls Google. */
 
+import { toldClockOfSchedule } from './told-barn-time.mjs';
 import { nowIso } from './db.mjs';
 import { activityTimeline, activityAt, motionNow, seenNow, summarizeDay, thinTrail, clock,
          mph } from './location-activity.mjs';
@@ -74,9 +75,19 @@ export function townOf(address) {
 }
 
 /** The driver's route for the day, its stops, and every event that says what happened. */
+/* "12:10" or "12:10 PM" -> "12:10 PM". */
+function twelveHourOf(v) {
+  const t = String(v || '').trim();
+  if (/\b(AM|PM)$/i.test(t)) return t.toUpperCase().replace(/\s+/, ' ');
+  const m = /^(\d{1,2}):(\d{2})/.exec(t);
+  if (!m) return null;
+  const h = Number(m[1]);
+  return (h % 12 === 0 ? 12 : h % 12) + ':' + m[2] + ' ' + (h < 12 ? 'AM' : 'PM');
+}
+
 export async function loadActivityModel(db, driverId, date) {
   const route = await db.prepare(
-    `SELECT id, version, status FROM routes
+    `SELECT id, version, status, planned_schedule_json FROM routes
       WHERE driver_id = ? AND route_date = ? AND status = 'APPROVED'
       ORDER BY updated_at DESC LIMIT 1`).bind(driverId, date).first().catch(() => null);
   if (!route) return { route: null, stops: [], timeline: activityTimeline({}), departedAt: null, closedAt: null };
@@ -303,6 +314,20 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       } catch { eta = null; }
     }
 
+    /* WHAT THE CUSTOMER WAS TOLD (walkthrough 2026-10-22: NOW said "planned 1:25 PM" while Jake had texted Rebecca 12:10 PM).
+       The driver's on-my-way text records the time he told them (ETA_SENT, told_eta "12:10"); that is the time Lyle sees. */
+    let toldEta = null;
+    if (next && next.stop_id) {
+      const e = await db.prepare(
+        `SELECT event_payload_json AS p FROM completion_events WHERE route_stop_id = ? AND event_type = 'ETA_SENT'
+          ORDER BY COALESCE(client_created_at, server_received_at) DESC LIMIT 1`).bind(next.stop_id).first().catch(() => null);
+      let pay = null;
+      try { pay = e && e.p ? JSON.parse(e.p) : null; } catch { pay = null; }
+      toldEta = pay && pay.told_eta ? twelveHourOf(pay.told_eta) : null;
+    }
+    /* The one told barn time, frozen with his route (told-barn-time.mjs), for a driver who has not left yet. */
+    const toldBarn = model.route ? toldClockOfSchedule(model.route.planned_schedule_json) : null;
+
     const summary = await driverDayLocation(db, driverId, date,
       { persist: true, samples, sessions });
     const provider = session ? session.provider : 'NONE';
@@ -321,6 +346,7 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       /* For the CALL button a late-driver alert lands on (notify-deeplink-1). Operator-only endpoint. */
       driver_phone: row.phone || null,
       route_id: model.route ? model.route.id : null,
+      told_barn_at: toldBarn,
       stops: ordered.length,
       stops_done: ordered.filter((s) => String(s.status).toUpperCase() === 'COMPLETE').length,
       stops_left: ordered.filter((s) => !['COMPLETE', 'CANCELED'].includes(String(s.status).toUpperCase())).length,
@@ -350,6 +376,7 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
         /* "Stop 2 of 3 · Cassius Vance, Ball Ground" on NOW (operator-redesign-1, O8): the town only, never the street. */
         town: townOf(next.address),
         planned: minutesClock(next.planned_arrival_min),
+        told: toldEta,
         eta: eta && eta.arrives ? eta.arrives : null,
         eta_basis: eta ? eta.basis : null
       } : null,

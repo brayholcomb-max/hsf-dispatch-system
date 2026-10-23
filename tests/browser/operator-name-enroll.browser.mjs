@@ -101,7 +101,10 @@ try {
   const t1 = await today();
   eq('  TODAY is Bray\'s (financial back office)', [t1.who, /FINANCIAL_BACK_OFFICE/.test(t1.area)], ['BRAY', true]);
   ok('  and the TODAY screen is drawn', await waitFor(`document.getElementById('main').innerText.length > 20`, 15000));
-  eq('  the header LOCK button is gone (nothing to lock)', await visible('lockBtn'), false);
+  /* walkthrough 2026-10-22, finding 11: the name card stayed drawn above TODAY until the app was reopened. */
+  eq('  the "Who\'s using this phone?" card is gone right after the tap, with no reload', await visible('nameCard'), false);
+  await chrome.screenshot('opfix-11-first-sign-in-390');
+  eq('the header LOCK button is gone (nothing to lock)', await visible('lockBtn'), false);
   await chrome.screenshot('name-enroll-bray-today-390');
 
   console.log('\n== no PIN screen after a reload ==');

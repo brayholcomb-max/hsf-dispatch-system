@@ -60,13 +60,15 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   }
   /* with NO time promised the one text also asks the earliest and latest, before the final thanks */
   const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10', ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
-  eq('no time promised: the confirmation asks for one', noTime,
+  eq('no time promised: the confirmation asks for one (and names the day)', noTime,
     'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
+    'Your delivery is on Saturday, October 10. ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   eq('  the question passes the forbidden-words check (it asks, it promises nothing)', acknowledgmentCopyProblems(noTime).length, 0);
   eq('  and a day named OUTSIDE the approved sentences is still refused', acknowledgmentCopyProblems(noTime + ' See you Saturday.').length > 0, true);
-  eq('  it names no day at all', /saturday|october/i.test(noTime), false);
+  /* The day, once, in the one sanctioned sentence (owner 10/17; walkthrough 2026-10-22, finding 14), and never a time. */
+  eq('  it names the delivery day exactly once, and no time window', (noTime.match(/saturday/gi) || []).length === 1 && !/between \d/.test(noTime), true);
   eq('there is exactly one confirmation draft', acknowledgmentVariants(order, 'OPERATOR').length, 1);
   for (const v of acknowledgmentVariants(order, 'OPERATOR')) {
     ok(v.id + ': no review language', !REVIEW.test(v.text), v.text);

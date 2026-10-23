@@ -36,6 +36,17 @@ import { customerTotalView } from './price-truth.mjs';
  * the money screen can never disagree.
  *
  * Calling service time "work" was the defect. It is a third of the day. */
+import { promiseWindow } from './day-before.mjs';
+import { toldClockFromPlan } from './told-barn-time.mjs';
+import { clockWords } from './delivery-window.mjs';
+
+export function customerWindowWords(s) {
+  if (!s || s.planned_arrival_min === null || s.planned_arrival_min === undefined) return null;
+  const w = promiseWindow({ plannedArrivalMin: s.planned_arrival_min, plannedDepartureMin: s.planned_departure_min,
+    commitmentText: s.time_commitment || null });
+  return w && !w.needs_review && w.start !== null ? clockWords(w.start) + ' to ' + clockWords(w.end) : null;
+}
+
 export const SERVICE_TIME_LABEL = 'with customers';
 export const PAID_TIME_LABEL = 'expected paid time';
 
@@ -144,6 +155,10 @@ export function routeView(plan, opts = {}) {
         expected_window: s.planned_arrival_min === null || s.planned_arrival_min === undefined
           ? null
           : shortClock(s.planned_arrival_min) + '–' + shortClock(s.planned_departure_min),
+        /* THE WINDOW THE CUSTOMER WILL BE GIVEN (operator-walkthrough-fixes-1, finding 14): the same promiseWindow the
+           day-before text is built from, so the plan review and the text say one range ("9:00 AM to 11:30 AM"), not a
+           15-55 minute planner span beside a two-hour text. Null when no honest window exists (the text is held too). */
+        customer_window: customerWindowWords(s),
         planned_arrival_min: s.planned_arrival_min,
         planned_departure_min: s.planned_departure_min,
         keeps_promise: kept,
@@ -227,6 +242,9 @@ export function routeView(plan, opts = {}) {
       loads: a.loads,
       reloads: a.reloads,
       route_start: a.starts_at_barn || null,
+      /* THE TIME HE IS TOLD TO BE AT THE BARN (operator-walkthrough-fixes-1, finding 7): frozen with a sent route, the same
+         rule before it is sent, so the plan, his phone, NOW and the close-out say one time. */
+      told_barn_at: a.told_barn_at !== undefined ? a.told_barn_at : (a.starts_at_barn ? toldClockFromPlan(a.starts_at_barn) : null),
       route_end: a.finishes || null,
       /* THE NUMBER THAT SAYS WHAT THE DAY COSTS. */
       paid_minutes: a.paid_minutes === null || a.paid_minutes === undefined

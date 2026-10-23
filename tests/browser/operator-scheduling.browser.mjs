@@ -274,9 +274,16 @@ try {
         (!d.reloads || row.facts.includes(nWords(d.reloads, 'reload', 'reloads'))) &&
         (!d.route_end || row.done.includes(d.route_end));
     });
+    /* A yes the plan does not use is owed "he isn't needed" (operator-walkthrough-fixes-1): one quiet item each. */
+    const plannedIds = new Set(rvA.map((d) => d.driver_id));
+    const unusedYesA = ((boardA0.data && boardA0.data.drivers) || []).filter((d) => d.availability === 'YES' &&
+      !plannedIds.has(d.driver_id) && !d.needs_truck_choice && !(Number(d.assigned_stops) > 0));
+    const nnIdsA = await js(`[].map.call(document.querySelectorAll('#wsAttn [data-act="tell-not-needed"]'),function(b){return b.getAttribute('data-id');})`);
+    ok('  every yes the plan leaves out has "TELL ... HE ISN\'T NEEDED", and nobody else does',
+      JSON.stringify(nnIdsA.slice().sort()) === JSON.stringify(unusedYesA.map((d) => d.driver_id).sort()), { dom: nnIdsA, server: unusedYesA.map((d) => d.driver_name) });
     ok('  answering the day\'s questions with the server\'s own numbers',
       factsMatch && head.counts.startsWith(yesOnBoard + ' yes') &&
-      head.attnHidden === (unassignedOf(envA).length === 0 && blockersOf(envA).length === 0),
+      head.attnHidden === (unassignedOf(envA).length === 0 && blockersOf(envA).length === 0 && unusedYesA.length === 0),
       { dom: head, server: rvA.map((d) => [d.driver_name, d.deliveries, d.loads, d.reloads, d.route_end]), yesOnBoard });
     /* 5.0H.81D: SUGGEST ASSIGNMENTS removed — the plan is read, so the one action is REVIEW PLAN. */
     ok('  with REVIEW PLAN as the one primary action, and no suggest step',

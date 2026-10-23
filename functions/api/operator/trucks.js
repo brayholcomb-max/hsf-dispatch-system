@@ -17,7 +17,7 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import {
   validateProfile, writeProfileStatements, profileView, readiness,
-  truckForDriver, trucksByDriver, allTrucksByDriver,
+  truckForDriver, trucksByDriver, allTrucksByDriver, chosenByWords,
   TRUCK_TYPES, TRUCK_SIZES, STACKING, COVER, EVIDENCE, baseCapacity
 } from '../../_lib/trucks.mjs';
 import { learnFromEvidence, qualityOf, CAPACITY_POLICY } from '../../_lib/capacity-learning.mjs';
@@ -70,6 +70,19 @@ export const onRequestGet = handler(async (context) => {
     };
   };
 
+  /* WHICH TRUCK EACH DRIVER IS BRINGING ON HIS NEXT DAYS (operator-walkthrough-fixes-1, finding 4): the roster card says
+     "Sat, Oct 24: Dad's Silverado (Jake chose)" for a driver with more than one truck. The nearest two days from today. */
+  const today = businessToday();
+  const { results: picks = [] } = await db.prepare(
+    `SELECT driver_id, delivery_date, truck_id, chosen_by FROM driver_day_truck
+      WHERE delivery_date >= ? AND practice_session_id IS NULL ORDER BY delivery_date ASC`
+  ).bind(today).all().catch(() => ({ results: [] }));
+  const picksBy = new Map();
+  for (const p of picks) {
+    if (!picksBy.has(p.driver_id)) picksBy.set(p.driver_id, []);
+    if (picksBy.get(p.driver_id).length < 2) picksBy.get(p.driver_id).push(p);
+  }
+
   const rows = drivers.map((d) => {
     const list = all.get(d.id) || [];
     const readied = list.map((t) => ({ t, r: readiness(t) }));
@@ -93,8 +106,16 @@ export const onRequestGet = handler(async (context) => {
           [x.t.year, x.t.make, x.t.model].filter(Boolean).join(' ') || 'Truck',
         capacity_juniors: x.r.capacity,
         capacity_evidence: x.r.evidence,
-        ready: x.r.ready
-      }))
+        ready: x.r.ready,
+        /* What it is, for the roster card: year make model, and the size words. */
+        identity: profileView(x.t) ? profileView(x.t).identity || null : null
+      })),
+      day_trucks: (picksBy.get(d.id) || []).map((p) => {
+        const t = list.find((x) => x.id === p.truck_id) || null;
+        return { date: p.delivery_date, truck_id: p.truck_id,
+          described_as: t ? (t.described_as || [t.year, t.make, t.model].filter(Boolean).join(' ') || 'Truck') : 'A truck no longer on his list',
+          chosen_by_words: chosenByWords(p.chosen_by, d.display_name) };
+      })
     };
   });
 
