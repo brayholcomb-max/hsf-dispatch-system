@@ -22,8 +22,8 @@ import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { commitmentInterval } from '../commitments.mjs';
 import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
-import { solve, repairFinalLoads } from './vendor/optimizer/solve.ts';
-import { evaluate } from './vendor/optimizer/evaluate.ts';
+import { solve, repairFinalLoads, searchBudget, searchUnitCost } from './vendor/optimizer/solve.ts';
+import { evaluate, evaluationCount } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions, cloneSolution, pruneEmptyLoads } from './vendor/optimizer/model.ts';
 import { deriveBarnEvents } from './vendor/optimizer/count.ts';
 import { planVisits, visitId, numberVisits, visitWords } from '../order-visits.mjs';
@@ -926,7 +926,7 @@ export function keepVisitsTogether(solution, input, opts = {}) {
     curInput = { ...input, driverPins: [...(input.driverPins || []), ...pins] };
     const again = solveOnce(curInput, {
       seed: opts.seed !== undefined ? opts.seed : curInput.assumptions.optimizerSeed,
-      restarts: opts.restarts, maxPasses: opts.maxPasses });
+      restarts: opts.restarts, maxPasses: opts.maxPasses, meter: opts.meter });
     curSol = again.solution;
     bad = broken(curSol);
   }
@@ -953,14 +953,19 @@ export function keepVisitsTogether(solution, input, opts = {}) {
  * number it does not seed itself.
  *
  * So the answer is remembered against EVERYTHING the solver reads: the whole OptInput as JSON, the
- * travel matrix itself (it is an object with methods, so it is held by identity and fingerprinted
- * by every minute and mile it answers at each of its traffic buckets — a matrix whose numbers
- * changed is a different day), and the seed, restarts and passes. Anything else that carries a
- * function is not remembered at all. A hit hands back a copy and re-scores it, so no caller can
- * reach into another caller's plan. Held per matrix object, so it lives as long as the day's inputs
- * do and no longer. */
-const SOLVE_MEMO_PER_MATRIX = 8;
-const solveMemo = new WeakMap();
+ * travel matrix fingerprinted by every minute and mile it answers at each of its traffic buckets (a
+ * matrix whose numbers changed is a different day), and the seed, restarts, passes and budget.
+ * Anything else that carries a function is not remembered at all. A hit hands back a copy and
+ * re-scores it, so no caller can reach into another caller's plan.
+ *
+ * AND ONCE PER ISOLATE, NOT ONLY PER REQUEST (plan-cpu-1, 2026-10-23). The memo used to be held per
+ * matrix OBJECT, and every request builds its own matrix object, so every open of the Operator's plan
+ * re-solved a day nobody had touched: on production's 10/25 that was ~30 s of CPU per open. The key
+ * already carries the matrix's numbers, so it is held by key alone, in a small most-recently-used
+ * table: a Worker isolate that is asked about the same unchanged day again answers from it. Exactly
+ * the same plan either way (same key, pure function); an isolate that is new simply solves once. */
+const SOLVE_MEMO_ENTRIES = 24;
+const solveMemo = new Map();
 
 function matrixFingerprint(matrix, size) {
   const times = Array.isArray(matrix.buckets) && matrix.buckets.length ? matrix.buckets : [8 * 60];
@@ -972,15 +977,65 @@ function matrixFingerprint(matrix, size) {
   return parts.join(',');
 }
 
+/* ONE PLAN REQUEST, ONE SEARCH BUDGET (plan-cpu-1, 2026-10-23).
+ *
+ * solve() bounds ONE solve (searchBudget, a count of days scored). A plan request runs several: HSF's
+ * own suggestion and the owner's pinned plan, a retry before a refusal, the shortfall pair on a day
+ * that does not fit, the crew comparison. Each could spend a whole solve's budget, so nothing bounded
+ * the request, and a Pages Function is killed at 30 s of CPU (production runs this code several times
+ * slower than a laptop). A meter is created per request and handed to every solve in it. A solve that
+ * cannot outspend what the request has left (its own budget is smaller) is run exactly as before; one
+ * that could is told to start no new restart once the request's budget is spent (`restartCap`), and it
+ * is always allowed at least MIN_SOLVE_UNITS, so the owner's pinned plan is never starved by the
+ * suggestion before it. Restart 0 always runs and no search is cut mid-walk, so a capped solve is the
+ * same search with fewer restarts. A COUNT in the solver's own work units (one scored day costs
+ * searchUnitCost), never a clock: the same request on the same day gives the same plan every time.
+ *
+ * Sized above the days HSF plans today, so their plans are the plans they always were: production's
+ * 10/25 (13 deliveries, 3 drivers, real roads) spends ~9M units across its two solves, a 14-delivery
+ * day ~10.5M. A 20-delivery 4-driver day (~28M uncapped) gets fewer restarts on its second solve, and a
+ * request that would spend more (a short day's four solves, a retry) runs its later solves with fewer
+ * restarts instead of dying: on production's copy, 10/25 with a 14th order went from ~13 s of laptop CPU
+ * (about 80 s on a Worker, so it always died) to ~3.5 s. */
+export const REQUEST_SEARCH_UNITS = 16_000_000;
+export const MIN_SOLVE_UNITS = 3_000_000;
+export function searchMeter(units = REQUEST_SEARCH_UNITS) {
+  return { remaining: units, spent: 0, solves: 0, memo_hits: 0, capped_solves: 0 };
+}
+
 export function solveOnce(input, solveOpts) {
+  const { meter, ...opts } = solveOpts || {};
+  /* What this solve may spend: no cap when its own budget fits in what the request has left (then it can
+     never be the request's budget that stops it). */
+  let unit = 0;
+  if (meter && opts.budget === undefined && opts.restartCap === undefined &&
+      input && Array.isArray(input.stops) && Array.isArray(input.drivers)) {
+    unit = searchUnitCost(input);
+    const left = Math.floor(Math.max(meter.remaining, MIN_SOLVE_UNITS) / unit);
+    if (left < searchBudget(input)) opts.restartCap = left;
+  }
+  const before = meter ? evaluationCount() : 0;
+  const charge = (hit, result) => {
+    if (!meter) return;
+    meter.solves++;
+    if (result && result.capStoppedAt !== null && result.capStoppedAt !== undefined) meter.capped_solves++;
+    if (hit) { meter.memo_hits++; return; }
+    const units = (evaluationCount() - before) * (unit || searchUnitCost(input));
+    meter.spent += units;
+    meter.remaining -= units;
+  };
   const matrix = input && input.matrix;
-  if (!matrix || typeof matrix !== 'object' || typeof matrix.minutes !== 'function') return solve(input, solveOpts);
+  if (!matrix || typeof matrix !== 'object' || typeof matrix.minutes !== 'function') {
+    const r = solve(input, opts); charge(false, r); return r;
+  }
   let key;
   try {
     const size = Math.max(Number(matrix.size) || 0,
       1 + (input.stops || []).reduce((m, s) => Math.max(m, Number(s.pointIndex) || 0), 0),
       1 + (input.loadPoints || []).reduce((m, p) => Math.max(m, Number(p.pointIndex) || 0), 0));
-    key = JSON.stringify([solveOpts.seed, solveOpts.restarts, solveOpts.maxPasses, solveOpts.budget]) + '|' +
+    /* The restart cap is NOT in the key: an answer is reused for any cap that would have run the same
+       restarts (see fitsCap), so a day asked again by a request with more or less budget left still hits. */
+    key = JSON.stringify([opts.seed, opts.restarts, opts.maxPasses, opts.budget]) + '|' +
       JSON.stringify(input, (k, v) => {
         if (k === 'matrix') return undefined;
         if (typeof v === 'function') throw new Error('unkeyable');
@@ -991,18 +1046,29 @@ export function solveOnce(input, solveOpts) {
         return v;
       }) + '|' + matrixFingerprint(matrix, size);
   } catch {
-    return solve(input, solveOpts);
+    const r = solve(input, opts); charge(false, r); return r;
   }
-  let byKey = solveMemo.get(matrix);
-  if (!byKey) { byKey = new Map(); solveMemo.set(matrix, byKey); }
-  const hit = byKey.get(key);
-  if (hit) {
+  /* A remembered solve ran restarts while their start count was under its cap. Another cap runs exactly the
+     same restarts, so gives exactly the same plan, when it is above where the last one began and (if a cap
+     stopped that solve) no higher than where it stopped. No cap is an infinite one. */
+  const cap = opts.restartCap === undefined ? Infinity : opts.restartCap;
+  const fitsCap = (h) => h.lastRestartAt < cap &&
+    (h.capStoppedAt === null || h.capStoppedAt === undefined ? true : cap <= h.capStoppedAt);
+  const hit = solveMemo.get(key);
+  if (hit && fitsCap(hit)) {
+    /* Most recently used goes to the back, so the oldest is the one let go. */
+    solveMemo.delete(key); solveMemo.set(key, hit);
+    charge(true, hit);
     const solution = cloneSolution(hit.solution);
-    return { solution, evaluation: evaluate(solution, input, true), fromRestart: hit.fromRestart };
+    return { solution, evaluation: evaluate(solution, input, true), fromRestart: hit.fromRestart,
+      lastRestartAt: hit.lastRestartAt, capStoppedAt: hit.capStoppedAt };
   }
-  const result = solve(input, solveOpts);
-  byKey.set(key, { solution: cloneSolution(result.solution), fromRestart: result.fromRestart });
-  if (byKey.size > SOLVE_MEMO_PER_MATRIX) byKey.delete(byKey.keys().next().value);
+  const result = solve(input, opts);
+  charge(false, result);
+  solveMemo.delete(key);
+  solveMemo.set(key, { solution: cloneSolution(result.solution), fromRestart: result.fromRestart,
+    lastRestartAt: result.lastRestartAt ?? 0, capStoppedAt: result.capStoppedAt ?? null });
+  while (solveMemo.size > SOLVE_MEMO_ENTRIES) solveMemo.delete(solveMemo.keys().next().value);
   return result;
 }
 
@@ -1080,7 +1146,8 @@ export function recommendPlan(input, opts = {}) {
        treating assumptions.optimizerRestarts as the floor. Pinning it here
        would hold every day to the small-day number. */
     restarts: opts.restarts,
-    maxPasses: opts.maxPasses
+    maxPasses: opts.maxPasses,
+    meter: opts.meter
   });
   let solution = result.solution;
   let evaluation = result.evaluation || evaluate(solution, input, true);
@@ -1135,7 +1202,7 @@ export function recommendPlan(input, opts = {}) {
     if (pins.length) {
       const altInput = { ...input, driverPins: [...(input.driverPins || []), ...pins] };
       const alt = solveOnce(altInput, { seed: opts.seed !== undefined ? opts.seed : input.assumptions.optimizerSeed,
-        restarts: opts.restarts, maxPasses: opts.maxPasses });
+        restarts: opts.restarts, maxPasses: opts.maxPasses, meter: opts.meter });
       const altEval = alt.evaluation || evaluate(alt.solution, altInput, true);
       const left = (sol) => (sol.unassigned || []).length;
       if (altEval && altEval.feasible !== false && (left(alt.solution) < left(solution) ||

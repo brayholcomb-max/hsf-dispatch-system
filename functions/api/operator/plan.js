@@ -15,7 +15,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
-import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
+import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent, searchMeter } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
 import { recommend as recommendDeferral, serveAllFeasible, laborCentsFor }
@@ -1060,14 +1060,16 @@ export const onRequestGet = handler(async (context) => {
 
   /* REFERRALS GO TO THE REFERRER (owner, 10/8). An order that names a driver is pinned to him when he is
      driving the day — once, never over the owner's own pin; otherwise one note for the owner. */
+  /* ONE SEARCH BUDGET FOR THE WHOLE REQUEST (plan-cpu-1): every solve below draws on it. See searchMeter. */
+  const meter = searchMeter();
   const referral = await applyReferralPins(db, date, { inputs: inputsAll, pins: routePins,
     build: (extra) => buildFor(OBJECTIVE.SERVE_ALL, extra),
-    recommend: (inp) => recommendPlan(inp, { judgements }) });
+    recommend: (inp) => recommendPlan(inp, { judgements, meter }) });
   routePins = referral.pins;
 
   let pinResult = planWithPins({
     build: (extra) => buildFor(OBJECTIVE.SERVE_ALL, extra),
-    recommend: (inp) => recommendPlan(inp, { judgements }),
+    recommend: (inp) => recommendPlan(inp, { judgements, meter }),
     pins: routePins
   });
   let plan = pinResult.plan;
@@ -1081,7 +1083,7 @@ export const onRequestGet = handler(async (context) => {
     /* A short day still honours the owner's pins — never silently dropped. */
     pinResult = planWithPins({
       build: (extra) => buildFor(OBJECTIVE.SHORTFALL, extra),
-      recommend: (inp) => recommendPlan(inp, { judgements }),
+      recommend: (inp) => recommendPlan(inp, { judgements, meter }),
       pins: routePins
     });
     plan = pinResult.plan;
@@ -1124,7 +1126,7 @@ export const onRequestGet = handler(async (context) => {
     const plain = (rows) => rows.map((a) => { const { owner_required, ...rest } = a; return rest; });
     const solveWith = (over) => planWithPins({
       build: (extra) => buildFor(objectiveUsed, extra, over),
-      recommend: (inp) => recommendPlan(inp, { judgements }),
+      recommend: (inp) => recommendPlan(inp, { judgements, meter }),
       pins: routePins
     }).plan;
     const intentSet = !!(crewIntent && (crewIntent.mode !== 'DEFAULT' || crewIntent.include.length ||
@@ -1235,10 +1237,17 @@ export const onRequestGet = handler(async (context) => {
     eligible: await eligibleOrderIds(db, date), source: 'OPTIMIZER', nowMs: testNowMs(context) })
     .catch(() => null));
   const planLedger = await notePlan(db, date, offered, { nowMs: Date.now() });
+  /* WHAT THE SEARCH COST (plan-cpu-1): solves run, how many came from the memo, work units spent, and how
+     many solves the request budget cut short. Logged when the budget binds, so a production tail can say why a
+     plan was searched less instead of only that a request was slow. */
+  const searchEffort = { solves: meter.solves, memo_hits: meter.memo_hits, units: meter.spent,
+    capped_solves: meter.capped_solves };
+  if (meter.capped_solves) console.log('plan-cpu: request search budget bound for ' + date + ' ' + JSON.stringify(searchEffort));
 
   return ok({
     delivery_date: date,
     plan_id: planId,
+    search_effort: searchEffort,
     input_hash: inputHash,
     plan_fingerprint: planFingerprint,
     /* THE EXPIRY IS SURFACED, NOT ONLY ENFORCED (5.0H.20).

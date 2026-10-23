@@ -194,14 +194,39 @@ export function buildMatrixRequest(points, { departAt, mode = 'ROAD_NETWORK' } =
 /* Every leg already on file for this point set, unexpired. Returned so a plan
    that has not changed never spends a second call: the cheapest Google request
    is the one nobody makes. */
+/* ONE READ FOR THE WHOLE MATRIX (plan-cpu-1). This read every leg with its own awaited query: 182 D1 round
+   trips for production's 10/25 (13 customers and the barn) on every open of the plan. The same rows, with the
+   same unexpired rule cachedMatrixLeg applies, come back in one query; a day with more distinct points than one
+   statement may bind keeps the leg-by-leg read. */
+const MATRIX_READ_MAX_KEYS = 45;
+
+async function cachedLegsAtOnce(db, keys, bucket, provider) {
+  const distinct = [...new Set(keys)];
+  if (distinct.length > MATRIX_READ_MAX_KEYS) return null;
+  const marks = distinct.map(() => '?').join(',');
+  const stmt = db.prepare(
+    `SELECT origin_key, dest_key, status, duration_seconds, distance_meters FROM travel_matrix_cache
+      WHERE departure_bucket = ? AND provider = ? AND (expires_at IS NULL OR expires_at > ?)
+        AND origin_key IN (${marks}) AND dest_key IN (${marks})`
+  ).bind(bucket, provider, new Date().toISOString(), ...distinct, ...distinct);
+  /* A test double that only answers .first() keeps the leg-by-leg read. */
+  if (!stmt || typeof stmt.all !== 'function') return null;
+  const { results = [] } = await stmt.all();
+  const byPair = new Map();
+  for (const r of results) byPair.set(r.origin_key + '\u0000' + r.dest_key, r);
+  return byPair;
+}
+
 export async function cachedMatrixFor(db, points, bucket, provider = 'GOOGLE') {
   const keys = points.map(matrixKeyFor);
   if (keys.some((k) => !k)) return { ok: false, reason: 'A point has no routable identity' };
+  const byPair = await cachedLegsAtOnce(db, keys, bucket, provider);
   const legs = [];
   for (let i = 0; i < points.length; i++) {
     for (let j = 0; j < points.length; j++) {
       if (i === j) continue;
-      const row = await cachedMatrixLeg(db, { origin: points[i], dest: points[j], bucket, provider });
+      const row = byPair ? (byPair.get(keys[i] + '\u0000' + keys[j]) || null)
+        : await cachedMatrixLeg(db, { origin: points[i], dest: points[j], bucket, provider });
       if (!row) return { ok: false, reason: 'Not every leg is cached' };
       legs.push({ from: i, to: j, status: row.status || 'OK',
                   duration_seconds: row.duration_seconds,

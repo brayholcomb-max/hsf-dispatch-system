@@ -189,7 +189,8 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
      no order can save is refused exactly as before. */
   const barnTrucks = active.filter((d) => d.firstLoadAtBarn).map((d) => d.driverIndex);
   if (!chosen.feasible && barnTrucks.length >= 2 && barnTrucks.length <= MAX_RESCUE_BARN_TRUCKS &&
-      chosen.violations.every((v) => RESCUABLE_BY_ORDER.has(v.kind))) {
+      chosen.violations.every((v) => RESCUABLE_BY_ORDER.has(v.kind)) &&
+      !rescueCannotHelp(chosen, active, input)) {
     const heuristic = chosen.barnOrder.join(',');
     let rescued: ArrivalSolution | null = null;
     for (const order of permutations(barnTrucks)) {
@@ -264,6 +265,95 @@ interface ActiveDriver {
   driverIndex: number;
   loads: SolLoad[];
   firstLoadAtBarn: boolean;
+}
+
+/* A LOADING-ORDER RESCUE THAT CANNOT SUCCEED IS NOT RUN (plan-cpu-1, 2026-10-23).
+ *
+ * The rescue above tries every other morning loading order, each with its own arrival iteration, and
+ * keeps one only if it makes the WHOLE day feasible. On a three-truck day the search scores mostly
+ * infeasible candidates, so it ran on about four of every five days scored and cost six of every seven
+ * runDay calls: production's 10/25 (13 deliveries, 3 trucks) spent ~2.0M explicit-order runs against
+ * ~0.33M ordinary ones, and 92% of those rescues found nothing. That was the CPU that killed the plan.
+ *
+ * A rescue changes only the morning: the loading order and, through the arrival iteration, arrivals
+ * that are never earlier than the earliest one. So a driver who breaks a promise or his hard end even
+ * on the best morning any order could give him (he arrives at his earliest, his truck is loaded first
+ * with every pair of hands, and nobody is ever ahead of him in the reload yard) breaks it on every
+ * order, and the rescue cannot make the day feasible. Every quantity below is a lower bound on the
+ * real schedule's, and every check is monotone in time, so this only ever skips a rescue that would
+ * have returned nothing: the chosen schedule, and therefore the plan, is exactly what it was.
+ *
+ * Only on a matrix whose travel times do not depend on the hour (one bucket): with traffic buckets a
+ * later departure can mean a shorter leg, and the bound would no longer hold. */
+const RESCUE_BOUND_SLACK = 1e-3;
+/** Tests turn the bound off to prove it changes no plan. Never written by product code. */
+export const RESCUE_BOUND = { enabled: true };
+/* How many days runDay simulated, by kind: a count (like evaluationCount), so a test can hold the work. */
+const runCounts = { heuristic: 0, explicit: 0 };
+export function scheduleRunCounts(): { heuristic: number; explicit: number } {
+  return { heuristic: runCounts.heuristic, explicit: runCounts.explicit };
+}
+
+function rescueCannotHelp(chosen: ArrivalSolution, active: ActiveDriver[], input: OptInput): boolean {
+  if (!RESCUE_BOUND.enabled) return false;
+  const m = input.matrix as { trafficAware?: boolean; buckets?: readonly number[] };
+  if (m.trafficAware || (Array.isArray(m.buckets) && m.buckets.length > 1)) return false;
+  const tried = new Set<number>();
+  for (const v of chosen.violations) {
+    if (v.kind !== "HARD_WINDOW" && v.kind !== "DRIVER_END") continue;
+    if (tried.has(v.driverIndex)) continue;
+    tried.add(v.driverIndex);
+    const entry = active.find((x) => x.driverIndex === v.driverIndex);
+    if (entry && !feasibleOnBestMorning(entry, input)) return true;
+  }
+  return false;
+}
+
+/** runDriver's timeline on the most favourable morning any loading order could give this driver. */
+function feasibleOnBestMorning(entry: ActiveDriver, input: OptInput): boolean {
+  const a = input.assumptions;
+  const driver = input.drivers[entry.driverIndex];
+  const home = pointById(input, input.homeBaseId);
+  const eps = RESCUE_BOUND_SLACK;
+  let t = Math.max(driver.availableStart, a.dayEarliestStartMin) + a.barnStartupMinutes;
+  let cursor = home.pointIndex;
+  for (let li = 0; li < entry.loads.length; li++) {
+    const load = entry.loads[li];
+    const point = pointById(input, load.loadPointId);
+    const work = loadWorkMinutes(loadJE(load, input), point);
+    if (li === 0 && entry.firstLoadAtBarn) {
+      /* Loading starts no earlier than he is ready, and no number of hands loads faster than the
+         fastest the speed-up curve allows (it is linear in the clamped helper count, so an end is best). */
+      t += Math.min(loadElapsedMinutes(work, 1, a), loadElapsedMinutes(work, a.loadingMaxHelpers, a));
+    } else {
+      t += input.matrix.minutes(cursor, point.pointIndex, t);
+      if (point.availableFrom !== null && t < point.availableFrom) t = point.availableFrom;
+      const elapsed = loadElapsedMinutes(work, li === 0 ? 1 : a.reloadHelpers, a);
+      /* No wait in the yard: the real one can only start later. */
+      if (point.availableTo !== null && t + elapsed > point.availableTo + 1e-6 + eps) return false;
+      t += elapsed;
+    }
+    /* Nothing is proved from a number that is not one: the rescue runs as it always did. */
+    if (!Number.isFinite(t)) return true;
+    cursor = point.pointIndex;
+    for (const stopIndex of load.stops) {
+      const stop = input.stops[stopIndex];
+      t += input.matrix.minutes(cursor, stop.pointIndex, t);
+      if (!Number.isFinite(t)) return true;
+      const fitted = fitIntoIntervals(stop.hardIntervals, t - eps, stop.serviceMinutes);
+      if (fitted === null) return false;
+      t = Math.max(t - eps, fitted) + stop.serviceMinutes;
+      cursor = stop.pointIndex;
+    }
+  }
+  let end: number;
+  if (driver.returnToBarnRequired) end = t + input.matrix.minutes(cursor, home.pointIndex, t) + a.barnShutdownMinutes;
+  else end = t + a.noReturnWrapUpMinutes;
+  if (!Number.isFinite(end)) return true;
+  const hardEnd = driver.availableEndIsHard
+    ? Math.min(driver.availableEnd, a.dayLatestReturnMin)
+    : a.dayLatestReturnMin;
+  return !(end > hardEnd + 1e-6 + eps);
 }
 
 function activeDrivers(sol: Solution, input: OptInput, violations: Violation[]): ActiveDriver[] {
@@ -382,17 +472,21 @@ function solveArrivals(
   memo?: RunMemo,
 ): ArrivalSolution {
   const a = input.assumptions;
-  /* Only the heuristic barn order is memoised: an explicit order is a different day. */
+  /* The heuristic barn order is memoised across both policies (the caller's memo). An explicit order is a
+     different day, so it gets a memo of its own for this one call (plan-cpu-1): runDay is a pure function of
+     the arrivals and the order, and an order that is infeasible at the earliest arrivals used to be run a
+     second time, unchanged, as `final`. */
+  const runs: RunMemo | undefined = barnPlan ? [] : memo;
   const run = (arr: Map<number, number>): ArrivalSolution => {
-    if (!memo || barnPlan) return runDay(active, input, arr, barnPlan);
+    if (!runs) return runDay(active, input, arr, barnPlan);
     const key = active.map((d) => arr.get(d.driverIndex) as number);
-    for (const m of memo) {
+    for (const m of runs) {
       let same = true;
       for (let i = 0; i < key.length; i++) if (m.arrivals[i] !== key[i]) { same = false; break; }
       if (same) return m.out;
     }
     const out = runDay(active, input, arr, barnPlan);
-    memo.push({ arrivals: key, out });
+    runs.push({ arrivals: key, out });
     return out;
   };
 
@@ -465,6 +559,7 @@ function runDay(
 ): ArrivalSolution {
   const a = input.assumptions;
   const violations: Violation[] = [];
+  if (barnPlan) runCounts.explicit++; else runCounts.heuristic++;
 
   // --- morning barn session ------------------------------------------------
   const barnRequests: BarnLoadRequest[] = active

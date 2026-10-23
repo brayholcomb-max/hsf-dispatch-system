@@ -46,6 +46,10 @@ export interface SolveOptions {
   seed?: number;
   /** Days the whole solve may score (see searchBudget). Infinity turns the budget off. */
   budget?: number;
+  /** Days scored after which no NEW restart begins (plan-cpu-1: what the plan request has left). Restart 0
+   *  always runs, and a restart that has begun runs exactly as it would have, so the search itself is the
+   *  same one; there are only fewer restarts once the request's budget is spent. */
+  restartCap?: number;
 }
 
 export interface SolveResult {
@@ -53,6 +57,11 @@ export interface SolveResult {
   evaluation: Evaluation;
   /** Restart index that produced the winner — useful when tuning. */
   fromRestart: number;
+  /** Where restarts began and ended, in days scored since the solve began (plan-cpu-1): the last restart
+   *  that ran began at `lastRestartAt`; `capStoppedAt` is set when restartCap ended the solve there. A
+   *  memoised answer is the answer for another cap exactly when that cap falls in the same gap. */
+  lastRestartAt?: number;
+  capStoppedAt?: number | null;
 }
 
 /* How many restarts a day is worth.
@@ -110,8 +119,12 @@ const SCORE_FIXED_UNITS = 20;
 const UNBUDGETED_SCORES_PER_N3 = 2.5;
 
 export function searchBudget(input: OptInput): number {
-  return Math.round(SEARCH_WORK_BUDGET /
-    (SCORE_FIXED_UNITS + input.stops.length + input.drivers.length));
+  return Math.round(SEARCH_WORK_BUDGET / searchUnitCost(input));
+}
+
+/** What one scored day costs in the budget's work units (plan-cpu-1 meters a whole request in these). */
+export function searchUnitCost(input: OptInput): number {
+  return SCORE_FIXED_UNITS + input.stops.length + input.drivers.length;
 }
 
 /* A restart is only worth starting if it can search for a few times what building it cost; on a
@@ -261,9 +274,16 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
   const budgeted = Number.isFinite(budget) &&
     restarts * UNBUDGETED_SCORES_PER_N3 * Math.pow(Math.max(1, input.stops.length), 3) > budget;
 
+  let lastRestartAt = 0;
+  let capStoppedAt: number | null = null;
   for (let r = 0; r < restarts; r++) {
     /* Restart 0 always runs: a day must have a plan. Later ones only while the budget lasts. */
     if (r > 0 && (r >= planned || evaluationCount() - began >= budget)) break;
+    if (r > 0 && opts.restartCap !== undefined && evaluationCount() - began >= opts.restartCap) {
+      capStoppedAt = evaluationCount() - began;
+      break;
+    }
+    lastRestartAt = evaluationCount() - began;
     const restartBegan = evaluationCount();
     const rng = mulberry32(seed + r * 7919);
     // First restart is greedy and deterministic; later ones add noise so the
@@ -340,6 +360,8 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     solution,
     evaluation: evaluate(solution, input, true),
     fromRestart: bestRestart,
+    lastRestartAt,
+    capStoppedAt,
   };
 }
 
