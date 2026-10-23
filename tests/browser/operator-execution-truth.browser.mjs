@@ -286,13 +286,15 @@ if (onScreen) {
 ok('Drivers & Trucks opens from the menu', await waitFor(`document.querySelectorAll('[data-truck-learning]').length > 0`, 30000));
 {
   const w = await js(`(function(){var n=document.querySelectorAll('[data-truck-learning]');
-    for (var i=0;i<n.length;i++){ var c=n[i].closest('.rowcard'); if (c && /Zzcorr Execdriver/.test(c.innerText)) return c.innerText; }
+    for (var i=0;i<n.length;i++){ var c=n[i].closest('.roster-card'); if (c && /Zzcorr Execdriver/.test(c.innerText)) return c.innerText; }
     return '';})()`);
   ok('  that truck says TRUCK CAPACITY MAY BE OFF and why', /TRUCK CAPACITY MAY BE OFF/.test(w) && /2 consistent real loads/.test(w), w.slice(0, 500));
-  ok('  and that planning still uses 8', /Planning capacity: 8 Juniors/.test(w), w.slice(0, 500));
+  /* operator-walkthrough-fixes-1 (walkthrough finding 4): Drivers & Trucks is one card per driver (.roster-card), every truck
+     on its own line with what HSF plans it at ("carries 8 Juniors"); the old "Planning capacity:" row went with the table. */
+  ok('  and that planning still uses 8', /carries 8 Juniors/.test(w), w.slice(0, 500));
   ok('  and never calls a working estimate MEASURED', !/MEASURED/.test(w.replace(/Measured on a real run/, '')), w.slice(0, 500));
   await js(`(function(){var n=document.querySelectorAll('[data-truck-learning]');
-    for (var i=0;i<n.length;i++){ var c=n[i].closest('.rowcard'); if (c && /Zzcorr Execdriver/.test(c.innerText)) { c.scrollIntoView({block:'center'}); return 1; } }
+    for (var i=0;i<n.length;i++){ var c=n[i].closest('.roster-card'); if (c && /Zzcorr Execdriver/.test(c.innerText)) { c.scrollIntoView({block:'center'}); return 1; } }
     return 0;})()`);
   await wait(300);
   for (const vw of [320, 375, 390, 430]) {

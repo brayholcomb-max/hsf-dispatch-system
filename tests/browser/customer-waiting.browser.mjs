@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { Chrome } from './_chrome.mjs';
 import { emptyDays } from '../fixture-day.mjs';
+import { ackDayWords } from '../../functions/_lib/acknowledgment.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -131,8 +132,14 @@ try {
     const sugg = (await api('/api/operator/messages-due')).data.due.find((d) => d.order_id === FAR.id);
     ok('the far order\'s confirmation: exactly one draft', !!sugg && sugg.variants.length === 1, sugg && sugg.variants);
     const t = sugg && sugg.suggested_text;
-    ok('  thanks at the start and the end; the package named (not DUMPED); the fee sentence; the ask for a time',
-      /^Hi Cornelius, this is (Lyle with )?High School Firewood\. Thank you so much for your order of a Junior! Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$\d+(\.\d\d)?\. Does that work for you\? Just reply YES and we will get you on the schedule\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t || ''), t);
+    /* operator-walkthrough-fixes-1 (walkthrough 2026-10-22, finding 14): the confirmation names the delivery day, and the fee
+       version keeps the day-before line after the fee sentence (tests/backend/customer-waiting.test.mjs pins the same shape). */
+    const dayLine = ('Your delivery is on ' + ackDayWords(DAY) + '.').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    ok('  thanks at the start and the end; the package named (not DUMPED); the day; the fee sentence; the day-before line; the ask for a time',
+      new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. Thank you so much for your order of a Junior! " + dayLine +
+        " Because your address is more than a 45-minute drive from us, delivery to you has a \\$20 long-distance delivery fee, so your total would be \\$\\d+(\\.\\d\\d)?\\. Does that work for you\\? Just reply YES and we will get you on the schedule\\. " +
+        "We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\\. " +
+        "What's the earliest and latest time that works for you\\? Thanks again for choosing High School Firewood!$").test(t || ''), t);
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);

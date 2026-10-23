@@ -4,6 +4,8 @@
      API=http://localhost:8788 TOKEN=... node scripts/dev-seed.mjs
    Prints the driver device tokens once; they are stored only as hashes. */
 
+import { seedSaturdayFor, businessTodayYmd } from './seed-day.mjs';
+
 const API = (process.env.API || 'http://localhost:8788').replace(/\/$/, '');
 const TOKEN = process.env.TOKEN || readDevVarsToken() || 'local-dev-operator-token-abc123';
 
@@ -38,13 +40,10 @@ function nextSaturday() {
      ET on a Sunday booked the demo route for Sunday the 20th instead of Saturday
      the 19th, TODAY's Saturday was empty, and operator-simplified correctly found
      no primary action. The date is worked out in America/New_York, as TODAY does,
-     and never converted. */
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York',
-    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const [y, m, day] = parts.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 1, day));
-  d.setUTCDate(d.getUTCDate() + ((6 - d.getUTCDay() + 7) % 7));
-  return d.toISOString().slice(0, 10);
+     and never converted.
+     NEVER TOMORROW (release-l-1): on a Friday the coming Saturday is tomorrow, the day browser/friday-taps needs
+     empty, so on a Friday the demo goes on the Saturday after. scripts/seed-day.mjs says why. */
+  return seedSaturdayFor(businessTodayYmd());
 }
 
 const FAKE_DRIVERS = [

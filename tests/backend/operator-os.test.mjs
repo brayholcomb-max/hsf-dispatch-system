@@ -278,7 +278,8 @@ ok('without creating a driver profile', !/Harlan Ashcroft.*display_name/.test(op
 console.log('\n== the quick counter is only a counter ==');
 ok('it exists under RESOURCES', /Quick counter/.test(appJs));
 ok('scoped separately from delivery counting', /d\.scope === 'quick'/.test(appJs));
-ok('and says it records nothing', /Nothing here is recorded, sent, or used/.test(flat(appJs)));
+/* driver-walkthrough-fixes-1 (10/22, one counter design): the line is now "Just a counter. Nothing here is recorded or sent." */
+ok('and says it records nothing', /Nothing here is recorded or sent\./.test(flat(appJs)));
 
 console.log('\n== the driver header ==');
 /* driver-redesign-1 (owner-approved design 2026-10-18): HSF (or Back) on the left, Help on the right. The photos and

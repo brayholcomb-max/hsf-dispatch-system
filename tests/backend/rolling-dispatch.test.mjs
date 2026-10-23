@@ -342,8 +342,10 @@ console.log('\n== a driver can say there is extra wood aboard, once, optionally 
   ok('the driver app offers the question', /Anything spare on the truck\?/.test(app), null);
   ok('  only after the load is confirmed, never in the way of leaving',
      /loadConfirmed\(n\) \? extraWoodHtml\(n\)/.test(app), null);
+  /* driver-walkthrough-fixes-1 (10/22) shortened the line to "Only if you loaded extra on purpose. If not, skip it: ...";
+     it still says the question is optional, which is what this checks. */
   ok('  and says it is not required',
-     /it is not required/.test(app), null);
+     /Only if you loaded extra on purpose\. If not, skip it/.test(app), null);
   ok('  offering amounts, not a number box a person cannot honestly fill in',
      /About a third/.test(app) && /About a half/.test(app) &&
      !/type="number"[^>]*extra/i.test(app), null);

@@ -201,6 +201,25 @@ console.log('\n== nothing anywhere kills a browser it did not start ==');
      /hsf-chrome-/.test(readFileSync(join(ROOT, 'scripts/release-gate.mjs'), 'utf8')), null);
 }
 
+console.log('\n== the dev seed never books tomorrow (a gate can start on a Friday) ==');
+{
+  /* release-l-1: on a Friday the seed's "coming Saturday" was tomorrow, the day browser/friday-taps drives and needs empty,
+     so every gate started on a Friday reported friday-taps NOT RUN and could never be green. scripts/seed-day.mjs. */
+  const { seedSaturdayFor } = await import('../../scripts/seed-day.mjs');
+  const week = { '2026-10-17': '2026-10-17', '2026-10-18': '2026-10-24', '2026-10-19': '2026-10-24', '2026-10-20': '2026-10-24',
+    '2026-10-21': '2026-10-24', '2026-10-22': '2026-10-24', '2026-10-23': '2026-10-31' };
+  eq('Saturday books today; Sunday to Thursday the coming Saturday; Friday the Saturday after',
+     JSON.stringify(Object.keys(week).map((d) => seedSaturdayFor(d))), JSON.stringify(Object.values(week)));
+  const tomorrowOf = (d) => new Date(Date.parse(d + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+  const year = Array.from({ length: 366 }, (_, i) => new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10));
+  eq('across a whole year, the demo Saturday is never tomorrow and always a Saturday within eight days',
+     JSON.stringify(year.filter((d) => { const s = seedSaturdayFor(d); const gap = (Date.parse(s) - Date.parse(d)) / 86400000;
+       return s === tomorrowOf(d) || new Date(s + 'T12:00:00Z').getUTCDay() !== 6 || gap < 0 || gap > 8; })), '[]');
+  const seedSrc = readFileSync(join(ROOT, 'scripts/dev-seed.mjs'), 'utf8');
+  ok('and dev-seed books the day seed-day.mjs gives it, on the business clock',
+     /return seedSaturdayFor\(businessTodayYmd\(\)\);/.test(seedSrc) && /const routeDate = nextSaturday\(\);/.test(seedSrc), null);
+}
+
 console.log('\n== and right now, nothing of ours is running ==');
 {
   let out = '';

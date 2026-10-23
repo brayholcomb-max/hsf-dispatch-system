@@ -21,6 +21,7 @@ import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from '../backend/_approve-helper.mjs';
 import { CREW_CLOSING } from '../../functions/_lib/day-packet.mjs';
+import { toldClockFromPlan } from '../../functions/_lib/told-barn-time.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -112,10 +113,12 @@ try {
   ok('two cards: the driver group text and Lyle\'s text, both NOT SENT, each in its own words', s.group && s.lyle && s.group.pill === 'NOT SENT' && s.lyle.pill === 'NOT SENT', [s.group && s.group.pill, s.lyle && s.lyle.pill]);
   ok('  Drafted from the plan\'s version, "Not sent."', new RegExp('from plan ' + version + '\\. Not sent').test(s.group.meta || '') && /Drafted from plan/.test(s.text), [s.group.meta, version]);
   /* crew-text-1 (owner 2026-10-17): the crew text is the schedule only. Each routed driver's line is his barn time from
-     the sent plan, in the exact shape pay reads ("Name: at the barn H:MM AM"); the departure is no longer said. */
-  ok('  the drivers\' text has each driver\'s barn arrival from the sent plan, exactly', planned.length > 0 && planned.every((a) => {
+     the sent plan, in the exact shape pay reads ("Name: at the barn H:MM AM"); the departure is no longer said.
+     operator-walkthrough-fixes-1 (finding 7): the barn time is the TOLD time, the plan's start rounded down to the quarter
+     and then 15 minutes earlier (told-barn-time.mjs), the same time his phone shows and pay starts from. */
+  ok('  the drivers\' text has each driver\'s told barn time from the sent plan, exactly', planned.length > 0 && planned.every((a) => {
     const first = DRIVERS.find((d) => d.id === (a.driver_id || a.driverId)).first;
-    return new RegExp('^' + first + ': at the barn ' + a.starts_at_barn + '(, loads first)?\\.$', 'm').test(s.group.text);
+    return new RegExp('^' + first + ': at the barn ' + toldClockFromPlan(a.starts_at_barn) + '(, loads first)?\\.$', 'm').test(s.group.text);
   }), s.group.text);
   ok('  Lyle\'s text names when he must arrive, from the plan', /Be at the barn by \d{1,2}:\d{2} [AP]M, when /.test(s.lyle.text), s.lyle.text);
   /* crew-text-1 (owner 2026-10-17): the rules every driver already knows left the crew text; one closing line instead. */
@@ -180,8 +183,16 @@ try {
 
   console.log('\n== 5. a time the plan does not hold: marked, and not recordable as sent ==');
   const original = sql(`SELECT plan_json FROM plan_versions WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
-  const holed = JSON.parse(original); holed[holed.length - 1].starts_at_barn = null;
+  const holed = JSON.parse(original); const holedDriver = holed[holed.length - 1].driver_id || holed[holed.length - 1].driverId;
+  holed[holed.length - 1].starts_at_barn = null;
   sql(`UPDATE plan_versions SET plan_json = ${lit(JSON.stringify(holed))} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+  /* operator-walkthrough-fixes-1: the told barn time is also frozen with the approved route (routes.planned_schedule_json
+     told_barn_at), and committed-plan.mjs reads that copy when the plan has none. A time the plan does not hold is a time
+     neither holds, so the route's frozen copy is taken out too (and put back below). */
+  const frozenRoute = sql(`SELECT id || '|' || planned_schedule_json FROM routes WHERE route_date = ${lit(D)} AND driver_id = ${lit(holedDriver)} AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`);
+  const frozenId = frozenRoute.split('|')[0], frozenJson = frozenRoute.slice(frozenId.length + 1);
+  { const fz = JSON.parse(frozenJson || 'null') || {}; fz.told_barn_at = null; fz.starts_at_barn = null;
+    sql(`UPDATE routes SET planned_schedule_json = ${lit(JSON.stringify(fz))} WHERE id = ${lit(frozenId)}`); }
   await openPacket();
   s = await sheet();
   ok('the draft carries the marker where the barn arrival should be, and says how many things are missing', s.group.state === 'STALE_NEW_PLAN' && /at the barn \(not in the plan yet\)/.test(s.group.text) && /not in the plan yet/.test(s.group.gaps || ''), s.group);
@@ -197,13 +208,14 @@ try {
   await noSideways('day texts, gap marked');
   await chrome.screenshot('dpk-gap-320');
   sql(`UPDATE plan_versions SET plan_json = ${lit(original)} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
+  sql(`UPDATE routes SET planned_schedule_json = ${lit(frozenJson)} WHERE id = ${lit(frozenId)}`);
 
   console.log('\n== 6. the plan\'s time changes after it was sent ==');
   const moved = JSON.parse(original); const mv = moved[0]; const oldBarn = mv.starts_at_barn; mv.starts_at_barn = oldBarn === '9:10 AM' ? '9:25 AM' : '9:10 AM';
   sql(`UPDATE plan_versions SET plan_json = ${lit(JSON.stringify(moved))} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
   await openPacket();
   s = await sheet();
-  ok('STALE, NEW PLAN with a regenerated draft, not sent for anyone', s.group.state === 'STALE_NEW_PLAN' && s.group.text.includes(mv.starts_at_barn) && s.group.sentBtn, s.group);
+  ok('STALE, NEW PLAN with a regenerated draft, not sent for anyone', s.group.state === 'STALE_NEW_PLAN' && s.group.text.includes('at the barn ' + toldClockFromPlan(mv.starts_at_barn)) && s.group.sentBtn, s.group);
   eq('  the stored sent records are untouched (no new SENT row appeared)', Number(sql(`SELECT COUNT(*) FROM day_packets WHERE delivery_date = ${lit(D)} AND status = 'SENT'`)), sentBefore + 1);
   sql(`UPDATE plan_versions SET plan_json = ${lit(original)} WHERE delivery_date = ${lit(D)} AND status = 'APPROVED' AND version = ${version}`);
 
