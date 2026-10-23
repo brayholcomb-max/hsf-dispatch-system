@@ -307,6 +307,18 @@ export const onRequestGet = handler(async (context) => {
   ).bind(who.driverId, route.route_date).all().catch(() => ({ results: [] }));
   const laterDates = laterRows.map((r) => String(r.route_date));
 
+  /* EARLIER DAYS THAT ARE CLOSED, AS HSF KNOWS IT (stale-route-1, 2026-10-23).
+     Conrad's Tuesday 10/20 was closed at 7:17 PM, but not on the phone he opened on Friday, so that phone still
+     counted Tuesday's finished stops as work in progress and held Friday's route behind a tap. The phone only
+     knew about closes made on itself. This names this driver's earlier routes (the last 30 days) whose day close
+     HSF holds, so the phone can let go of one whichever device closed it. Ids only. */
+  const { results: closedRows = [] } = await db.prepare(
+    `SELECT r.id FROM routes r JOIN route_day_close c ON c.route_id = r.id
+      WHERE r.driver_id = ? AND r.route_date < ? AND r.route_date >= date(?, '-30 days')
+      ORDER BY r.route_date DESC LIMIT 20`
+  ).bind(who.driverId, route.route_date, route.route_date).all().catch(() => ({ results: [] }));
+  const closedRouteIds = closedRows.map((r) => String(r.id));
+
   /* WHERE THE BARN IS (driver-fixes-2, owner 2026-10-20: after the last stop the phone opens the map to the barn).
      The home-base load point the Operator already holds; only sent to this paired driver with his route. */
   const barnRow = await db.prepare(
@@ -355,6 +367,7 @@ export const onRequestGet = handler(async (context) => {
       barn: barnAddress ? { name: (barnRow && barnRow.label) || 'The barn', address: barnAddress } : null,
       later_dates: laterDates,
       owner_contact: { name: 'Bray', phone: brayPhone ? String(brayPhone) : null },
+      closed_route_ids: closedRouteIds,
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       /* When he is due at the barn, as approved (release-c-1). */
       ...barnStartOf(route.planned_schedule_json),

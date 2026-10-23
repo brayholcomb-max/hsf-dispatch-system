@@ -34,7 +34,7 @@ import { onRequestGet as problemsGet } from '../../functions/api/operator/proble
 import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
 import { describeException } from '../../functions/_lib/exception-cards.mjs';
 import { createEventQueue, memoryStorage } from '../../event-queue.mjs';
-import { stopSeedFromSnapshot, applyRouteSync, planRouteSync, replaceFinishedDayPlan } from '../../driver-sync.mjs';
+import { stopSeedFromSnapshot, applyRouteSync, planRouteSync, replaceFinishedDayPlan, heldDayBehind, heldDayOverReason, stopFinished } from '../../driver-sync.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 500) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -308,6 +308,84 @@ console.log('\n== the phone: a closed earlier day does not hold today\u2019s rou
   eq('  and never without the tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when the server\u2019s route is not a later day', replaceFinishedDayPlan(phone, { ...sunday, route: { ...sunday.route, route_date: SAT } }, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when it is only a new version of the same route', replaceFinishedDayPlan(phone, sunday, { ...plan, differentRoute: false }, { today: DAY, dayClosed: closed }), null);
+}
+
+/* STALE-ROUTE-1 (Driver 4.26.2 / v90, production 2026-10-23). Conrad's phone held Tuesday 10/20: both stops
+   COMPLETE, the day closed at 7:17 PM, but not on that phone. Friday's route (approved v3, 3 stops) sat behind a tap
+   he was never told to make, because the phone let an old day go only when it had been closed on the phone itself. */
+console.log('\n== stale-route-1: route/current names the earlier days HSF holds as closed ==');
+{
+  const r = await current('drv_warrick');
+  eq('Warrick is offered Sunday', r.data && r.data.route && r.data.route.route_id, 'rte_warrick_sun');
+  eq('  with Saturday named as closed (whichever phone closed it)', r.data.route.closed_route_ids, ['rte_warrick_sat']);
+  const d = await current('drv_drew');
+  eq('Drew: his closed Saturday is named too', d.data.route.closed_route_ids, ['rte_drew_sat']);
+  const n = await current('drv_nova');
+  eq('Nova: an earlier day not closed is not named', n.data.route.closed_route_ids, []);
+}
+
+console.log('\n== stale-route-1: when an earlier day on the phone gives way to the new one ==');
+{
+  const TUE = addDays(DAY, -3);
+  const friday = { route: { route_id: 'rte_fri', route_date: DAY, version: 3, closed_route_ids: [] },
+    stops: [1, 2, 3].map((k) => ({ stop_id: 'stp_fri' + k, order_id: 'ord_fri' + k, status: 'PENDING', stop_sequence: k, snapshot: { name: 'F' + k, address: k + ' Way', pkg: 'JUNIOR' } })) };
+  const done = (id) => ({ id, sharedStopId: 'stp_' + id, sharedOrderId: 'ord_' + id, status: 'COMPLETE', result: { completedAt: 1, payMethod: 'CASH' }, flow: { serviceStartedAt: 1, etaTextSent: true } });
+  const openStarted = (id) => ({ id, sharedStopId: 'stp_' + id, sharedOrderId: 'ord_' + id, status: 'PENDING', flow: { etaTextSent: true, startedDriving: true } });
+  const untouched = (id) => ({ id, sharedStopId: 'stp_' + id, sharedOrderId: 'ord_' + id, status: 'PENDING', flow: {} });
+  const phoneOf = (stops, date = TUE) => ({ sharedRoute: { route_id: 'rte_tue', route_date: date, version: 4 }, stops });
+  const notClosedHere = () => false;
+  const withServerClose = (r, ids) => ({ ...r, route: { ...r.route, closed_route_ids: ids } });
+  const go = (phone, remote, opts = {}) => replaceFinishedDayPlan(phone, remote, planRouteSync(phone, remote), { today: DAY, dayClosed: notClosedHere, ...opts });
+  const fresh = () => ({ status: 'PENDING', flow: {} });
+
+  /* 1. CONRAD: closed on HSF only. The phone's stops look started and are not all finished here (a completion the
+        phone never recorded), so only the server's close can let the day go. */
+  const conrad = phoneOf([done('c1'), openStarted('c2')]);
+  eq('closed on HSF only: without the server\u2019s word it waits (one stop looks open)', go(conrad, friday), null);
+  const cRep = go(conrad, withServerClose(friday, ['rte_tue']));
+  ok('closed on HSF only: the old day is replaced, no tap', !!cRep && cRep.newDay === true && cRep.newDayWhy === 'CLOSED_ON_SERVER' && cRep.remove.length === 2, cRep);
+  const cApplied = applyRouteSync(conrad, friday, cRep, fresh);
+  eq('  the phone ends with Friday\u2019s three stops and nothing of Tuesday', cApplied.stops.map((x) => x.sharedOrderId), ['ord_fri1', 'ord_fri2', 'ord_fri3']);
+  eq('  and Friday as its route', [cApplied.sharedRoute.route_id, cApplied.sharedRoute.route_date], ['rte_fri', DAY]);
+  eq('  another day closed on HSF does not count', go(conrad, withServerClose(friday, ['rte_other'])), null);
+
+  /* 2. EVERY STOP DONE, closed nowhere (Conrad's phone exactly: two delivered stops, the close made elsewhere). */
+  const allDone = phoneOf([done('d1'), done('d2'), { ...done('d3'), status: 'SKIPPED' }, { ...openStarted('d4'), serverDone: true }]);
+  const dRep = go(allDone, friday);
+  ok('every stop finished (complete, skipped, done on HSF): replaced, no tap', !!dRep && dRep.newDayWhy === 'ALL_DONE' && dRep.remove.length === 4, dRep);
+  eq('  Conrad\u2019s own phone: two delivered stops, not closed here or named: replaced', (go(phoneOf([done('k1'), done('k2')]), friday) || {}).newDayWhy, 'ALL_DONE');
+
+  /* 3. NOTHING STARTED on this phone. */
+  const idle = phoneOf([untouched('n1'), untouched('n2')]);
+  eq('nothing of the old day started: replaced, no tap', (go(idle, friday) || {}).newDayWhy, 'NOTHING_STARTED');
+
+  /* 4. GENUINELY UNFINISHED: one delivered, one started and still open, closed nowhere. */
+  const unfinished = phoneOf([done('u1'), openStarted('u2')]);
+  eq('a genuinely unfinished earlier day is NEVER replaced on its own', go(unfinished, friday), null);
+  const uPlan = planRouteSync(unfinished, friday);
+  ok('  the usual rules hold it for a tap', uPlan.action === 'UPDATE_AVAILABLE' && uPlan.differentRoute, uPlan);
+  ok('  and the phone knows the new day is waiting behind it', heldDayBehind(unfinished, friday, uPlan, DAY));
+  const tapped = go(unfinished, friday, { driverTapped: true });
+  ok('  the driver\u2019s "Get today\u2019s route" tap replaces it', !!tapped && tapped.newDayWhy === 'DRIVER_TAPPED' && tapped.remove.length === 2, tapped);
+  eq('  one done and one untouched stop is still unfinished (neither all done nor nothing started)', go(phoneOf([done('m1'), untouched('m2')]), friday), null);
+
+  /* SAFETY: a route in progress TODAY is never given up this way, by any of the new rules or by the tap. */
+  const todayDone = phoneOf([done('t1'), done('t2')], DAY);
+  const later = { ...friday, route: { ...friday.route, route_id: 'rte_later', route_date: addDays(DAY, 1) } };
+  eq('safety: today\u2019s route, every stop done, is not replaced by a later day', go(todayDone, later), null);
+  eq('  nor with nothing started', go(phoneOf([untouched('t3')], DAY), later), null);
+  eq('  nor by the "Get today\u2019s route" tap', go(phoneOf([done('t4'), openStarted('t5')], DAY), later, { driverTapped: true }), null);
+  eq('  nor when HSF says it is closed, without the Prepare tap', go(todayDone, withServerClose(later, ['rte_tue'])), null);
+  eq('  with the Prepare tap and HSF\u2019s close it is (the closed-day rule, unchanged)', (go(todayDone, withServerClose(later, ['rte_tue']), { allowToday: true }) || {}).newDayWhy, 'CLOSED_ON_SERVER');
+  eq('  but the Prepare tap alone never replaces an unclosed today, even all done', go(todayDone, later, { allowToday: true }), null);
+  eq('safety: a server route that is not a later day is never a new day', go(allDone, { ...friday, route: { ...friday.route, route_date: TUE } }), null);
+  eq('safety: a new version of the same route is not a new day', replaceFinishedDayPlan(allDone, friday, { ...planRouteSync(allDone, friday), differentRoute: false }, { today: DAY, dayClosed: notClosedHere }), null);
+  eq('heldDayOverReason names why', [heldDayOverReason(conrad, withServerClose(friday, ['rte_tue'])), heldDayOverReason(allDone, friday),
+    heldDayOverReason(idle, friday), heldDayOverReason(unfinished, friday), heldDayOverReason(unfinished, friday, { dayClosed: () => true })],
+    ['CLOSED_ON_SERVER', 'ALL_DONE', 'NOTHING_STARTED', '', 'CLOSED_HERE']);
+  ok('stopFinished: complete, skipped, cancelled and server-done are finished; pending is not',
+    [stopFinished({ status: 'COMPLETE' }), stopFinished({ status: 'SKIPPED' }), stopFinished({ status: 'CANCELED' }), stopFinished({ status: 'PENDING', serverDone: true })].every(Boolean) &&
+    !stopFinished({ status: 'PENDING' }));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

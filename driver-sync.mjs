@@ -707,15 +707,63 @@ export function pruneStaleLocalStops(local) {
    somebody mid-delivery is worse than a stale one. That protection kept Warrick's phone on Saturday all of Sunday:
    the stops of a day he had already finished and closed counted as started, so Sunday's route sat behind a banner.
 
-   When the server offers a LATER day than the phone holds, the phone's own day is before today, and that old day
-   was closed on this phone, there is nothing in progress to protect. Returns the plan to apply, with every stop
-   of the old day set to go (started or not), or null when the usual rules apply. The closeout record, unsent
-   events and unsent messages are not in the shift; they have their own storage and survive.
+   When the server offers a LATER day than the phone holds, and the phone's own day is before today, the old day
+   is let go when there is nothing in progress to protect. Returns the plan to apply, with every stop of the old
+   day set to go (started or not), or null when the usual rules apply. The closeout record, unsent events and
+   unsent messages are not in the shift; they have their own storage and survive.
+
+   WHAT COUNTS AS NOTHING IN PROGRESS (stale-route-1, Driver 4.26.2 / v90, 2026-10-23). The old day's date is
+   before today and ANY of these holds:
+     - the day was closed on this phone (dayClosed), or
+     - HSF says it was closed (route.closed_route_ids: closed on another phone, or by the owner). Conrad's
+       Tuesday was closed at 7:17 PM, not on the phone he opened on Friday, and Friday's route sat behind a
+       tap he was never told to make;
+     - every stop of the old day is finished (complete, skipped, cancelled, or done on the server);
+     - no stop of the old day was started on this phone.
+   An old day with a started stop still open is GENUINELY UNFINISHED and is never let go on its own: the driver
+   is shown today's route and asked (driverTapped, below).
 
    allowToday (driver-walkthrough-fixes-1): the driver closed TODAY's day and tapped "Prepare for <next day>" on Home.
-   That tap is the answer the automatic rule waits for, so a closed day dated today is replaced too. Never set by
-   an automatic sync. */
-export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, allowToday = false } = {}) {
+   That tap is the answer the automatic rule waits for, so a CLOSED day dated today is replaced too. Never set by
+   an automatic sync.
+
+   driverTapped (stale-route-1): the driver tapped "Get today's route" while his phone holds an unfinished day
+   from BEFORE today. That tap is his answer, so the old day goes whatever its state. A day dated today is never
+   replaced this way: a route in progress today is not given up by any tap but the closed-day one above. */
+export const FINISHED_STOP_STATUSES = ['COMPLETE', 'COMPLETED', 'DELIVERED', 'SKIPPED', 'CANCELED', 'CANCELLED'];
+export function stopFinished(ls) {
+  if (!ls) return true;
+  if (ls.serverDone) return true;
+  return FINISHED_STOP_STATUSES.indexOf(String(ls.status || '').toUpperCase()) !== -1;
+}
+/* Why the held day may go: 'CLOSED_HERE', 'CLOSED_ON_SERVER', 'ALL_DONE', 'NOTHING_STARTED', or '' (it may not). */
+export function heldDayOverReason(local, remote, { dayClosed } = {}) {
+  const lr = (local && local.sharedRoute) || null;
+  if (!lr) return '';
+  const id = String(lr.route_id || lr.routeId || '');
+  try { if (id && typeof dayClosed === 'function' && dayClosed(id)) return 'CLOSED_HERE'; } catch { /* not closed here */ }
+  const rr = (remote && remote.route) || {};
+  const serverClosed = Array.isArray(rr.closed_route_ids) ? rr.closed_route_ids.map(String) : [];
+  if (id && serverClosed.indexOf(id) !== -1) return 'CLOSED_ON_SERVER';
+  const stops = ((local && local.stops) || []).filter((s) => s && (s.sharedOrderId || stopStarted(s)));
+  if (stops.length && stops.every(stopFinished)) return 'ALL_DONE';
+  if (!stops.some(stopStarted)) return 'NOTHING_STARTED';
+  return '';
+}
+/* The held route's day is before today and the server offers a later, different route (the precondition of
+   every rule here). */
+export function heldDayBehind(local, remote, plan, today) {
+  if (!plan || plan.action !== 'UPDATE_AVAILABLE' || !plan.differentRoute) return false;
+  const lr = (local && local.sharedRoute) || null;
+  const rr = (remote && remote.route) || null;
+  if (!lr || !rr) return false;
+  const localDate = String(lr.route_date || lr.routeDate || '');
+  const remoteDate = String(rr.route_date || '');
+  const DATE = /^\d{4}-\d{2}-\d{2}$/;
+  if (!DATE.test(localDate) || !DATE.test(remoteDate) || !DATE.test(String(today || ''))) return false;
+  return localDate < remoteDate && localDate < String(today);
+}
+export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, allowToday = false, driverTapped = false } = {}) {
   try {
     if (!plan || plan.action !== 'UPDATE_AVAILABLE' || !plan.differentRoute) return null;
     const lr = (local && local.sharedRoute) || null;
@@ -725,10 +773,21 @@ export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, 
     const remoteDate = String(rr.route_date || '');
     const DATE = /^\d{4}-\d{2}-\d{2}$/;
     if (!DATE.test(localDate) || !DATE.test(remoteDate) || !DATE.test(String(today || ''))) return null;
-    if (!(localDate < remoteDate) || !(localDate < String(today) || (allowToday && localDate === String(today)))) return null;
-    if (typeof dayClosed !== 'function' || !dayClosed(lr.route_id || lr.routeId || '')) return null;
+    if (!(localDate < remoteDate)) return null;
+    let why = '';
+    if (localDate < String(today)) {
+      why = heldDayOverReason(local, remote, { dayClosed });
+      if (!why && driverTapped) why = 'DRIVER_TAPPED';
+    } else if (allowToday && localDate === String(today)) {
+      /* Today's day: only a close (here or on HSF) with the Prepare tap. */
+      const r = heldDayOverReason(local, remote, { dayClosed });
+      if (r === 'CLOSED_HERE' || r === 'CLOSED_ON_SERVER') why = r;
+    }
+    if (!why) return null;
     const remoteOrders = new Set((remote.stops || []).map(syncKeyRemote));
     return Object.assign({}, plan, {
+      newDay: true,
+      newDayWhy: why,
       remove: ((local && local.stops) || [])
         .filter((ls) => ls.sharedOrderId && !remoteOrders.has(syncKeyLocal(ls)))
         .map((ls) => ({ local: ls, started: false })),
@@ -1028,7 +1087,7 @@ if (typeof globalThis !== 'undefined') {
   ns.sharedData = {
     HSF_SHARED_DATA_ENABLED, configureSharedData, sharedDataEnabled,
     stopSeedFromSnapshot, stopStarted, planRouteSync, applyRouteSync,
-    routeShapeFromRemote, replaceFinishedDayPlan, staleLocalStop, pruneStaleLocalStops, fetchLoads, recordLoadEvent, postDayClose,
+    routeShapeFromRemote, replaceFinishedDayPlan, heldDayOverReason, heldDayBehind, stopFinished, staleLocalStop, pruneStaleLocalStops, fetchLoads, recordLoadEvent, postDayClose,
     fetchAssignedRoute, checkForAssignedRoute
   };
 }

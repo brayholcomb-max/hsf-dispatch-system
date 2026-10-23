@@ -13,7 +13,7 @@
    Driver app behaves exactly as 4.6.1 did. */
 
 import {
-  configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan,
+  configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan, heldDayBehind,
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
@@ -2335,7 +2335,62 @@ function flushBarnOutboxes() {
   return barnFlush;
 }
 
-async function sync({ manual = false, nextAfterClose = false } = {}) {
+/* The phone's business day (Georgia), from the one shared rule. */
+function bizTodayNow() {
+  try { return (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) ? HSFBusinessDate.today() : ''; }
+  catch { return ''; }
+}
+
+/* TODAY'S ROUTE IS WAITING BEHIND AN UNFINISHED EARLIER DAY (stale-route-1). The server offers a later, different
+   route, the phone's own day is before today, and the old day could not be let go on its own (a started stop is
+   still open on it). Home and Help say so and offer "Get today's route"; null otherwise. */
+function pendingNewDay() {
+  try {
+    if (!state.pendingPlan) return null;
+    const a = app();
+    const shift = a && a.getShift ? a.getShift() : null;
+    const { remote, plan } = state.pendingPlan;
+    if (!shift || !heldDayBehind(shift, remote, plan, bizTodayNow())) return null;
+    const lr = shift.sharedRoute || {};
+    const open = (shift.stops || []).filter((x) => x && x.status === 'PENDING').length;
+    return { date: String(remote.route.route_date), heldDate: String(lr.route_date || lr.routeDate || ''),
+      heldOpen: open, stops: (remote.stops || []).length };
+  } catch { return null; }
+}
+
+/* "GET TODAY'S ROUTE" (stale-route-1). The tap is the driver's answer: an earlier day still on the phone, finished
+   or not, gives way to the route HSF has for him now. Only a day BEFORE today is ever given up this way
+   (replaceFinishedDayPlan, driverTapped); a route in progress today is not. Unsent events, messages and the
+   close-out keep their own storage. With nothing waiting, it is the ordinary route check, asked for by hand. */
+async function takeTodayRoute() {
+  if (state.pendingPlan && pendingNewDay()) {
+    const a = app();
+    const shift = a && a.getShift ? a.getShift() : null;
+    const { remote, plan } = state.pendingPlan;
+    const rep = shift ? replaceFinishedDayPlan(shift, remote, plan, {
+      today: bizTodayNow(), dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } },
+      driverTapped: true }) : null;
+    if (rep) {
+      apply(remote, rep);
+      state.routeUpdate = '';
+      reportAcceptance(remote.route_id || (remote.route && remote.route.route_id) || null,
+        remote.version || (remote.route && remote.route.version) || null, 'APPLIED');
+      toast(newDayWords(remote));
+      return { ok: true, action: 'INSTALLED', updated: true, newDay: true };
+    }
+  }
+  return sync({ manual: true, takeToday: true });
+}
+
+/* "Today's route", or the day it is for when that is later. */
+function newDayWords(remote) {
+  const d = String((remote && remote.route && remote.route.route_date) || '');
+  const t = bizTodayNow();
+  return (!d || !t || d <= t) ? 'New day \u2014 today\u2019s route is on your phone'
+    : 'Your next route is on your phone';
+}
+
+async function sync({ manual = false, nextAfterClose = false, takeToday = false } = {}) {
   if (!sharedDataEnabled()) return { ok: false, error: 'NOT_PAIRED' };
   const a = app();
   if (!a) return { ok: false, error: 'NO_APP' };
@@ -2410,6 +2465,7 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
   state.lastResult = { ok: true, plan };
   state.routeCheck = { at: Date.now(), server: 'ROUTE',
     routeId: (result.remote && (result.remote.route_id || (result.remote.route && result.remote.route.route_id))) || null,
+    date: (result.remote && result.remote.route && result.remote.route.route_date) || null,
     version: (result.remote && (result.remote.version || (result.remote.route && result.remote.route.version))) || null };
   try { localStorage.setItem(LASTSYNC_KEY, new Date().toISOString()); } catch {}
 
@@ -2442,6 +2498,33 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
     return { ok: true, action: 'REPAIRED', duplicates: plan.duplicates || 0 };
   }
 
+  /* A DAY THAT IS OVER IS NOT WORK IN PROGRESS (4.20.3, livefix-2, 2026-10-11; stale-route-1, 2026-10-23).
+
+     An update waits for a tap because a route that rearranges itself under somebody mid-delivery is worse
+     than a stale one. That protection held Warrick's phone on Saturday's route all of Sunday (livefix-2), and on
+     10/23 held Conrad's on Tuesday all of Friday: Tuesday was done and closed, but closed on another phone, so
+     this one still counted its delivered stops as "started". When the route on the server is a LATER day than
+     the one on the phone and the phone's own day is before today, the old day goes when it was closed (here or
+     on HSF), when every stop of it is finished, or when none of it was started (replaceFinishedDayPlan). Checked
+     first, so a new day always starts clean (replaceStops: no old start, return or loads carried over). What is
+     not in the shift stays: the closeout record, the unsent events and the unsent messages have their own
+     storage. A started stop still open on an earlier day is never let go without the driver's tap. */
+  const replacement = replaceFinishedDayPlan(shift, result.remote, plan, {
+    today: bizTodayNow(),
+    dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } },
+    /* The driver tapped "Prepare for <next day>" on a day he has closed (driver-walkthrough-fixes-1). */
+    allowToday: !!nextAfterClose,
+    /* The driver tapped "Get today's route" (stale-route-1). */
+    driverTapped: !!takeToday
+  });
+  if (replacement) {
+    apply(result.remote, replacement);
+    state.pendingPlan = null;
+    state.routeUpdate = '';
+    toast(newDayWords(result.remote));
+    return { ok: true, action: 'INSTALLED', updated: true, newDay: true, why: replacement.newDayWhy };
+  }
+
   /* A first install with nothing started can be applied straight away — there
      is nothing to disturb. */
   /* A NEWER ROUTE BEFORE ANY WORK HAS STARTED IS NOT A DECISION (5.0H.81).
@@ -2465,30 +2548,6 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
                        : 'ROUTE UPDATED — ' + (plan.add.length + (plan.update ? plan.update.length : 0)) + ' stop(s)')
       : 'Route downloaded — ' + plan.add.length + ' stop(s), nothing to retype');
     return { ok: true, action: 'INSTALLED', updated: hadRoute };
-  }
-
-  /* A DAY THAT IS OVER IS NOT WORK IN PROGRESS (4.20.3, livefix-2, 2026-10-11).
-
-     An update waits for a tap because a route that rearranges itself under somebody mid-delivery is worse
-     than a stale one. That protection was holding Warrick's phone on Saturday's route all of Sunday: the stops
-     of a day he had already finished and closed counted as "started", so Sunday's route sat behind a
-     banner nobody was told to tap. When the route on the server is a LATER day than the one on the phone,
-     the phone's own day is before today, and that old day was closed on this phone, there is nothing in
-     progress to protect: today's route replaces it, and the old day's stops go with it. What is not in the
-     shift stays: the closeout record, the unsent events and the unsent messages have their own storage. */
-  const replacement = replaceFinishedDayPlan(shift, result.remote, plan, {
-    today: (typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.today) ? HSFBusinessDate.today() : '',
-    dayClosed: (id) => { try { return !!dayCloseState(id).closed; } catch { return false; } },
-    /* The driver tapped "Prepare for <next day>" on a day he has closed (driver-walkthrough-fixes-1). */
-    allowToday: !!nextAfterClose
-  });
-  if (replacement) {
-    const everything = replacement;
-    apply(result.remote, everything);
-    state.pendingPlan = null;
-    state.routeUpdate = '';
-    toast('New day \u2014 today\u2019s route is on your phone');
-    return { ok: true, action: 'INSTALLED', updated: true, newDay: true };
   }
 
   /* Anything else waits for an explicit tap. */
@@ -2684,7 +2743,7 @@ function apply(remote, plan) {
   if (applied.loads) shift.loads = applied.loads;
   const moved = applied.replacedIds || {};
   if (shift.startRouteCustomerId && moved[shift.startRouteCustomerId]) shift.startRouteCustomerId = moved[shift.startRouteCustomerId];
-  a.replaceStops(applied.stops, applied.sharedRoute);
+  a.replaceStops(applied.stops, applied.sharedRoute, { newDay: !!(plan && plan.newDay) });
   state.pendingPlan = null;
   a.render();
   /* The new version's photos are saved on the phone, and a customer taken off takes his with him (order-photos-1). */
@@ -3604,6 +3663,7 @@ function status() {
     dead: queue ? queue.dead().length : 0,
     lastSyncAt: (() => { try { return localStorage.getItem(LASTSYNC_KEY); } catch { return null; } })(),
     pendingUpdate: !!state.pendingPlan,
+    pendingNewDay: pendingNewDay(),
     revoked: state.revoked,
     request: storedRequest(),
     requestState: state.requestState,
@@ -4154,7 +4214,7 @@ const api = {
   alertsRefresh, alertsTurnOn, alertsTest,
   /* 5.0H.62 — the driver who did the work closes it out himself. */
   getUnresolved, recordLateCloseout,
-  checkAtBoundary, pendingRouteSummary,
+  checkAtBoundary, pendingRouteSummary, takeTodayRoute, pendingNewDay,
   requestPersistentStorage, clearRevoked,
   checkpoint, sendCheckpoint, checkForRecovery, dismissRecovery, compareProgress, recover,
   loadRoster, chooseDriver, pairAs, requestAccess, checkRequest, cancelRequest, reconnect,
@@ -4213,7 +4273,12 @@ const api = {
       server: state.routeCheck ? state.routeCheck.server : 'UNKNOWN',
       serverDraftDate: state.routeCheck ? state.routeCheck.draftDate || null : null,
       checkedAt: state.routeCheck ? state.routeCheck.at : null,
+      /* The route HSF offered on the last check (stale-route-1): Help offers "Get today's route" when it is not
+         the one on this phone. */
+      serverRouteId: state.routeCheck && state.routeCheck.server === 'ROUTE' ? state.routeCheck.routeId || null : null,
+      serverRouteDate: state.routeCheck && state.routeCheck.server === 'ROUTE' ? state.routeCheck.date || null : null,
       pendingUpdate: !!state.pendingPlan,
+      pendingNewDay: pendingNewDay(),
       syncing: !!state.syncing
     };
   },

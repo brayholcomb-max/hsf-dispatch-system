@@ -1409,7 +1409,7 @@
        brings for that date (night-before ticks for the date, or a finished setup)? */
     gearConfirmed: function (date) { return gearConfirmedFor(date); },
     newStop: function () { return newStop(); },
-    replaceStops: function (stops, sharedRoute) {
+    replaceStops: function (stops, sharedRoute, opts) {
       /* A NEW ROUTE AFTER A CLOSED DAY STARTS CLEAN (driver-walkthrough-fixes-1). The old day's return, close-out
          ticks and barn loads belong to that day: carried onto the next route they would answer its Finish the day
          and its LOAD READY before anything happened. The close record, the outbox and unsent events have their
@@ -1418,7 +1418,9 @@
       var nextRoute = sharedRoute ? (sharedRoute.route_id || sharedRoute.routeId || '') : '';
       var prevClosed = false;
       try { prevClosed = !!(prevRoute && dayClose().closed); } catch (e) { prevClosed = false; }
-      if (prevClosed && nextRoute && nextRoute !== prevRoute) {
+      /* ...and so does a new day that replaced an earlier one for any other reason (stale-route-1: closed on HSF,
+         every stop done, nothing started, or the driver's "Get today's route"). */
+      if ((prevClosed || (opts && opts.newDay)) && nextRoute && nextRoute !== prevRoute) {
         shift.loads = {};
         shift.returnConfirmedAt = null; shift.returnKind = ''; shift.returnLabel = '';
         shift.endedAt = null; shift.endChecklist = {};
@@ -5767,7 +5769,7 @@
     /* After a closed day the newer route is the NEXT day, offered on Home itself (rd-next-route), not a change. */
     var closedDay = false;
     try { closedDay = !!dayClose().closed; } catch (e) { closedDay = false; }
-    if (st && st.pendingUpdate && !closedDay) {
+    if (st && st.pendingUpdate && !closedDay && !st.pendingNewDay) {
       return { block: true, html: rdBanner('route-changed', 'Your route changed.',
         'The owner moved a stop. Check your new list before you drive.',
         rdMain('See my new route', 'rd-new-route')) };
@@ -5816,6 +5818,25 @@
     v.lines.push('<p class="rd-sub" data-later-route="' + esc(later[0]) + '">Also coming up: ' +
       esc(w === 'tomorrow' ? 'tomorrow, ' + routeDayName(later[0]) : routeDayName(later[0])) + '.</p>');
   }
+  /* An earlier, unfinished day on the phone with a later route waiting on HSF (stale-route-1), or null. */
+  function rdPendingNewDay() {
+    try {
+      if (practiceState.active || previewMode()) return null;
+      var st = window.HSF && HSF.shared && HSF.shared.status ? HSF.shared.status() : null;
+      var nd = st && st.pendingNewDay;
+      return nd && nd.date ? nd : null;
+    } catch (e) { return null; }
+  }
+  /* HSF has a route this phone is not showing (stale-route-1): a newer or different route waiting, or the last
+     check named a route that is not the one on the phone. */
+  function rdServerRouteNotShown() {
+    try {
+      if (practiceState.active || previewMode()) return false;
+      var t = routeTruthNow();
+      if (t.pendingUpdate) return true;
+      return !!(t.server === 'ROUTE' && t.serverRouteId && t.serverRouteId !== t.routeId);
+    } catch (e) { return false; }
+  }
   function rdHomeView() {
     var ahead = routeDayAhead() && !shift.startedAt;
     var total = shift.stops.length;
@@ -5831,7 +5852,20 @@
     };
     var by = barnByMin(routeShape().barnStartMin);
 
-    if (unresolvedDays.list.length && !ahead && !shift.startedAt) {
+    var newDay = rdPendingNewDay();
+    if (newDay) {
+      /* TODAY'S ROUTE IS NEVER HIDDEN BEHIND AN EARLIER DAY (stale-route-1, 2026-10-23). HSF has a route for today
+         (or a later day), and this phone still holds an earlier day with a stop not finished, which is never let go
+         without him. Home says the route is there, why it is not on the screen yet, and one button gets it. */
+      var nd = newDay.date, today0 = bizToday();
+      var forToday = !today0 || nd <= today0;
+      v.kicker = forToday ? 'Today, ' + routeDayName(nd) : day(nd);
+      v.title = forToday ? 'Today’s route is ready' : 'Your ' + routeDayName(nd) + ' route is ready';
+      v.lines.push('<p class="rd-sub" data-new-day="' + esc(nd) + '">' + esc(routeDayName(newDay.heldDate)) +
+        '’s route is still on this phone' + (newDay.heldOpen > 0 ? ', with ' + newDay.heldOpen + ' stop' +
+        (newDay.heldOpen === 1 ? '' : 's') + ' not finished' : '') + '.</p>');
+      v.main = rdMain(truth.syncing ? 'Getting your route…' : (forToday ? 'Get today’s route' : 'Get my ' + routeDayName(nd) + ' route'), 'route-get');
+    } else if (unresolvedDays.list.length && !ahead && !shift.startedAt) {
       var n0 = unresolvedDays.list.length;
       v.kicker = 'Before anything else';
       v.title = n0 === 1 ? 'One stop from an earlier day has nothing recorded' : n0 + ' stops from earlier days have nothing recorded';
@@ -6266,6 +6300,11 @@
       html: rdPage('', [
         '<h1 class="rd-h1">Help</h1>',
         callOwner,
+        /* ALWAYS HERE WHEN HSF HAS A ROUTE THIS PHONE IS NOT SHOWING (stale-route-1). */
+        rdServerRouteNotShown()
+          ? '<div class="rd-list" data-help-route-get="1">' +
+              rdRow('Get today’s route', 'route-get', null, 'HSF has a route this phone is not showing') + '</div>'
+          : '',
         '<p class="rd-sec">At a stop</p><div class="rd-list">' + atStop + '</div>',
         '<p class="rd-sec">Learn</p><div class="rd-list">' +
           rdRow('How we do things (SOP)', 'goto-reference') +
@@ -12087,8 +12126,12 @@
     'route-get': function () {
       if (!window.HSF || !HSF.shared) { toast('This phone is not set up yet'); return; }
       render();
-      HSF.shared.sync({ manual: true }).then(function () { render(); },
-                                              function () { render(); });
+      /* "Get today's route" means it (stale-route-1): an earlier day still on the phone gives way to the route HSF
+         has now. A route in progress today is never given up by this tap (HSF.shared.takeTodayRoute). */
+      var fromHelp = /^#\/help/.test(location.hash || '');
+      var get = HSF.shared.takeTodayRoute ? HSF.shared.takeTodayRoute() : HSF.shared.sync({ manual: true });
+      Promise.resolve(get).then(function () { if (fromHelp) go('home'); else render(); },
+                                function () { render(); });
     },
     /* Running the day without a route is a real operating mode (the app and
        the paper packet are both official). It is chosen on purpose. */
