@@ -35,6 +35,7 @@ async function req(path, { method = 'GET', body, token = OP, headers = {} } = {}
   return { status: res.status, data };
 }
 
+import { ackDayWords } from '../../functions/_lib/acknowledgment.mjs';
 const stamp = Date.now();
 
 /* 5.0H.4: the single-route approve endpoint is closed — it bypassed the
@@ -227,8 +228,18 @@ let orderA, orderB, orderC;
   ok('a draft is offered for review', /High School Firewood/.test(draft));
   ok('it thanks them for the order, at the start and again at the end (owner 2026-10-12)',
     /Thank you so much for your order/.test(draft) && /Thanks again for choosing High School Firewood!$/.test(draft), draft);
-  ok('and it names no day and promises only the approved sentences',
-    !/(saturday|sunday)/i.test(draft) && /We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\./.test(draft), draft);
+  /* THE CONFIRMATION NAMES THE ORDER'S OWN DAY (walkthrough 2026-10-22, finding 14; operator-walkthrough-fixes-1), and
+     no other. This asserted "names no day" by refusing the words Saturday and Sunday, which passed whenever the fixture's
+     random far-future date fell on a weekday and failed whenever it fell on a weekend (release gate 2026-10-23,
+     "Your delivery is on Saturday, August 23."). It now holds the rule itself: exactly the order's day, no other
+     weekday, no time, and only the approved promise. */
+  const ackDay = String((found && (found.planned_date || found.requested_date)) || '').slice(0, 10);
+  const dayLine = 'Your delivery is on ' + ackDayWords(ackDay) + '.';
+  const weekdays = (draft.match(/\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/ig) || []);
+  ok('and it names the order\'s own day, no other, and promises only the approved sentences',
+    !!ackDay && draft.includes(dayLine) && weekdays.length === 1 && !/\d{1,2}(:\d{2})?\s*(am|pm)\b/i.test(draft) &&
+    /We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\./.test(draft),
+    { ackDay, dayLine, draft });
   /* Owner 2026-10-08 (owner-review-train-3): "ONE version only, no variations". The three wordings are gone; the one
      draft that is offered is RECOMMENDED (acknowledgment.test.mjs holds the same rule). */
   const ackVariants = (preview.data.card && preview.data.card.variants) || [];

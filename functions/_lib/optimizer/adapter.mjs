@@ -965,7 +965,10 @@ export function keepVisitsTogether(solution, input, opts = {}) {
  * table: a Worker isolate that is asked about the same unchanged day again answers from it. Exactly
  * the same plan either way (same key, pure function); an isolate that is new simply solves once. */
 const SOLVE_MEMO_ENTRIES = 24;
+const ANSWERS_PER_DAY = 4;
 const solveMemo = new Map();
+/** Tests only: forget every remembered solve. */
+export function clearSolveMemo() { solveMemo.clear(); }
 
 function matrixFingerprint(matrix, size) {
   const times = Array.isArray(matrix.buckets) && matrix.buckets.length ? matrix.buckets : [8 * 60];
@@ -1000,7 +1003,7 @@ function matrixFingerprint(matrix, size) {
 export const REQUEST_SEARCH_UNITS = 16_000_000;
 export const MIN_SOLVE_UNITS = 3_000_000;
 export function searchMeter(units = REQUEST_SEARCH_UNITS) {
-  return { remaining: units, spent: 0, solves: 0, memo_hits: 0, capped_solves: 0 };
+  return { remaining: units, spent: 0, saved: 0, solves: 0, memo_hits: 0, capped_solves: 0 };
 }
 
 export function solveOnce(input, solveOpts) {
@@ -1014,19 +1017,23 @@ export function solveOnce(input, solveOpts) {
     const left = Math.floor(Math.max(meter.remaining, MIN_SOLVE_UNITS) / unit);
     if (left < searchBudget(input)) opts.restartCap = left;
   }
-  const before = meter ? evaluationCount() : 0;
-  const charge = (hit, result) => {
+  const before = evaluationCount();
+  /* A memo hit is charged what the solve it remembers spent. So what a request has left after each solve, and
+     therefore every later solve's cap and plan, is the same whether or not the isolate remembered anything:
+     the same request on the same day gives the same plan, warm or cold. `units` is reported as spent too, so
+     a hit shows as work saved, not work that was never needed. */
+  const charge = (hit, result, evals) => {
     if (!meter) return;
     meter.solves++;
     if (result && result.capStoppedAt !== null && result.capStoppedAt !== undefined) meter.capped_solves++;
-    if (hit) { meter.memo_hits++; return; }
-    const units = (evaluationCount() - before) * (unit || searchUnitCost(input));
-    meter.spent += units;
+    const units = evals * (unit || searchUnitCost(input));
+    if (hit) { meter.memo_hits++; meter.saved = (meter.saved || 0) + units; }
+    else meter.spent += units;
     meter.remaining -= units;
   };
   const matrix = input && input.matrix;
   if (!matrix || typeof matrix !== 'object' || typeof matrix.minutes !== 'function') {
-    const r = solve(input, opts); charge(false, r); return r;
+    const r = solve(input, opts); charge(false, r, evaluationCount() - before); return r;
   }
   let key;
   try {
@@ -1046,7 +1053,7 @@ export function solveOnce(input, solveOpts) {
         return v;
       }) + '|' + matrixFingerprint(matrix, size);
   } catch {
-    const r = solve(input, opts); charge(false, r); return r;
+    const r = solve(input, opts); charge(false, r, evaluationCount() - before); return r;
   }
   /* A remembered solve ran restarts while their start count was under its cap. Another cap runs exactly the
      same restarts, so gives exactly the same plan, when it is above where the last one began and (if a cap
@@ -1054,20 +1061,24 @@ export function solveOnce(input, solveOpts) {
   const cap = opts.restartCap === undefined ? Infinity : opts.restartCap;
   const fitsCap = (h) => h.lastRestartAt < cap &&
     (h.capStoppedAt === null || h.capStoppedAt === undefined ? true : cap <= h.capStoppedAt);
-  const hit = solveMemo.get(key);
-  if (hit && fitsCap(hit)) {
+  /* One day can be asked under different caps in one request (HSF's suggestion early, the shortfall suggestion
+     late, on the same input), so a key keeps an answer per cap window rather than the last one only. */
+  const answers = solveMemo.get(key) || [];
+  const hit = answers.find(fitsCap);
+  if (hit) {
     /* Most recently used goes to the back, so the oldest is the one let go. */
-    solveMemo.delete(key); solveMemo.set(key, hit);
-    charge(true, hit);
+    solveMemo.delete(key); solveMemo.set(key, answers);
+    charge(true, hit, hit.evals);
     const solution = cloneSolution(hit.solution);
     return { solution, evaluation: evaluate(solution, input, true), fromRestart: hit.fromRestart,
       lastRestartAt: hit.lastRestartAt, capStoppedAt: hit.capStoppedAt };
   }
   const result = solve(input, opts);
-  charge(false, result);
+  const evals = evaluationCount() - before;
+  charge(false, result, evals);
   solveMemo.delete(key);
-  solveMemo.set(key, { solution: cloneSolution(result.solution), fromRestart: result.fromRestart,
-    lastRestartAt: result.lastRestartAt ?? 0, capStoppedAt: result.capStoppedAt ?? null });
+  solveMemo.set(key, [...answers, { solution: cloneSolution(result.solution), fromRestart: result.fromRestart,
+    lastRestartAt: result.lastRestartAt ?? 0, capStoppedAt: result.capStoppedAt ?? null, evals }].slice(-ANSWERS_PER_DAY));
   while (solveMemo.size > SOLVE_MEMO_ENTRIES) solveMemo.delete(solveMemo.keys().next().value);
   return result;
 }

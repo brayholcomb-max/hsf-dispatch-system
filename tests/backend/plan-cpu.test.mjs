@@ -15,14 +15,16 @@
  *   3. one plan request has one search budget (a count, not a clock): the same request gives the same plan
  *      twice, and a request that has spent its budget runs later solves with fewer restarts, never fewer
  *      than restart 0;
- *   4. an unchanged day asked again is answered from the memo (no solve), with the same plan;
+ *   4. an unchanged day asked again is answered from the memo (no solve), with the same plan, and a change to
+ *      ANY input the solver reads (an order, its window, a driver's hours, a truck, a pin, the crew, the owner's
+ *      deadline, another date's customers, a road time, the settings) is never answered from it;
  *   5. with a local dev server: GET /api/operator/plan for a 14-delivery, 3-driver day on synthetic roads
  *      answers in under 5 s and does not hit the request budget; asking again is a memo hit.
  *
  * Synthetic data only (invented addresses, fixture names). Parts 1-4 need no server.
  *   node tests/backend/plan-cpu.test.mjs */
 
-import { recommendPlan, searchMeter, REQUEST_SEARCH_UNITS, MIN_SOLVE_UNITS }
+import { recommendPlan, searchMeter, clearSolveMemo, REQUEST_SEARCH_UNITS, MIN_SOLVE_UNITS }
   from '../../functions/_lib/optimizer/adapter.mjs';
 import { solve, searchUnitCost } from '../../functions/_lib/optimizer/vendor/optimizer/solve.ts';
 import { evaluationCount } from '../../functions/_lib/optimizer/vendor/optimizer/evaluate.ts';
@@ -30,7 +32,7 @@ import { RESCUE_BOUND, scheduleRunCounts } from '../../functions/_lib/optimizer/
 import { planWithPins } from '../../functions/_lib/route-pins.mjs';
 import { serveAllFeasible } from '../../functions/_lib/oversubscription.mjs';
 import { OBJECTIVE } from '../../functions/_lib/priority.mjs';
-import { productionShapeDay } from './_production-shape-day.mjs';
+import { productionShapeDay, productionShapeOrders, gridMatrix } from './_production-shape-day.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 
 let failures = 0, passes = 0;
@@ -141,6 +143,70 @@ console.log('\n== 4. an unchanged day asked again is answered from the memo ==')
   ok('asking again costs a fraction of the first', again.s < first.s / 3 + 0.05, [first.s, again.s]);
 }
 
+{
+  /* A request whose budget binds (20 x 4 runs five solves, some capped) gives the same plan cold and warm: a memo
+     hit is charged what its solve cost, so every later cap is the same either way. */
+  clearSolveMemo();
+  const cold = planRequest(20, 4, PIN);
+  const warm = planRequest(20, 4, PIN);
+  ok('a budget-bound request: the same plan cold and warm', planShape(cold.plan) === planShape(warm.plan), [planShape(cold.plan), planShape(warm.plan)]);
+  ok('  every solve warm is a memo hit, with the same caps', warm.meter.memo_hits === warm.meter.solves &&
+    warm.meter.capped_solves === cold.meter.capped_solves && warm.meter.saved === cold.meter.spent + cold.meter.saved && warm.meter.remaining === cold.meter.remaining, [cold.meter, warm.meter]);
+}
+
+console.log('\n== 4b. a change to any input is never answered from the memo ==');
+{
+  /* The memo is keyed by the whole optimizer input and every number the matrix answers. Each variant below
+     changes ONE thing a person can change; after the base day is remembered, the variant must be solved
+     afresh (no memo hit) and give exactly what a cold solve of the variant gives. */
+  const N = 13, D = 3;
+  const { orders, points } = productionShapeOrders(N);
+  const drivers = Array.from({ length: D }, (_, i) => 'pcd' + i);
+  const avail = drivers.map((id) => ({ driver_id: id, response: 'YES' }));
+  const trucks = drivers.map((id, i) => ({ id: 'pct' + i, driver_id: id, name: 'T' + i, capacity_evidence: 'OBSERVED',
+    capacity_juniors: [1.55, 1.55, 2.2][i] }));
+  const base = () => productionShapeDay(N, D);
+  const VARIANTS = {
+    'an order added': () => productionShapeDay(N + 1, D),
+    'an order cancelled': () => productionShapeDay(N, D, { orders: orders.slice(1), matrix: gridMatrix([points[0], ...points.slice(2)]) }),
+    'an order\'s time window': () => productionShapeDay(N, D, { orders: orders.map((o, i) => i === 1 ? { ...o, time_commitment: '1:00pm-3:00pm', time_window: '1:00pm-3:00pm' } : o) }),
+    'an order\'s size': () => productionShapeDay(N, D, { orders: orders.map((o, i) => i === 7 ? { ...o, package: 'JUNIOR', items: [{ package: 'JUNIOR', quantity: 1 }] } : o) }),
+    'a driver\'s hours': () => productionShapeDay(N, D, { availability: avail.map((a, i) => i === 2 ? { ...a, requested_start: '10:00' } : a) }),
+    'a driver\'s hard end': () => productionShapeDay(N, D, { availability: avail.map((a, i) => i === 0 ? { ...a, estimated_end: '15:00', end_is_hard: 1 } : a) }),
+    /* loadInputs hands the planner only the drivers who can drive (availability-state.mjs), so a NO is a driver gone. */
+    'a driver dropped': () => productionShapeDay(N, D, { drivers: drivers.filter((_, i) => i !== 1).map((id) => ({ id, display_name: id, training_status: 'READY' })),
+      availability: avail.filter((_, i) => i !== 1) }),
+    'a truck\'s capacity': () => productionShapeDay(N, D, { trucks: trucks.map((t, i) => i === 0 ? { ...t, capacity_juniors: 2.45 } : t) }),
+    'a driver pin': () => productionShapeDay(N, D, { driverPins: [{ orderId: 'pc5', driverId: 'pcd0' }] }),
+    'a first pin': () => productionShapeDay(N, D, { firstPins: [{ orderId: 'pc9', driverId: 'pcd1' }] }),
+    'the owner\'s barn deadline': () => productionShapeDay(N, D, { ownerOutBy: '09:30' }),
+    /* Another date is other customers: the same shape with different orders is a different day. */
+    'another day, same shape, other customers': () => productionShapeDay(N, D, { orders: orders.map((o) => ({ ...o, id: o.id + '-sun' })) }),
+    'one road time': () => { const inp = productionShapeDay(N, D); const m = inp.matrix;
+      return { ...inp, matrix: { ...m, minutes: (i, j, t) => (i === 3 && j === 4 ? m.minutes(i, j, t) + 9 : m.minutes(i, j, t)) } }; },
+    'the planning settings': () => { const inp = productionShapeDay(N, D); return { ...inp, assumptions: { ...inp.assumptions, barnStartupMinutes: inp.assumptions.barnStartupMinutes + 5 } }; }
+  };
+  const keyOf = (inp) => JSON.stringify(inp, (k, v) => (k === 'matrix' ? undefined : v));
+  const warm = searchMeter(); recommendPlan(base(), { meter: warm });
+  const warmAgain = searchMeter(); recommendPlan(base(), { meter: warmAgain });
+  ok('the base day is remembered (asked again: a memo hit)', warmAgain.memo_hits === warmAgain.solves && warmAgain.solves > 0, warmAgain);
+  for (const [what, make] of Object.entries(VARIANTS)) {
+    /* Only the base day is remembered when the variant is asked: a hit could only be the base day's answer. */
+    clearSolveMemo();
+    recommendPlan(base(), {});
+    const input = make();
+    ok('  ' + what + ': is a real change to what the planner reads', keyOf(input) !== keyOf(base()) ||
+      input.matrix.minutes(3, 4, 480) !== base().matrix.minutes(3, 4, 480));
+    const m = searchMeter();
+    const viaMemo = recommendPlan(input, { meter: m });
+    const cold = solve(make());
+    const coldShape = planShape(recommendPlan(make(), {}));   /* the remembered answer for the variant itself */
+    ok('  ' + what + ': solved afresh, never answered from the base day', m.memo_hits === 0 && m.solves >= 1, m);
+    ok('  ' + what + ': and the answer is the cold solve of the changed day',
+      planShape(viaMemo) === coldShape && Number.isFinite(cold.evaluation.score), [planShape(viaMemo), coldShape]);
+  }
+}
+
 console.log('\n== 5. GET /api/operator/plan for a 14-delivery, 3-driver day (local dev server) ==');
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';
@@ -199,6 +265,58 @@ if (!up) {
   console.log(`   asked again: ${(againMs / 1000).toFixed(2)} s, ${JSON.stringify(effort2)}`);
   ok('asked again: the same plan', again.data && again.data.plan_fingerprint === first.data.plan_fingerprint);
   ok('asked again: answered from the memo, nothing solved', effort2.solves > 0 && effort2.memo_hits === effort2.solves && effort2.units === 0, effort2);
+
+  /* EVERY CHANGE A PERSON CAN MAKE GETS A FRESH SOLVE. After each change the next read must not be answered from
+     the memo, and must show the change. */
+  const plan = async () => { const r = await req('/api/operator/plan?date=' + DAY, { headers: road }); return (r.data || {}); };
+  const fresh = (env) => { const e = env.search_effort || {}; return e.solves > 0 && e.memo_hits < e.solves; };
+  const stopsOf = (env) => ((env.plan && env.plan.assignments) || []).flatMap((a) => (a.stops || []).map((st) => st.order_id));
+  {
+    await req('/api/operator/orders/' + ORD[0], { method: 'PATCH', body: { time_commitment: '2:00pm-4:00pm' } });
+    const env = await plan();
+    const st = ((env.plan && env.plan.assignments) || []).flatMap((a) => a.stops || []).find((x) => x.order_id === ORD[0]);
+    ok('a changed time window: solved afresh, and the stop keeps the new window', fresh(env) &&
+      (!st || (st.planned_arrival_min >= 14 * 60 && st.planned_departure_min <= 16 * 60)), [env.search_effort, st && [st.planned_arrival_min, st.planned_departure_min]]);
+  }
+  {
+    await req('/api/operator/availability', { body: { date: DAY, driver_id: drivers[2], response: 'YES', requested_start: '11:00' } });
+    const env = await plan();
+    const a = ((env.plan && env.plan.assignments) || []).find((x) => x.driver_id === drivers[2]);
+    ok('a driver\'s new hours: solved afresh, and he starts no earlier', fresh(env) &&
+      (!a || !(a.stops || []).length || Math.min(...a.stops.map((x) => x.planned_arrival_min)) >= 11 * 60), env.search_effort);
+  }
+  {
+    /* The customer promised 8 to 10 goes first: a pin the server accepts (an unsafe one is refused before it is kept). */
+    const r = await req('/api/operator/route-pins', { method: 'POST', body: { date: DAY, order_id: ORD[12], action: 'FIRST', reason: 'CUSTOMER_PRIORITY' } });
+    const env = await plan();
+    const firsts = ((env.plan && env.plan.assignments) || []).map((a) => (a.stops || [])[0] && a.stops[0].order_id);
+    ok('a pin: solved afresh, and the pinned customer is first', r.status === 200 && fresh(env) && firsts.includes(ORD[12]),
+      [r.status, r.data && (r.data.error || r.data.message), env.search_effort, firsts]);
+  }
+  {
+    const o = await req('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'plancpu-' + tail + '-late',
+      customer_name: 'ZZ Plancpu Late ' + tail, phone: '(555) 018-' + String(Number(tail) + 40).padStart(4, '0').slice(-4),
+      address: '990 Invented Quarry Rd, Cumming, GA 30040', service: 'STACKED', requested_date: DAY, planned_date: DAY,
+      payment_preference: 'CASH', expected_home: 'YES', source_timestamp: new Date().toISOString(),
+      items: [{ package: 'SOPHOMORE', quantity: 1 }] } });
+    const env = await plan();
+    const late = o.data && o.data.order_id;
+    ok('a new order: solved afresh, and it is on the plan or named as left out', fresh(env) &&
+      (stopsOf(env).includes(late) || ((env.plan && env.plan.unassigned) || []).some((u) => u.order_id === late)), env.search_effort);
+  }
+  {
+    await req('/api/operator/crew-intent', { body: { date: DAY, mode: 'USE_ALL', include: [], exclude: [] } });
+    const env = await plan();
+    ok('a crew choice: solved afresh, and the screen\'s crew says so', fresh(env) && env.crew && env.crew.intent && env.crew.intent.mode === 'USE_ALL',
+      [env.search_effort, env.crew && env.crew.intent]);
+  }
+  {
+    const before = await plan();
+    const other = await plan();
+    ok('and the changed day, asked again, is a memo hit with the same plan', other.search_effort &&
+      other.search_effort.memo_hits === other.search_effort.solves && other.plan_fingerprint === before.plan_fingerprint,
+      [before.search_effort, other.search_effort]);
+  }
 }
 
 console.log('\n---------------------------------------------');

@@ -1241,7 +1241,7 @@ export const onRequestGet = handler(async (context) => {
      many solves the request budget cut short. Logged when the budget binds, so a production tail can say why a
      plan was searched less instead of only that a request was slow. */
   const searchEffort = { solves: meter.solves, memo_hits: meter.memo_hits, units: meter.spent,
-    capped_solves: meter.capped_solves };
+    saved_units: meter.saved, capped_solves: meter.capped_solves };
   if (meter.capped_solves) console.log('plan-cpu: request search budget bound for ' + date + ' ' + JSON.stringify(searchEffort));
 
   return ok({
