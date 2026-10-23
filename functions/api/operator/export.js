@@ -39,6 +39,8 @@ const COUNT_ONLY = {
      import staging. Counting them answers "is anything stuck in there"; the
      rows themselves are meaningless outside the code that wrote them. */
   geocode_cache: 'geocoding cache',
+  /* 0110 (address-truth-1): one map lookup per distinct address; the verdict itself is on the order. */
+  address_lookup_cache: 'address lookup cache',
   travel_matrix_cache: 'road-matrix cache',
   route_geometry_cache: 'route geometry cache',
   route_geometry_usage: 'geometry cache accounting',

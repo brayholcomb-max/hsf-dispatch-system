@@ -16,7 +16,7 @@ import {
   configureSharedData, sharedDataEnabled, checkForAssignedRoute, replaceFinishedDayPlan,
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
-  applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote,
+  applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
   fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck
 } from './driver-sync.mjs';
@@ -2266,6 +2266,9 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
      server copy is no longer waiting takes the server's decided version: the
      corrected lines and amount if it was approved, the original if it was not. */
   reconcileDecidedCorrections(result.remote);
+  /* A VERIFIED OR CORRECTED ADDRESS since the download (address-truth-1): copied onto the held stops of this same route on
+     every sync, whatever else the sync decides. Never a prompt. */
+  refreshNavFacts(result.remote);
 
   if (plan.action === 'UP_TO_DATE') {
     refreshRouteFacts(result.remote);
@@ -2360,6 +2363,20 @@ function refreshRouteFacts(remote) {
   held.barnStartClock = facts.barnStartClock;
   if (a.saveShift) a.saveShift();
   if (a.renderIfIdle) a.renderIfIdle();
+}
+
+function refreshNavFacts(remote) {
+  try {
+    const a = app();
+    if (!a || !remote || !remote.route) return;
+    const shift = a.getShift();
+    const held = shift && shift.sharedRoute;
+    if (!held || (held.route_id || held.routeId) !== remote.route.route_id) return;
+    if (refreshStopNav(shift.stops, remote) > 0) {
+      if (a.saveShift) a.saveShift();
+      if (a.renderIfIdle) a.renderIfIdle();
+    }
+  } catch { /* a map point refresh never blocks a sync */ }
 }
 
 function apply(remote, plan) {

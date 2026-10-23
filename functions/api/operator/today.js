@@ -44,6 +44,7 @@ import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs
 import { locationProblems } from '../../_lib/location-permission.mjs';
 import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
 import { testNowMs } from '../../_lib/send-check.mjs';
+import { addressTruthOf } from '../../_lib/address-truth.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
 import { RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
 import { readBooksSummary, storeBooksSummary, openBookDays } from '../../_lib/books.mjs';
@@ -386,6 +387,18 @@ export const onRequestGet = handler(async (context) => {
        fix (a date, a package line) is the ordinary order edit. */
     for (const n of needs) {
       if (n.obligation_type === 'ORDER_INTAKE_CHECK' && n.entity_type === 'order' && n.entity_id) n.order_id = n.entity_id;
+    }
+    /* AN ADDRESS THAT NEEDS A LOOK (address-truth-1): the card carries what was typed and the suggested address, so
+       USE THIS / KEEP AS TYPED answer it in one tap. */
+    for (const n of needs.filter((x) => x.obligation_type === 'ADDRESS_CHECK' && x.entity_id)) {
+      try {
+        const o = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(n.entity_id).first();
+        const t = o ? addressTruthOf(o) : null;
+        if (!t) continue;
+        n.order_id = o.id;
+        n.address_check = { status: t.status, typed: t.typed, suggested: t.suggested, says: t.says,
+          reasons: (t.reasons || []).map((r) => r.code) };
+      } catch { /* the card still draws, with the order action */ }
     }
     for (const n of needs) {
       if (n.obligation_type !== 'DRIVER_TRUCK_CHANGE' && n.obligation_type !== 'DRIVER_NEEDS_TRUCK') continue;

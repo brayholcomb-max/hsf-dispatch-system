@@ -33,6 +33,7 @@ import { businessLocalTime } from '../../../_lib/acknowledgment.mjs';
 import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } from '../../../_lib/no-package.mjs';
 
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
+import { checkOrderAddressQuietly, addressTruthOf } from '../../../_lib/address-truth.mjs';
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
@@ -185,6 +186,9 @@ export const onRequestGet = handler(async (context) => {
     paid_how: paidHow, reviews_page: REVIEW_LINK.replace(/\/review$/, ''),
     no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
     no_package_fill_hint: noPackage && fillHint(order),
+    /* WHERE THE ADDRESS STANDS ON THE MAP (address-truth-1): VERIFIED / NEEDS_LOOK (with the card's words and the
+       suggested correction) / NOT_CHECKED / KEPT / NEVER_CHECKED. */
+    address_check: addressTruthOf(order),
     items: sheetItems, items_summary: pricingView.items_summary,
     custom_truth: fillTruth,
     /* NAME TRUTH (customer-messaging-1): first / last / title as HSF reads them and the greeting
@@ -798,6 +802,14 @@ export const onRequestPatch = handler(async (context) => {
       says: 'The new address could not be measured. Check it before Saturday.', needs_decision: true }; }
   }
 
+  /* THE NEW ADDRESS IS CHECKED ON A MAP (address-truth-1). After the commit and swallowed, like the distance above:
+     the town against the ZIP and one cached lookup. The old pin is dropped unless the new text is verified. */
+  let addressCheck = null;
+  if (changedKeys.indexOf('address') !== -1) {
+    addressCheck = await checkOrderAddressQuietly(context.env, db, orderId,
+      { request: context.request, addressChanged: true, force: true });
+  }
+
   /* A CHANGE THAT TOUCHES A SENT ROUTE (P2R). A moved window, a cancellation,
      a package change: the repair is worked out now in the background. If it only
      reorders one driver's stops and keeps every promise, it applies itself;
@@ -816,6 +828,9 @@ export const onRequestPatch = handler(async (context) => {
 
   return ok({
     order: after, pricing, changed: changedKeys, distance,
+    /* What the map said about a changed address (address-truth-1): VERIFIED, NEEDS_LOOK with the card's words, or
+       NOT_CHECKED when the map could not be asked. Null when the address did not change. */
+    address_check: addressCheck,
     affects_route: affectsRoute, needs_reapproval: needsReapproval,
     corrected_record: isFinished || false,
     correction_reason: isFinished ? String(body.correction_reason) : null,

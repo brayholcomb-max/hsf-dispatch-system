@@ -102,6 +102,15 @@ export function breakIndexOf(a) {
   return Number.isInteger(k) && k > 0 ? k : -1;
 }
 
+/* "typed Cumming, but 30076 is Roswell" — the first reason of an address that needs a look, short. */
+function addressReasonWords(o) {
+  let reasons = [];
+  try { reasons = JSON.parse(o.address_reasons_json || '[]') || []; } catch { reasons = []; }
+  const mm = reasons.find((r) => r.code === 'TOWN_ZIP_MISMATCH');
+  if (mm) return 'typed ' + mm.typed_town + ', but ' + mm.zip + ' is ' + mm.zip_town;
+  return reasons.length ? String(reasons[0].says || '').replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase()) : 'needs a look';
+}
+
 export async function computeInputHash(db, date) {
   const parts = [];
   /* EVERY INPUT IS READ AT ONCE (OCP1). The reads are independent and the hash is assembled below in
@@ -449,7 +458,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
   const orders = await selectIn(db, (q) =>
     `SELECT id, customer_name, address, order_status, data_mode,
             package, custom_pieces, service, time_commitment, distance_state,
-            preferred_driver_id
+            preferred_driver_id, address_status, address_checked_for, address_provider, address_reasons_json,
+            address_suggested
        FROM orders WHERE id IN (${q})`, ids);
   const byId = new Map(orders.map((o) => [o.id, o]));
 
@@ -636,6 +646,27 @@ export async function preflight(db, { date, assignments, manual = false }) {
       .filter((x) => x.o);
     const mine = [...new Map(mineStops.map((x) => [x.o.id, x.o])).values()];
     if (!mine.length) continue;
+    /* AN ADDRESS THAT NEEDS A LOOK IS NAMED AT THE SEND (address-truth-1, 2026-10-23: Conrad's map went to the wrong
+       town). Never a block: the day goes out, and these stops are named so nobody sends them without knowing. Also an
+       address the map was asked about and could not answer. An order never checked at all (older than the check) is
+       left to the backfill rather than named on every approval. */
+    const addrNow = (o) => String(o.address_checked_for || '') === String(o.address || '').trim() ? o.address_status : null;
+    const looks = mine.filter((o) => addrNow(o) === 'NEEDS_LOOK');
+    if (looks.length) {
+      warnings.push({ kind: 'ADDRESS_NEEDS_LOOK', driver_id: a.driver_id, order_ids: looks.map((o) => o.id),
+        customer_names: looks.map((o) => o.customer_name),
+        what: 'Check ' + (looks.length === 1 ? 'this address' : 'these addresses') + ' before the driver goes: ' +
+          looks.map((o) => (o.customer_name || 'a customer') + ' (' + addressReasonWords(o) + ')').join('; ') + '.',
+        why: 'Nothing is blocked. The driver\u2019s map could go to the wrong place.' });
+    }
+    const unverified = mine.filter((o) => addrNow(o) === 'NOT_CHECKED' && o.address_provider && o.address_provider !== 'NONE');
+    if (unverified.length) {
+      warnings.push({ kind: 'ADDRESS_NOT_VERIFIED', driver_id: a.driver_id, order_ids: unverified.map((o) => o.id),
+        customer_names: unverified.map((o) => o.customer_name),
+        what: 'Not checked on the map (it did not answer): ' + unverified.map((o) => o.customer_name || 'a customer').join(', ') + '.',
+        why: 'Nothing is blocked. Read these addresses yourself.' });
+    }
+
     const stopKey = (x) => (x.visit ? x.o.id + '#v' + Number(x.visit.key) : x.o.id);
     const orderOfKey = new Map(mineStops.map((x) => [stopKey(x), x.o]));
     const truck = pfTrucks.get(String(a.driver_id || '').trim()) || null;

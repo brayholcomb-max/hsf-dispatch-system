@@ -25,6 +25,7 @@ import { quoteOrder, raiseDistanceObligations } from '../api/operator/distance.j
 import { testControlsEnabled } from './http.mjs';
 import { feeAmountWords } from './long-distance.mjs';
 import { syncAfterOrderCreate } from './operator-events.mjs';
+import { checkOrderAddressQuietly } from './address-truth.mjs';
 
 /* `request` is optional and read only for the same HSF_TEST_CONTROLS-gated road-minutes override
    `/api/operator/distance` itself honours (see there) — the planner's synthetic road matrix cannot
@@ -32,6 +33,10 @@ import { syncAfterOrderCreate } from './operator-events.mjs';
    Production never sets HSF_TEST_CONTROLS, so this is a no-op outside a test run. */
 export async function quoteNewOrder(env, db, orderId, request = null, context = null) {
   if (!orderId) return null;
+  /* EVERY NEW ADDRESS IS CHECKED ON A MAP (address-truth-1, 2026-10-23): the town against the ZIP, and one cached map
+     lookup. Here because every intake door (website, old form, by hand, import) comes through this call, after the
+     order is saved. Swallowed: a map that is off or down never touches the order. */
+  await checkOrderAddressQuietly(env, db, orderId, { request });
   try {
     const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
     if (!order || !String(order.address || '').trim()) return null;

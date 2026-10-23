@@ -25,6 +25,7 @@ import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './cust
 import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
 import { orderSourceHealth, reviewSourceQuiet } from './order-sync-health.mjs';
 import { hasNoPackage, noPackageSummary, noPackageDetail, NO_PACKAGE_SETTLE_MINUTES, NO_PACKAGE_OPEN_STATUSES } from './no-package.mjs';
+import { cardWords as addressCardWords } from './address-truth.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -59,7 +60,11 @@ export const TYPES = [
   /* review-feed-1 - a Google review read automatically (google-reviews-feed.mjs) that might be one of Lyle's customers
      but is not certain: "Is '<reviewer>' <customer> (<day>)? YES / NO / SOMEONE ELSE". One small card per review, closed
      by his answer (the match stops being NEEDS_REVIEW). */
-  'CONFIRM_REVIEWER'
+  'CONFIRM_REVIEWER',
+  /* address-truth-1 (2026-10-23) - an open order's address needs a look before its day is sent: the town and the ZIP
+     disagree, the map matched only part of it, no house number or no ZIP. One card per order, USE THIS (the suggested
+     address) / KEEP AS TYPED; it closes when the address is VERIFIED or KEPT, or the order closes. See address-truth.mjs. */
+  'ADDRESS_CHECK'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -115,7 +120,9 @@ const GRACE_HOURS = {
   /* Present at once (after the settle minutes in no-package.mjs): the customer is waiting to be asked. */
   NO_PACKAGE: 0,
   /* The customer said something HSF did not act on by itself; Lyle reads it the same day. */
-  ORDER_INTAKE_CHECK: 0
+  ORDER_INTAKE_CHECK: 0,
+  /* A driver sent to the wrong town costs the whole day: shown at once. */
+  ADDRESS_CHECK: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -991,6 +998,18 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
             AND o.created_at <= ?`).bind(cutoff).all());
       late.openNp = qp(db.prepare(
         `SELECT entity_id FROM operator_obligations WHERE type = 'NO_PACKAGE' AND completed_at IS NULL`).all());
+      late.addrLook = qp(db.prepare(
+        `SELECT o.id, o.customer_name, o.address, o.address_status, o.address_checked_for, o.address_suggested,
+                o.address_reasons_json, COALESCE(o.planned_date, o.requested_date) AS day
+           FROM orders o
+          WHERE o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+            AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND UPPER(COALESCE(o.order_status, '')) IN ('NEW','ACKNOWLEDGED','SCHEDULED','ASSIGNED')
+            AND o.address_status = 'NEEDS_LOOK' AND o.address_checked_for = TRIM(COALESCE(o.address, ''))
+            AND (COALESCE(o.planned_date, o.requested_date) IS NULL OR COALESCE(o.planned_date, o.requested_date) >= ?)`)
+        .bind(today).all());
+      late.openAddr = qp(db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'ADDRESS_CHECK' AND completed_at IS NULL`).all());
       late.overChecks = qp(db.prepare(
         `SELECT b.entity_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
           WHERE b.type = 'ORDER_INTAKE_CHECK' AND b.entity_type = 'order' AND b.completed_at IS NULL
@@ -1050,6 +1069,32 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
       const { results: openNp = [] } = await late.openNp;
       for (const r of openNp) {
         if (!want.has(r.entity_id)) closing.push({ type: 'NO_PACKAGE', entityType: 'order', entityId: r.entity_id });
+      }
+    }
+    /* AN ADDRESS THAT NEEDS A LOOK (address-truth-1, 2026-10-23: Conrad's map went to the wrong town). One card per
+       open order whose current address is NEEDS_LOOK, in the card's own words ("Check this address: typed Cumming,
+       but 30076 is Roswell. Use 795 Maple Hollow Rd, Roswell, GA 30076?"). Discharged by evidence: the address is
+       VERIFIED or KEPT, it was edited, or the order closed. Nothing here changes an address. */
+    {
+      const { results: looks = [] } = await late.addrLook;
+      const want = new Set();
+      for (const o of looks) {
+        let reasons = [];
+        try { reasons = JSON.parse(o.address_reasons_json || '[]') || []; } catch { reasons = []; }
+        const words = addressCardWords({ reasons, suggested: o.address_suggested || null }) || 'Check this address.';
+        const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(o.day || ''));
+        want.add(o.id);
+        pending.push({
+          type: 'ADDRESS_CHECK', entityType: 'order', entityId: o.id, urgency: 'HIGH',
+          summary: (o.customer_name || 'A customer') + (m ? ' (' + Number(m[1]) + '/' + Number(m[2]) + ')' : '') + ': ' + words,
+          detail: 'Typed: ' + String(o.address || '').trim() + '. The driver\u2019s map could go to the wrong place. ' +
+            (o.address_suggested ? 'USE THIS changes the order to the suggested address; ' : '') +
+            'KEEP AS TYPED keeps it as the customer wrote it.'
+        });
+      }
+      const { results: openAddr = [] } = await late.openAddr;
+      for (const r of openAddr) {
+        if (!want.has(r.entity_id)) closing.push({ type: 'ADDRESS_CHECK', entityType: 'order', entityId: r.entity_id });
       }
     }
     /* AN INTAKE CHECK ON AN ORDER THAT IS OVER (intake-hardening-1). Raised only at intake; it closes itself

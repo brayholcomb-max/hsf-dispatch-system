@@ -56,6 +56,35 @@ export function syncKeyRemote(rs) {
 
 /* ---------- transform ---------- */
 
+/* WHERE THE MAP BUTTONS GO (address-truth-1, Driver 4.26.3). The server sends nav_point { lat, lng, label } for an address
+   verified on the map, or null. Kept on the stop as navPoint { lat, lng, label }; null means navigate by the text. */
+export function navPointSeed(remoteStop) {
+  const p = remoteStop && remoteStop.nav_point;
+  if (!p || typeof p !== 'object') return null;
+  const lat = Number(p.lat), lng = Number(p.lng);
+  if (p.lat === null || p.lng === null || !isFinite(lat) || !isFinite(lng)) return null;
+  return { lat, lng, label: String(p.label || '').trim() };
+}
+
+/* A CORRECTED OR NEWLY VERIFIED ADDRESS AFTER DOWNLOAD (address-truth-1). A place fact, not a change to the route, so it
+   never asks the driver anything: every held stop of the same route takes the server's current point. Returns how many
+   stops changed. Mutates the held stops, like the route facts refresh. */
+export function refreshStopNav(localStops, remote) {
+  if (!Array.isArray(localStops) || !remote || !Array.isArray(remote.stops)) return 0;
+  const byKey = new Map(remote.stops.map((rs) => [syncKeyRemote(rs), rs]));
+  let changed = 0;
+  for (const ls of localStops) {
+    if (!ls || !ls.sharedOrderId) continue;
+    const rs = byKey.get(syncKeyLocal(ls));
+    if (!rs) continue;
+    const next = navPointSeed(rs);
+    if (JSON.stringify(next) === JSON.stringify(ls.navPoint || null)) continue;
+    ls.navPoint = next;
+    changed += 1;
+  }
+  return changed;
+}
+
 /* Map the server's operational snapshot onto the Driver app's stop-card fields.
    Names on the right are the Driver app's own field names (see newStop() in
    app.js). Deliberately partial: `flow`, `result`, `std` and `id` are created
@@ -111,6 +140,8 @@ export function stopSeedFromSnapshot(remoteStop) {
     title: s.title || '',
     phone: s.phone || '',
     address: s.address || '',
+    /* Verified map point for the nav buttons (address-truth-1), or null. */
+    navPoint: navPointSeed(remoteStop),
     pkg: unknownToBlank(s.pkg),
     /* CANONICAL ITEM LINES ON THE PHONE (5.0H.14, Gate 1, finding C).
 

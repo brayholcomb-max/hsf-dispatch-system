@@ -28,6 +28,7 @@ import { sha256Hex } from '../../_lib/auth.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { syncOrderSyncHealth } from '../../_lib/obligations.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
+import { geocoderFor, checkOpenOrders } from '../../_lib/address-truth.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
 
@@ -726,6 +727,12 @@ async function importBatch(context, heard) {
   /* OS1: a new order for a day that was already sent gets its repair worked out now (never
      applied by itself). After the response, one run per date. */
   await repairForNewOrders(context, newOrderIds);
+  /* ADDRESSES NOBODY HAS CHECKED YET (address-truth-1): a few open orders per poll, after the response, only when the
+     real map is on. Orders from before the check existed, and any the map could not answer at intake, are caught up
+     within a few polls without anyone pressing anything. Never part of the import: a failure here loses nothing. */
+  if (geocoderFor(context.env, null) && typeof context.waitUntil === 'function') {
+    context.waitUntil(checkOpenOrders(context.env, db, { limit: 3, fromDate: businessToday() }).catch(() => null));
+  }
   return ok({
     source_id: sourceId, label: SOURCE_LABELS[sourceId],
     received: rows.length, new_orders: imported, duplicates,

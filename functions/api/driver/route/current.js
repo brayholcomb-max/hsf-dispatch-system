@@ -36,6 +36,7 @@ import { customerAmountFor } from '../../../_lib/price-truth.mjs';
 import { isFillMySpace } from '../../../_lib/order-items.mjs';
 import { driverGreetName } from '../../../_lib/customer-name.mjs';
 import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split-trips.mjs';
+import { navPointFor } from '../../../_lib/address-truth.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -167,6 +168,8 @@ export const onRequestGet = handler(async (context) => {
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
+            o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
+            o.geocode_lat, o.geocode_lng,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -461,7 +464,14 @@ export const onRequestGet = handler(async (context) => {
           later_trip_follows: !!((snap.visit && Number(snap.visit.count) > 1 && !snap.visit.final) || firstOfPair.has(s.id)),
           /* The address is always visible: the driver needs to see the whole
              route order to drive it sensibly. */
-          address: snap.address || ''
+          address: snap.address || '',
+          /* WHERE THE MAP BUTTONS GO (address-truth-1, 2026-10-23: a map app trusted a wrong town over the ZIP). Read LIVE
+             from the order, like fill_mode: { lat, lng, label, basis: 'VERIFIED' } when the address was verified on the
+             map (a correction made after approval reaches the phone on its next sync), else null and the phone
+             navigates by the address text. A place fact, so it is sent with a withheld stop's address too. */
+          nav_point: navPointFor({ address: s.live_address, address_status: s.address_status,
+            address_checked_for: s.address_checked_for, address_formatted: s.address_formatted,
+            geocode_lat: s.geocode_lat, geocode_lng: s.geocode_lng })
         };
 
         const isCurrent = i === currentIdx;

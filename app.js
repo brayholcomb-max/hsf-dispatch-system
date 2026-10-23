@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.1';
+  var APP_BUILD = 'Driver build 4.26.3';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1276,6 +1276,8 @@
       },
       stdDriftAck: false,
       payMethodKnown: '',
+      /* WHERE THE MAP BUTTONS GO (address-truth-1): { lat, lng, label } for an address verified on the map, or null. */
+      navPoint: null,
       reviewStatus: '',
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
       expectedHome: '',
@@ -2317,18 +2319,48 @@
   }
 
   /* External navigation links. Universal URLs, no API key; they need signal
-     and open the native apps. Practice Mode simulates them. */
-  function mapsUrl(address) {
-    return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(address) +
+     and open the native apps. Practice Mode simulates them.
+
+     BY POINT WHEN HSF HAS ONE (address-truth-1, Driver 4.26.3; 2026-10-23 Conrad's map went to the wrong town because the
+     customer typed Cumming with a Roswell ZIP and the app trusted the town). A destination is either the address text,
+     or { lat, lng, label } for an address the map verified: then every app gets the coordinates, and the address is
+     only the label, so a wrong town in the text can no longer move the pin. Same formats as
+     functions/_lib/address-truth.mjs navUrls(). */
+  function navPt(dest) {
+    return dest && typeof dest === 'object' && dest.lat !== null && dest.lng !== null &&
+      isFinite(Number(dest.lat)) && isFinite(Number(dest.lng)) ? dest : null;
+  }
+  function navLabel(dest) { return dest && typeof dest === 'object' ? String(dest.label || '') : String(dest || ''); }
+  function navLL(pt) { return Number(pt.lat) + ',' + Number(pt.lng); }
+  function mapsUrl(dest) {
+    var pt = navPt(dest);
+    return 'https://www.google.com/maps/dir/?api=1&destination=' + (pt ? navLL(pt) : encodeURIComponent(navLabel(dest))) +
       '&travelmode=driving&dir_action=navigate';
   }
-  function wazeUrl(address) {
-    return 'https://waze.com/ul?q=' + encodeURIComponent(address) + '&navigate=yes';
+  function wazeUrl(dest) {
+    var pt = navPt(dest);
+    return pt ? 'https://waze.com/ul?ll=' + navLL(pt) + '&navigate=yes'
+      : 'https://waze.com/ul?q=' + encodeURIComponent(navLabel(dest)) + '&navigate=yes';
   }
   /* APPLE MAPS (owner walkthrough round 2, 2026-10-22: not every driver has Google Maps or Waze). maps.apple.com with
-     daddr opens the Apple Maps app on an iPhone, with driving directions. */
-  function appleMapsUrl(address) {
-    return 'https://maps.apple.com/?daddr=' + encodeURIComponent(address) + '&dirflg=d';
+     daddr opens the Apple Maps app on an iPhone, with driving directions; q names the pin. */
+  function appleMapsUrl(dest) {
+    var pt = navPt(dest);
+    return pt ? 'https://maps.apple.com/?daddr=' + navLL(pt) + '&q=' + encodeURIComponent(navLabel(dest) || navLL(pt)) + '&dirflg=d'
+      : 'https://maps.apple.com/?daddr=' + encodeURIComponent(navLabel(dest)) + '&dirflg=d';
+  }
+  /* The stop's destination: its verified point (with the verified address as the label), else the address text. */
+  function stopDest(s, addr) {
+    var p = s && s.navPoint;
+    if (navPt(p)) return { lat: Number(p.lat), lng: Number(p.lng), label: String(p.label || addr || '') };
+    return addr;
+  }
+  /* The address the driver reads, big: the verified one when the map checked it, with one quiet line saying so. */
+  function stopAddrHtml(s, addr, style) {
+    var p = s && s.navPoint;
+    var shown = navPt(p) && String(p.label || '').trim() ? String(p.label).trim() : addr;
+    return '<p class="rd-addr"' + (style ? ' style="' + style + '"' : '') + (navPt(p) ? ' data-verified-addr="1"' : '') + '>' + addrHtml(shown) + '</p>' +
+      (navPt(p) ? '<p class="rd-sub small" data-nav-verified="1">Checked on the map. Your map app goes to this exact spot.</p>' : '');
   }
   var NAV_APPS = [
     { id: 'APPLE', label: 'Apple Maps', url: appleMapsUrl },
@@ -2346,7 +2378,7 @@
       return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-open" data-nav-app="' + app.id + '">' + label + '</button>';
     }
     return '<a class="btn ' + (cls || '') + '" href="' + esc(app.url(address)) + '" target="_blank" rel="noopener" data-nav-app="' +
-      app.id + '">' + label + '</a>';
+      app.id + '"' + (navPt(address) ? ' data-nav-point="' + esc(navLL(navPt(address))) + '"' : '') + '>' + label + '</a>';
   }
   /* ONE BUTTON FOR HIS MAP APP, AND THE OTHER TWO ONE TAP AWAY. Tapping one remembers it. */
   function navButtonsHtml(address) {
@@ -3599,7 +3631,7 @@
         woodUnknown || f.enoughWood && !enoughWoodKnown(s)
           ? rdTick('enoughWood', 'I have enough wood for ' + rdFirst(s), !!f.enoughWood, 'flow-check', { id: s.id })
           : '',
-        '<p class="rd-addr">' + addrHtml(addr) + '</p>',
+        stopAddrHtml(s, addr),
         f.etaTextSent && s.plannedEta ? '<p class="rd-sub" data-eta-sent="1">' + esc(rdFirst(s)) + ' was told about <b>' +
           esc(fmtTime12(s.plannedEta)) + '</b>.</p>' : '',
         /* PARK FIRST, IN THE OLD APP'S WORDS (6de094f4 renderStepParked: "Drive until you are about 2–3 houses away." /
@@ -3619,7 +3651,7 @@
         !paymentDue(s) ? '<p class="rd-sub" data-pay-later="1">' + (isEarlierTrip(s)
           ? 'No payment this trip. Payment' + (s.visit && s.visit.orderAmountDueCents ? ' ($' + esc(money(fromCents(s.visit.orderAmountDueCents))) + ')' : '') + ' is on the last trip.'
           : 'No payment due at this stop.') + '</p>' : '',
-        navButtonsHtml(addr)
+        navButtonsHtml(stopDest(s, addr))
       ]),
       actionbar: rdMain('I’m parked', 'rd-parked', { id: s.id }, woodUnknown,
         'Tick “I have enough wood for ' + rdFirst(s) + '” first.')
@@ -3681,9 +3713,9 @@
             ? rdQuiet('Reset to standard wording', 'prearrival-reset', { id: s.id }) : '') + '</div>' : '',
         told ? lastNameFlagHtml(s) : '',
         rdPromiseCall(s, told),
-        '<p class="rd-addr" style="margin-top:14px">' + addrHtml(addr) + '</p>',
+        stopAddrHtml(s, addr, 'margin-top:14px'),
         '<p class="rd-label">' + (told ? 'The map' : '1. Open your map to see when you get there') + '</p>',
-        navButtonsHtml(addr),
+        navButtonsHtml(stopDest(s, addr)),
         '<p class="rd-label">' + (told ? 'Your map says you get there at' : '2. Your map says you get there at') + '</p>',
         textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' }),
         practiceState.active

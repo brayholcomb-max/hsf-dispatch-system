@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.142.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.144.0';
 
   var state = {
     screen: 'today',
@@ -6785,6 +6785,23 @@
         ? one('btn--primary', 'fix-truck', ot === 'DRIVER_NEEDS_TRUCK' ? 'ADD THE TRUCK' : 'SET UP THE TRUCK',
             ' data-id="' + esc(noticeDriver) + '"')
         : one('btn--primary', 'more-open', 'OPEN DRIVERS &amp; TRUCKS', ' data-id="drivers"');
+    } else if (nx.obligation_type === 'ADDRESS_CHECK') {
+      /* AN ADDRESS THAT NEEDS A LOOK (address-truth-1, 2026-10-23: a map went to the wrong town). The card says what was
+         typed and what the ZIP says; USE THIS writes the suggested address (the ordinary order edit), KEEP AS TYPED
+         keeps it. Either one closes the card. */
+      var ac = nx.address_check || {};
+      actions = (ac.typed ? '<p class="rowcard-meta" data-addr-typed>Typed: ' + esc(ac.typed) + '</p>' : '') +
+        (ac.suggested ? '<p class="rowcard-meta" data-addr-suggested><strong>' + esc(ac.suggested) + '</strong></p>' : '') +
+        '<div class="rowcard-actions">' +
+          (ac.suggested
+            ? '<button type="button" class="btn btn--primary" data-act="addr-use" data-id="' + esc(nx.entity_id) +
+                '" data-typed="' + esc(ac.typed || '') + '">USE THIS</button>' : '') +
+          /* No suggestion (no ZIP, no house number, only part matched): the fix is typing it, so the order opens first. */
+          (ac.suggested ? '' : '<button type="button" class="btn btn--primary" data-act="order-edit" data-id="' + esc(nx.entity_id) + '">OPEN THIS ORDER</button>') +
+          '<button type="button" class="btn ' + (ac.suggested ? 'btn--dark' : 'btn--quiet btn--sm') + '" data-act="addr-keep" data-id="' +
+            esc(nx.entity_id) + '" data-typed="' + esc(ac.typed || '') + '">KEEP AS TYPED</button>' +
+          (ac.suggested ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(nx.entity_id) + '">OPEN THIS ORDER</button>' : '') +
+        '</div>';
     } else if (nx.obligation_type === 'NO_PACKAGE') {
       /* AN ORDER WITH NO PACKAGE (intake-no-package-1). The ready text is on the card; the fix is the
          ordinary order edit, and the card clears itself when the order has a package.
@@ -8096,6 +8113,23 @@
           'Ask what they want, then pick the package (or Custom) below and save.' +
           (d.no_package_fill_hint ? ' Their note mentions filling a space, so Fill My Space may be what they want. Ask first: nothing has been set.' : '') +
           '</p></div>';
+      }
+      /* WHERE THE ADDRESS STANDS ON THE MAP (address-truth-1), in the sheet where it is fixed. NEEDS_LOOK: the card's
+         words and the two answers; VERIFIED: the verified address, small. */
+      var adc = d.address_check;
+      if (adc && adc.status === 'NEEDS_LOOK' && !finished) {
+        attribution += '<div class="note note--warn" data-addr-check="NEEDS_LOOK"><strong>CHECK THIS ADDRESS</strong>' +
+          '<p class="sub" data-addr-says>' + esc(adc.says || 'Check this address.') + '</p>' +
+          '<div class="rowcard-actions" style="margin-top:8px">' +
+            (adc.suggested ? '<button type="button" class="btn btn--primary btn--sm" data-act="addr-use" data-id="' + esc(o.id) +
+              '" data-typed="' + esc(adc.typed || '') + '">USE THIS</button>' : '') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="addr-keep" data-id="' + esc(o.id) +
+              '" data-typed="' + esc(adc.typed || '') + '">KEEP AS TYPED</button>' +
+          '</div></div>';
+      } else if (adc && adc.status === 'VERIFIED' && adc.formatted) {
+        attribution += '<p class="sub" data-addr-check="VERIFIED">Checked on the map: <strong>' + esc(adc.formatted) + '</strong></p>';
+      } else if (adc && adc.status === 'KEPT') {
+        attribution += '<p class="sub" data-addr-check="KEPT">Address kept as typed' + (adc.decided_by ? ' by ' + esc(adc.decided_by) : '') + '.</p>';
       }
       if (d.delivered_by_words && (finished ||
           (d.delivered_by && d.delivered_by.basis !== 'UNKNOWN'))) {
@@ -9821,7 +9855,8 @@
       return;
     }
     host.setAttribute('data-send-state', 'READY');
-    host.innerHTML = '<div class="sendbox sendbox--ready"><p class="sendbox-head" data-send-head>READY TO SEND</p>' + note + '</div>' +
+    host.innerHTML = '<div class="sendbox sendbox--ready"><p class="sendbox-head" data-send-head>READY TO SEND</p>' + note +
+        addrWarnHtml(m) + '</div>' +
       check +
       '<button type="button" class="btn btn--primary btn--big planbtn" data-act="approve-all" data-primary="1"' +
         (state.deciding ? ' disabled' : '') + '>APPROVE &amp; SEND</button>' +
@@ -9829,6 +9864,20 @@
     measureSendBar();
   }
 
+  /* ADDRESSES TO CHECK, NAMED AT THE SEND (address-truth-1). Never a block: the day can go, and the stops whose address
+     needs a look (or that the map could not check) are named right above the button. */
+  function addrWarnings(m) {
+    return ((m && m.check && m.check.warnings) || []).filter(function (w) {
+      return w.kind === 'ADDRESS_NEEDS_LOOK' || w.kind === 'ADDRESS_NOT_VERIFIED';
+    });
+  }
+  function addrWarnHtml(m) {
+    var ws = addrWarnings(m);
+    if (!ws.length) return '';
+    return ws.map(function (w) {
+      return '<p class="sendbox-line sendbox-addr" data-addr-warn="' + esc(w.kind) + '">' + esc(w.what) + '</p>';
+    }).join('');
+  }
   function sendWasRefused(m) {
     return !!((m.outcome && m.outcome.state === 'NOT_SENT') || (state.sendRefusal && state.sendRefusal.date === m.date));
   }
@@ -9862,6 +9911,7 @@
       '<h2 class="sendlist-h" id="sendListH">' + (sendWasRefused(m) ? 'NOT SENT · ' : '') + esc(thingsWord(bs.length)) +
         ' before this day can be sent</h2>' +
       '<ol class="sendlist-items">' + bs.map(function (b, i) { return blockerHtml(b, i, false); }).join('') + '</ol>' +
+      addrWarnHtml(m) +
       /* ONE PRIMARY ACTION IS STYLING (memory rule): the send is demoted, never removed. HSF checks
          again when it is tapped, and says the same thing if nothing changed. */
       '<button type="button" class="btn btn--quiet btn--sm planbtn planbtn--blocked" data-act="approve-all"' +
@@ -13191,6 +13241,8 @@
       return;
     }
     if (act === 'nopkg-outside') return noPackageOutside(id);
+    if (act === 'addr-use' || act === 'addr-keep') return addressDecision(id, act === 'addr-use' ? 'USE_SUGGESTED' : 'KEEP_AS_TYPED', t);
+    if (act === 'addr-backfill') return addressBackfill(t);
     if (act === 'nopkg-follow') return noPackageFollow(id);
     if (act === 'fee-copy') return feeCopy();
     if (act === 'fee-sms') return feeSms();
@@ -13400,9 +13452,12 @@
         toast('Read the stop order first, then tick the box — the order is not map-checked.');
         return;
       }
+      var addrWs = addrWarnings(dayModel());
       return openConfirm({
         title: 'Approve and send all routes?',
         body: 'Every driver on this plan gets their route. Approving again later creates a new version they must accept.',
+        /* address-truth-1: the stops whose address needs a look are named before the send, never blocked. */
+        detail: addrWs.length ? addrWs.map(function (w) { return w.what; }).join(' ') : null,
         confirmLabel: 'YES, SEND THEM'
       }, approveAll);
     }
@@ -17433,6 +17488,54 @@
     textInGoogleVoice(nx.body_text, nx.phone, nx.customer_first_name || null);
   }
   /* ALREADY ASKED OUTSIDE THE APP (by phone, or a text from the owner's own phone): put the order in the waiting box without a second text. */
+  /* USE THIS / KEEP AS TYPED on a "Check this address" card (address-truth-1), on TODAY or in the order sheet. One tap:
+     the card already shows both addresses. The order sheet, if open, is shown again with the answer. */
+  function addressDecision(orderId, decision, btn) {
+    if (!orderId) return;
+    var typed = btn && btn.getAttribute('data-typed');
+    if (btn) { btn.disabled = true; }
+    return api('/operator/orders/' + encodeURIComponent(orderId) + '/address', { method: 'POST',
+      body: { decision: decision, typed: typed === null ? undefined : typed } }).then(function (res) {
+      toast(decision === 'USE_SUGGESTED'
+        ? 'Address changed to ' + (res.address || 'the suggested one') + '.' + (res.needs_reapproval ? ' Approve the day again so the driver gets it.' : '')
+        : 'Kept as typed.');
+      if (el('opSheet') && btn && btn.closest && btn.closest('#opSheet')) return openOrderSheet(orderId);
+      if (state.screen === 'today') renderToday({ quiet: true });
+    }).catch(function (err) {
+      if (btn) btn.disabled = false;
+      toast('Not changed: ' + err.message);
+    });
+  }
+  /* CHECK EVERY ADDRESS (address-truth-1): the one-time backfill. Lists the ones that need a look, each with its card. */
+  function addressBackfill(btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+    return api('/operator/address-check', { method: 'POST', body: {} }).then(function (res) {
+      var list = res.needs_look || [];
+      var body = '<p class="sub" data-addr-backfill-says>' + esc(res.says || '') + '</p>' +
+        '<p class="sub">' + esc(String(res.open_orders || 0)) + ' open orders · ' + esc(String((res.counts || {}).VERIFIED || 0)) +
+          ' verified · map: ' + esc(res.map === 'OFF' ? 'off (town and ZIP only)' : 'on') + '</p>' +
+        (res.remaining ? '<p class="sub">More to check: press CHECK AGAIN.</p>' : '') +
+        list.map(function (r) {
+          return '<div class="rowcard" data-addr-row="' + esc(r.order_id) + '">' +
+            '<p class="rowcard-title"><strong>' + esc(r.customer_name || 'Customer') + '</strong>' + (r.day ? ' · ' + esc(r.day) : '') + '</p>' +
+            '<p class="rowcard-meta">' + esc(r.says || '') + '</p>' +
+            '<p class="rowcard-meta">Typed: ' + esc(r.typed || '') + '</p>' +
+            '<div class="rowcard-actions">' +
+              (r.suggested ? '<button type="button" class="btn btn--primary btn--sm" data-act="addr-use" data-id="' + esc(r.order_id) +
+                '" data-typed="' + esc(r.typed || '') + '">USE THIS</button>' : '') +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="addr-keep" data-id="' + esc(r.order_id) +
+                '" data-typed="' + esc(r.typed || '') + '">KEEP AS TYPED</button>' +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(r.order_id) + '">OPEN</button>' +
+            '</div></div>';
+        }).join('') +
+        '<button type="button" class="btn btn--quiet" data-act="addr-backfill" style="margin-top:12px">CHECK AGAIN</button>';
+      openSheet({ title: 'Addresses on the map', subtitle: list.length ? list.length + ' need a look' : 'Nothing needs a look',
+        okLabel: null, cancelLabel: 'DONE', staticActions: true, body: body });
+    }).catch(function (err) {
+      if (btn) { btn.disabled = false; btn.textContent = 'CHECK EVERY ADDRESS'; }
+      toast('Not checked: ' + err.message);
+    });
+  }
   function noPackageOutside(orderId) {
     openConfirm({
       title: 'Already asked them?',
@@ -19302,7 +19405,11 @@
             : (unhappy.length === 1 ? 'One thing needs a look'
                                     : unhappy.length + ' things need a look') +
               ' — read it below. The wood still goes out either way.') + '</p>' +
-        lines.join('');
+        lines.join('') +
+        /* CHECK EVERY ADDRESS (address-truth-1): the one-time backfill, and any time after. */
+        '<div class="rowcard" data-addr-health="1"><p class="rowcard-title"><strong>Addresses on the map</strong></p>' +
+          '<p class="rowcard-meta">Checks every open order\u2019s town against its ZIP, and on the map. Lists the ones that need a look.</p>' +
+          '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="addr-backfill">CHECK EVERY ADDRESS</button></div></div>';
       el('main').insertAdjacentHTML('beforeend', calHtml + maint);
     }).catch(function (e) {
       el('healthBody').innerHTML = '<p class="empty">Could not check just now (' +

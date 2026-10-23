@@ -99,8 +99,11 @@
    Maps beside Google Maps and Waze, remembered; the materials and QR page redone; the whole checklist on Prepare and
    Start today; no "2-3 houses" with the map; the door agenda big, then "Did you say it?"; referrals only for
    reviewers; the Venmo/Zelle code full screen at once with "Paid, continue".
+   v91: 4.26.3 - address-truth-1 (owner 2026-10-23: a nav button took Conrad to the wrong town; the customer typed Cumming
+   with a Roswell ZIP). Apple Maps, Google Maps and Waze navigate by the verified coordinates of the address, with the
+   verified address as the label and shown big on the stop. (v90 is access-notes-1 and stale-route-1: relabel at merge.)
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v89';
+self.HSF_CACHE = 'hsf-driver-v91';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
