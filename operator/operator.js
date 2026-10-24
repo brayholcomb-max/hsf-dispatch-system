@@ -8794,7 +8794,9 @@
         '<h2 class="wsp-h" id="availH">Who’s available?</h2>' +
         '<div id="wsAvail"><p class="empty">Loading the drivers…</p></div></section>' +
       '<section class="card wsp wsp--plan" id="planRegion" aria-labelledby="planH">' +
-        '<h2 class="wsp-h" id="planH">HSF’s plan</h2>' +
+        /* wood-type-1: the wood going out sits on the heading's line (planWood), never a row of its own. */
+        '<div class="wsp-hrow" style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;column-gap:.5rem">' +
+          '<h2 class="wsp-h" id="planH">HSF’s plan</h2><span id="planWood"></span></div>' +
         '<div id="wsPlan"><p class="empty">Working out the day…</p></div></section>' +
       '<section class="card wsp wsp--attn" id="attnRegion" hidden aria-labelledby="attnH">' +
         '<h2 class="wsp-h" id="attnH">Needs attention</h2>' +
@@ -9325,27 +9327,44 @@
      One control on the day: the two woods, the one going out lit. Every order on the day follows it
      unless its own sheet says otherwise, and the planner, the barn counts and a custom order's price
      all read it. Read from /operator/wood-type when the day is drawn; one tap saves and re-plans. */
-  function woodDayHtml(m) {
-    var w = state.woodDay && state.woodDay.date === m.date ? state.woodDay.data : null;
+  function woodDayData(m) {
+    return state.woodDay && state.woodDay.date === m.date ? state.woodDay.data : null;
+  }
+  /* ON THE PLAN'S OWN HEADING, NOT A NEW ROW (gate 9ddc674: a row of its own pushed the four-driver overview past
+     two screens). "HSF's plan · MEXICAN WOOD" — the wood going out this day, a tap away from changing it. */
+  function woodTagHtml(m) {
+    var w = woodDayData(m);
     if (!w || !w.day) return '';
+    return '<button type="button" class="btn btn--quiet btn--sm wood-tag" data-act="wood-open" data-wood-day="' + esc(w.day.wood_type) +
+      '" data-wood-source="' + esc(w.day.source || '') + '"' +
+      /* A full-size tap target that borrows the heading's own line instead of adding a row. */
+      ' style="min-height:2.75rem;margin:-.875rem 0 -.5rem;padding:0 .5rem;font-size:.8125rem;font-weight:800;letter-spacing:.04em"' +
+      ' aria-label="Wood going out: ' + esc(w.day.label || w.day.wood_type) +
+      '. Change">' + esc(String(w.day.label || w.day.wood_type).toUpperCase()) + ' ▾</button>';
+  }
+  /* The one question, on its own sheet: two big buttons, the wood going out now lit. */
+  function openWoodSheet() {
+    var m = { date: state.routeDate };
+    var w = woodDayData(m);
+    if (!w || !w.day) return;
     var cur = w.day.wood_type;
-    var cnt = function (k) {
+    var junior = function (k) {
       var t = (w.wood_types || []).filter(function (x) { return x.wood_type === k; })[0];
-      return t && t.counts ? t.counts.JUNIOR : null;
+      return t && t.counts ? t.counts.JUNIOR + ' pieces a Junior' : '';
     };
-    var btnW = function (k, label) {
-      return '<button type="button" class="btn btn--sm' + (cur === k ? ' btn--on' : ' btn--quiet') +
-        '" data-act="wood-day" data-wood="' + k + '" aria-pressed="' + (cur === k ? 'true' : 'false') + '">' + label + '</button>';
+    var big = function (k, label) {
+      return '<button type="button" class="btn ' + (cur === k ? 'btn--primary' : 'btn--quiet') + ' wood-big" data-act="wood-day" data-wood="' + k +
+        '" aria-pressed="' + (cur === k ? 'true' : 'false') + '" style="display:block;width:100%;margin:0 0 .75rem;min-height:3rem">' +
+        label + '<br><span style="font-weight:600;font-size:.875rem;color:inherit">' + esc(junior(k)) + '</span></button>';
     };
     var mixed = (w.orders && w.orders.NORMAL && w.orders.MEXICAN)
-      ? ' · ' + w.orders.MEXICAN + ' Mexican, ' + w.orders.NORMAL + ' normal' : '';
-    return '<div class="wood-day" data-wood-day="' + esc(cur) + '" data-wood-source="' + esc(w.day.source || '') + '">' +
-      '<p class="crew-headline"><strong>WOOD GOING OUT</strong> · ' + esc(w.day.label || cur) +
-        (cnt(cur) ? ' (' + cnt(cur) + ' pieces a Junior)' : '') + esc(mixed) + '</p>' +
-      '<div class="crew-modes">' + btnW('MEXICAN', 'MEXICAN WOOD') + btnW('NORMAL', 'NORMAL WOOD') + '</div>' +
-      (w.set_on_order ? '<p class="crew-note">' + w.set_on_order + (w.set_on_order === 1 ? ' order has' : ' orders have') +
-        ' its own wood set on the order sheet.</p>' : '') +
-      '</div>';
+      ? w.orders.MEXICAN + ' Mexican and ' + w.orders.NORMAL + ' normal on this day.' : '';
+    openSheet({ title: 'Wood going out ' + shortDay(state.routeDate), okLabel: null, cancelLabel: 'Close', staticActions: true,
+      subtitle: 'Every order on the day follows this unless its own sheet says otherwise. Custom orders are priced by the piece in this wood.',
+      body: '<div class="wood-sheet" data-wood-sheet="' + esc(cur) + '">' + big('MEXICAN', 'MEXICAN WOOD') + big('NORMAL', 'NORMAL WOOD') +
+        (mixed ? '<p class="sub">' + esc(mixed) + '</p>' : '') +
+        (w.set_on_order ? '<p class="sub">' + w.set_on_order + (w.set_on_order === 1 ? ' order has' : ' orders have') +
+          ' its own wood set on the order sheet.</p>' : '') + '</div>' });
   }
   function loadWoodDay(date, force) {
     if (!date) return;
@@ -9404,6 +9423,8 @@
     var host = el('wsPlan'), h = el('planH');
     if (!host) return;
     loadWoodDay(m.date);
+    /* Drawn first, so another day's wood never stays on the heading while this day loads. */
+    var pw = el('planWood'); if (pw) pw.innerHTML = woodTagHtml(m);
     if (!m.planLoaded && state.planError && state.planError.date === state.routeDate) {
       host.innerHTML = planErrorHtml();
       return;
@@ -9458,7 +9479,7 @@
       if (sum.cancelled_count) news.push(wsN(sum.cancelled_count, 'cancellation', 'cancellations'));
       var reasons = ((m.repair && m.repair.reasons) || []).slice(0, 2).map(function (r) { return r.what; });
       var swp = sentWords(m);
-      host.innerHTML = planErrorHtml() + rows + promises + woodDayHtml(m) + crewHtml(m) +
+      host.innerHTML = planErrorHtml() + rows + promises + crewHtml(m) +
         '<p class="plan-sent" data-send-state="SENT">The drivers have version ' + esc(lc.plan_version || (m.sentResult && m.sentResult.plan_version) || '') + '. ' +
           '<span class="plan-sent-when">' + esc(swp.line) + '</span></p>' +
         (m.repair
@@ -9490,7 +9511,7 @@
             ? '. Done about ' + esc(m.drivers[0].finish) + ' now, was ' + esc(seen.finish) : '') +
           '. Review before you send.</p>'
       : '';
-    host.innerHTML = planErrorHtml() + newer + rows + promises + sendState + ledgerHtml(m) + woodDayHtml(m) + crewHtml(m) +
+    host.innerHTML = planErrorHtml() + newer + rows + promises + sendState + ledgerHtml(m) + crewHtml(m) +
       (m.decided
         ? '<p class="plan-mine">Includes your changes' +
             /* loop 2: "(No meaningful change … compared with HSF's plan)" read badly. */
@@ -13724,7 +13745,8 @@
        shows it as a proposal. Approving it writes a new route version; walking
        away changes nothing. */
     /* ---- SAT-CREW: the owner's crew and OWNER OUT BY ---- */
-    if (act === 'wood-day') return woodDayPost(t.getAttribute('data-wood') === 'NORMAL' ? 'NORMAL' : 'MEXICAN');
+    if (act === 'wood-open') return openWoodSheet();
+    if (act === 'wood-day') { closeSheet(); return woodDayPost(t.getAttribute('data-wood') === 'NORMAL' ? 'NORMAL' : 'MEXICAN'); }
     if (act === 'crew-toggle') { var cd = el('crewCtl'); state.crewOpen = !(cd && cd.open); return; }
     if (act === 'crew-mode') {
       var md = t.getAttribute('data-mode') === 'USE_ALL' ? 'USE_ALL' : 'DEFAULT';

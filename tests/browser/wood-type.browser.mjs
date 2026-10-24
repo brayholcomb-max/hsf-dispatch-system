@@ -37,7 +37,7 @@ function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra).slice(0, 600) : '')); }
   else { passes++; console.log('PASS ' + label); }
 }
-const eq = (label, a, b) => ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b });
+const eq = (label, a, b) => ok(label + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const dollars = (c) => (c / 100).toFixed(2);
 
@@ -195,6 +195,53 @@ try {
     eq('the server finalized it at the phone\'s NORMAL price and the stop remembers NORMAL', fin,
       'CORRECTION:driver-custom-count|' + run.normalCents + '|NORMAL');
   }
+
+  console.log('\n== the Operator: WOOD GOING OUT on the plan heading, a sheet with the two woods ==');
+  const wait = sleep;
+  const waitFor = async (expr, ms = 20000) => { const end = Date.now() + ms;
+    while (Date.now() < end) { if (await js(`!!(${expr})`)) return true; await sleep(250); } return false; };
+  await network(true);
+  await chrome.setViewport(390, 844);
+  await chrome.goto(API + '/operator/'); await wait(1800);
+  await js(`(function(){
+    var pc=document.getElementById('pinCard');
+    if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return new Promise(function(r){setTimeout(function(){r('PIN')},2200)})}
+    var e=document.getElementById('enrollCard');
+    if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
+      document.getElementById('deviceLabel').value='Woodtype '+Date.now();
+      document.getElementById('secretInput').value=${JSON.stringify(OP)};
+      document.getElementById('enrollBtn').click();
+      return new Promise(function(r){setTimeout(function(){r('ENROLLED')},3200)})}
+    return 'OPEN';})()`);
+  await wait(800);
+  const day = RUNS[0].day;
+  await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
+    var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
+  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
+  await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
+  await waitFor(`document.getElementById('routeDate')`, 10000);
+  await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(day)};d.dispatchEvent(new Event('change'));return 1;})()`);
+  ok('the day opens with its wood on the plan heading', await waitFor(`document.getElementById('planRegion') &&
+    document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(day)} &&
+    document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#planWood [data-act="wood-open"]')`, 30000));
+  const tag = JSON.parse(String(await js(`(function(){ var b=document.querySelector('#planWood [data-act="wood-open"]'), h=document.getElementById('planH'),
+    row=document.querySelector('.wsp-hrow'); var rb=b.getBoundingClientRect(), rh=h.getBoundingClientRect(), rr=row.getBoundingClientRect();
+    return JSON.stringify({ text: b.textContent, wood: b.getAttribute('data-wood-day'), heading: h.textContent, tapH: Math.round(rb.height),
+      sameLine: Math.abs((rb.top + rb.bottom) / 2 - (rh.top + rh.bottom) / 2) < 14, rowH: Math.round(rr.height), headH: Math.round(rh.height),
+      right: rb.right, vw: window.innerWidth }); })()`)));
+  eq('  it says MEXICAN WOOD', [tag.text.replace(/\s*▾$/, ''), tag.wood], ['MEXICAN WOOD', 'MEXICAN']);
+  ok('  the heading itself is unchanged', /^(HSF’s plan|Your plan|Sent to the drivers)$/.test(tag.heading), tag.heading);
+  ok('  on the heading\'s own line, a full tap target, adding no row', tag.sameLine && tag.tapH >= 44 && tag.right <= tag.vw + 0.5 &&
+    tag.rowH <= tag.headH + 12, tag);
+  await chrome.screenshot('wood-04-operator-day-390');
+  eq('Lyle taps it', await click('#planWood [data-act="wood-open"]'), 'OK');
+  ok('  a sheet with two big buttons, Mexican lit', await waitFor(`document.querySelectorAll('#opSheet [data-act="wood-day"]').length === 2`) &&
+    String(await js(`(document.querySelector('#opSheet [data-act="wood-day"].btn--primary') || {}).getAttribute ? document.querySelector('#opSheet [data-act="wood-day"].btn--primary').getAttribute('data-wood') : ''`)) === 'MEXICAN');
+  await chrome.screenshot('wood-05-operator-sheet-390');
+  eq('he picks NORMAL WOOD', await click('#opSheet [data-act="wood-day"][data-wood="NORMAL"]'), 'OK');
+  ok('  the heading now says NORMAL WOOD', await waitFor(`/NORMAL WOOD/.test((document.querySelector('#planWood [data-act="wood-open"]') || {}).textContent || '')`, 20000));
+  const g = await api('/api/operator/wood-type?date=' + day);
+  eq('  and the server has the day as normal wood, set for the day', [g.data && g.data.day.wood_type, g.data && g.data.day.source], ['NORMAL', 'DAY']);
 } catch (e) {
   failures++;
   console.log('FAIL harness threw  ' + JSON.stringify(String(e && e.message || e)));
