@@ -326,7 +326,7 @@ console.log('\n== 8. migration and labels ==');
   eq('0110 is the newest migration (0109 is access-notes-1, not on this base)', files.slice(-1), ['0110_address_truth.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0110_address_truth.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig));
-  ok('Operator 5.0H.144.0', /OPERATOR_BUILD = 'Operator 5\.0H\.144\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Operator 5.0H.145.0 (promise-arrival-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.145\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   ok('Driver 4.26.3 / hsf-driver-v91', /Driver build 4\.26\.3 \/ hsf-driver-v91/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 

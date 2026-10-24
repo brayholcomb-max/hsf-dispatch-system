@@ -1,6 +1,23 @@
 /* IS A CUSTOMER'S PROMISE GETTING TIGHT? (OCP1, 2026-09-22)
  *
- * THE MEASURE. For every delivery still to come on the day, CLOSE SLACK:
+ * WHAT IS MEASURED DEPENDS ON WHAT WAS PROMISED (promise-arrival-1, production Sat 2026-10-24 6:39 AM). Two kinds of
+ * promise reach this file, and they are not the same promise:
+ *
+ *   ARRIVAL   the window in the day-before text. Every one of those texts says "Lowell will be your driver, arriving
+ *             between 1:00 and 3:30 PM" (day-before-style-1): the customer was told when the truck ARRIVES, so the
+ *             forecast ARRIVAL is what keeps or breaks it. Measuring the forecast finish against it buzzed Lyle URGENT
+ *             "Brett: projected to miss the promised window by 24 min" for a driver forecast to arrive 3:44 inside
+ *             1:45-4:15 (a 55-minute stack finishing 4:39), and "Brandi ... 4 min to spare" for one arriving 2:56
+ *             inside 1:00-3:30. Both promises were being kept. (dayBeforePromiseSlack below.)
+ *   FINISH    a done-by promise: the customer's own window on the order (`time_commitment`, "Not after = the LATEST the
+ *             delivery may be FINISHED", delivery-window.mjs, the rule the planner and the approval preflight hold), and
+ *             the texted "we will be there before it" for a customer with something on after the window (appointmentGap).
+ *             Only these keep finish semantics.
+ *
+ * Every result says which it measured (`measures`), and the card and push words say "arrive" or "finish" from it.
+ * The thresholds below are the same for both: the owner's one policy, not a second one for arrivals.
+ *
+ * THE FINISH MEASURE. For a done-by promise, CLOSE SLACK:
  *
  *     close slack  =  the promise's window end  −  the forecast time the delivery is FINISHED
  *
@@ -22,6 +39,10 @@ import { commitmentInterval } from './commitments.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { senderPhrase } from './sender-identity.mjs';
 import { customerSalutation, LAST_NAME_NEEDED, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
+import { appointmentGap } from './day-before.mjs';
+
+/* WHAT A SLACK WAS MEASURED FROM (promise-arrival-1). */
+export const MEASURES = Object.freeze({ ARRIVAL: 'ARRIVAL', FINISH: 'FINISH' });
 
 export const PROMISE_POLICY = Object.freeze({
   ATTENTION_AT_MIN: 30,     // ≤ 30 minutes of slack: Lyle should see it
@@ -85,6 +106,9 @@ export function closeSlack(stop, arrival) {
   const finish = effectiveArrival + service;
   return {
     promise: text,
+    /* The customer's own "not after" is a done-by promise (see the header): finish, unchanged. */
+    measures: MEASURES.FINISH,
+    promise_basis: 'CUSTOMER_WINDOW',
     window_start: target.start,
     window_end: target.end,
     forecast_arrival: a,
@@ -104,14 +128,24 @@ export function closeSlack(stop, arrival) {
  * per stop) — the promise HSF actually made, never "what they were last told" by a driver.
  * Named for the promise, not the telling: lateness here is measured against a commitment.
  *
- * WHAT IS MEASURED DEPENDS ON WHAT KIND OF PROMISE IT WAS, which the snapshot's commitment says:
- *   - built from the customer's own clock window (delivery-contained): the delivery must be
- *     FINISHED by the texted end, exactly like the customer's window itself;
- *   - the canonical range for a customer with no window: an ARRIVAL range around the planned
- *     arrival, so arrival is what counts. Measuring finish there called a real, kept promise a
- *     miss (2026-09-05: arrived 12:58 inside "12:40 to 2:10", then a 100-minute stack).
+ * IT IS AN ARRIVAL WINDOW, WHATEVER IT WAS BUILT FROM (promise-arrival-1, production 2026-10-24). This used to
+ * measure the FINISH whenever the snapshot carried a customer commitment ("built from the customer's own window"),
+ * on the theory that such a text promised the whole delivery inside it. The text has never said that: since
+ * day-before-style-1 (2026-10-16) every one reads "<driver> will be your driver, arriving between X and Y". On
+ * Sat 10/24 that theory buzzed Lyle URGENT for Brett (arrive 3:44 inside 1:45-4:15, finish 4:39: "projected to miss
+ * by 24 min") and called Brandi tight (arrive 2:56 inside 1:00-3:30, "4 min to spare"); both were on time. So:
+ *
+ *   ARRIVAL   slack = the texted end - the forecast arrival. The finish is reported, never judged here. (The
+ *             customer's own window, when there is one, is still judged on finish by closeSlack: that is their
+ *             done-by, and worseSlack lets the closer of the two speak.)
+ *   FINISH    only for the one text that IS a done-by: a customer with something on after the window, texted "we
+ *             will be there before it" (appointmentGap side BEFORE, read from the snapshot's commitment exactly as
+ *             the text was built). There the delivery must be FINISHED before that starts, and arriving after the
+ *             texted end is late too, so the closer of the two speaks.
+ *
  * Early is never a risk. The levels, thresholds and hysteresis are the same PROMISE_POLICY, so a
- * six-hour window that the day wobbles inside raises nothing at all. */
+ * six-hour window that the day wobbles inside raises nothing at all (2026-09-05: arrived 12:58 inside
+ * "12:40 to 2:10", then a 100-minute stack: kept). */
 export function dayBeforePromiseSlack(stop, arrival, promised) {
   if (!promised) return null;
   const s = num(promised.range_start_min), e = num(promised.range_end_min);
@@ -120,19 +154,27 @@ export function dayBeforePromiseSlack(stop, arrival, promised) {
   const a = Number(arrival);
   const pa = num(stop && stop.planned_arrival_min), pd = num(stop && stop.planned_departure_min);
   const service = pa !== null && pd !== null && pd >= pa ? pd - pa : 0;
-  const containsDelivery = !!(promised.commitment && commitmentInterval(promised.commitment));
-  const measured = containsDelivery ? a + service : a;
+  const finish = a + service;
+  const texted = 'the ' + clockWords(s) + ' to ' + clockWords(e) + ' window from the day-before text';
+  const arrivalSlack = e - a;
+  let gap = null;
+  try {
+    gap = promised.commitment ? appointmentGap({ commitmentText: promised.commitment, rangeStart: s, rangeEnd: e }) : null;
+  } catch { gap = null; }
+  const doneBy = gap && gap.side === 'BEFORE' ? gap.gapStart : null;
+  const finishSlack = doneBy !== null ? doneBy - finish : null;
+  const byFinish = finishSlack !== null && finishSlack < arrivalSlack;
   return {
-    promise: 'the ' + clockWords(s) + ' to ' + clockWords(e) + ' window from the day-before text',
-    measures: containsDelivery ? 'FINISH' : 'ARRIVAL',
+    promise: byFinish ? texted + ', finished before ' + clockWords(doneBy) + ' (they have something on then)' : texted,
+    measures: byFinish ? MEASURES.FINISH : MEASURES.ARRIVAL,
     promise_basis: 'DAY_BEFORE_TEXT',
     window_start: s,
-    window_end: e,
+    window_end: byFinish ? doneBy : e,
     forecast_arrival: a,
     effective_arrival: a,
     waits_minutes: 0,
-    forecast_finish: a + service,
-    slack: e - measured
+    forecast_finish: finish,
+    slack: byFinish ? finishSlack : arrivalSlack
   };
 }
 
@@ -232,14 +274,17 @@ export function reUpdateReason(sent, { level, estimateMin }) {
   return null;
 }
 
-/* What a card or a push says about a level. No customer name: this is also the lock-screen text. */
-export function levelWords(level) {
+/* What a card or a push says about a level. No customer name: this is also the lock-screen text.
+   ARRIVE OR FINISH, NEVER "MISS" ON ITS OWN (promise-arrival-1): the words say what was measured, so "projected to
+   arrive after the window" can be checked against the day-before text the customer holds. */
+export function levelWords(level, measures = MEASURES.ARRIVAL) {
+  const finish = measures === MEASURES.FINISH;
   switch (level) {
-    case 'ATTENTION': return 'Getting close to the promised window';
-    case 'PUSH': return 'Close to the promised window';
-    case 'URGENT': return 'About to run past the promised window';
-    case 'MISS': return 'Projected to miss the promised window';
-    default: return 'Inside the promised window';
+    case 'ATTENTION': return finish ? 'Finishing close to the end of the window' : 'Arriving close to the end of the window';
+    case 'PUSH': return finish ? 'Finishing very close to the end of the window' : 'Arriving very close to the end of the window';
+    case 'URGENT': return finish ? 'About to finish after the window' : 'About to arrive after the window';
+    case 'MISS': return finish ? 'Projected to finish after the window' : 'Projected to arrive after the window';
+    default: return finish ? 'Finishing inside the window' : 'Arriving inside the window';
   }
 }
 

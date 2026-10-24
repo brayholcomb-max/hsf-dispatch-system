@@ -99,20 +99,29 @@ export function customerWho(name, title) {
    function of the alert and those facts, so a test can say exactly what a phone shows. */
 const lateTime = (ev) => (/was due at (.+)$/.exec(String(ev.summary || '')) || [])[1] || null;
 const openStopsOf = (ev) => (/(\d+) deliver/.exec(String(ev.summary || '')) || [])[1] || null;
+/* After the customer's first name ("Brett: projected to arrive after the window by 9 min"), so no name can match. */
+const finishMeasured = (ev) => /\bfinish/i.test(String(ev.summary || '').split(': ').slice(1).join(': '));
 
 export const WORDS = {
   DRIVER_REQUIRED: (ev, f) => ({
     title: 'A driver is needed ' + dayWords(ev.delivery_date, f.today),
     body: 'Nobody is lined up to drive yet. Tap to see who is free.' }),
+  /* ARRIVE OR FINISH (promise-arrival-1, production 2026-10-24). A texted window is an arrival window and the body says
+     "arrive"; only a done-by promise (the customer's own window, "we will be there before it") says "finish". The
+     alert row has no column for it, so the summary promise-risk wrote is read, the way lateTime reads its time:
+     operator-events builds it from levelWords, which says "finish" only for a done-by. */
   PROMISE_TIGHT: (ev, f) => ({
     title: possessive(f.who) + ' delivery is getting tight',
-    body: 'It is close to the end of the promised time. Tap to see what to tell them.' }),
+    body: (finishMeasured(ev) ? 'It will finish near the end of their window.'
+      : 'The driver will arrive near the end of their window.') + ' Tap to see what to tell them.' }),
   PROMISE_URGENT: (ev, f) => ({
     title: possessive(f.who) + ' delivery is about to be late',
-    body: 'It is about to pass the promised time. Tap to text them.' }),
+    body: (finishMeasured(ev) ? 'It is about to finish after their window.'
+      : 'The driver is about to arrive after their window.') + ' Tap to text them.' }),
   PROMISE_MISS: (ev, f) => ({
     title: possessive(f.who) + ' delivery will be late',
-    body: 'It is on track to miss the promised time. Tap to text them.' }),
+    body: (finishMeasured(ev) ? 'It is on track to finish after their window.'
+      : 'The driver is on track to arrive after their window.') + ' Tap to text them.' }),
   REPAIR_APPROVAL: (ev, f) => ({
     title: 'New plan for ' + dayWords(ev.delivery_date, f.today) + ' needs you',
     body: 'HSF re-ordered the routes. Tap to review and approve.' }),

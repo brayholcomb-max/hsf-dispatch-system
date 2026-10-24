@@ -659,7 +659,10 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
       for (const s of d.stops || []) {
         if (String(s.status || '').toUpperCase() !== 'PENDING') continue;
         /* Two promises can apply: the customer's own window, and the window they were texted.
-           Whichever is closer to breaking speaks for the stop. */
+           Whichever is closer to breaking speaks for the stop. They are measured differently
+           (promise-arrival-1, production 2026-10-24): the texted window is an ARRIVAL window ("arriving
+           between 1:00 and 3:30") and is kept by the forecast arrival; the customer's own window is a
+           done-by and is kept by the finish. `cs.measures` says which spoke, and the words follow it. */
         const cs = worseSlack(
           closeSlack({ ...s, time_commitment: s.promise }, s.projected_arrival_min),
           dayBeforePromiseSlack(s, s.projected_arrival_min, dayBeforeByStop.get(s.route_stop_id)));
@@ -692,7 +695,7 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
           draft.told_estimate_min = told.estimate_min;
         }
         const first = String(s.name || 'A customer').split(' ')[0];
-        const summary = first + ': ' + levelWords(level).toLowerCase() +
+        const summary = first + ': ' + levelWords(level, cs.measures).toLowerCase() +
           (cs.slack < 0 ? ' by ' + minutesOver + ' min' : ' (' + cs.slack + ' min to spare)');
         const ev = { source: 'PROMISE_RISK', event_type: level === 'MISS' ? 'PROJECTED_PROMISE_MISS' : 'PROMISE_GETTING_TIGHT',
           severity: level === 'ATTENTION' ? 'ATTENTION' : (level === 'PUSH' ? 'ACTION_REQUIRED' : 'URGENT'),
@@ -704,12 +707,12 @@ export async function evaluatePromiseRisk(db, { date = businessToday(), live = n
         risks.push({ route_stop_id: s.route_stop_id, order_id: s.order_id, customer_name: s.name,
           driver_id: d.driver_id, driver_name: d.driver_name, level, slack_minutes: cs.slack,
           minutes_over: minutesOver, promise: cs.promise, window_end: cs.window_end,
-          promise_basis: cs.promise_basis || 'CUSTOMER_WINDOW',
+          promise_basis: cs.promise_basis || 'CUSTOMER_WINDOW', measures: cs.measures || 'FINISH',
           planned_arrival_min: s.planned_arrival_min === undefined ? null : s.planned_arrival_min,
           forecast_arrival_min: cs.forecast_arrival, forecast_finish_min: cs.forecast_finish,
           waits_minutes: cs.waits_minutes, projection_is_stale: !!d.projection_is_stale,
           customer_update: draft, customer_told: toldByStop.get(s.route_stop_id) || null,
-          words: levelWords(level) });
+          words: levelWords(level, cs.measures) });
       }
     }
   }

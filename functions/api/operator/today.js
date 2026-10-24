@@ -153,7 +153,9 @@ export const onRequestGet = handler(async (context) => {
      closed — or for any day already behind us — is not something Lyle can act on. The closed
      Wednesday kept "STAFFING READY — GETTING TIGHT" and "Check who could drive" on TODAY. One read,
      only when such a card exists, started with the others. */
-  const PRE_RUN = new Set(['DAY_STAFFING', 'DRIVER_OUTREACH', 'DRIVER_SHIFT_CHANGED', 'DRIVER_COMMITMENT_CHANGED']);
+  /* DRIVER_START_ASSUMED (promise-arrival-1): asking a driver what time he can be at the barn is pre-run work too. */
+  const PRE_RUN = new Set(['DAY_STAFFING', 'DRIVER_OUTREACH', 'DRIVER_SHIFT_CHANGED', 'DRIVER_COMMITMENT_CHANGED',
+    'DRIVER_START_ASSUMED']);
   const preRunDay = (o) => {
     if (!PRE_RUN.has(o.type)) return null;
     const d = String(o.entity_id || '').split('|')[0];
@@ -1267,13 +1269,21 @@ export const onRequestGet = handler(async (context) => {
     if (r.level === 'ATTENTION' && !(r.customer_update && r.customer_update.needed)) continue;
     const first = properFirstName(r.customer_name) || 'A customer';
     const draft = r.customer_update || {};
+    /* ARRIVE OR FINISH, SAID AS MEASURED (promise-arrival-1, production 2026-10-24). A texted window is an arrival
+       window, so the card leads with the forecast arrival against it and gives the finish as information only ("done
+       about 4:39"); a customer's own done-by window leads with the finish. The card said "arrive ... and finish" for
+       both, and its title called a kept arrival promise a miss. */
+    const byArrival = r.measures === 'ARRIVAL';
+    const driverWith = r.driver_name ? ' with ' + String(r.driver_name).split(' ')[0] : '';
     add(RISK_SEVERITY[r.level] || 'WARN', 'PROMISE_AT_RISK',
       first + ' \u2014 ' + r.words.toLowerCase() +
         (r.minutes_over ? ' by ' + r.minutes_over + ' min' : ' (' + r.slack_minutes + ' min to spare)'),
-      'Promised ' + r.promise + '. Forecast to arrive ' + fmtClock(r.forecast_arrival_min) +
-        (r.waits_minutes ? ' (waits ' + r.waits_minutes + ' min for the window)' : '') +
-        ' and finish ' + fmtClock(r.forecast_finish_min) +
-        (r.driver_name ? ' with ' + String(r.driver_name).split(' ')[0] : '') + '.' +
+      (byArrival
+        ? 'Told: arriving within ' + r.promise + '. Forecast to arrive ' + fmtClock(r.forecast_arrival_min) + driverWith +
+          ' (done about ' + fmtClock(r.forecast_finish_min) + ').'
+        : 'Promised ' + r.promise + ', finished by its end. Forecast to arrive ' + fmtClock(r.forecast_arrival_min) +
+          (r.waits_minutes ? ' (waits ' + r.waits_minutes + ' min for the window)' : '') +
+          ' and finish ' + fmtClock(r.forecast_finish_min) + driverWith + '.') +
         /* WHAT CHANGED (CUSTOMER PROMISE 2): the arrival the approved plan froze, beside the
            forecast, so Lyle can see how far the day has moved without opening anything. */
         (Number.isFinite(Number(r.planned_arrival_min)) && r.planned_arrival_min !== null
@@ -1281,7 +1291,7 @@ export const onRequestGet = handler(async (context) => {
         (r.projection_is_stale ? ' The last report from the driver is old, so this is a guess.' : ''),
       { route_stop_id: r.route_stop_id, order_id: r.order_id, driver_id: r.driver_id,
         promise_level: r.level, slack_minutes: r.slack_minutes, minutes_over: r.minutes_over,
-        promise_basis: r.promise_basis || null,
+        promise_basis: r.promise_basis || null, promise_measures: r.measures || null,
         urgent: r.level === 'URGENT' || r.level === 'MISS',
         customer_update: draft.needed ? { reason: draft.reason, text: draft.text || null,
           why: draft.why || null, sends_itself: false } : null,

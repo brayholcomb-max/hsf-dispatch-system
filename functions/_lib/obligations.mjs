@@ -26,6 +26,10 @@ import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
 import { orderSourceHealth, reviewSourceQuiet } from './order-sync-health.mjs';
 import { hasNoPackage, noPackageSummary, noPackageDetail, NO_PACKAGE_SETTLE_MINUTES, NO_PACKAGE_OPEN_STATUSES } from './no-package.mjs';
 import { cardWords as addressCardWords } from './address-truth.mjs';
+import { canonicalOf } from './availability-state.mjs';
+import { effectiveWindow } from './effective-window.mjs';
+import { toldClockOfSchedule, toldFromPlanJson, toldClockFromPlan, toldMinutesFromPlan, clockOfMinutes } from './told-barn-time.mjs';
+import { NOMINAL_DAY_START_MINUTES } from './commitments.mjs';
 
 export const TYPES = [
   'ACKNOWLEDGE', 'DAY_BEFORE', 'APPROVE_ROUTE', 'REAPPROVE',
@@ -64,7 +68,11 @@ export const TYPES = [
   /* address-truth-1 (2026-10-23) - an open order's address needs a look before its day is sent: the town and the ZIP
      disagree, the map matched only part of it, no house number or no ZIP. One card per order, USE THIS (the suggested
      address) / KEEP AS TYPED; it closes when the address is VERIFIED or KEPT, or the order closes. See address-truth.mjs. */
-  'ADDRESS_CHECK'
+  'ADDRESS_CHECK',
+  /* promise-arrival-1 (production 2026-10-24) - a driver on today's or tomorrow's route whose YES has no start time,
+     which nobody but the driver himself confirmed as "all day": the plan put him at the barn at a time nobody said.
+     One card per driver-day for Bray: "Ask Warrick Chalmers what time he can be at the barn Sunday". See the section. */
+  'DRIVER_START_ASSUMED'
 ];
 
 export const URGENCY_RANK = { CRITICAL: 0, HIGH: 1, NORMAL: 2, LOW: 3 };
@@ -122,7 +130,9 @@ const GRACE_HOURS = {
   /* The customer said something HSF did not act on by itself; Lyle reads it the same day. */
   ORDER_INTAKE_CHECK: 0,
   /* A driver sent to the wrong town costs the whole day: shown at once. */
-  ADDRESS_CHECK: 0
+  ADDRESS_CHECK: 0,
+  /* Asked the day before, while there is still time to move his stops (production 2026-10-24). */
+  DRIVER_START_ASSUMED: 0
 };
 
 const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3600000;
@@ -1010,6 +1020,33 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
         .bind(today).all());
       late.openAddr = qp(db.prepare(
         `SELECT entity_id FROM operator_obligations WHERE type = 'ADDRESS_CHECK' AND completed_at IS NULL`).all());
+      /* A YES WITH NO START, ON A ROUTE (promise-arrival-1). Every driver-day on today's or tomorrow's approved or draft
+         route, with stops, not yet left the barn, whose answer is a YES with no start of his own. Who said it and the
+         accepted offer's start are read with it; the rule is applied below, through availability-state. */
+      late.startDays = [today, tomorrow].filter((d) => d >= realToday);
+      late.startAssumed = late.startDays.length ? qp(db.prepare(
+        `SELECT r.id AS route_id, r.route_date, r.driver_id, r.status AS route_status, r.planned_schedule_json,
+                d.display_name, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis,
+                a.response_source, a.source, a.commit_offer_id, o.window_start AS accepted_start,
+                (SELECT COUNT(*) FROM route_stops s WHERE s.route_id = r.id
+                  AND UPPER(COALESCE(s.status, '')) NOT IN ('CANCELED', 'CANCELLED')) AS stops
+           FROM routes r
+           JOIN drivers d ON d.id = r.driver_id
+           JOIN driver_availability a ON a.driver_id = r.driver_id AND a.delivery_date = r.route_date
+           LEFT JOIN driver_outreach o ON o.id = a.commit_offer_id
+          WHERE r.route_date IN (${late.startDays.map(() => '?').join(',')})
+            AND r.status IN ('APPROVED', 'DRAFT')
+            AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
+            AND a.response = 'YES' AND TRIM(COALESCE(a.requested_start, '')) = ''
+            AND NOT EXISTS (SELECT 1 FROM route_departures dep WHERE dep.route_id = r.id AND dep.departed_at IS NOT NULL)
+          ORDER BY r.route_date, CASE r.status WHEN 'APPROVED' THEN 0 ELSE 1 END`)
+        .bind(...late.startDays).all()) : Promise.resolve({ results: [] });
+      late.startPlans = late.startDays.length ? qp(db.prepare(
+        `SELECT delivery_date, status, plan_json FROM plan_versions
+          WHERE delivery_date IN (${late.startDays.map(() => '?').join(',')}) AND status IN ('APPROVED', 'RECOMMENDED')
+          ORDER BY version ASC`).bind(...late.startDays).all()) : Promise.resolve({ results: [] });
+      late.openStart = qp(db.prepare(
+        `SELECT entity_id FROM operator_obligations WHERE type = 'DRIVER_START_ASSUMED' AND completed_at IS NULL`).all());
       late.overChecks = qp(db.prepare(
         `SELECT b.entity_id FROM operator_obligations b JOIN orders o ON o.id = b.entity_id
           WHERE b.type = 'ORDER_INTAKE_CHECK' AND b.entity_type = 'order' AND b.completed_at IS NULL
@@ -1095,6 +1132,73 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
       const { results: openAddr = [] } = await late.openAddr;
       for (const r of openAddr) {
         if (!want.has(r.entity_id)) closing.push({ type: 'ADDRESS_CHECK', entityType: 'order', entityId: r.entity_id });
+      }
+    }
+    /* A YES WITH NO START TIME BECAME AN 8 AM START (promise-arrival-1, production Sun 2026-10-25).
+
+       Bray relayed "Warrick Chalmers can work Sunday as long as needed". It was recorded YES with no start
+       (requested_start NULL), the planner read that as the nominal 8:00 barn start (NOMINAL_DAY_START_MINUTES), and
+       Warrick got five morning stops; the morning before, Warrick said he can't reach the barn until 11. Nothing was wrong
+       with the record: a YES with no hours IS "the whole day" (availability-state.mjs). What was missing is that
+       nobody had heard the driver say when the whole day starts.
+
+       THE RULE, read through availability-state (CLAUDE.md: never read the answer strings yourself):
+         raised   for a driver on an APPROVED or DRAFT route for today or tomorrow, with stops, not yet left the barn,
+                  whose answer is CAN_DRIVE with no start of his own (window.start null) and no accepted work offer
+                  that carries one (effectiveWindow start null), and whose answer was NOT given by the driver himself
+                  (canonicalOf(...).response_source is not DRIVER_APP; the 0095 audit column, with the legacy `source`
+                  mapping for older rows). OWNER and IMPORTED_MESSAGE are Bray's tap or his relay of a message: an
+                  "all day" that only Bray wrote down is an assumption about the start.
+         cleared  when a start time is recorded (requested_start, by anybody), when the driver answers for that day
+                  on his own phone (the Driver app's availability answer IS his whole-day confirmation; there is no
+                  separate "I'll be at the barn at 7:45" tap on the phone, and accepting a route version is not one:
+                  it says the route arrived, not that he can make the time), when he leaves the barn, or when he is no
+                  longer on a route that day. `end_basis` is not used: it is about the END, never the start.
+       The time HSF assumed is the one his phone would show: the approved route's frozen told barn time, else the
+       newest plan's barn start for him through the same told rule, else the nominal start (7:45 AM). One card per
+       driver-day (entity "<date>|<driver id>", like the other driver-day cards), for Bray: asking drivers is his. */
+    {
+      const { results: rows = [] } = await late.startAssumed;
+      const want = new Set();
+      if (rows.length) {
+        const { results: plans = [] } = await late.startPlans;
+        const planBy = new Map();
+        for (const p of plans) planBy.set(p.delivery_date, p.plan_json);   // newest version wins (ordered ASC)
+        const weekday = (d) => { const t = new Date(d + 'T12:00:00Z'); return isNaN(t.getTime()) ? d
+          : t.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }); };
+        const mdOf = (d) => { const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(d)); return m ? Number(m[1]) + '/' + Number(m[2]) : d; };
+        for (const r of rows) {
+          const key = r.route_date + '|' + r.driver_id;
+          if (want.has(key) || !(Number(r.stops) > 0)) continue;
+          const said = canonicalOf(r);
+          if (said.state !== 'CAN_DRIVE' || (said.window && said.window.start)) continue;
+          if (said.response_source === 'DRIVER_APP') continue;
+          if (effectiveWindow(r).start) continue;
+          want.add(key);
+          const assumed = (r.route_status === 'APPROVED' ? toldClockOfSchedule(r.planned_schedule_json) : null) ||
+            toldClockFromPlan(toldFromPlanJson(planBy.get(r.route_date), r.driver_id)) ||
+            clockOfMinutes(toldMinutesFromPlan(NOMINAL_DAY_START_MINUTES));
+          const name = String(r.display_name || 'this driver').trim();
+          const day = weekday(r.route_date);
+          const n = Number(r.stops);
+          pending.push({
+            type: 'DRIVER_START_ASSUMED', entityType: 'driver_day', entityId: key, urgency: 'HIGH',
+            summary: 'Ask ' + name + ' what time he can be at the barn ' + day + ' \u2014 HSF assumed ' + assumed + '.',
+            detail: name + '\u2019s yes for ' + day + ' ' + mdOf(r.route_date) + ' has no start time, and he did not give ' +
+              'that answer on his own phone, so the ' + (r.route_status === 'APPROVED' ? 'sent route' : 'draft plan') +
+              ' has him at the barn at ' + assumed + ' for ' + n + (n === 1 ? ' delivery' : ' deliveries') + '. ' +
+              'Record the time he gives (OPEN DRIVERS FOR THAT DAY) and the plan follows it; if ' + assumed +
+              ' is right, record that and this card goes.'
+          });
+        }
+      }
+      const { results: openStart = [] } = await late.openStart;
+      for (const o of openStart) {
+        const d = String(o.entity_id || '').split('|')[0];
+        /* Only a day this pass looked at is closed by not being wanted; a past day always is. */
+        if ((late.startDays.includes(d) && !want.has(o.entity_id)) || d < realToday) {
+          closing.push({ type: 'DRIVER_START_ASSUMED', entityType: 'driver_day', entityId: o.entity_id });
+        }
       }
     }
     /* AN INTAKE CHECK ON AN ORDER THAT IS OVER (intake-hardening-1). Raised only at intake; it closes itself

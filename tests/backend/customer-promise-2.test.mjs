@@ -147,9 +147,21 @@ console.log('\n== the texted window is the promise the day is measured against =
   ok('    the card names the texted window', /8:00 AM to 2:00 PM window from the day-before text/.test(past.promise), past.promise);
   const hard = closeSlack({ ...stop, time_commitment: '8:00am-6:00pm' }, H(14, 25));
   eq('    the tighter of the two promises speaks for the stop', worseSlack(hard, past).promise_basis, 'DAY_BEFORE_TEXT');
+  /* promise-arrival-1 (production 2026-10-24): the texted window is an ARRIVAL window even when it was built from
+     the customer's own window, because the text says "arriving between". This assertion used to expect the finish
+     (-10); the customer's own window is still judged on finish, by closeSlack, beside it. */
   const contained = { range_start_min: H(8), range_end_min: H(14), commitment: '8:00am-6:00pm' };
-  eq('    a promise built from their own window is kept only if the delivery FINISHES inside it',
-     dayBeforePromiseSlack(stop, H(13, 50), contained).slack, H(14) - (H(13, 50) + 20));
+  eq('    a texted window built from their own window is still an ARRIVAL window: arriving 1:50 keeps 2:00',
+     dayBeforePromiseSlack(stop, H(13, 50), contained).slack, H(14) - H(13, 50));
+  eq('      and says so', dayBeforePromiseSlack(stop, H(13, 50), contained).measures, 'ARRIVAL');
+  /* "We will be there before it": a customer with something on after the window. That one IS a done-by. */
+  const beforeIt = { range_start_min: H(8), range_end_min: H(10), commitment: '8:00am-10:30am or 1:00pm-6:00pm' };
+  const bi = dayBeforePromiseSlack(stop, H(9, 55), beforeIt);
+  eq('    "we will be there before it": arriving 9:55 (by 10:00) and done 10:15 (before 10:30), the arrival is closer',
+     JSON.stringify([bi.measures, bi.slack]), JSON.stringify(['ARRIVAL', 5]));
+  const bi2 = dayBeforePromiseSlack({ planned_arrival_min: H(9), planned_departure_min: H(9, 50) }, H(9, 50), beforeIt);
+  eq('      a 50-minute stack arriving 9:50 finishes 10:40, after the 10:30 appointment: a finish miss',
+     JSON.stringify([bi2.measures, bi2.slack, bi2.window_end]), JSON.stringify(['FINISH', -10, H(10, 30)]));
   const canonical = { range_start_min: H(12, 40), range_end_min: H(14, 10), commitment: null };
   const longStack = { planned_arrival_min: H(13, 11), planned_departure_min: H(14, 51) };
   eq('    the canonical range is an arrival range: the real 12:58 arrival kept it despite a long stack',

@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.144.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.145.0';
 
   var state = {
     screen: 'today',
@@ -6749,9 +6749,10 @@
             'data-id="' + esc(nx.order_id) + '" data-mtype="' + esc(nx.message_type) + '">ALREADY HANDLED</button>' +
         '</div>';
     } else if (nx.obligation_type === 'DRIVER_OUTREACH' || nx.obligation_type === 'DRIVER_SHIFT_CHANGED' ||
-               nx.obligation_type === 'DRIVER_COMMITMENT_CHANGED') {
+               nx.obligation_type === 'DRIVER_COMMITMENT_CHANGED' || nx.obligation_type === 'DRIVER_START_ASSUMED') {
       /* BRAY'S DRIVER OUTREACH (DO1): one sheet for the day — who to text, the words, and a fast way
-         to record what they said. */
+         to record what they said. A YES with no start time (promise-arrival-1) is answered on the same sheet: the
+         time he gives is recorded there, and the card clears. */
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="outreach-open" data-date="' +
             esc(String(nx.entity_id || '').split('|')[0]) + '">' +
