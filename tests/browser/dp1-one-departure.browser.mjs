@@ -197,11 +197,13 @@ try {
   console.log('\n== 8. THE OPERATOR SEES THE TRUCK ON THE ROAD ==');
   /* THE SUBJECT IS ALWAYS SOMEBODY'S REAL ROUTE FOR TODAY, AND THIS HALF ALWAYS RUNS.
 
-     TODAY only reads a run for business today, so the subject has to be a route dated today. On a
-     Saturday the gate's pristine world already has one: scripts/dev-seed.mjs books and APPROVES the
-     demo Saturday, which is today. That route is used exactly as it is — its driver's phone is
-     paired through the ordinary name list, the day is started, and GO is tapped once. Nothing is
-     approved. Only when today has no approved route does the suite book one of its own for today.
+     TODAY only reads a run for business today, so the subject has to be a route dated today. When
+     today already has an approved route that has not left, that route is used exactly as it is — its
+     driver's phone is paired through the ordinary name list, the day is started, and GO is tapped
+     once. Nothing is approved. Otherwise the suite books one of its own for today. (On a Saturday the
+     dev seed's demo day IS today, but the gate's cutover cancels that route and marks its orders
+     pre-cutover, so the suite books its own: release-m-2, 2026-10-24, when that approval was refused
+     over the pre-cutover orders until day-commit.mjs stopped demanding them.)
      If no subject can be set up, this FAILS; it never skips. */
   const today = String((await api('/api/operator/today')).data.date || '');
   ok('the server says what business today is', /^\d{4}-\d{2}-\d{2}$/.test(today), today);
@@ -218,8 +220,13 @@ try {
   }
   if (!subject) {
     const C = await day('C', today, { cap: 8, n: 1 });
-    if (!C.sent || !C.routeId) throw new Error('section 8 could not book its own route for an empty ' + today + ': ' + J(C.sentData).slice(0, 300));
-    subject = { routeId: C.routeId, driverId: C.driverId, own: true };
+    /* The approval is the whole of today, so the planner may put the suite's one order on another driver who
+       said yes for today (on a Saturday, the dev seed's demo crew). The subject is then that route: one this
+       approval just created, for today, with this suite's customer on it. */
+    const made = ((C.sentData && C.sentData.routes) || []).filter((r) => r && r.route_id);
+    const theirs = C.routeId ? null : (made.find((r) => r.driver_id === C.driverId) || made[0] || null);
+    if (!C.sent || !(C.routeId || theirs)) throw new Error('section 8 could not book its own route for an empty ' + today + ': ' + J(C.sentData).slice(0, 300));
+    subject = C.routeId ? { routeId: C.routeId, driverId: C.driverId, own: true } : { routeId: theirs.route_id, driverId: theirs.driver_id, own: true };
   }
   console.log('   subject: ' + (subject.own ? 'this suite\'s own route' : 'the approved route already booked for today') +
     ' ' + subject.routeId + ' (driver ' + subject.driverId + ')');

@@ -388,12 +388,18 @@ export async function eligibleOrderIds(db, date) {
   if (!ids.size) return [];
 
   /* Except anything since cancelled or completed — those are legitimately gone,
-     and the message tells the Operator that cancelling is how you drop one. */
+     and the message tells the Operator that cancelling is how you drop one.
+     And except an order the go-live cutover took out of active work (pre_cutover, scripts/cutover.mjs): the
+     planner never offers one (day-inputs.mjs, eligibility.mjs), so demanding it here refused the server's own
+     plan for that day ("not a whole-day approval") with no way to put it on a route. Found on a Saturday gate
+     (2026-10-24): the dev seed's demo day is today, the cutover cancelled its route, and every approval for
+     today was refused over the two pre-cutover demo orders. */
   const list = [...ids];
   const live = await selectIn(db, (q) =>
     `SELECT id FROM orders
       WHERE id IN (${q})
-        AND order_status NOT IN ('CANCELED', 'COMPLETED')`, list);
+        AND order_status NOT IN ('CANCELED', 'COMPLETED')
+        AND COALESCE(pre_cutover, 0) = 0`, list);
   live.sort((a, b) => String(a.id).localeCompare(String(b.id)));
   return live.map((r) => r.id);
 }

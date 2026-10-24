@@ -1593,6 +1593,14 @@
     var set = function (id, text) { var n = el(id); if (n) n.textContent = text; };
     set('dayTitle', words);
     set('reviewTitle', words);
+    var now = el('dayGoNow');
+    if (now) now.innerHTML = dayGoNowHtml();
+  }
+  /* SEE WHAT'S GOING ON NOW, only while the day on the screen is business today. */
+  function dayGoNowHtml() {
+    return state.routeDate === HSFBusinessDate.today()
+      ? '<button type="button" class="btn btn--quiet btn--sm" data-act="go-now" data-date="' +
+          esc(state.routeDate) + '">SEE WHAT\u2019S GOING ON NOW</button>' : '';
   }
 
   /* THE WHOLE DAY, RELOADED TOGETHER. Nothing may reload a subset: a screen
@@ -8766,10 +8774,10 @@
         '<div class="dayhead-tools">' +
           '<label class="dayhead-date"><span class="sr">Delivery day</span>' +
             '<input type="date" id="routeDate" value="' + esc(state.routeDate) + '"></label>' +
-          /* ops-lane-1: on the day itself, what the drivers are doing is one tap from the day. */
-          (state.routeDate === HSFBusinessDate.today()
-            ? '<button type="button" class="btn btn--quiet btn--sm" data-act="go-now" data-date="' +
-                esc(state.routeDate) + '">SEE WHAT\u2019S GOING ON NOW</button>' : '') +
+          /* ops-lane-1: on the day itself, what the drivers are doing is one tap from the day. Painted with the
+             day's headings (paintDayHeadings), so it follows the date field: drawn once at open, it stayed on every
+             other day the Operator switched to from today (a Saturday opens on today). */
+          '<span id="dayGoNow" style="display:contents">' + dayGoNowHtml() + '</span>' +
         '</div>' +
       '</div>' +
       '<section class="card wsp wsp--avail" id="availRegion" aria-labelledby="availH">' +
