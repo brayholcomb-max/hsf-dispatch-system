@@ -49,7 +49,7 @@ import { commitmentInterval } from './commitments.mjs';
 import { businessToday, businessDate, businessMinutes, businessDayOf, addDays } from './business-date.mjs';
 import { loadEventRouteSql, loadEventDaySql } from './day-association.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
-import { getStandardsByRev } from './standards.mjs';
+import { getStandardsByRev, forWood } from './standards.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { acceptedSurchargeCents, isComplimentary } from './price-truth.mjs';
 import { PLAUSIBLE } from './learning.mjs';
@@ -159,7 +159,7 @@ async function readRoutes(db, from, to) {
 
 async function readStops(db, from, to) {
   const { results = [] } = await db.prepare(
-    `SELECT s.id, s.route_id, s.order_id, s.status, s.load_index, s.load_je, s.standards_rev, s.operational_snapshot_json,
+    `SELECT s.id, s.route_id, s.order_id, s.status, s.load_index, s.load_je, s.standards_rev, s.wood_type, s.operational_snapshot_json,
             o.customer_name, o.package, o.custom_pieces, o.time_commitment, o.amount_due_cents, o.amount_override_cents,
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
             p.method, p.verified_amount_cents, p.route_stop_id AS payment_row
@@ -300,7 +300,8 @@ async function readWorkOnly(db, from, to) {
 async function jeOfStop(s, stdFor) {
   if (Number(s.load_je) > 0) return Number(s.load_je);
   const snap = safeJson(s.operational_snapshot_json, {}) || {};
-  const std = await stdFor(s.standards_rev);
+  /* In the wood the stop went out as (wood-type-1); a stop approved before 0111 has none. */
+  const std = forWood(await stdFor(s.standards_rev), s.wood_type || snap.wood_type || null);
   const items = Array.isArray(snap.items) && snap.items.length ? snap.items : null;
   if (items) {
     let je = 0;

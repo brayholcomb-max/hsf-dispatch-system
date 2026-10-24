@@ -36,7 +36,8 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { selectIn } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 
@@ -63,7 +64,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
             o.order_status, o.amount_due_cents, o.preferred_driver_id,
             o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
-            o.time_commitment,
+            o.time_commitment, o.wood_type,
             COALESCE(o.planned_date, o.requested_date) AS effective_date
        FROM orders o
       WHERE COALESCE(o.planned_date, o.requested_date) = ?
@@ -84,13 +85,16 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* Each order in its own wood (wood-type-1). */
+  const wood = await woodContext(db);
   const jeOf = (o) => {
     const lines = itemsByOrder.get(o.id);
+    const ostd = forWood(std, wood.of({ wood_type: o.wood_type, planned_date: date }));
     if (lines && lines.length) {
       return lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-        juniorEquivalent(it.package, std, it.custom_pieces), 0);
+        juniorEquivalent(it.package, ostd, it.custom_pieces), 0);
     }
-    return juniorEquivalent(o.package, std, o.custom_pieces);
+    return juniorEquivalent(o.package, ostd, o.custom_pieces);
   };
 
   /* Which orders are on a live route for this date, and with whom. */

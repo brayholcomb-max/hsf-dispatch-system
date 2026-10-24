@@ -10,7 +10,8 @@ import { classifyIncoming, canonicalKeyFor, rawFingerprint, daysBetween, SAME_SU
          CLOSED_ORDER_STATUSES } from './canonical.mjs';
 import { itemsSummary, isFillMySpace, readItems, itemsFingerprint } from './order-items.mjs';
 import { intakeCheckStatements } from './obligations.mjs';
-import { getActiveStandards, priceStop } from './standards.mjs';
+import { getActiveStandards, priceStop, normalizeWoodType } from './standards.mjs';
+import { woodContext } from './wood-type.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { storableTitle } from './customer-name.mjs';
@@ -77,7 +78,9 @@ function fieldsFromPayload(p) {
     quoted_amount_cents: (p.quoted_amount_cents === undefined || p.quoted_amount_cents === null ||
                           p.quoted_amount_cents === '')
       ? null : Math.round(Number(p.quoted_amount_cents)),
-    quoted_amount_source: p.quoted_amount_source || null
+    quoted_amount_source: p.quoted_amount_source || null,
+    /* wood-type-1: NORMAL | MEXICAN when the order says; NULL = the day's wood (the usual case). */
+    wood_type: normalizeWoodType(p.wood_type)
   };
 }
 
@@ -190,9 +193,9 @@ function orderInsertStatement(db, id, key, fields, ts) {
         custom_pieces, amount_due_cents, amount_override_cents, amount_override_reason,
         expected_home, review_status, placement_access, time_window, time_commitment,
         notes, requested_date, planned_date, payment_preference, burn_by_context,
-        quoted_amount_cents, quoted_amount_source,
+        quoted_amount_cents, quoted_amount_source, wood_type,
         order_status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW', ?, ?)`
   ).bind(
     id, key, fields.customer_name, fields.title, fields.phone, fields.email, fields.address,
     fields.package, fields.service, fields.service_defaulted ? 1 : 0, fields.custom_pieces,
@@ -200,7 +203,7 @@ function orderInsertStatement(db, id, key, fields, ts) {
     fields.expected_home, fields.review_status, fields.placement_access, fields.time_window,
     fields.time_commitment, fields.notes, fields.requested_date, fields.planned_date,
     fields.payment_preference, fields.burn_by_context,
-    fields.quoted_amount_cents, fields.quoted_amount_source, ts, ts);
+    fields.quoted_amount_cents, fields.quoted_amount_source, fields.wood_type || null, ts, ts);
 }
 
 /* `insertOrder()` used to live here: a standalone writer that inserted a
@@ -307,12 +310,15 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       fields.package) {
     try {
       const std = await getActiveStandards(db);
+      /* In the order's wood (wood-type-1): its own, else its day's, else the default, else NORMAL. */
+      const woodType = (await woodContext(db)).of(fields);
       const priced = priceStop(std, {
         pkg: fields.package,
         service: writtenService,
         customPieces: fields.custom_pieces,
         amountOverrideCents: null,
-        atDoorDump: false
+        atDoorDump: false,
+        woodType
       });
       if (priced && priced.amount_due_cents !== null && priced.amount_due_cents !== undefined) {
         fields.amount_due_cents = priced.amount_due_cents;

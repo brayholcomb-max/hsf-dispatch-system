@@ -35,7 +35,8 @@ import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
-import { getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { getStandardsByRev, priceStop, WOOD_LABELS } from '../../_lib/standards.mjs';
+import { stopWoodOf } from '../../_lib/wood-type.mjs';
 import { itemsSummary } from '../../_lib/order-items.mjs';
 import { NO_PAYMENT_DUE, WORK_MAKE_GOOD } from '../../_lib/payment-obligation.mjs';
 import { mentionedOrderIds, splitPartner, isZeroTrip } from '../../_lib/split-trips.mjs';
@@ -88,13 +89,16 @@ async function planDays(db, dates) {
 /* WHAT GOES ON THE TRUCK, IN PIECES A PERSON COUNTS (5.0H.79G). The packet
    read `snap.package_label`, which the snapshot never carried, so a mixed order
    printed as "MIXED · STACK". The snapshot has the actual lines. */
-function woodWords(snap, pkg, service) {
+function woodWords(snap, pkg, service, woodType = null) {
   const what = (snap && snap.items_summary) ||
     (snap && Array.isArray(snap.items) && snap.items.length ? itemsSummary(snap.items) : null) ||
     (pkg ? String(pkg).charAt(0) + String(pkg).slice(1).toLowerCase() : null);
   const svc = String((snap && snap.service) || service || '').toUpperCase();
   const how = /^STACK/.test(svc) ? 'STACK IT' : (/^DUMP/.test(svc) ? 'DUMP IT' : null);
-  return [what, how].filter(Boolean).join(' · ') || null;
+  /* WHICH WOOD (wood-type-1, 2026-10-24): the person loading needs "Mexican wood" beside "Junior". A stop
+     approved before 0111 has no wood and prints as it always did. */
+  const kind = WOOD_LABELS[woodType] || null;
+  return [what, kind, how].filter(Boolean).join(' · ') || null;
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -139,7 +143,7 @@ export const onRequestGet = handler(async (context) => {
   for (const r of routes) {
     const { results: stops = [] } = await db.prepare(
       `SELECT s.id, s.stop_sequence, s.status, s.operational_snapshot_json,
-              s.standards_rev, s.finalized_amount_cents,
+              s.standards_rev, s.finalized_amount_cents, s.wood_type,
               s.load_index, s.planned_arrival_min,
               o.customer_name, o.phone, o.address, o.package, o.service,
               o.amount_due_cents, o.time_commitment, o.time_window,
@@ -177,7 +181,8 @@ export const onRequestGet = handler(async (context) => {
                truckload of a hand-split order must not be re-priced at the whole order's price. */
             amountOverrideCents: s.amount_override_cents !== null && s.amount_override_cents !== undefined
               ? s.amount_override_cents : s.amount_due_cents,
-            atDoorDump: false
+            atDoorDump: false,
+            woodType: stopWoodOf(s, snap)
           }).amount_due_cents;
         } catch { cents = null; }
       }
@@ -222,7 +227,8 @@ export const onRequestGet = handler(async (context) => {
         address: s.address || null,
         /* The words on the order, not a category name — the person loading the
            truck needs "2 Sophomores", not "MIXED". */
-        wood: woodWords(snap, s.package, s.service),
+        wood: woodWords(snap, s.package, s.service, stopWoodOf(s, snap)),
+        wood_type: stopWoodOf(s, snap),
         make_good: snap.work_kind === WORK_MAKE_GOOD,
         /* Which load it goes on, so a reload is not a surprise at the barn. The
            approval writes it to the stop's column; the snapshot never had it,

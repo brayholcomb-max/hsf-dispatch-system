@@ -85,6 +85,18 @@ export function refreshStopNav(localStops, remote) {
   return changed;
 }
 
+/* wood-type-1: the two woods HSF sells; anything else is no wood (= the one list). */
+export function woodTypeSeed(v) {
+  const w = String(v || '').toUpperCase().trim();
+  return w === 'NORMAL' || w === 'MEXICAN' ? w : '';
+}
+export function woodPricingSeed(p) {
+  if (!p || typeof p !== 'object' || !p.packages || typeof p.packages !== 'object') return null;
+  return { rev: p.rev == null ? null : Number(p.rev), packages: p.packages,
+    woodCounts: p.wood_counts && typeof p.wood_counts === 'object' ? p.wood_counts : null,
+    woodMatters: p.wood_matters === true };
+}
+
 /* Map the server's operational snapshot onto the Driver app's stop-card fields.
    Names on the right are the Driver app's own field names (see newStop() in
    app.js). Deliberately partial: `flow`, `result`, `std` and `id` are created
@@ -170,6 +182,12 @@ export function stopSeedFromSnapshot(remoteStop) {
     /* The standards revision the amount was frozen at, kept so the phone can
        never quietly re-price a route against today's numbers. */
     standardsRev: s.standards_rev || remoteStop.standards_rev || null,
+    /* THE WOOD AND THE PACKAGE LIST OF THIS STOP'S REVISION (wood-type-1, 2026-10-24). The phone
+       prices and counts the stop with Pricing.packagesForWood(packages, wood_counts, woodType), the
+       same call the server makes. Null from an older server: the phone's own packages, as before.
+       woodType is the approved wood until the driver says otherwise at the door (a custom stop). */
+    woodType: woodTypeSeed(remoteStop.wood_type || s.wood_type),
+    woodPricing: woodPricingSeed(remoteStop.wood_pricing),
     /* The order revision this route was built from. A correction sends it back
        as `expected_revision`, so a phone that has been in a dead spot since
        the Operator edited the order is told to sync rather than overwriting a

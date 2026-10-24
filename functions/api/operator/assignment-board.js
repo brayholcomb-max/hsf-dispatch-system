@@ -23,7 +23,8 @@
 
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { readItems, itemsSummary, canonicalPricing } from '../../_lib/order-items.mjs';
 import { trucksByDriver, allTrucksByDriver, dayTruckChoices, describeTruck, readiness, chosenByWords, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { deliveryStatesForDate } from '../../_lib/delivery-state.mjs';
@@ -57,7 +58,7 @@ export const onRequestGet = handler(async (context) => {
             o.custom_pieces, o.amount_due_cents, o.amount_override_cents,
             o.order_status, o.requested_date, o.planned_date, o.revision,
             o.time_window, o.time_commitment, o.expected_home,
-            o.preferred_driver_id, o.notes,
+            o.preferred_driver_id, o.notes, o.wood_type,
             d.display_name AS preferred_driver_name,
             s.id AS stop_id, s.stop_sequence, s.status AS stop_status,
             s.finalized_amount_cents,
@@ -160,13 +161,17 @@ export const onRequestGet = handler(async (context) => {
 
   /* ---- shape each order once ---- */
   const cards = [];
+  /* Each order in its own wood (wood-type-1): the board's truck fill agrees with the planner's. */
+  const wood = await woodContext(db);
   for (const o of orders) {
     const items = await readItems(db, o.id);
-    const pricing = await canonicalPricing(db, o, std);
+    const oWood = wood.of({ wood_type: o.wood_type, planned_date: date });
+    const ostd = forWood(std, oWood);
+    const pricing = await canonicalPricing(db, o, std, oWood);
     const je = items.length
       ? items.reduce((n, it) => n + it.quantity *
-          juniorEquivalent(it.package, std, it.custom_pieces), 0)
-      : juniorEquivalent(o.package, std, o.custom_pieces);
+          juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+      : juniorEquivalent(o.package, ostd, o.custom_pieces);
     const serviceMinutes = items.length
       ? serviceMinutesForItems(items.map((i) => ({
           package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),

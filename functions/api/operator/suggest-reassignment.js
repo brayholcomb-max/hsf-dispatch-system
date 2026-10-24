@@ -30,7 +30,8 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { trucksByDriver, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
@@ -49,7 +50,7 @@ async function buildRepair(db, date) {
   const { results: placed = [] } = await db.prepare(
     `SELECT s.id AS stop_id, s.order_id, s.stop_sequence, s.status AS stop_status,
             r.id AS route_id, r.driver_id, r.status AS route_status,
-            o.customer_name, o.package, o.custom_pieces, o.service,
+            o.customer_name, o.package, o.custom_pieces, o.service, o.wood_type,
             o.amount_due_cents, o.time_commitment,
             d.display_name AS driver_name,
             (SELECT response FROM driver_availability a
@@ -81,12 +82,15 @@ async function buildRepair(db, date) {
     }
   }
 
+  /* Each order in its own wood (wood-type-1). */
+  const wood = await woodContext(db);
   const jeOf = (p) => {
     const lines = itemsByOrder.get(p.order_id);
+    const ostd = forWood(std, wood.of({ wood_type: p.wood_type, planned_date: date }));
     return lines && lines.length
       ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-          juniorEquivalent(it.package, std, it.custom_pieces), 0)
-      : juniorEquivalent(p.package, std, p.custom_pieces);
+          juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+      : juniorEquivalent(p.package, ostd, p.custom_pieces);
   };
   const minutesOf = (p) => {
     const lines = itemsByOrder.get(p.order_id);

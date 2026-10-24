@@ -31,7 +31,8 @@ import { businessToday, yesterdayOf } from '../../../_lib/business-date.mjs';
 import { PAYMENT_DUE, WORK_DELIVERY } from '../../../_lib/payment-obligation.mjs';
 import { commitmentInterval } from '../../../_lib/commitments.mjs';
 import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimizer/adapter.mjs';
-import { getActiveStandards } from '../../../_lib/standards.mjs';
+import { getActiveStandards, getStandardsByRev, woodPricingFor } from '../../../_lib/standards.mjs';
+import { stopWoodOf } from '../../../_lib/wood-type.mjs';
 import { customerAmountFor } from '../../../_lib/price-truth.mjs';
 import { isFillMySpace } from '../../../_lib/order-items.mjs';
 import { driverGreetName } from '../../../_lib/customer-name.mjs';
@@ -164,7 +165,7 @@ export const onRequestGet = handler(async (context) => {
     `SELECT s.id, s.order_id, s.stop_sequence, s.status, s.version,
             s.operational_snapshot_json, o.revision AS order_revision,
             s.load_index, s.load_je, s.finalized_amount_cents,
-            s.planned_arrival_min, s.planned_departure_min,
+            s.planned_arrival_min, s.planned_departure_min, s.standards_rev, s.wood_type,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
@@ -367,6 +368,17 @@ export const onRequestGet = handler(async (context) => {
           return Number(m) > 0 ? Math.round(Number(m)) : null;
         } catch { return null; }
       };
+      /* EACH STOP'S PACKAGE LIST, FROM ITS OWN REVISION (wood-type-1, 2026-10-24). The phone priced a
+         counted custom stop from its OWN settings (the shipped 210 / 70 / 20), never from the revision
+         the stop was approved under, so on the morning the stopgap rev 2 (190 / 63 / 20) went live the
+         phone and the server would have priced every counted custom stop on different curves. Each
+         stop now carries its revision's packages and wood counts, and the phone hands them to the same
+         Pricing.packagesForWood + customTotalCents the server calls. One read per revision. */
+      const woodPricingByRev = new Map();
+      for (const rev of [...new Set(stops.map((s) => s.standards_rev).filter((r) => r !== null && r !== undefined))]) {
+        const rs = await getStandardsByRev(db, rev).catch(() => null);
+        if (rs && Number(rs.rev) === Number(rev)) woodPricingByRev.set(Number(rev), woodPricingFor(rs));
+      }
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER (split-trips.mjs: two orders naming each other, this one at $0).
@@ -471,7 +483,12 @@ export const onRequestGet = handler(async (context) => {
              navigates by the address text. A place fact, so it is sent with a withheld stop's address too. */
           nav_point: navPointFor({ address: s.live_address, address_status: s.address_status,
             address_checked_for: s.address_checked_for, address_formatted: s.address_formatted,
-            geocode_lat: s.geocode_lat, geocode_lng: s.geocode_lng })
+            geocode_lat: s.geocode_lat, geocode_lng: s.geocode_lng }),
+          /* THE WOOD THIS STOP GOES OUT AS, and the package list to price and count it with
+             (wood-type-1). Sent with a withheld stop too: the barn count for a load reads every stop
+             on it. wood_type null = a stop approved before 0111 (one list, the wood changes nothing). */
+          wood_type: stopWoodOf(s, snap),
+          wood_pricing: s.standards_rev == null ? null : (woodPricingByRev.get(Number(s.standards_rev)) || null)
         };
 
         const isCurrent = i === currentIdx;

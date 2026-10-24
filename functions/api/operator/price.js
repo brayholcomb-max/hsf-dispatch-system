@@ -12,7 +12,8 @@
 import { handler, ok, badRequest, readJson } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { dollarStringFromCents, centsFromDollarString, overrideCentsFromInput } from '../../_lib/db.mjs';
-import { getActiveStandards, priceStop } from '../../_lib/standards.mjs';
+import { getActiveStandards, priceStop, forWood, normalizeWoodType } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { juniorEquivalent } from '../../_lib/optimizer/adapter.mjs';
 import { normalizeItems, priceItems, itemsJuniorEquivalents, itemsSummary } from '../../_lib/order-items.mjs';
 import { customerTotalView, PRICE_ORDER_COLUMNS } from '../../_lib/price-truth.mjs';
@@ -28,6 +29,20 @@ import { pendingFeeCents, woodLabel } from '../../_lib/customer-total.mjs';
 
    So the sheet posts the lines and gets back the canonical answer from the
    same priceItems() the write path uses. Nothing is saved by this call. */
+/* WHICH WOOD THE PREVIEW PRICES WITH (wood-type-1): the one the sheet says, else the order's (its own,
+   else its day's), else the day's, else the default — the answer the save and the approval will use. */
+async function previewWood(db, said, orderId, date) {
+  const w = normalizeWoodType(said);
+  if (w) return w;
+  const wood = await woodContext(db);
+  if (orderId) {
+    const o = await db.prepare(`SELECT wood_type, planned_date, requested_date FROM orders WHERE id = ?`)
+      .bind(String(orderId)).first().catch(() => null);
+    if (o) return wood.of(o);
+  }
+  return wood.dayWood(date ? String(date) : null);
+}
+
 export const onRequestPost = handler(async (context) => {
   const { denied, db } = await requireOperator(context);
   if (denied) return denied;
@@ -51,8 +66,10 @@ export const onRequestPost = handler(async (context) => {
   const override = parsedOverride.cents;
 
   const std = await getActiveStandards(db);
+  const woodType = await previewWood(db, body.wood_type, body.order_id, body.date);
+  const wstd = forWood(std, woodType);
   const priced = priceItems(std, n.items, {
-    service: body.service, amountOverrideCents: override, atDoorDump: false
+    service: body.service, amountOverrideCents: override, atDoorDump: false, woodType
   });
 
   /* The canonical per-line numbers, dressed for display. Built FROM
@@ -65,7 +82,7 @@ export const onRequestPost = handler(async (context) => {
       ? '' : dollarStringFromCents(l.unit_cents),
     line_display: l.line_cents === null || l.line_cents === undefined
       ? '' : dollarStringFromCents(l.line_cents),
-    junior_equivalent: Math.round(juniorEquivalent(l.package, std, l.custom_pieces) * 1000) / 1000
+    junior_equivalent: Math.round(juniorEquivalent(l.package, wstd, l.custom_pieces) * 1000) / 1000
   }));
 
   /* AN EXISTING ORDER'S SHEET ASKS WITH ITS ID (fee-total-display-1): the answer then also carries what the
@@ -90,7 +107,7 @@ export const onRequestPost = handler(async (context) => {
     lines,
     amount_due_display: priced.amount_due_cents === null || priced.amount_due_cents === undefined
       ? '' : dollarStringFromCents(priced.amount_due_cents),
-    junior_equivalents: Math.round(itemsJuniorEquivalents(std, n.items) * 1000) / 1000,
+    junior_equivalents: Math.round(itemsJuniorEquivalents(std, n.items, woodType) * 1000) / 1000,
     quantity_tbd: quantityTbd,
     basis: override !== null ? 'EXPLICIT OVERRIDE'
       : 'ADDITIVE across ' + n.items.length + ' package line' + (n.items.length === 1 ? '' : 's') +
@@ -120,8 +137,10 @@ export const onRequestGet = handler(async (context) => {
   }
 
   const std = await getActiveStandards(db);
+  const woodType = await previewWood(db, url.searchParams.get('wood_type'), url.searchParams.get('order_id'),
+    url.searchParams.get('date'));
   const priced = priceStop(std, {
-    pkg, service, customPieces, amountOverrideCents: override, atDoorDump: false
+    pkg, service, customPieces, amountOverrideCents: override, atDoorDump: false, woodType
   });
 
   return ok({
@@ -130,7 +149,7 @@ export const onRequestGet = handler(async (context) => {
     ...priced,
     amount_due_display: priced.amount_due_cents === null || priced.amount_due_cents === undefined
       ? '' : dollarStringFromCents(priced.amount_due_cents),
-    junior_equivalent: Math.round(juniorEquivalent(pkg, std, customPieces) * 1000) / 1000,
+    junior_equivalent: Math.round(juniorEquivalent(pkg, forWood(std, woodType), customPieces) * 1000) / 1000,
     /* Said plainly, because "why is it that number" is the question this
        endpoint exists to answer. */
     basis: override !== null ? 'EXPLICIT OVERRIDE'

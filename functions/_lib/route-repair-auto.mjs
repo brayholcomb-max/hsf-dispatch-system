@@ -39,7 +39,8 @@ import { sha256Hex } from './auth.mjs';
 import { newId, nowIso } from './db.mjs';
 import { requireDb } from './http.mjs';
 import { businessDate, businessMinutes } from './business-date.mjs';
-import { getActiveStandards } from './standards.mjs';
+import { getActiveStandards, forWood } from './standards.mjs';
+import { woodContext } from './wood-type.mjs';
 import { trucksByDriver, capacityOf } from './trucks.mjs';
 import { packLoads } from './loads.mjs';
 import { piecesFor } from './physical-load.mjs';
@@ -400,18 +401,21 @@ export async function loadImpact(db, date, after) {
     for (let i = 0; i < ids.length; i += 80) {
       const slice = ids.slice(i, i + 80), q = slice.map(() => '?').join(',');
       const { results: o = [] } = await db.prepare(
-        `SELECT id, package, custom_pieces FROM orders WHERE id IN (${q})`).bind(...slice).all();
+        `SELECT id, package, custom_pieces, wood_type FROM orders WHERE id IN (${q})`).bind(...slice).all();
       for (const r of o) orders.set(r.id, r);
       const { results: it = [] } = await db.prepare(
         `SELECT order_id, package, quantity, custom_pieces FROM order_items
           WHERE order_id IN (${q}) ORDER BY order_id, seq`).bind(...slice).all();
       for (const r of it) { if (!items.has(r.order_id)) items.set(r.order_id, []); items.get(r.order_id).push(r); }
     }
+    /* Each order in its own wood (wood-type-1), as the planner measured it. */
+    const wood = await woodContext(db);
     const je = (id) => {
       const lines = items.get(id), o = orders.get(id) || {};
+      const ostd = forWood(std, wood.of({ wood_type: o.wood_type, planned_date: date }));
       return lines && lines.length
-        ? lines.reduce((n, l) => n + (Number(l.quantity) || 1) * juniorEquivalent(l.package, std, l.custom_pieces), 0)
-        : juniorEquivalent(o.package, std, o.custom_pieces);
+        ? lines.reduce((n, l) => n + (Number(l.quantity) || 1) * juniorEquivalent(l.package, ostd, l.custom_pieces), 0)
+        : juniorEquivalent(o.package, ostd, o.custom_pieces);
     };
     const { results: sent = [] } = await db.prepare(
       `SELECT r.driver_id, MAX(COALESCE(s.load_index, 1)) AS loads
@@ -426,7 +430,7 @@ export async function loadImpact(db, date, after) {
         const o = orders.get(s.order_id) || {};
         return { id: s.order_id, je: je(s.order_id),
           pieces: piecesFor({ items: items.get(s.order_id) || null, package: o.package,
-            custom_pieces: o.custom_pieces }, std) };
+            custom_pieces: o.custom_pieces }, forWood(std, wood.of({ wood_type: o.wood_type, planned_date: date }))) };
       /* Left on capacityOf deliberately (OS1 review S5): this is the impact SHOWN on the card, packed
          exactly as the approval's own load bands pack it (day-commit.mjs), and it decides nothing. */
       }), capacityOf(truck));

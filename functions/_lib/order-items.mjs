@@ -24,7 +24,8 @@
 
 import { newId, nowIso, auditStatement, dollarStringFromCents } from './db.mjs';
 import { juniorEquivalent } from './optimizer/adapter.mjs';
-import { priceStop } from './standards.mjs';
+import { priceStop, forWood } from './standards.mjs';
+import Pricing from '../../pricing.js';
 
 /* `unmeasuredCustom`: a CUSTOM line with NO piece count is FILL MY SPACE / QUANTITY TBD.
    A website "Just fill my space" line has no piece count until the wood is on the driveway, and it
@@ -83,15 +84,16 @@ export function normalizeItems(rawItems, { unmeasuredCustom = false } = {}) {
 }
 
 /* Additive pricing across the whole order, dump rule applied once. */
-export function priceItems(std, items, { service, amountOverrideCents, atDoorDump } = {}) {
+export function priceItems(std, items, { service, amountOverrideCents, atDoorDump, woodType } = {}) {
   let base = 0;
   const lines = [];
   for (const it of items) {
     /* Each line priced by the SAME single-package function the app has always
        used — additive means summed, not re-derived. Overrides and the dump
        rule are order-level, so they are stripped here and applied once below. */
+    /* A custom line is priced on the curve of the order's wood (wood-type-1); a package is not moved by it. */
     const one = priceStop(std, { pkg: it.package, service: 'STACKED',
-      customPieces: it.custom_pieces, amountOverrideCents: null, atDoorDump: false });
+      customPieces: it.custom_pieces, amountOverrideCents: null, atDoorDump: false, woodType });
     const lineCents = (one.base_cents || 0) * it.quantity;
     base += lineCents;
     lines.push({ package: it.package, quantity: it.quantity,
@@ -109,6 +111,7 @@ export function priceItems(std, items, { service, amountOverrideCents, atDoorDum
   const finalCents = overridden ? Math.round(Number(amountOverrideCents)) : afterDump;
   return {
     standards_rev: std.rev,
+    wood_type: Pricing.normalizeWoodType(woodType) || 'NORMAL',
     lines,
     additive_base_cents: base,
     dump_discount_applied: dumpedApplies,
@@ -118,9 +121,10 @@ export function priceItems(std, items, { service, amountOverrideCents, atDoorDum
   };
 }
 
-export function itemsJuniorEquivalents(std, items) {
+export function itemsJuniorEquivalents(std, items, woodType = null) {
+  const wstd = forWood(std, woodType);
   return items.reduce((n, it) =>
-    n + it.quantity * juniorEquivalent(it.package, std, it.custom_pieces), 0);
+    n + it.quantity * juniorEquivalent(it.package, wstd, it.custom_pieces), 0);
 }
 
 export async function readItems(db, orderId) {
@@ -199,7 +203,9 @@ export function amountStatement(db, orderId, amountCents) {
    function every read path uses, so a mixed order can never be priced from
    the 'MIXED' projection (finding B) and a stored total can never be mistaken
    for an owner override (finding C). */
-export async function canonicalPricing(db, order, std) {
+export async function canonicalPricing(db, order, std, woodType = null) {
+  /* The order's wood (wood-type-1): the caller's resolved answer, else the order's own column. */
+  const wood = woodType || order.wood_effective || order.wood_type || null;
   const items = await readItems(db, order.id);
   const hasOverride = order.amount_override_cents !== null &&
     order.amount_override_cents !== undefined && order.amount_override_cents !== '';
@@ -207,7 +213,8 @@ export async function canonicalPricing(db, order, std) {
     const priced = priceItems(std, items, {
       service: order.service,
       amountOverrideCents: hasOverride ? order.amount_override_cents : null,
-      atDoorDump: false
+      atDoorDump: false,
+      woodType: wood
     });
     return {
       ...priced,
@@ -217,7 +224,7 @@ export async function canonicalPricing(db, order, std) {
         ? '' : dollarStringFromCents(priced.amount_due_cents),
       items,
       items_summary: itemsSummary(items, { fillMySpace: isFillMySpace(order, items) }),
-      junior_equivalent: Math.round(itemsJuniorEquivalents(std, items) * 1000) / 1000,
+      junior_equivalent: Math.round(itemsJuniorEquivalents(std, items, wood) * 1000) / 1000,
       amount_basis: priced.basis,
       standards_rev_used: std.rev
     };
@@ -228,11 +235,12 @@ export async function canonicalPricing(db, order, std) {
     pkg: order.package, service: order.service,
     customPieces: order.custom_pieces,
     amountOverrideCents: hasOverride ? order.amount_override_cents : null,
-    atDoorDump: false
+    atDoorDump: false,
+    woodType: wood
   });
   return {
     ...priced, items: [], items_summary: null,
-    junior_equivalent: Math.round(juniorEquivalent(order.package, std, order.custom_pieces) * 1000) / 1000,
+    junior_equivalent: Math.round(juniorEquivalent(order.package, forWood(std, wood), order.custom_pieces) * 1000) / 1000,
     amount_basis: priced.basis,
     standards_rev_used: std.rev,
     /* An order with no lines and no usable package is a repair state, not a

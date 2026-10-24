@@ -163,7 +163,68 @@
     return packages.JUNIOR.count;
   }
 
+  /* TWO KINDS OF WOOD, ONE PRICE LIST (wood-type-1, owner 2026-10-24).
+
+     HSF now sells "Mexican wood" beside its normal wood. The pieces are bigger, so the same pile
+     is fewer pieces: a Mexican Junior is 190 pieces where a normal Junior is 210, a Mexican
+     Sophomore 63 where a normal one is 70 (scaled to the website's package photo), and a Freshman
+     is 20 either way. THE PRICES DO NOT CHANGE: a Junior is $295 whichever wood it is.
+
+     What changes is the CUSTOM curve, because a custom order is priced by the piece and the curve
+     runs through the package counts. On the morning of 10/24 the only lever was a new standards
+     revision, so rev 2 made EVERY custom order Mexican (190 pieces = $295), the normal-wood ones
+     included, and the phones (which priced from their own 210) disagreed with the server about
+     every Mexican custom count. The fix is a wood type, and this is the one function that turns a
+     standards revision's package list into the list for one wood:
+
+       packages     the revision's packages (counts AND prices; this is the NORMAL wood)
+       woodCounts   { MEXICAN: { FRESHMAN: {count}, SOPHOMORE: {count}, JUNIOR: {count} } } or null
+       woodType     'NORMAL' | 'MEXICAN' | anything else (= NORMAL)
+
+     Only COUNTS come from woodCounts; prices always come from `packages`, so a price edit reaches
+     both woods and the two can never be priced apart by accident. A revision with no woodCounts
+     (rev 1 and the 10/24 stopgap rev 2) has one list for every wood, which is what it always had.
+     The phone and the server both call this, then customTotalCents, with the same inputs (LD-6). */
+  var WOOD_TYPES = ['NORMAL', 'MEXICAN'];
+  function normalizeWoodType(v) {
+    var s = upperService(v).trim();
+    return (s === 'NORMAL' || s === 'MEXICAN') ? s : null;
+  }
+  function packagesForWood(packages, woodCounts, woodType) {
+    var t = normalizeWoodType(woodType);
+    var counts = (t && t !== 'NORMAL' && woodCounts && woodCounts[t]) || null;
+    if (!counts || !packages) return packages;
+    var out = {};
+    for (var k in packages) {
+      if (!Object.prototype.hasOwnProperty.call(packages, k)) continue;
+      var row = packages[k];
+      if (row && typeof row === 'object') {
+        var copy = {};
+        for (var f in row) if (Object.prototype.hasOwnProperty.call(row, f)) copy[f] = row[f];
+        out[k] = copy;
+      } else out[k] = row;
+    }
+    ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach(function (key) {
+      var c = counts[key];
+      var n = Math.round(Number(c && typeof c === 'object' ? c.count : c));
+      if (out[key] && isFinite(n) && n > 0) out[key].count = n;
+    });
+    return out;
+  }
+  /* Whether the wood changes anything on this revision: false for a revision with one list. */
+  function woodMatters(packages, woodCounts) {
+    var m = packagesForWood(packages, woodCounts, 'MEXICAN');
+    if (!m || m === packages) return false;
+    return ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].some(function (k) {
+      return packages[k] && m[k] && Number(packages[k].count) !== Number(m[k].count);
+    });
+  }
+
   var api = {
+    WOOD_TYPES: WOOD_TYPES,
+    normalizeWoodType: normalizeWoodType,
+    packagesForWood: packagesForWood,
+    woodMatters: woodMatters,
     roundHalfUp: roundHalfUp,
     toCents: toCents,
     fromCents: fromCents,

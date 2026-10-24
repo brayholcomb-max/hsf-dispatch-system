@@ -16,6 +16,7 @@ import { operatorGuard, OPERATOR_ACTOR } from '../../../../_lib/auth.mjs';
 import { nowIso, audit } from '../../../../_lib/db.mjs';
 import { operationalSnapshot } from '../../../../_lib/orders.mjs';
 import { getActiveStandards, priceStop } from '../../../../_lib/standards.mjs';
+import { woodContext } from '../../../../_lib/wood-type.mjs';
 
 /* ---------------------------------------------------------------------------
    5.0H.4 — THIS ENDPOINT IS CLOSED.
@@ -89,7 +90,8 @@ const disabledLegacyApprove = handler(async (context) => {
             o.customer_name, o.title, o.phone, o.address, o.package, o.service,
             o.amount_due_cents, o.amount_override_cents, o.amount_override_reason,
             o.custom_pieces, o.expected_home, o.review_status,
-            o.placement_access, o.time_window, o.time_commitment, o.notes, o.fill_mode
+            o.placement_access, o.time_window, o.time_commitment, o.notes, o.fill_mode,
+            o.wood_type, o.planned_date, o.requested_date
        FROM route_stops s JOIN orders o ON o.id = s.order_id
       WHERE s.route_id = ? ORDER BY s.stop_sequence`
   ).bind(routeId).all();
@@ -102,6 +104,8 @@ const disabledLegacyApprove = handler(async (context) => {
   /* Stops are stamped with the standards revision in force AT APPROVAL. A later
      standards change never rewrites an approved route's prices or targets. */
   const std = await getActiveStandards(db);
+  /* Each stop's wood, stamped beside the revision (wood-type-1): the order's, else the day's. */
+  const wood = await woodContext(db);
 
   /* Renumber to a clean 1..N in the operator's chosen order, then freeze. */
   /* The canonical package lines for every stop on this route, so the frozen
@@ -146,13 +150,17 @@ const disabledLegacyApprove = handler(async (context) => {
        customer accepted, not about that one rounding bug. */
     const overrideCents = (s.amount_override_cents !== null && s.amount_override_cents !== undefined)
       ? s.amount_override_cents : s.amount_due_cents;
+    const stopWood = wood.of({ wood_type: s.wood_type, planned_date: route.route_date || s.planned_date,
+      requested_date: s.requested_date });
     const priced = priceStop(std, {
       pkg: s.package, service: s.service,
       customPieces: s.custom_pieces,
       amountOverrideCents: overrideCents,
-      atDoorDump: false
+      atDoorDump: false,
+      woodType: stopWood
     });
     snapshot.standards_rev = std.rev;
+    snapshot.wood_type = stopWood;
     snapshot.custom_pieces = s.custom_pieces;
     snapshot.amount_override_reason = s.amount_override_reason || null;
     snapshot.amount_due_cents = priced.amount_due_cents;
@@ -162,9 +170,9 @@ const disabledLegacyApprove = handler(async (context) => {
     const updated = await db.prepare(
       `UPDATE route_stops
           SET stop_sequence = ?, operational_snapshot_json = ?, version = ?,
-              standards_rev = ?, updated_at = ?
+              standards_rev = ?, wood_type = ?, updated_at = ?
         WHERE id = ?`
-    ).bind(seq, JSON.stringify(snapshot), Number(s.stop_version || 0) + 1, std.rev, ts, s.stop_id).run();
+    ).bind(seq, JSON.stringify(snapshot), Number(s.stop_version || 0) + 1, std.rev, stopWood, ts, s.stop_id).run();
 
     /* A frozen snapshot that did not actually land would hand a driver an empty
        stop. Fail loudly instead. */

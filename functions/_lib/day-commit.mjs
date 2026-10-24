@@ -54,7 +54,8 @@ import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
-import { getActiveStandards, priceStop } from './standards.mjs';
+import { getActiveStandards, priceStop, forWood } from './standards.mjs';
+import { woodContext, hashPartForDay } from './wood-type.mjs';
 
 /* THE APPROVED TIMES, CHECKED BEFORE THEY ARE FROZEN (5.0H.44).
  *
@@ -191,6 +192,15 @@ export async function computeInputHash(db, date) {
       .bind('crew_intent:' + date).first().catch(() => null))
   };
   const stdP = quiet(getActiveStandards(db));
+  /* WOOD (wood-type-1): the day's wood and any order's own wood are planner input. Read apart from
+     the order SELECT above, whose column list the authority contract pins to the 0018 trigger. */
+  const woodP = quiet(woodContext(db));
+  const woodOrdersP = quiet(db.prepare(
+    `SELECT id, wood_type FROM orders
+      WHERE wood_type IS NOT NULL AND order_status IN ('NEW','ACKNOWLEDGED','ASSIGNED')
+        AND archived_at IS NULL AND pre_cutover = 0 AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'
+        AND COALESCE(planned_date, requested_date) = ?
+      ORDER BY id`).bind(date).all().catch(() => ({ results: [] })));
 
   /* EXACTLY THE FIELDS THE PLANNER READS, AND NOTHING THAT MERELY TICKED.
 
@@ -253,6 +263,10 @@ export async function computeInputHash(db, date) {
 
   const std = await stdP;
   parts.push('std:' + std.rev);
+  /* Appended only when a wood is set somewhere, so a database that never set one hashes as before. */
+  const woodPart = hashPartForDay(await woodP, date);
+  if (woodPart) parts.push(woodPart);
+  for (const w of ((await woodOrdersP).results || [])) parts.push('w:' + w.id + '|' + w.wood_type);
 
   /* The same-day route and stop state. A stop somebody completed while the plan
      sat on screen changes what a commit is allowed to do to it. */
@@ -629,12 +643,15 @@ export async function preflight(db, { date, assignments, manual = false }) {
       pfItems.get(r.order_id).push(r);
     }
   }
+  /* Each order measured in its own wood (wood-type-1), as the planner and the pagett measure it. */
+  const pfWood = await woodContext(db);
   const pfJe = (o) => {
     const lines = pfItems.get(o.id);
+    const ostd = forWood(pfStd, pfWood.of(o));
     return lines && lines.length
       ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-          juniorEquivalent(it.package, pfStd, it.custom_pieces), 0)
-      : juniorEquivalent(o.package, pfStd, o.custom_pieces);
+          juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+      : juniorEquivalent(o.package, ostd, o.custom_pieces);
   };
   const pfMinutes = (o) => {
     const lines = pfItems.get(o.id);
@@ -967,6 +984,13 @@ export async function preflight(db, { date, assignments, manual = false }) {
 export async function buildCommit(db, { date, assignments, actorId }) {
   const ts = nowIso();
   const std = await getActiveStandards(db);
+  /* THE WOOD EACH STOP GOES OUT AS (wood-type-1, 2026-10-24). Resolved per order (its own, else
+     the day's, else the default, else NORMAL), measured and priced with that wood's counts, and
+     STAMPED on the stop beside the standards revision, so the phone and the server price a counted
+     custom stop on the same curve. */
+  const wood = await woodContext(db);
+  /* An order committed onto this date goes out with this date's wood unless it has its own. */
+  const woodOn = (o) => wood.of({ wood_type: o ? o.wood_type : null, planned_date: date });
   /* Evidenced truck capacity per driver, read once — the load bands below are
      computed from it and from nothing else. */
   const truckByDriver = await trucksByDriver(db, { date });
@@ -1089,17 +1113,18 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       if (st.visit) {
         /* One trip of a split order carries its own portion of the wood. */
         return { id: stopKeyOf(st), je: Number(st.visit.je) || 0,
-          pieces: piecesFor({ items: st.visit.items || null }, std) };
+          pieces: piecesFor({ items: st.visit.items || null }, forWood(std, woodOn(o))) };
       }
       const lines = itemsByOrder.get(oid);
+      const ostd = forWood(std, woodOn(o));
       const je = lines && lines.length
         ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-            juniorEquivalent(it.package, std, it.custom_pieces), 0)
-        : juniorEquivalent(o ? o.package : null, std, o ? o.custom_pieces : null);
+            juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+        : juniorEquivalent(o ? o.package : null, ostd, o ? o.custom_pieces : null);
       /* 5.0H.81E: the physical pieces beside the engine number, so the COUNT
          target is derived from wood a person counts. Unknown stays null. */
       const pieces = piecesFor({ items: lines && lines.length ? lines : null,
-        package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null }, std);
+        package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null }, ostd);
       return { id: oid, je, pieces };
     });
     /* A TWO-WINDOW DAY: no load spans the driver's break (schedule-calendar-1). */
@@ -1168,13 +1193,16 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       snapshot.stop_sequence = seq;
       const overrideCents = (o && o.amount_override_cents !== null && o.amount_override_cents !== undefined)
         ? o.amount_override_cents : (o ? o.amount_due_cents : null);
+      const stopWood = woodOn(o);
       const priced = priceStop(std, {
         pkg: o && o.package, service: o && o.service,
         customPieces: o && o.custom_pieces,
         amountOverrideCents: overrideCents,
-        atDoorDump: false
+        atDoorDump: false,
+        woodType: stopWood
       });
       snapshot.standards_rev = std.rev;
+      snapshot.wood_type = stopWood;
       snapshot.custom_pieces = o ? o.custom_pieces : null;
       snapshot.amount_override_reason = (o && o.amount_override_reason) || null;
       /* WHAT THE DRIVER COLLECTS IS THE CUSTOMER AMOUNT (CR1, distance fee): the
@@ -1317,6 +1345,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
               std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
               visitKey, visitIndex, visitCount, ts, existing.id));
+            /* wood_type is not written here either: a counted stop keeps the wood it was counted as. */
           } else {
             statements.push(db.prepare(
               `UPDATE route_stops
@@ -1325,7 +1354,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
                       planned_arrival_min = ?, planned_departure_min = ?,
                       finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
                       visit_key = ?, visit_index = ?, visit_count = ?,
-                      updated_at = ?
+                      wood_type = ?, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
               std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
@@ -1333,7 +1362,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
                 ? null : Number(snapshot.amount_due_cents),
               'APPROVAL:rev' + std.rev, ts,
               visitKey, visitIndex, visitCount,
-              ts, existing.id));
+              stopWood, ts, existing.id));
           }
         }
       } else {
@@ -1343,14 +1372,14 @@ export async function buildCommit(db, { date, assignments, actorId }) {
               operational_snapshot_json, standards_rev, load_index, load_je,
               planned_arrival_min, planned_departure_min,
               finalized_amount_cents, finalized_basis, finalized_at,
-              visit_key, visit_index, visit_count,
+              visit_key, visit_index, visit_count, wood_type,
               created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), std.rev,
           loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
           snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
             ? null : Number(snapshot.amount_due_cents),
-          'APPROVAL:rev' + std.rev, ts, visitKey, visitIndex, visitCount, ts, ts));
+          'APPROVAL:rev' + std.rev, ts, visitKey, visitIndex, visitCount, stopWood, ts, ts));
       }
 
       statements.push(db.prepare(

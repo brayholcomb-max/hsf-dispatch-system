@@ -38,7 +38,8 @@ export async function applyStopCorrection(db, {
      correction prices against, and it is recorded on the amendment. */
   const std = await getStandardsByRev(db, stop.standards_rev);
   const before = await readItems(db, stop.order_id);
-  const priced = priceItems(std, items, { service: stop.service });
+  /* In the wood the stop goes out as (wood-type-1): a corrected custom line is priced on its curve. */
+  const priced = priceItems(std, items, { service: stop.service, woodType: stop.wood_type || null });
 
   /* An override the Operator set by hand is a human decision and is not
      silently replaced by a recalculated total. */

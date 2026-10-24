@@ -62,7 +62,7 @@ export const onRequestPost = handler(async (context) => {
 
   /* The stop must be on THIS driver's route. A phone corrects its own work. */
   const stop = await db.prepare(
-    `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev,
+    `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev, s.wood_type,
             r.driver_id, r.status AS route_status, r.route_date,
             o.revision, o.customer_name, o.service, o.amount_override_cents,
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
@@ -158,7 +158,7 @@ export const onRequestPost = handler(async (context) => {
    * honestly until somebody decides. */
   const std = await getStandardsByRev(db, stop.standards_rev);
   const before = await readItems(db, stop.order_id);
-  const priced = priceItems(std, normalized.items, { service: stop.service });
+  const priced = priceItems(std, normalized.items, { service: stop.service, woodType: stop.wood_type || null });
   /* What the customer would owe, accepted long-distance fee included (CR1). */
   const toCents = customerAmountFor(stop, { product: stop.amount_override_cents != null
     ? Number(stop.amount_override_cents) : priced.amount_due_cents }).customer_amount_cents;

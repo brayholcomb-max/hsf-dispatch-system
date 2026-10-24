@@ -24,6 +24,7 @@ import { repairForNewOrders } from '../../_lib/route-repair-auto.mjs';
 import { normalizeItems, priceItems, writeItemStatements, amountStatement, readItems }
   from '../../_lib/order-items.mjs';
 import { getActiveStandards } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { sha256Hex } from '../../_lib/auth.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { syncOrderSyncHealth } from '../../_lib/obligations.mjs';
@@ -559,8 +560,12 @@ async function importBatch(context, heard) {
         const norm = normalizeItems(mapped.items, { unmeasuredCustom: true });
         if (norm.error) throw new Error(norm.error);
         normalizedItems = norm.items;
+        /* In the wood of the order's day (wood-type-1): a custom line on a Mexican day is priced on the
+           Mexican curve. The website quotes the normal curve, so a custom order on a Mexican day can
+           disagree with its website total, and that is said (price mismatch) rather than hidden. */
         itemPricing = priceItems(std, normalizedItems, {
-          service: mapped.service, amountOverrideCents: null, atDoorDump: false
+          service: mapped.service, amountOverrideCents: null, atDoorDump: false,
+          woodType: (await woodContext(db)).of(payload)
         });
         payload.amount_due_cents = itemPricing.amount_due_cents;
         payload.standards_rev = std.rev;

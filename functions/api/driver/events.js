@@ -101,7 +101,7 @@ export const onRequestPost = handler(async (context) => {
 
     /* Ownership check: the stop must be on a route belonging to this driver. */
     const stop = await db.prepare(
-      `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json,
+      `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json, s.wood_type,
               COALESCE(s.data_mode, 'PRODUCTION') AS data_mode,
               r.driver_id, r.route_date, r.practice_session_id AS route_practice_session_id,
               s.finalized_amount_cents,
@@ -321,7 +321,7 @@ export const onRequestPost = handler(async (context) => {
            Repricing stays as the fallback for stops finalized before 0030.
            (Codex audit, 5.0H.21.) */
         const stopRow = await db.prepare(
-          `SELECT s.standards_rev, s.finalized_amount_cents,
+          `SELECT s.standards_rev, s.finalized_amount_cents, s.wood_type,
                   o.package, o.service, o.amount_due_cents,
                   o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
              FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
@@ -343,7 +343,7 @@ export const onRequestPost = handler(async (context) => {
           /* ...WITH THE SERVICE RECORDED AT THE DOOR (LD-6): see priceCountedCustom. */
           const countedNow = String(stopRow.package || '').toUpperCase() === 'CUSTOM' &&
             p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== ''
-              ? priceCountedCustom(std, stopRow.service, p).amount_due_cents
+              ? priceCountedCustom(std, stopRow.service, p, stopRow.wood_type).amount_due_cents
               : null;
 
           const due = countedNow !== null
@@ -389,13 +389,15 @@ export const onRequestPost = handler(async (context) => {
     if ((type === 'DELIVERED' || type === 'COMPLETE' || type === 'CORRECTION') &&
         p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== '') {
       const stopRow = await db.prepare(
-        `SELECT s.standards_rev, s.order_id, o.package, o.service, o.amount_due_cents,
+        `SELECT s.standards_rev, s.order_id, s.wood_type, o.package, o.service, o.amount_due_cents,
                 o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
         const std = await getStandardsByRev(db, stopRow.standards_rev);
-        const priced = priceCountedCustom(std, stopRow.service, p);
+        /* ...AND WITH THE WOOD HE SAID AT THE DOOR (wood-type-1, 2026-10-24): Mexican or normal, the
+           same wood the phone priced the count with; else the wood approval stamped on the stop. */
+        const priced = priceCountedCustom(std, stopRow.service, p, stopRow.wood_type);
         fx.push(db.prepare(`UPDATE orders SET amount_due_cents = ?, updated_at = ? WHERE id = ?`)
           .bind(priced.amount_due_cents, received, stopRow.order_id));
         /* AND THE LEDGER MUST USE THE NEW PRICE (5.0H.20).
@@ -414,6 +416,13 @@ export const onRequestPost = handler(async (context) => {
             WHERE id = ?`
         ).bind(repricedCents, 'CORRECTION:driver-custom-count',
           received, received, stopId));
+        /* The stop remembers the wood it was counted as, so the books, the money screen and a later
+           re-approval read the same wood the price came from. */
+        if (priced.final_wood_type && priced.final_wood_type !== (stopRow.wood_type || null) &&
+            (p.wood_type || stopRow.wood_type)) {
+          fx.push(db.prepare(`UPDATE route_stops SET wood_type = ? WHERE id = ?`)
+            .bind(priced.final_wood_type, stopId));
+        }
 
         /* FAR FROM THE ESTIMATE, A PERSON IS TOLD (LD-3 review flag). Policy-neutral: the
            price above stands exactly as the count made it and nothing is blocked; Lyle gets a
@@ -514,7 +523,8 @@ export const onRequestPost = handler(async (context) => {
             const priced = priceStop(std, {
               pkg: stop.package, service: stop.service,
               customPieces: snap.custom_pieces || null,
-              amountOverrideCents: stop.amount_due_cents, atDoorDump: false
+              amountOverrideCents: stop.amount_due_cents, atDoorDump: false,
+              woodType: stop.wood_type || (snap && snap.wood_type) || null
             });
             cents = customerAmountFor(stop, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0;
           }

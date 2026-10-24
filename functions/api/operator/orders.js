@@ -33,6 +33,7 @@ function centsFromText(raw) {
   return Number(w) * 100 + Number((f + '00').slice(0, 2));
 }
 import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
   from '../../_lib/order-chronology.mjs';
 
@@ -215,10 +216,13 @@ export const onRequestPost = handler(async (context) => {
      state, because there is no longer a moment when the order exists without
      its packages. */
   const std = normalized ? await getActiveStandards(db) : null;
+  /* In the order's wood (wood-type-1): the sheet's choice, else its day's wood. */
   const priced = normalized ? priceItems(std, normalized, {
     service: body.service,
     amountOverrideCents: body.amount_override_cents ?? null,
-    atDoorDump: false
+    atDoorDump: false,
+    woodType: (await woodContext(db)).of({ wood_type: body.wood_type,
+      planned_date: body.planned_date, requested_date: body.requested_date })
   }) : null;
 
   const failAt = testControlsEnabled(context.env)
@@ -490,13 +494,17 @@ export const onRequestGet = handler(async (context) => {
      snapshot use — never a raw column that can be blank when the amount comes
      from the standards or from an explicit override. */
   const active = await getActiveStandards(db);
+  /* EACH ORDER SAYS ITS WOOD (wood-type-1): { wood_type, label, source } — source ORDER when someone set
+     this order, DAY / DEFAULT / FALLBACK when it follows its day. Priced in that wood. */
+  const wood = await woodContext(db);
   const out = [];
   for (const o of results) {
     const std = o.standards_rev ? await getStandardsByRev(db, o.standards_rev) : active;
+    const woodNow = wood.describe(o);
     /* CANONICAL (finding C): items price additively; the stored total is NEVER
        passed as an override, which used to report ORDER_TOTAL_OVERRIDE for
        orders nobody had overridden. */
-    const priced = await canonicalPricing(db, o, std);
+    const priced = await canonicalPricing(db, o, std, woodNow.wood_type);
     const ack = ackByOrder.get(o.id) || null;
     const digits = String(o.phone || '').replace(/\D/g, '');
     /* WHAT THE CUSTOMER PAYS (fee-total-display-1): the row prints the customer total (wood + an accepted
@@ -514,6 +522,7 @@ export const onRequestGet = handler(async (context) => {
         ? priced.amount_due_display : total.customer_amount_display,
       fee_state: total.fee_state,
       fee_line: total.fee_line,
+      wood: woodNow,
       needs_review: !!o.review_count,
       /* The ACTIVE tab reads this, never its own idea of a status word. */
       is_active: Number(o.is_active) === 1,

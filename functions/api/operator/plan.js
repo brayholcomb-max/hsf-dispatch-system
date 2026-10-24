@@ -14,7 +14,7 @@ import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent, searchMeter } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
@@ -920,7 +920,7 @@ export const onRequestGet = handler(async (context) => {
           truckChoicesNeeded } = inputsAll;
 
   const dayJE = orders.reduce((n, o) =>
-    n + (o.items_je != null ? o.items_je : juniorEquivalent(o.package, std, o.custom_pieces)), 0);
+    n + (o.items_je != null ? o.items_je : juniorEquivalent(o.package, forWood(std, o.wood_effective), o.custom_pieces)), 0);
   const evidence = await driverEvidence(db, date);
 
   /* THE EARLY RETURNS CARRY ELIGIBILITY TOO. These are the paths where a

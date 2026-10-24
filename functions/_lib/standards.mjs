@@ -27,6 +27,17 @@ export const DEFAULT_PACKAGES = {
   JUNIOR: { label: 'Junior', count: 210, price: 295, exact: false }
 };
 
+/* THE MEXICAN WOOD (wood-type-1, owner 2026-10-24). Counts only: a Mexican Junior is 190 bigger
+   pieces, the Sophomore 63 (scaled to the website's package photo), the Freshman stays 20. The
+   prices are the revision's own, for every wood (pricing.js packagesForWood). Stored per revision
+   in standards_revisions.wood_counts_json (0111); a revision without it has one list for all wood. */
+export const DEFAULT_WOOD_COUNTS = {
+  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 63 }, JUNIOR: { count: 190 } }
+};
+export const WOOD_TYPES = Pricing.WOOD_TYPES;
+export const WOOD_LABELS = { NORMAL: 'Normal wood', MEXICAN: 'Mexican wood' };
+export const normalizeWoodType = Pricing.normalizeWoodType;
+
 const BP = 10000;
 
 export async function getActiveStandards(db) {
@@ -50,20 +61,24 @@ async function seedInitialStandards(db) {
   await db.prepare(
     `INSERT INTO standards_revisions
        (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
-        recheck_tolerance_bp, note, created_at, created_by, active)
-     VALUES (?, 1, ?, 250, 8500, 3, 1500, 'Seeded from the shipped Driver defaults', ?, 'SYSTEM', 1)`
-  ).bind(id, JSON.stringify(DEFAULT_PACKAGES), ts).run();
+        recheck_tolerance_bp, note, created_at, created_by, active, wood_counts_json)
+     VALUES (?, 1, ?, 250, 8500, 3, 1500, 'Seeded from the shipped Driver defaults', ?, 'SYSTEM', 1, ?)`
+  ).bind(id, JSON.stringify(DEFAULT_PACKAGES), ts, JSON.stringify(DEFAULT_WOOD_COUNTS)).run();
   return await db.prepare(`SELECT * FROM standards_revisions WHERE id = ?`).bind(id).first();
 }
 
 function hydrate(row) {
   let packages;
   try { packages = JSON.parse(row.packages_json); } catch { packages = { ...DEFAULT_PACKAGES }; }
+  /* NULL (rev 1, the 10/24 stopgap rev 2, any revision before 0111) = one list for every wood. */
+  let woodCounts = null;
+  if (row.wood_counts_json) { try { woodCounts = JSON.parse(row.wood_counts_json) || null; } catch { woodCounts = null; } }
   /* pricing.js expects { FRESHMAN: {count, price}, ... }. Labels ride along. */
   return {
     id: row.id,
     rev: Number(row.rev),
     packages,
+    woodCounts,
     dumpDiscount: Number(row.dump_discount_bp) / BP,
     betterValueThreshold: Number(row.better_value_bp) / BP,
     seniorSections: Number(row.senior_sections),
@@ -72,6 +87,42 @@ function hydrate(row) {
     createdAt: row.created_at,
     active: !!row.active
   };
+}
+
+/* ---------------------------------------------------------------------------
+   ONE WOOD'S VIEW OF A REVISION (wood-type-1).
+
+   Everything downstream of the standards — pricing, junior-equivalents, load counts, Better Value,
+   the planner — reads `std.packages`. So the wood is applied HERE, once, by handing those callers a
+   revision whose packages are that wood's: forWood(std, 'MEXICAN').packages.JUNIOR.count is 190 on
+   a revision that knows Mexican wood, and 210 (or whatever the one list says) on one that does not.
+
+   A Mexican Junior is still ONE Junior of truck: juniorEquivalent() treats Junior, Sophomore and
+   Senior as physical sizes, so they do not move. A CUSTOM count divides by the Junior count of ITS
+   wood: 110 Mexican pieces is 110/190 JE, not 110/210, because the pieces are bigger. A plain
+   standards object with no woodCounts (tests, old callers) comes back untouched.
+   --------------------------------------------------------------------------- */
+export function packagesFor(std, woodType) {
+  if (!std) return std;
+  return Pricing.packagesForWood(std.packages, std.woodCounts || null, woodType);
+}
+export function forWood(std, woodType) {
+  if (!std || !std.woodCounts) return std;
+  const t = normalizeWoodType(woodType) || 'NORMAL';
+  if (t === 'NORMAL') return std;
+  const packages = packagesFor(std, t);
+  return packages === std.packages ? std : { ...std, packages, woodType: t };
+}
+/* Whether choosing a wood changes any count on this revision (false for a one-list revision). */
+export function woodMatters(std) {
+  return !!(std && std.woodCounts && Pricing.woodMatters(std.packages, std.woodCounts));
+}
+/* What a phone needs to price a stop of this revision in EITHER wood, offline: the revision's own
+   packages and wood counts, which it hands to the same Pricing.packagesForWood the server calls. */
+export function woodPricingFor(std) {
+  if (!std) return null;
+  return { rev: std.rev, packages: std.packages, wood_counts: std.woodCounts || null,
+    wood_matters: woodMatters(std) };
 }
 
 /* ---------------------------------------------------------------------------
@@ -143,16 +194,36 @@ export function deriveStandards(std) {
     });
   });
 
+  /* EACH WOOD'S COUNTS AND ITS CUSTOM CURVE (wood-type-1). The prices are the same for both. */
+  const woodTypes = WOOD_TYPES.map((wt) => {
+    const wp = packagesFor(std, wt);
+    const ends = [1, wp.FRESHMAN.count, wp.SOPHOMORE.count, Math.round((wp.SOPHOMORE.count + wp.JUNIOR.count) / 2),
+      wp.JUNIOR.count];
+    return {
+      wood_type: wt, label: WOOD_LABELS[wt],
+      counts: { FRESHMAN: wp.FRESHMAN.count, SOPHOMORE: wp.SOPHOMORE.count, JUNIOR: wp.JUNIOR.count },
+      custom_curve: ends.map((c) => ({ count: c, total_cents: Pricing.customTotalCents(c, wp),
+        total_display: money(Pricing.customTotalCents(c, wp)) }))
+    };
+  });
+
   return {
     rev: std.rev,
     active: std.active,
     created_at: std.createdAt,
     note: std.note,
+    wood_matters: woodMatters(std),
+    wood_types: woodTypes,
     /* editable inputs — the ONLY things the operator sets */
     inputs: {
       FRESHMAN: { count: p.FRESHMAN.count, price: p.FRESHMAN.price },
       SOPHOMORE: { count: p.SOPHOMORE.count, price: p.SOPHOMORE.price },
       JUNIOR: { count: p.JUNIOR.count, price: p.JUNIOR.price },
+      /* Mexican wood: counts only (its prices are the ones above). */
+      MEXICAN: std.woodCounts && std.woodCounts.MEXICAN ? {
+        FRESHMAN: { count: packagesFor(std, 'MEXICAN').FRESHMAN.count },
+        SOPHOMORE: { count: packagesFor(std, 'MEXICAN').SOPHOMORE.count },
+        JUNIOR: { count: packagesFor(std, 'MEXICAN').JUNIOR.count } } : null,
       dump_discount_percent: round2(std.dumpDiscount * 100),
       better_value_percent: Math.round(std.betterValueThreshold * 100),
       senior_sections: std.seniorSections,
@@ -185,8 +256,10 @@ export function deriveStandards(std) {
 /* Price one stop from ITS stamped revision. Used by route snapshots, money
    math, and the driver's custom final-count edit — one implementation, so a
    changed count can never reprice one place and not another. */
-export function priceStop(std, { pkg, service, customPieces, amountOverrideCents, atDoorDump }) {
-  const p = std.packages;
+export function priceStop(std, { pkg, service, customPieces, amountOverrideCents, atDoorDump, woodType }) {
+  /* The stop's wood picks the counts (wood-type-1); a one-list revision ignores it. */
+  const wood = normalizeWoodType(woodType) || 'NORMAL';
+  const p = packagesFor(std, wood);
   const key = String(pkg || '').toUpperCase();
   let baseCents = null;
   let basis = 'STANDARD';
@@ -212,13 +285,14 @@ export function priceStop(std, { pkg, service, customPieces, amountOverrideCents
 
   return {
     standards_rev: std.rev,
+    wood_type: wood,
     basis: overridden ? 'ORDER_TOTAL_OVERRIDE' : basis,
     base_cents: baseCents,
     dump_discount_applied: dumpedApplies,
     dump_discount_cents: (baseCents !== null && dumpedApplies) ? baseCents - afterDump : 0,
     amount_due_cents: finalCents,
     amount_due_display: finalCents === null ? '' : money(finalCents),
-    target_count: targetCount(key, p, std),
+    target_count: targetCount(key, p),
     better_value: key === 'CUSTOM' && Number(customPieces) > 0
       ? Pricing.betterValue(Number(customPieces), p) || null
       : null
@@ -240,19 +314,34 @@ export function doorService(orderedService, payload) {
   return { service, atDoorDump, changed_at_door: service !== ordered };
 }
 
-/* A driver's final custom count, priced — the one call both the payment check
-   and the repricing in driver/events.js make. */
-export function priceCountedCustom(std, orderedService, payload) {
-  const door = doorService(orderedService, payload);
-  const priced = priceStop(std, {
-    pkg: 'CUSTOM', service: door.service, customPieces: Number(payload && payload.custom_pieces),
-    amountOverrideCents: null, atDoorDump: door.atDoorDump
-  });
-  return { ...priced, final_service: door.service, at_door_dump: door.atDoorDump,
-    service_changed_at_door: door.changed_at_door };
+/* THE WOOD A COUNTED CUSTOM STOP IS PRICED WITH (wood-type-1, 2026-10-24) — the same shape as the
+   service above. The driver says at the door, before counting, whether it is Mexican or normal
+   wood; the phone sends what it said (`wood_type`) with the count, and prices the count with that
+   wood's curve. The server prices the same count with the same wood. A payload without a wood (an
+   older phone) is priced with the stop's own wood, which approval stamped from the order and the
+   day; a stop with no wood at all is NORMAL. */
+export function doorWood(stopWood, payload) {
+  const said = normalizeWoodType(payload && payload.wood_type);
+  const stop = normalizeWoodType(stopWood);
+  const wood = said || stop || 'NORMAL';
+  return { wood, said_at_door: !!said, changed_at_door: !!said && wood !== (stop || 'NORMAL') };
 }
 
-function targetCount(key, p, std) {
+/* A driver's final custom count, priced — the one call both the payment check
+   and the repricing in driver/events.js make. */
+export function priceCountedCustom(std, orderedService, payload, stopWood = null) {
+  const door = doorService(orderedService, payload);
+  const wood = doorWood(stopWood, payload);
+  const priced = priceStop(std, {
+    pkg: 'CUSTOM', service: door.service, customPieces: Number(payload && payload.custom_pieces),
+    amountOverrideCents: null, atDoorDump: door.atDoorDump, woodType: wood.wood
+  });
+  return { ...priced, final_service: door.service, at_door_dump: door.atDoorDump,
+    service_changed_at_door: door.changed_at_door,
+    final_wood_type: wood.wood, wood_changed_at_door: wood.changed_at_door };
+}
+
+function targetCount(key, p) {
   if (key === 'SENIOR') return Pricing.seniorTotalCount(p);
   if (key === 'CUSTOM') return null;
   return p[key] ? p[key].count : null;
@@ -283,6 +372,26 @@ export async function saveStandards(db, input, actor) {
       packages.SOPHOMORE.count >= packages.JUNIOR.count) {
     throw new Error('Counts must increase: Freshman < Sophomore < Junior');
   }
+
+  /* THE MEXICAN COUNTS RIDE FORWARD LIKE THE WAGE (wood-type-1). A price edit must not drop the
+     second wood, so a revision without them takes the current ones (or the owner's 10/24 numbers),
+     and `input.MEXICAN` edits them. Counts only, and they must increase like the normal ones. */
+  const woodCounts = JSON.parse(JSON.stringify(current.woodCounts || DEFAULT_WOOD_COUNTS));
+  const mx = input && input.MEXICAN;
+  if (mx) {
+    ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach((key) => {
+      const v = mx[key] && typeof mx[key] === 'object' ? mx[key].count : mx[key];
+      if (v === undefined || v === null || v === '') return;
+      const n = Math.round(Number(v));
+      if (!isFinite(n) || n <= 0) throw new Error('Mexican ' + key + ' count must be a positive whole number');
+      woodCounts.MEXICAN = woodCounts.MEXICAN || {};
+      woodCounts.MEXICAN[key] = { count: n };
+    });
+  }
+  const mxp = Pricing.packagesForWood(packages, woodCounts, 'MEXICAN');
+  if (mxp.FRESHMAN.count >= mxp.SOPHOMORE.count || mxp.SOPHOMORE.count >= mxp.JUNIOR.count) {
+    throw new Error('Mexican counts must increase: Freshman < Sophomore < Junior');
+  }
   if (packages.FRESHMAN.price >= packages.SOPHOMORE.price ||
       packages.SOPHOMORE.price >= packages.JUNIOR.price) {
     throw new Error('Prices must increase: Freshman < Sophomore < Junior');
@@ -307,18 +416,18 @@ export async function saveStandards(db, input, actor) {
        compensation exactly as it found it. */
     `INSERT INTO standards_revisions
        (id, rev, packages_json, dump_discount_bp, better_value_bp, senior_sections,
-        recheck_tolerance_bp, note, created_at, created_by, active, driver_hourly_cents)
+        recheck_tolerance_bp, note, created_at, created_by, active, driver_hourly_cents, wood_counts_json)
      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
             COALESCE((SELECT driver_hourly_cents FROM standards_revisions
-                       ORDER BY rev DESC LIMIT 1), 1600)`
+                       ORDER BY rev DESC LIMIT 1), 1600), ?`
   ).bind(id, rev, JSON.stringify(packages), dumpBp, bvBp, sections, recheckBp,
-    input.note || null, ts, (actor && actor.id) || 'operator').run();
+    input.note || null, ts, (actor && actor.id) || 'operator', JSON.stringify(woodCounts)).run();
 
   await audit(db, {
     actorType: (actor && actor.type) || 'OPERATOR', actorId: (actor && actor.id) || 'operator',
     action: 'STANDARDS_SAVE', entityType: 'standards', entityId: id,
-    before: { rev: current.rev, packages: current.packages },
-    after: { rev, packages }
+    before: { rev: current.rev, packages: current.packages, wood_counts: current.woodCounts || null },
+    after: { rev, packages, wood_counts: woodCounts }
   });
 
   return getStandardsByRev(db, rev);

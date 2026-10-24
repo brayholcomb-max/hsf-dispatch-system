@@ -17,7 +17,8 @@ import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, aud
          overrideCentsFromInput } from '../../../_lib/db.mjs';
 import { pendingStopRefreezeStatements, customerTotalView } from '../../../_lib/price-truth.mjs';
 import { pendingFeeCents, woodLabel } from '../../../_lib/customer-total.mjs';
-import { getActiveStandards, getStandardsByRev, priceStop } from '../../../_lib/standards.mjs';
+import { getActiveStandards, getStandardsByRev, priceStop, normalizeWoodType } from '../../../_lib/standards.mjs';
+import { woodContext } from '../../../_lib/wood-type.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
@@ -47,7 +48,9 @@ const EDITABLE = [
   'preferred_driver_id', 'preferred_driver_note',
   /* FILL MY SPACE (0082): the CUSTOM line's count is a planning estimate and the target is the
      customer's space. `{ fill_mode: 'FILL_SPACE' }` marks an existing order; `null` clears it. */
-  'fill_mode'
+  'fill_mode',
+  /* wood-type-1: NORMAL | MEXICAN for this order; `null` = follow the day's wood again. */
+  'wood_type'
 ];
 
 /* CANONICAL (finding B): a mixed order priced from its LINES, never from the
@@ -56,7 +59,9 @@ const EDITABLE = [
    also returns the item lines and summary, so detail actually shows them. */
 async function priceView(db, order) {
   const std = order.standards_rev ? await getStandardsByRev(db, order.standards_rev) : await getActiveStandards(db);
-  return canonicalPricing(db, order, std);
+  /* In the order's wood (wood-type-1): its own, else its day's, else the default. */
+  const wood = (await woodContext(db)).describe(order);
+  return { ...(await canonicalPricing(db, order, std, wood.wood_type)), wood };
 }
 
 export const onRequestGet = handler(async (context) => {
@@ -362,6 +367,12 @@ export const onRequestPatch = handler(async (context) => {
       if (!t.ok) return badRequest('title is Mr., Ms. or empty (not known)', { field: 'title' });
       v = t.value;
     }
+    if (key === 'wood_type') {
+      const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();
+      if (t === '' || t === 'DAY' || t === 'DEFAULT') v = null;
+      else if (normalizeWoodType(t)) v = normalizeWoodType(t);
+      else return badRequest('wood_type is NORMAL or MEXICAN, or null to follow the day', { field: 'wood_type' });
+    }
     if (key === 'fill_mode') {
       const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();
       if (t === 'FILL_SPACE') v = 'FILL_SPACE';
@@ -484,7 +495,8 @@ export const onRequestPatch = handler(async (context) => {
       service: fields.service !== undefined ? fields.service : before.service,
       amountOverrideCents: fields.amount_override_cents !== undefined
         ? fields.amount_override_cents : before.amount_override_cents,
-      atDoorDump: false
+      atDoorDump: false,
+      woodType: (await woodContext(db)).of({ ...before, ...fields })
     });
     const built = writeItemStatements(db, { orderId, items: pendingItems,
       actorId: actor.identity, standardsRev: stdNow.rev });
@@ -518,8 +530,9 @@ export const onRequestPatch = handler(async (context) => {
       ORDER BY r.route_date DESC, s.created_at DESC LIMIT 1`
   ).bind(orderId).first();
 
+  /* wood_type: an approved stop was stamped with the wood, so changing it asks for re-approval (wood-type-1). */
   const LOGISTICS_FIELDS = ['package', 'service', 'custom_pieces', 'address', 'time_commitment',
-                            'time_window', 'planned_date', 'items'];
+                            'time_window', 'planned_date', 'items', 'wood_type'];
   const preChanged = Object.keys(fields).filter(
     (k) => String(before[k] ?? '') !== String(fields[k] ?? ''));
   if (pendingItems && itemsBeforeFingerprint !== itemsFingerprint(pendingItems)) {
@@ -572,7 +585,7 @@ export const onRequestPatch = handler(async (context) => {
       wood = itemPricing.amount_due_cents;
     } else {
       const stdFor = before.standards_rev ? await getStandardsByRev(db, before.standards_rev) : await getActiveStandards(db);
-      wood = (await canonicalPricing(db, priceOrder, stdFor)).amount_due_cents;
+      wood = (await canonicalPricing(db, priceOrder, stdFor, (await woodContext(db)).of(priceOrder))).amount_due_cents;
       /* Clearing an override restores the standard price on the order too, so the order and its stop agree. */
       if (fields.amount_override_cents === null && wood !== null && wood !== undefined) {
         editStatements.push(amountStatement(db, orderId, wood));

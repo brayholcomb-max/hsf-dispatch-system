@@ -30,7 +30,7 @@
 import { handler, ok, badRequest, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
 import { trucksByDriver, planningCapacityOf } from '../../_lib/trucks.mjs';
 import { DRIVES_SQL_BARE } from '../../_lib/roles.mjs';
 import { defaultAssumptions, juniorEquivalent, serviceMinutesForItems }
@@ -125,10 +125,12 @@ export const onRequestPost = handler(async (context) => {
 
   const demand = (o) => {
     const lines = itemsByOrder.get(o.id);
+    /* loadInputs resolved each order's wood (wood-type-1). */
+    const ostd = forWood(std, o.wood_effective);
     const je = lines && lines.length
       ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-          juniorEquivalent(it.package, std, it.custom_pieces), 0)
-      : juniorEquivalent(o.package, std, o.custom_pieces);
+          juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+      : juniorEquivalent(o.package, ostd, o.custom_pieces);
     const minutes = lines && lines.length
       ? serviceMinutesForItems(lines.map((i) => ({
           package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),

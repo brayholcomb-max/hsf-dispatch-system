@@ -60,7 +60,8 @@ export function expectedStopCents(row, snap, std) {
     }
   } else if (snapItems && snapItems.length) {
     const norm = normalizeItems(snapItems);
-    const priced = priceItems(std, norm.items, { service: (snap && snap.service) || row.service });
+    const priced = priceItems(std, norm.items, { service: (snap && snap.service) || row.service,
+      woodType: (snap && snap.wood_type) || null });
     expected = Number(priced.amount_due_cents || 0);
     lines = norm.items.map((i) => ({
       package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }));

@@ -19,6 +19,7 @@ import { planningCapacityOf } from '../trucks.mjs';
 import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
+import { forWood } from '../standards.mjs';
 import { commitmentInterval } from '../commitments.mjs';
 import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
@@ -371,16 +372,21 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
   let stops = orders.map((o, i) => {
     const pkg = String(o.package || 'SOPHOMORE').toUpperCase();
     const svc = String(o.service || 'STACKED').toUpperCase();
+    /* THIS ORDER'S WOOD (wood-type-1, 2026-10-24). loadInputs resolves it (the order's own, else the
+       day's, else the default, else NORMAL); its standards are that wood's counts. A Mexican Junior
+       is still one Junior of truck, but 110 Mexican custom pieces are 110/190 of one, and a counted
+       Mexican Junior is 190 pieces, not 210. No wood (tests, old callers) = the standards as given. */
+    const ostd = forWood(standards, o.wood_effective);
     /* MIXED ITEMS (0018): an item-carrying order arrives with its additive
        junior-equivalent total pre-computed; the single-package derivation is
        the legacy fallback. One order stays ONE stop — the fixed address and
        access time is per stop, and only the load scales with items. */
     const je = o.items_je != null ? o.items_je
-      : juniorEquivalent(pkg, standards, o.custom_pieces);
+      : juniorEquivalent(pkg, ostd, o.custom_pieces);
     /* Item lines are the authority. serviceMinutesFor() remains only for an
        order that genuinely has no item rows — and 0018 backfilled them, so
        that path is legacy data, not a mixed order taking a shortcut. */
-    const fromItems = serviceMinutesForItems(o.items, svc, a, standards);
+    const fromItems = serviceMinutesForItems(o.items, svc, a, ostd);
     const serviceMinutes = fromItems !== null ? fromItems
       : serviceMinutesFor(pkg, svc, a);
 
@@ -436,8 +442,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       /* THE PHYSICAL TRUTH, BESIDE THE ENGINE'S (5.0H.80). Junior-equivalents
          are what the pagett needs; pieces of wood are what the person loading
          the truck needs, and the Operator screen leads with them. */
-      pieces: piecesFor(o, standards),
-      physicalLabel: physicalWords(o, standards,
+      pieces: piecesFor(o, ostd),
+      physicalLabel: physicalWords(o, ostd,
         (Array.isArray(o.items) && o.items.length
           ? itemsSummary(o.items, { fillMySpace: isFillMySpace(o, o.items) })
           : pkg[0] + pkg.slice(1).toLowerCase()) + (svc === 'DUMPED' ? ' (dumped)' : ''))
@@ -543,8 +549,11 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       const o = orders[i];
       const lines = Array.isArray(o.items) && o.items.length ? o.items
         : [{ package: o.package, quantity: 1, custom_pieces: o.custom_pieces }];
+      /* The order's own wood, as above (wood-type-1). */
+      const vstd = forWood(standards, o.wood_effective);
+      const vPieces = (vstd && vstd.packages && vstd.packages.JUNIOR && Number(vstd.packages.JUNIOR.count)) || juniorPieces;
       const plan = planVisits(lines, splitCap, {
-        jeOf: (pkg, cp) => juniorEquivalent(pkg, standards, cp), piecesPerJe: juniorPieces });
+        jeOf: (pkg, cp) => juniorEquivalent(pkg, vstd, cp), piecesPerJe: vPieces });
       if (!plan || !plan.ok) { expanded.push(st); return; }
       const svc = String(o.service || 'STACKED').toUpperCase();
       const ids = [];
@@ -552,7 +561,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
         const id = visitId(o.id, portion.key);
         ids.push(id);
         const label = itemsSummary(portion.items) + (svc === 'DUMPED' ? ' (dumped)' : '');
-        const minutes = serviceMinutesForItems(portion.items, svc, a, standards);
+        const minutes = serviceMinutesForItems(portion.items, svc, a, vstd);
         /* THE PROMISE IS KEPT BY THE FIRST PORTION (order-visits.mjs rule 5). */
         const keeps = portion.key === 1;
         expanded.push({
@@ -573,9 +582,9 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
              of the order as soon as it reasonably can rather than at the end of the day. */
           softStart: keeps ? st.softStart : (st.softStart ?? st.hardStart ?? null),
           softEnd: keeps ? st.softEnd : (st.softEnd ?? st.hardEnd ?? null),
-          pieces: piecesFor({ items: portion.items }, standards),
+          pieces: piecesFor({ items: portion.items }, vstd),
           packageLabel: label,
-          physicalLabel: physicalWords({ items: portion.items }, standards, label),
+          physicalLabel: physicalWords({ items: portion.items }, vstd, label),
           parentPackageLabel: st.packageLabel
         });
       }

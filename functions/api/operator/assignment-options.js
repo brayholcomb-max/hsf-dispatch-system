@@ -24,7 +24,8 @@
 
 import { handler, ok, badRequest, notFound, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { getActiveStandards } from '../../_lib/standards.mjs';
+import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
+import { woodContext } from '../../_lib/wood-type.mjs';
 import { trucksByDriver, readiness } from '../../_lib/trucks.mjs';
 import { readinessForDrivers } from '../../_lib/readiness.mjs';
 import { readItems } from '../../_lib/order-items.mjs';
@@ -50,7 +51,7 @@ export const onRequestGet = handler(async (context) => {
   const assumptions = defaultAssumptions();
 
   const order = await db.prepare(
-    `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
+    `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service, o.wood_type,
             o.amount_due_cents, o.time_commitment, o.time_window,
             o.preferred_driver_id, o.revision,
             COALESCE(o.planned_date, o.requested_date) AS effective_date,
@@ -67,10 +68,13 @@ export const onRequestGet = handler(async (context) => {
   if (!order) return notFound('No such order');
 
   const items = await readItems(db, orderId);
+  /* In the order's own wood (wood-type-1), as the planner measures it. */
+  const wood = await woodContext(db);
+  const woodStd = (o) => forWood(std, wood.of({ wood_type: o.wood_type, planned_date: date }));
   const orderJe = items.length
     ? items.reduce((n, it) => n + it.quantity *
-        juniorEquivalent(it.package, std, it.custom_pieces), 0)
-    : juniorEquivalent(order.package, std, order.custom_pieces);
+        juniorEquivalent(it.package, woodStd(order), it.custom_pieces), 0)
+    : juniorEquivalent(order.package, woodStd(order), order.custom_pieces);
   const orderMinutes = items.length
     ? serviceMinutesForItems(items.map((i) => ({
         package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),
@@ -94,7 +98,7 @@ export const onRequestGet = handler(async (context) => {
      than none. */
   const { results: placed = [] } = await db.prepare(
     `SELECT s.order_id, s.id AS stop_id, r.driver_id, r.status AS route_status,
-            o.package, o.custom_pieces, o.service, o.time_commitment
+            o.package, o.custom_pieces, o.service, o.time_commitment, o.wood_type
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -123,8 +127,8 @@ export const onRequestGet = handler(async (context) => {
     const lines = itemsByOrder.get(p.order_id);
     const je = lines && lines.length
       ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-          juniorEquivalent(it.package, std, it.custom_pieces), 0)
-      : juniorEquivalent(p.package, std, p.custom_pieces);
+          juniorEquivalent(it.package, woodStd(p), it.custom_pieces), 0)
+      : juniorEquivalent(p.package, woodStd(p), p.custom_pieces);
     const minutes = lines && lines.length
       ? serviceMinutesForItems(lines.map((i) => ({
           package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),

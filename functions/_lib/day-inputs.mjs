@@ -15,7 +15,8 @@
  * cannot be planned from facts that were never assembled in one place.
  */
 
-import { getActiveStandards } from './standards.mjs';
+import { getActiveStandards, forWood } from './standards.mjs';
+import { woodContext } from './wood-type.mjs';
 import { allTrucksByDriver, trucksByDriver, describeTruck, readiness, capacityDetail } from './trucks.mjs';
 
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
@@ -207,10 +208,17 @@ export async function loadInputs(db, date) {
       if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, []);
       byOrder.get(r.order_id).push(r);
     }
+    /* EACH ORDER'S WOOD (wood-type-1, 2026-10-24): its own, else the day's, else the default, else
+       NORMAL — resolved once here, so every planner caller packs a Mexican custom order at
+       pieces / 190 of a Junior and counts a Mexican Junior as 190 pieces. buildOptInput reads it as
+       `wood_effective`; the raw column stays what the Operator set. */
+    const wood = await woodContext(db);
     for (const o of orders) {
       o.items = byOrder.get(o.id) || null;
+      o.wood_effective = wood.of(o);
+      const ostd = forWood(std, o.wood_effective);
       o.items_je = o.items
-        ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, std, it.custom_pieces), 0)
+        ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
         : null;
     }
   }

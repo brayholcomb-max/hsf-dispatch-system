@@ -106,8 +106,11 @@
    strap and wheelbarrow. Those are all three very important."). The blower or broom is the third must tick on setup,
    Practice and Prepare for tomorrow, and the third "in my truck right now" at the barn; a missing one stops the route
    the same way.
+   v93: 4.26.5 - wood-type-1 (owner 2026-10-24: HSF sells Mexican wood, bigger pieces: a Junior is 190, a Sophomore 63).
+   A stop carries its revision's packages and its wood; the phone prices and counts it with pricing.js packagesForWood,
+   the server's own call. A custom stop asks "Mexican wood or normal wood?" before the count.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v92';
+self.HSF_CACHE = 'hsf-driver-v93';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

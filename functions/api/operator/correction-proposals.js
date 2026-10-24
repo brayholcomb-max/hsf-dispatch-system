@@ -73,7 +73,7 @@ export const onRequestPost = handler(async (context) => {
 
   /* ---- APPROVE ---- */
   const stop = await db.prepare(
-    `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev,
+    `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev, s.wood_type,
             r.driver_id, r.status AS route_status, r.route_date,
             o.revision, o.customer_name, o.service, o.amount_override_cents,
             o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id

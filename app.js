@@ -57,9 +57,27 @@
      standards it was created under, so an Operator Settings change can never
      silently reprice or retarget a delivery already in progress. Pass the
      stop's stamped packages to these helpers; omit for current settings. */
+  /* TWO KINDS OF WOOD (wood-type-1, owner 2026-10-24). A stop from the server carries its
+     revision's packages and wood counts (woodPricing) and its wood (woodType). The packages it is
+     priced and counted with are Pricing.packagesForWood(packages, woodCounts, wood) — the same call
+     and the same inputs as the server's priceStop / priceCountedCustom (LD-6), so a counted Mexican
+     custom stop is the same dollars on the phone and in the books. Before this, the phone priced every
+     server stop from its OWN settings (the shipped 210 / 70 / 20), whatever revision it was approved
+     under. A stop without woodPricing (an older server, a stop added on the phone) is unchanged. */
+  function stopWood(s) {
+    var w = String((s && s.woodType) || '').toUpperCase();
+    return w === 'MEXICAN' || w === 'NORMAL' ? w : '';
+  }
+  function stopWoodMatters(s) {
+    return !!(s && s.woodPricing && s.woodPricing.packages && s.woodPricing.woodMatters);
+  }
   function stdPk(s) {
+    if (s && s.woodPricing && s.woodPricing.packages) {
+      return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, stopWood(s) || 'NORMAL');
+    }
     return (s && s.std && s.std.packages) ? s.std.packages : settings.packages;
   }
+  var WOOD_WORDS = { MEXICAN: 'Mexican wood', NORMAL: 'Normal wood' };
   function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
   function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
 
@@ -143,7 +161,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.4';
+  var APP_BUILD = 'Driver build 4.26.5';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -750,6 +768,8 @@
       /* LD-6: the server prices the count with the service recorded here. */
       at_door_dump: !!s.atDoorDump,
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+      /* wood-type-1: the wood the count was priced with here; the server prices it with the same. */
+      wood_type: stopWood(s) || null,
       /* What ended the fill (0082): SPACE_FULL is the driver's judgement, never a customer's
          approval; CUSTOMER_SAID_STOP is the customer. */
       count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
@@ -786,7 +806,9 @@
          collection against the count priced with it; without it, a stop changed
          from DUMPED to STACKED at the door was judged against the discount. */
       service: s.service,
-      at_door_dump: !!s.atDoorDump
+      at_door_dump: !!s.atDoorDump,
+      /* wood-type-1: and the wood (Mexican or normal) it was counted as. */
+      wood_type: stopWood(s) || null
     };
   }
 
@@ -891,6 +913,7 @@
             pieces: stopTotalPieces(s), pkg: pkgLabel(s), service: s.service,
             at_door_dump: !!s.atDoorDump,
             custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+            wood_type: stopWood(s) || null,
             count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
             counted_loads: (s.flow.loads || []).length,
             at: new Date(s.flow.deliveredRecordedAt).toISOString()
@@ -1275,6 +1298,9 @@
         packages: JSON.parse(JSON.stringify((typeof settings === 'object' && settings && settings.packages) || SOP.PACKAGE_DEFAULTS))
       },
       stdDriftAck: false,
+      /* wood-type-1: the stop's wood and its revision's package list, from the server (driver-sync). */
+      woodType: '',
+      woodPricing: null,
       payMethodKnown: '',
       /* WHERE THE MAP BUTTONS GO (address-truth-1): { lat, lng, label } for an address verified on the map, or null. */
       navPoint: null,
@@ -3913,7 +3939,47 @@
     for (var i = 0; i < sectionCount(s); i++) t += rdCountValue(s, i);
     return t;
   }
+  /* MEXICAN WOOD OR NORMAL WOOD, BEFORE THE COUNT (wood-type-1, owner 2026-10-24). A custom order is
+     priced by the piece and the two woods have different pieces: 190 Mexican pieces is a Junior's $295,
+     and so is 210 normal ones. So on a custom stop whose revision knows both woods, the count page asks
+     first, with two big buttons, which wood is going on this customer's stack — the approved wood is
+     named, and is the primary button. One question, one screen (owner rule); the count comes after,
+     priced with the wood he chose, and "change" under the counter reopens it until the count is final. */
+  function woodChoiceDue(s) {
+    var f = s.flow || {};
+    return s.pkg === 'CUSTOM' && stopWoodMatters(s) && !f.woodChosen && !f.customFinal && rdCountTotal(s) === 0;
+  }
+  function rdWoodPage(s) {
+    var said = stopWood(s) || 'NORMAL';
+    var other = said === 'MEXICAN' ? 'NORMAL' : 'MEXICAN';
+    var pk = function (w) { return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, w); };
+    var line = function (w) {
+      return pk(w).JUNIOR.count + ' pieces = $' + money(fromCents(Pricing.customTotalCents(pk(w).JUNIOR.count, pk(w))));
+    };
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1">Which wood is this?</h1>',
+        '<p class="rd-addr">The order says <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>',
+        '<p class="rd-sub">The count is priced by the wood. Tap the wood you are stacking.</p>',
+        '<div class="rd-wood-choice" data-wood-choice="1">' +
+          btn(esc(WOOD_WORDS[said]) + '<br><span class="small">' + esc(line(said)) + '</span>', 'rd-wood',
+            'btn--primary rd-main', { id: s.id, v: said }) +
+          btn(esc(WOOD_WORDS[other]) + '<br><span class="small">' + esc(line(other)) + '</span>', 'rd-wood',
+            'btn--ghost rd-main', { id: s.id, v: other }) +
+        '</div>'
+      ]),
+      actionbar: ''
+    };
+  }
+  function rdWoodLineHtml(s) {
+    if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s)) return '';
+    var w = stopWood(s) || 'NORMAL';
+    return '<p class="rd-sub" data-wood="' + w + '"><b>' + esc(WOOD_WORDS[w]) + '</b> · ' + stdPk(s).JUNIOR.count +
+      ' pieces is a Junior' + (s.flow.customFinal ? '' : ' · ' + rdTextBtn('Change', 'rd-wood-change', { id: s.id })) + '</p>';
+  }
   function rdCountPage(s) {
+    if (woodChoiceDue(s)) return rdWoodPage(s);
     var f = s.flow;
     var sections = s.pkg === 'CUSTOM' ? 1 : sectionCount(s);
     var target = s.pkg === 'CUSTOM' ? rdTargetFor(s, 0) : stopTargetCount(s, stdPk(s));
@@ -3945,6 +4011,7 @@
         stepLabelHtml(s),
         '<h1 class="rd-h1">Stack and count</h1>',
         isFillStop(s) ? fillTargetHtml(s) : '<p class="rd-addr">' + what + '</p>',
+        rdWoodLineHtml(s),
         '<p class="rd-label" style="margin-top:8px">How many did you stack?</p>',
         counters,
         rdBetterValueHtml(s, total),
@@ -12618,6 +12685,7 @@
         pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
         pieces: stopTotalPieces(s),
         custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+        wood_type: stopWood(s) || null,
         count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
         issue: String(s.result.issue || '').trim() || 'NONE',
         service_started_at: s.flow.serviceStartedAt || null,
@@ -12746,6 +12814,27 @@
     },
 
     /* ---- Better Value ---- */
+
+    /* wood-type-1: the wood the driver says he is stacking on a custom stop. Recorded on the stop
+       (woodType, sent with the count) and as a NOTE event, so the owner sees a change from the order. */
+    'rd-wood': function (d) {
+      var v = String(d.v || '').toUpperCase();
+      if (v !== 'MEXICAN' && v !== 'NORMAL') return;
+      withStop(d.id, function (s) {
+        var before = stopWood(s) || 'NORMAL';
+        s.woodType = v;
+        s.flow.woodChosen = true;
+        s.bvDismissed = false;
+        if (v !== before && s.sharedStopId) {
+          sharedMirror('NOTE', s, { kind: 'WOOD_AT_DOOR', wood_type: v, ordered_wood_type: before,
+            message: 'Driver says this is ' + WOOD_WORDS[v] + ' (order said ' + WOOD_WORDS[before] + ').' },
+            { eventId: milestoneEventId(s, 'WOOD_' + v) });
+        }
+      });
+    },
+    'rd-wood-change': function (d) {
+      withStop(d.id, function (s) { if (!s.flow.customFinal) s.flow.woodChosen = false; });
+    },
 
     'bv-keep': function (d) {
       withStop(d.id, function (s) { s.bvDismissed = true; });

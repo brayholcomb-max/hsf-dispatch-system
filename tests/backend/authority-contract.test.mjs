@@ -112,7 +112,13 @@ const OPT_COVERED_BY = {
      stronger guarantee: an item edit bumps the planning authority directly.
      Mapped to null with that reason rather than left to fail a check whose
      shape does not fit it. */
-  items: null
+  items: null,
+  /* wood-type-1 (2026-10-24): the order's resolved wood (its own column, else the day's setting, else
+     the default), attached by loadInputs. It IS hashed, in its own sections of computeInputHash — a
+     `w:<order>|<wood>` line per order with its own wood and a `wood:<day's wood>` line once any wood
+     is set — because the order SELECT above is pinned to the 0018 trigger's field list and 0018 is an
+     applied migration. Its invalidation is migration 0111's trigger on orders.wood_type. */
+  wood_effective: null
 };
 for (const f of optFields) {
   if (!(f in OPT_COVERED_BY)) {

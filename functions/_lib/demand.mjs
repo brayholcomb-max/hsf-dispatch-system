@@ -45,6 +45,8 @@
 import { juniorEquivalent } from './optimizer/adapter.mjs';
 import { juniorStackedCuft } from './capacity-model.mjs';
 import { businessToday, addDays } from './business-date.mjs';
+import { forWood } from './standards.mjs';
+import { woodContext } from './wood-type.mjs';
 
 /* A cord is 128 stacked cubic feet, by definition — a legal measure in most of
    the United States, not an estimate. The Junior figure beside it is HSF's own
@@ -77,7 +79,7 @@ export async function scheduledDemand(db, { fromDate, days = 28 } = {}) {
      an order is on is the class of bug the authority contract exists to catch. */
   const { results: rows = [] } = await db.prepare(
     `SELECT COALESCE(o.planned_date, o.requested_date) AS day,
-            o.id, o.package, o.custom_pieces,
+            o.id, o.package, o.custom_pieces, o.wood_type,
             COALESCE(o.amount_override_cents, o.amount_due_cents, 0) AS cents,
             (SELECT GROUP_CONCAT(i.package || 'x' || i.quantity ||
                     COALESCE('@' || i.custom_pieces, ''), ',')
@@ -92,6 +94,8 @@ export async function scheduledDemand(db, { fromDate, days = 28 } = {}) {
   ).bind(start, end).all();
 
   const standards = await activeStandards(db);
+  /* Each order in its own wood (wood-type-1): a Mexican custom order is pieces / 190 of a Junior. */
+  const wood = await woodContext(db);
   const byDay = new Map();
 
   for (const r of rows) {
@@ -101,7 +105,7 @@ export async function scheduledDemand(db, { fromDate, days = 28 } = {}) {
     const d = byDay.get(r.day);
     d.orders += 1;
     d.revenue_cents += Number(r.cents) || 0;
-    d.junior_equivalents += jeForOrder(r, standards);
+    d.junior_equivalents += jeForOrder(r, forWood(standards, wood.of({ wood_type: r.wood_type, planned_date: r.day })));
   }
 
   const perDay = [...byDay.values()].map((d) => withVolumes(d)).sort(
@@ -168,13 +172,15 @@ const round2 = (n) => Math.round(n * 100) / 100;
 
 async function activeStandards(db) {
   const row = await db.prepare(
-    `SELECT packages_json, senior_sections FROM standards_revisions WHERE active = 1 LIMIT 1`
+    `SELECT packages_json, senior_sections, wood_counts_json FROM standards_revisions WHERE active = 1 LIMIT 1`
   ).first();
   let packages = { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 70 }, JUNIOR: { count: 210 } };
   if (row && row.packages_json) {
     try { packages = JSON.parse(row.packages_json); } catch { /* keep the default */ }
   }
-  return { packages, seniorSections: row ? row.senior_sections : 3 };
+  let woodCounts = null;
+  if (row && row.wood_counts_json) { try { woodCounts = JSON.parse(row.wood_counts_json); } catch { woodCounts = null; } }
+  return { packages, seniorSections: row ? row.senior_sections : 3, woodCounts };
 }
 
 /* ---------------------------------------------------------------------------

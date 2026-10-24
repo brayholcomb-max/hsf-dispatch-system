@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.145.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.146.0';
 
   var state = {
     screen: 'today',
@@ -7458,6 +7458,8 @@
         /* WORDS A PERSON USES (5.0H.49C). "JUNIOR · STACKED · for 2181-06-09 ·
            NEW" was three enums and an ISO date on a customer's row. */
         [o.items_summary || humanPackage(o.package) || (o.no_package ? 'no package' : ''), o.service ? String(o.service).toLowerCase() : '',
+         /* wood-type-1: which wood goes out to this customer (its own, else its day's). */
+         o.wood && o.wood.label ? String(o.wood.label).toLowerCase() + (o.wood.source === 'ORDER' ? ' (set on this order)' : '') : '',
          when ? shortDay(when) : '',
          o.order_status && o.order_status !== 'NEW' ? String(o.order_status).toLowerCase() : '']
           .filter(Boolean).map(esc).join(' · ') +
@@ -7682,7 +7684,9 @@
           items: items, service: opts.service ? opts.service() : null,
           amount_override_cents: opts.override ? opts.override() : null,
           /* An existing order asks with its id, so the answer carries the customer total with the fee. */
-          order_id: opts.orderId || undefined
+          order_id: opts.orderId || undefined,
+          /* wood-type-1: the wood picked on the sheet; blank = the order's (or its day's) wood. */
+          wood_type: opts.wood ? (opts.wood() || undefined) : undefined
         } }).then(function (r) {
           (r.lines || []).forEach(function (l, i) {
             /* Map priced lines back onto the editable rows, skipping rows with
@@ -8254,6 +8258,10 @@
         '</div>' +
         '<div class="pkglines" id="o_lines"></div>' +
         selectHtml('o_service', 'Stacked or dumped', o.service, SERVICES) +
+        /* WHICH WOOD (wood-type-1, owner 2026-10-24). Blank follows the day's wood, which is the usual
+           case; picking one sets it for this order only. A custom order is priced by the piece in that
+           wood (190 Mexican pieces or 210 normal pieces is a Junior's $295). */
+        woodSelectHtml('o_wood', o.wood_type, d.pricing && d.pricing.wood) +
         /* REAL TIMES, AND THEY REACH THE PLANNER. The dropdown that used to be
            here offered MORNING / AFTERNOON / EVENING, none of which
            `commitmentInterval` reads as a constraint — so a "preference" set
@@ -8372,6 +8380,7 @@
             items: editor.items(),
             /* FILL MY SPACE survives every save: the sheet sends what the checkbox says. */
             fill_mode: editor.fillMode(),
+            wood_type: val('o_wood') || null,
             customer_name: val('o_name'), phone: val('o_phone'), email: val('o_email'),
             address: val('o_address'), requested_date: val('o_requested') || null,
             planned_date: val('o_planned') || null,
@@ -8455,9 +8464,10 @@
         finalDisplay: ct && ct.final_price_display ? ct.final_price_display : null,
         service: function () { return val('o_service'); },
         override: function () { return val('o_override') === '' ? null : val('o_override'); },
+        wood: function () { return val('o_wood') || null; },
         requirePackage: true
       });
-      ['o_service', 'o_override'].forEach(function (id) {
+      ['o_service', 'o_override', 'o_wood'].forEach(function (id) {
         var node = sheet.querySelector('#' + id);
         if (!node) return;
         node.addEventListener('change', function () { editor.reprice(); });
@@ -9310,6 +9320,53 @@
       '</div></details>';
   }
 
+  /* WHICH WOOD IS GOING OUT THIS DAY (wood-type-1, owner 2026-10-24 9 AM). HSF sells normal wood and
+     Mexican wood (bigger pieces: a Junior is 190 of them, not 210; a Sophomore 63, not 70; same prices).
+     One control on the day: the two woods, the one going out lit. Every order on the day follows it
+     unless its own sheet says otherwise, and the planner, the barn counts and a custom order's price
+     all read it. Read from /operator/wood-type when the day is drawn; one tap saves and re-plans. */
+  function woodDayHtml(m) {
+    var w = state.woodDay && state.woodDay.date === m.date ? state.woodDay.data : null;
+    if (!w || !w.day) return '';
+    var cur = w.day.wood_type;
+    var cnt = function (k) {
+      var t = (w.wood_types || []).filter(function (x) { return x.wood_type === k; })[0];
+      return t && t.counts ? t.counts.JUNIOR : null;
+    };
+    var btnW = function (k, label) {
+      return '<button type="button" class="btn btn--sm' + (cur === k ? ' btn--on' : ' btn--quiet') +
+        '" data-act="wood-day" data-wood="' + k + '" aria-pressed="' + (cur === k ? 'true' : 'false') + '">' + label + '</button>';
+    };
+    var mixed = (w.orders && w.orders.NORMAL && w.orders.MEXICAN)
+      ? ' · ' + w.orders.MEXICAN + ' Mexican, ' + w.orders.NORMAL + ' normal' : '';
+    return '<div class="wood-day" data-wood-day="' + esc(cur) + '" data-wood-source="' + esc(w.day.source || '') + '">' +
+      '<p class="crew-headline"><strong>WOOD GOING OUT</strong> · ' + esc(w.day.label || cur) +
+        (cnt(cur) ? ' (' + cnt(cur) + ' pieces a Junior)' : '') + esc(mixed) + '</p>' +
+      '<div class="crew-modes">' + btnW('MEXICAN', 'MEXICAN WOOD') + btnW('NORMAL', 'NORMAL WOOD') + '</div>' +
+      (w.set_on_order ? '<p class="crew-note">' + w.set_on_order + (w.set_on_order === 1 ? ' order has' : ' orders have') +
+        ' its own wood set on the order sheet.</p>' : '') +
+      '</div>';
+  }
+  function loadWoodDay(date, force) {
+    if (!date) return;
+    if (!force && state.woodDay && state.woodDay.date === date) return;
+    if (state.woodDayLoading === date) return;
+    state.woodDayLoading = date;
+    api('/operator/wood-type?date=' + encodeURIComponent(date)).then(function (r) {
+      state.woodDay = { date: date, data: r };
+      state.woodDayLoading = null;
+      paintDay();
+    }).catch(function () { state.woodDayLoading = null; });
+  }
+  function woodDayPost(wood) {
+    var date = state.routeDate;
+    return api('/operator/wood-type', { method: 'POST', body: { date: date, wood_type: wood } }).then(function (r) {
+      state.woodDay = { date: date, data: r };
+      toast((r.day && r.day.label ? r.day.label : wood) + ' going out ' + shortDay(date) + '.');
+      return loadPlan();
+    }).then(function () { paintDay(); }).catch(function (err) { toast(err.message); });
+  }
+
   function crewPost(body) {
     var c = (state.planEnvelope && state.planEnvelope.crew) || {};
     var intent = c.intent || {};
@@ -9346,6 +9403,7 @@
   function paintPlanRegion(m) {
     var host = el('wsPlan'), h = el('planH');
     if (!host) return;
+    loadWoodDay(m.date);
     if (!m.planLoaded && state.planError && state.planError.date === state.routeDate) {
       host.innerHTML = planErrorHtml();
       return;
@@ -9400,7 +9458,7 @@
       if (sum.cancelled_count) news.push(wsN(sum.cancelled_count, 'cancellation', 'cancellations'));
       var reasons = ((m.repair && m.repair.reasons) || []).slice(0, 2).map(function (r) { return r.what; });
       var swp = sentWords(m);
-      host.innerHTML = planErrorHtml() + rows + promises + crewHtml(m) +
+      host.innerHTML = planErrorHtml() + rows + promises + woodDayHtml(m) + crewHtml(m) +
         '<p class="plan-sent" data-send-state="SENT">The drivers have version ' + esc(lc.plan_version || (m.sentResult && m.sentResult.plan_version) || '') + '. ' +
           '<span class="plan-sent-when">' + esc(swp.line) + '</span></p>' +
         (m.repair
@@ -9432,7 +9490,7 @@
             ? '. Done about ' + esc(m.drivers[0].finish) + ' now, was ' + esc(seen.finish) : '') +
           '. Review before you send.</p>'
       : '';
-    host.innerHTML = planErrorHtml() + newer + rows + promises + sendState + ledgerHtml(m) + crewHtml(m) +
+    host.innerHTML = planErrorHtml() + newer + rows + promises + sendState + ledgerHtml(m) + woodDayHtml(m) + crewHtml(m) +
       (m.decided
         ? '<p class="plan-mine">Includes your changes' +
             /* loop 2: "(No meaningful change … compared with HSF's plan)" read badly. */
@@ -13666,6 +13724,7 @@
        shows it as a proposal. Approving it writes a new route version; walking
        away changes nothing. */
     /* ---- SAT-CREW: the owner's crew and OWNER OUT BY ---- */
+    if (act === 'wood-day') return woodDayPost(t.getAttribute('data-wood') === 'NORMAL' ? 'NORMAL' : 'MEXICAN');
     if (act === 'crew-toggle') { var cd = el('crewCtl'); state.crewOpen = !(cd && cd.open); return; }
     if (act === 'crew-mode') {
       var md = t.getAttribute('data-mode') === 'USE_ALL' ? 'USE_ALL' : 'DEFAULT';
@@ -19598,6 +19657,15 @@
               '<input type="number" step="0.01" id="p_' + k + '" value="' + esc(i[k].price) + '"></label>';
           }).join('') +
         '</div>' +
+        /* MEXICAN WOOD (wood-type-1, owner 2026-10-24): bigger pieces, so fewer to the same package. Counts only;
+           the prices above are the prices for both woods. */
+        (i.MEXICAN ? '<p class="sub" style="margin-top:10px"><strong>Mexican wood</strong> — pieces per package (same prices)</p>' +
+          '<div class="row" data-mexican-counts>' +
+            ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map(function (k) {
+              return '<label class="field"><span>' + k + ' count (Mexican)</span>' +
+                '<input type="number" id="mx_' + k + '" value="' + esc(i.MEXICAN[k].count) + '"></label>';
+            }).join('') +
+          '</div>' : '') +
         '<div class="row">' +
           '<label class="field"><span>Dump discount %</span><input type="number" step="0.1" id="s_dump" value="' + esc(i.dump_discount_percent) + '"></label>' +
           '<label class="field"><span>Better Value %</span><input type="number" id="s_bv" value="' + esc(i.better_value_percent) + '"></label>' +
@@ -19614,11 +19682,19 @@
         '<table class="grid"><tr><th>Pieces</th><th>Segment</th><th>Total</th></tr>' +
           st.derived.custom_curve.map(function (c) {
             return '<tr><td>' + esc(c.count) + '</td><td>' + esc(c.segment) + '</td><td>$' + esc(c.total_display) + '</td></tr>';
-          }).join('') + '</table>';
+          }).join('') + '</table>' +
+        (st.wood_matters && st.wood_types ? '<h3 style="margin-top:14px">Custom pricing by wood</h3>' +
+          '<table class="grid" data-wood-curves><tr><th>Wood</th><th>Pieces</th><th>Total</th></tr>' +
+            st.wood_types.map(function (w) {
+              return w.custom_curve.map(function (c) {
+                return '<tr><td>' + esc(w.label) + '</td><td>' + esc(c.count) + '</td><td>$' + esc(c.total_display) + '</td></tr>';
+              }).join('');
+            }).join('') + '</table>' : '');
       el('saveStd').addEventListener('click', function () {
         var body = { note: 'Operator edit from the Operator app' };
         ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].forEach(function (k) {
           body[k] = { count: el('c_' + k).value, price: el('p_' + k).value };
+          if (el('mx_' + k)) { body.MEXICAN = body.MEXICAN || {}; body.MEXICAN[k] = { count: el('mx_' + k).value }; }
         });
         body.dump_discount_percent = el('s_dump').value;
         body.better_value_percent = el('s_bv').value;
@@ -21828,6 +21904,15 @@
     return selectHtml(id, 'Mr. or Ms.', pickerTitle(value), [
       { value: '', label: 'Not known' }, { value: 'Mr.', label: 'Mr.' }, { value: 'Ms.', label: 'Ms.' }
     ]) + greet;
+  }
+  /* wood-type-1: the order sheet's wood picker. `now` is the server's answer for this order. */
+  function woodSelectHtml(id, value, now) {
+    var day = now && now.source !== 'ORDER' && now.label ? now.label : null;
+    return selectHtml(id, 'Wood', value || '', [
+      { value: '', label: day ? 'The day\u2019s wood (' + day + ')' : 'The day\u2019s wood' },
+      { value: 'MEXICAN', label: 'Mexican wood' },
+      { value: 'NORMAL', label: 'Normal wood' }
+    ]);
   }
   function selectHtml(id, label, value, options, opts) {
     opts = opts || {};
