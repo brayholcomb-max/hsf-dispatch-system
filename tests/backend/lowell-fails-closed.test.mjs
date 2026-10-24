@@ -101,7 +101,10 @@ if (health.status === 200) {
      outreach naming the roster, not a warning about Lowell's truck (round 32 provenance: an earlier
      suite's fixture day). Such an ask must still never talk about his truck; every other card
      naming him is the noise this section forbids. */
-  const isAsk = (x) => x.type === 'OBLIGATION_DRIVER_OUTREACH';
+  /* promise-arrival-1: "Ask <driver> what time he can be at the barn" (DRIVER_START_ASSUMED) is Bray's ask about a YES
+     with no start time, raised for an earlier suite's fixture route on business today or tomorrow (a Friday or
+     Saturday gate). It is an ask too, and it never talks about his truck either. */
+  const isAsk = (x) => x.type === 'OBLIGATION_DRIVER_OUTREACH' || x.type === 'OBLIGATION_DRIVER_START_ASSUMED';
   const asks = needs.filter((x) => isAsk(x) && /lowell/i.test(String(x.title || '')));
   ok('an ask naming Lowell never mentions his truck or capacity',
      asks.every((x) => !/frontier|truck|capacity|bed/i.test(String(x.title || '') + String(x.detail || ''))),

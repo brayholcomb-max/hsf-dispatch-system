@@ -262,7 +262,8 @@ try {
   await render('#/checkapp'); await wait(500);
   const boxes = await js(`document.querySelectorAll('#main [data-gear="youbring"] input.gear-cb').length`);
   for (let i = 0; i < boxes; i++) { await js(`(function(){ var b = document.querySelectorAll('#main [data-gear="youbring"] input.gear-cb')[${i}]; if (!b.checked) b.click(); return 1; })()`); await wait(250); }
-  ok('the driver ticks the two on Prepare for tomorrow (' + boxes + ')', boxes === 2 && await gearOn());
+  /* release-m-2 (owner 2026-10-24): the wheelbarrow, the strap and the blower or broom, three equal ticks. */
+  ok('the driver ticks the three on Prepare for tomorrow (' + boxes + ')', boxes === 3 && await gearOn());
   /* Ticked the evening before, looked at on the route's morning. */
   await js(`(function(){ var r = JSON.parse(localStorage.getItem('hsf_driver_gear_v1')); r.on = ${J(EVE)}; r['for'] = ${J(EVE)}; localStorage.setItem('hsf_driver_gear_v1', JSON.stringify(r)); return 1; })()`);
   await setToday(DAY); await render('#/checkapp'); await wait(500);

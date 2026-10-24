@@ -11581,7 +11581,7 @@
         return;
       }
       if (routeDayAhead()) { toast(notYetWords()); return; }
-      /* NO WHEELBARROW, STRAP OR BLOWER/BROOM MEANS YOU CAN'T DRIVE (owner 2026-10-17, 2026-10-24). Ticked on START TODAY, fresh, today. */
+      /* NO WHEELBARROW, STRAP OR BLOWER/BROOM = NO ROUTE (owner 10/17, 10/24). Ticked fresh today. */
       if (!rdBarnGearOk() && !practiceState.active) { toast('Tick what is in your truck first'); go('start'); return; }
       shift.startRouteSent = true;
       markShiftStarted();

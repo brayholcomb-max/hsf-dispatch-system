@@ -1023,7 +1023,12 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
       /* A YES WITH NO START, ON A ROUTE (promise-arrival-1). Every driver-day on today's or tomorrow's approved or draft
          route, with stops, not yet left the barn, whose answer is a YES with no start of his own. Who said it and the
          accepted offer's start are read with it; the rule is applied below, through availability-state. */
-      late.startDays = [today, tomorrow].filter((d) => d >= realToday);
+      /* The REAL business today and tomorrow, never the day on screen: TODAY read for a later VIEW date used to raise
+         the card for that day and its next, and the next plain TODAY load closed them again (release-m-2, 2026-10-24:
+         the phone-down suite's far-future Saturday, read with ?date=, carried "Ask ... what time he can be at the
+         barn" into a normal Saturday that asks Harlan for nothing). */
+      const realTomorrow = new Date(Date.parse(realToday + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10);
+      late.startDays = [realToday, realTomorrow];
       late.startAssumed = late.startDays.length ? qp(db.prepare(
         `SELECT r.id AS route_id, r.route_date, r.driver_id, r.status AS route_status, r.planned_schedule_json,
                 d.display_name, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.end_basis,
