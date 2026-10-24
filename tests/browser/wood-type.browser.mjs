@@ -85,8 +85,9 @@ for (const [i, run] of RUNS.entries()) {
   eq(run.tag + ': the Operator sets Mexican wood going out that day', w.data && w.data.day && w.data.day.wood_type, 'MEXICAN');
   const o = await api('/api/operator/orders', { body: {
     source_type: 'MANUAL', source_key: 'wood-' + run.tag + '-' + stamp,
-    customer_name: 'ZZ Woodtype ' + run.tag + ' ' + stamp, phone: '(555) 017-' + String(1000 + i),
-    address: (60 + i) + ' Zzcedar Knoll Way, Cumming', service: 'STACKED',
+    /* Unique per run, so a rerun on the same database is a new customer, never a duplicate of the last one. */
+    customer_name: 'ZZ Woodtype ' + run.tag + ' ' + stamp, phone: '(555) 01' + stamp.slice(-1) + '-' + String(1000 + i + Number(stamp.slice(-3))),
+    address: (60 + i) + ' Zzcedar Knoll ' + stamp + ' Way, Cumming', service: 'STACKED',
     requested_date: run.day, planned_date: run.day, source_timestamp: new Date().toISOString(),
     items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: ESTIMATE }] } });
   run.order = o.data && o.data.order_id;

@@ -3976,7 +3976,7 @@
     if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s)) return '';
     var w = stopWood(s) || 'NORMAL';
     return '<p class="rd-sub" data-wood="' + w + '"><b>' + esc(WOOD_WORDS[w]) + '</b> · ' + stdPk(s).JUNIOR.count +
-      ' pieces is a Junior' + (s.flow.customFinal ? '' : ' · ' + rdTextBtn('Change', 'rd-wood-change', { id: s.id })) + '</p>';
+      ' pieces is a Junior</p>' + (s.flow.customFinal ? '' : rdTextBtn('Change the wood', 'rd-wood-change', { id: s.id }));
   }
   function rdCountPage(s) {
     if (woodChoiceDue(s)) return rdWoodPage(s);
