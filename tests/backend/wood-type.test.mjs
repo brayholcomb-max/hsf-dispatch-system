@@ -12,8 +12,9 @@
  *      -> serviceTotalCents) equals priceCountedCustom for both woods, every service, a sweep of counts
  *   3  junior-equivalents and loads: a Mexican Junior is one Junior; 110 Mexican pieces is 110/190; a
  *      counted Mexican Junior is 190 pieces (target 200); the planner input agrees
- *   4  the migration on a production-shaped database (stopgap active): rev 3 with both woods, default
- *      MEXICAN, rev 1 and 2 untouched; on a rev-1 database no default; on a fresh one nothing
+ *   4  the migration on a production-shaped database (revs 1 / 2 / 3, rev 3 normal active): rev 4 = MAX + 1 with
+ *      both woods at the ACTIVE row's prices and wage, revs 1-3 untouched, no business default written (NORMAL);
+ *      the stopgap-active shape and a rev-1 database likewise; on a fresh one nothing
  *   5  which wood: order > day > default > NORMAL; the Operator endpoint; the order sheet PATCH; the
  *      list says it; the price preview follows it
  *   6  approval stamps the wood on the stop and the snapshot, packs the custom by its wood, prices it
@@ -161,34 +162,48 @@ console.log('\n== 4. the migration on a production-shaped database ==');
       VALUES (?, ?, ?, 250, 8500, 3, 1500, 'x', ?, 'test', ?, 1700)`).run('std_' + n, n, JSON.stringify(pk), ts, active);
   const sql = readFileSync(join(ROOT, 'migrations', mig), 'utf8');
 
-  /* Production on 10/24: rev 1 normal, rev 2 the stopgap, active. */
+  /* Production after 14:40Z on 10/24: rev 1 normal, rev 2 the Mexican stopgap (inactive), rev 3 normal (active).
+     rev 3 carries a different Junior price and wage here, so "the ACTIVE row's" is proven, not assumed. */
   const p = upTo();
-  rev(p, 1, NORMAL, 0); rev(p, 2, STOPGAP, 1);
+  const NORMAL3 = JSON.parse(JSON.stringify(NORMAL)); NORMAL3.JUNIOR.price = 305;
+  rev(p, 1, NORMAL, 0); rev(p, 2, STOPGAP, 0); rev(p, 3, NORMAL3, 1);
+  p.prepare(`UPDATE standards_revisions SET driver_hourly_cents = 1750, dump_discount_bp = 300 WHERE rev = 3`).run();
   p.exec(sql);
-  const rows = p.prepare(`SELECT rev, active, packages_json, wood_counts_json, driver_hourly_cents FROM standards_revisions ORDER BY rev`).all();
-  eq('three revisions, rev 3 the only active one', rows.map((r) => [r.rev, r.active]), [[1, 0], [2, 0], [3, 1]]);
-  const r3 = rows[2];
-  eq('  rev 3 normal counts 20 / 70 / 210 at the stopgap\'s prices', (() => { const k = JSON.parse(r3.packages_json);
-    return [k.FRESHMAN.count, k.SOPHOMORE.count, k.JUNIOR.count, k.JUNIOR.price, k.SOPHOMORE.label]; })(), [20, 70, 210, 295, 'Sophomore']);
-  eq('  rev 3 Mexican counts 20 / 63 / 190', JSON.parse(r3.wood_counts_json), WC);
-  eq('  the wage carries forward', r3.driver_hourly_cents, 1700);
-  eq('rev 1 and rev 2 untouched (one list each)', [rows[0].wood_counts_json, JSON.parse(rows[1].packages_json).JUNIOR.count], [null, 190]);
-  eq('the business default becomes MEXICAN (the stopgap meant everything was Mexican)',
-    p.prepare(`SELECT value_json FROM operator_settings WHERE key = 'wood_type_default'`).get(), { value_json: '"MEXICAN"' });
+  const rows = p.prepare(`SELECT rev, active, packages_json, wood_counts_json, driver_hourly_cents, dump_discount_bp FROM standards_revisions ORDER BY rev`).all();
+  eq('four revisions, the new one MAX(rev) + 1 = 4 and the only active one', rows.map((r) => [r.rev, r.active]), [[1, 0], [2, 0], [3, 0], [4, 1]]);
+  const r4 = rows[3];
+  eq('  rev 4 normal counts 20 / 70 / 210 at the ACTIVE row\'s prices (Junior $305)', (() => { const k = JSON.parse(r4.packages_json);
+    return [k.FRESHMAN.count, k.SOPHOMORE.count, k.JUNIOR.count, k.JUNIOR.price, k.SOPHOMORE.price, k.SOPHOMORE.label]; })(), [20, 70, 210, 305, 109, 'Sophomore']);
+  eq('  rev 4 Mexican counts 20 / 63 / 190', JSON.parse(r4.wood_counts_json), WC);
+  eq('  the active row\'s wage and dump rate carry forward', [r4.driver_hourly_cents, r4.dump_discount_bp], [1750, 300]);
+  eq('revs 1, 2 and 3 untouched (one list each)', [rows[0].wood_counts_json, JSON.parse(rows[1].packages_json).JUNIOR.count,
+    rows[2].wood_counts_json, JSON.parse(rows[2].packages_json).JUNIOR.price], [null, 190, null, 305]);
+  eq('NO business default is written (the owner sets Mexican per day)',
+    p.prepare(`SELECT COUNT(*) AS n FROM operator_settings WHERE key LIKE 'wood_type%'`).get().n, 0);
   const pdb = d1Over(p);
   const a = await getActiveStandards(pdb);
-  eq('  read back: rev 3, normal 210, Mexican 190', [a.rev, a.packages.JUNIOR.count, packagesFor(a, 'MEXICAN').JUNIOR.count], [3, 210, 190]);
+  eq('  read back: rev 4, normal 210, Mexican 190, Junior $305 for both', [a.rev, a.packages.JUNIOR.count, packagesFor(a, 'MEXICAN').JUNIOR.count,
+    packagesFor(a, 'MEXICAN').JUNIOR.price], [4, 210, 190, 305]);
+  eq('  190 Mexican pieces on rev 4 = the Junior price $305', priceStop(a, { pkg: 'CUSTOM', customPieces: 190, woodType: 'MEXICAN' }).amount_due_cents, 30500);
   const old = await getStandardsByRev(pdb, 2);
   eq('  a stop stamped rev 2 prices 190 pieces at $295 in either wood (as it did)',
     [priceStop(old, { pkg: 'CUSTOM', customPieces: 190, woodType: 'NORMAL' }).amount_due_cents,
      priceStop(old, { pkg: 'CUSTOM', customPieces: 190, woodType: 'MEXICAN' }).amount_due_cents], [29500, 29500]);
-  eq('  and a stop stamped rev 1 prices 210 at $295 in either wood',
-    [priceStop(await getStandardsByRev(pdb, 1), { pkg: 'CUSTOM', customPieces: 210, woodType: 'MEXICAN' }).amount_due_cents], [29500]);
-  const nothingNew = (await woodContext(pdb)).of({ planned_date: DAY });
-  eq('  an order with no wood on a day with no setting is MEXICAN there, as the stopgap priced it', nothingNew, 'MEXICAN');
-  p.exec(sql.slice(sql.indexOf('-- 1. The stopgap')));
+  eq('  and a stop stamped rev 3 prices 210 at $305 in either wood',
+    [priceStop(await getStandardsByRev(pdb, 3), { pkg: 'CUSTOM', customPieces: 210, woodType: 'MEXICAN' }).amount_due_cents], [30500]);
+  const w = await woodContext(pdb);
+  eq('  an order with no wood on a day with no setting is NORMAL', [w.of({ planned_date: DAY }), w.dayInfo(DAY).source], ['NORMAL', 'FALLBACK']);
+  p.exec(sql.slice(sql.indexOf('-- The two-wood revision.')));
   eq('its data steps run again change nothing (only a one-list active revision is upgraded)',
-    [p.prepare(`SELECT COUNT(*) AS n FROM standards_revisions`).get().n, p.prepare(`SELECT rev FROM standards_revisions WHERE active = 1`).get().rev], [3, 3]);
+    [p.prepare(`SELECT COUNT(*) AS n FROM standards_revisions`).get().n, p.prepare(`SELECT rev FROM standards_revisions WHERE active = 1`).get().rev], [4, 4]);
+
+  /* The 10/24 morning shape too (rev 2, the stopgap, active): still NORMAL by default, no Mexican default. */
+  const m = upTo();
+  rev(m, 1, NORMAL, 0); rev(m, 2, STOPGAP, 1);
+  m.exec(sql);
+  const m3 = m.prepare(`SELECT rev, active, packages_json FROM standards_revisions WHERE active = 1`).get();
+  eq('stopgap-active database: rev 3 active with normal 210, and no default written',
+    [m3.rev, JSON.parse(m3.packages_json).JUNIOR.count, m.prepare(`SELECT COUNT(*) AS n FROM operator_settings WHERE key = 'wood_type_default'`).get().n], [3, 210, 0]);
 
   /* A database whose active revision is rev 1 (normal): a two-wood rev 2, no default. */
   const q = upTo();
