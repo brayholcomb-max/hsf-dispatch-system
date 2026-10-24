@@ -21360,7 +21360,7 @@
         '</div>';
     }).join('');
     var gear = '<details class="dp-more" data-dp-gear' + ((d.drivers || []).some(function (x) { return x.equipment; }) ? ' open' : '') + '><summary>HSF GEAR TODAY, AND WEATHER</summary>' +
-      '<p class="sub">Drivers bring their own wheelbarrow and strap. Turn one on only for a driver using HSF’s on this date.</p>' + gearRows +
+      '<p class="sub">Drivers bring their own wheelbarrow, strap and blower or broom. Turn one on only for a driver using HSF’s wheelbarrow or strap on this date.</p>' + gearRows +
       '<label class="field"><span>Weather line (optional, goes at the end of both texts)</span>' +
         '<input type="text" id="dp_weather" maxlength="160" value="' + esc(d.weather_line || '') + '" placeholder="e.g. Rain after 2 PM, bring dark gear"></label>' +
       '<button type="button" class="btn btn--quiet btn--sm" data-act="dp-weather">SAVE WEATHER LINE</button></details>';

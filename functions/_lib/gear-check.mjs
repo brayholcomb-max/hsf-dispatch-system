@@ -1,4 +1,5 @@
-/* HAS HE CONFIRMED HIS WHEELBARROW AND STRAP FOR TOMORROW? (release-c gear, owner 2026-10-17)
+/* HAS HE CONFIRMED HIS WHEELBARROW, STRAP AND BLOWER OR BROOM FOR TOMORROW? (release-c gear, owner 2026-10-17;
+ * the blower or broom joined the wheelbarrow and the strap on 2026-10-24: "Those are all three very important.")
  *
  * Saturday 10/17: Bowman arrived at the barn with no wheelbarrow. He never opened the app the night before,
  * so nothing anywhere said so until he was standing there with a truck to load.
@@ -7,7 +8,7 @@
  * next day whose phone has not confirmed his gear for that date is one card on Lyle's AND Bray's TODAY and
  * one alert to both of them:
  *
- *   "<first name> hasn’t confirmed his wheelbarrow and strap for tomorrow, text him"
+ *   "<first name> hasn’t confirmed his wheelbarrow, strap and blower or broom for tomorrow, text him"
  *
  * with one action (TEXT him: the words are prepared, Lyle or Bray sends them from Google Voice). Once raised
  * the evening before (its operator_events row, GEAR:<route>), it stays until it is no longer true, through the
@@ -15,8 +16,8 @@
  * night-before check and is left to the barn's "in my truck right now". It clears by itself when:
  *   - his phone's readiness receipt for that date carries the gear (the receipt the Driver sends from READY
  *     FOR TOMORROW and on every check: no GEAR_NOT_CONFIRMED in reason_codes, driver-shared.mjs), or
- *   - on the route's own day, he has said "Wheelbarrow is in my truck right now" and "Strap is in my truck
- *     right now" at the barn (readiness.mjs, today only), or
+ *   - on the route's own day, he has said "Wheelbarrow is in my truck right now", "Strap is in my truck
+ *     right now" and "Blower or broom is in my truck right now" at the barn (readiness.mjs, today only), or
  *   - he has left the barn, delivered a stop, or his day is closed (there is nothing left to text about).
  *
  * WHAT COUNTS AS CONFIRMED. Any receipt for that date without GEAR_NOT_CONFIRMED, from any of his phones: he
@@ -35,6 +36,8 @@ import { businessToday, businessMinutes, addDays } from './business-date.mjs';
 import { isStaleToday } from './readiness.mjs';
 
 export const CARD_TYPE = 'DRIVER_GEAR_NOT_CONFIRMED';
+/* The three the driver brings, as the server's departure items: all three said at the barn is an answer. */
+export const GEAR_KEYS = ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'];
 /* 7:00 PM Eastern, as minutes after midnight on the business clock. */
 export const GEAR_CHECK_MINUTE = 19 * 60;
 
@@ -57,12 +60,12 @@ export function gearWords({ driverName, isToday, opened }) {
   const when = isToday ? 'today' : 'tomorrow';
   return {
     first,
-    headline: first + ' hasn’t confirmed his wheelbarrow and strap for ' + when + ', text him',
-    detail: (opened ? 'He opened HSF but has not ticked his own wheelbarrow and tie-down strap for ' + when + '.'
+    headline: first + ' hasn’t confirmed his wheelbarrow, strap and blower or broom for ' + when + ', text him',
+    detail: (opened ? 'He opened HSF but has not ticked his own wheelbarrow, tie-down strap and blower or broom for ' + when + '.'
       : 'His phone has not opened HSF for ' + when + ', so nothing says he has them.') +
-      ' No wheelbarrow or strap = he can’t drive.',
-    text: 'Hi ' + first + ', HSF doesn’t show your wheelbarrow and strap for ' + when + '. Open the HSF app and tick them ' +
-      (isToday ? 'now' : 'tonight') + '. No wheelbarrow or strap = you can’t drive.'
+      ' No wheelbarrow, strap or blower/broom = he can’t drive.',
+    text: 'Hi ' + first + ', HSF doesn’t show your wheelbarrow, strap and blower or broom for ' + when + '. Open the HSF app and tick them ' +
+      (isToday ? 'now' : 'tonight') + '. No wheelbarrow, strap or blower/broom = you can’t drive.'
   };
 }
 
@@ -98,8 +101,8 @@ export async function gearNotConfirmed(db, { now = Date.now() } = {}) {
     const ids = todays.map((r) => r.driver_id);
     const rows = await q(
       `SELECT driver_id, item_key, state, confirmed_at FROM driver_readiness
-        WHERE delivery_date = ? AND item_key IN ('WHEELBARROW', 'STRAPS') AND data_mode = 'PRODUCTION'
-          AND driver_id IN (${ids.map(() => '?').join(',')})`, today, ...ids);
+        WHERE delivery_date = ? AND item_key IN (${GEAR_KEYS.map(() => '?').join(',')}) AND data_mode = 'PRODUCTION'
+          AND driver_id IN (${ids.map(() => '?').join(',')})`, today, ...GEAR_KEYS, ...ids);
     for (const g of rows) {
       if (g.state !== 'CONFIRMED' || isStaleToday(g.item_key, g.state, g.confirmed_at, nowMs)) continue;
       if (!barn.has(g.driver_id)) barn.set(g.driver_id, new Set());
@@ -109,7 +112,7 @@ export async function gearNotConfirmed(db, { now = Date.now() } = {}) {
   const out = [];
   for (const r of open) {
     const isToday = r.route_date === today;
-    if (isToday && (barn.get(r.driver_id) || new Set()).size === 2) continue;
+    if (isToday && GEAR_KEYS.every((k) => (barn.get(r.driver_id) || new Set()).has(k))) continue;
     const w = gearWords({ driverName: r.driver_name, isToday, opened: !!Number(r.opened) });
     out.push({ route_id: r.route_id, route_date: r.route_date, driver_id: r.driver_id, driver_name: r.driver_name,
       driver_first: w.first, driver_phone: r.driver_phone || null, is_today: isToday, opened: !!Number(r.opened),

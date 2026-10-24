@@ -1393,7 +1393,7 @@ export const DEPARTURE_ITEMS_LOCAL = [
   { key: 'GLOVES_BOOTS', label: 'Work gloves and proper footwear', ownership: 'DRIVER_OWNED', why: 'Split wood and sneakers do not mix.', optional: true },
   { key: 'WHEELBARROW', label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
   { key: 'STRAPS', label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
-  { key: 'BLOWER_BROOM', label: 'Blower or broom', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', optional: true },
+  { key: 'BLOWER_BROOM', label: 'Blower or broom is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', today_only: true },
   { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.', optional: true },
   { key: 'MOISTURE_METER', label: 'Moisture meter', ownership: 'HSF_OWNED', why: 'It answers the one question customers ask most.', today_only: true },

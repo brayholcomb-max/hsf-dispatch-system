@@ -83,7 +83,7 @@ async function waitFor(cond, ms = 15000) {
   return false;
 }
 const sideways = () => js(`document.documentElement.scrollWidth > innerWidth + 1`);
-const TITLE = 'Gearcard hasn’t confirmed his wheelbarrow and strap for tomorrow, text him';
+const TITLE = 'Gearcard hasn’t confirmed his wheelbarrow, strap and blower or broom for tomorrow, text him';
 const CARD = `(function(){ return [].filter.call(document.querySelectorAll('#main .exc'), function (c) {
   return (c.querySelector('.exc-who') || {}).textContent === ${J(TITLE)}; })[0] || null; })()`;
 /* The client asks about the evening before; the server is told what time it is there (test controls only). */
@@ -135,7 +135,7 @@ try {
       main: main ? { act: main.getAttribute('data-act'), text: main.innerText.trim(), h: mr.height, w: mr.width } : null,
       primaries: c.querySelectorAll('.btn--primary').length, buttons: c.querySelectorAll('button.btn').length }; })())`));
   eq('  the headline is the owner’s sentence', card && card.who, TITLE);
-  ok('  and says why it matters', card && /No wheelbarrow or strap = he can’t drive/.test(card.what), card && card.what);
+  ok('  and says why it matters', card && /No wheelbarrow, strap or blower\/broom = he can’t drive/.test(card.what), card && card.what);
   ok('  ONE action: TEXT him', card && card.main && card.main.act === 'gear-text' && card.main.text === 'TEXT GEARCARD' &&
      card.primaries === 1 && card.buttons === 1, card);
   ok('  thumb-sized', card && card.main && card.main.h >= 44, card && card.main);
@@ -153,7 +153,7 @@ try {
   eq('  his number', await js(`(document.getElementById('gvNumber') || {}).textContent || ''`), '555-017-' + tail);
   await js(`document.getElementById('gvNext').click()`); await wait(300);
   const words = await js(`(document.getElementById('gvMsg') || {}).value || ''`);
-  ok('  step 2: the words, to him, about tomorrow', /^Hi Gearcard, /.test(words) && /tomorrow/.test(words) && /No wheelbarrow or strap = you can’t drive\./.test(words), words);
+  ok('  step 2: the words, to him, about tomorrow', /^Hi Gearcard, /.test(words) && /tomorrow/.test(words) && /No wheelbarrow, strap or blower\/broom = you can’t drive\./.test(words), words);
   await js(`document.getElementById('gvCancel').click()`); await wait(300);
   eq('  cancelled: nothing opened, nothing sent', await js(`(window.__hsfGvLog || []).length`), 0);
 

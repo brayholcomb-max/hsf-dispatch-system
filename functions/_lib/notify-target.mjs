@@ -150,8 +150,9 @@ export const WORDS = {
     body: 'HSF may not see his truck ' + dayWords(ev.delivery_date, f.today) + '. Tap to see what to tell him.' }),
   /* release-c gear: from 7 PM the night before (gear-check.mjs). Opens his card on TODAY, whose one action is TEXT him. */
   DRIVER_GEAR_NOT_CONFIRMED: (ev, f) => ({
-    title: f.driverFirst + ' hasn\u2019t confirmed his wheelbarrow and strap',
-    body: 'For ' + dayWords(ev.delivery_date, f.today) + '. No wheelbarrow or strap = he can\u2019t drive. Tap to text him.' }),
+    /* A lock screen holds 48 characters of title: the three are named in the body. */
+    title: f.driverFirst + ' hasn\u2019t confirmed his gear',
+    body: 'For ' + dayWords(ev.delivery_date, f.today) + '. No wheelbarrow, strap or blower/broom = he can\u2019t drive. Tap to text him.' }),
   ROUTE_NO_SHOW: (ev, f) => ({
     title: f.driverFirst + ' hasn’t started his route',
     body: 'It is 45 minutes past the planned start. Tap to call ' + f.driverFirst + '.' }),

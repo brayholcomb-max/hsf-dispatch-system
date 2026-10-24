@@ -81,16 +81,20 @@ HSF.PACKAGE_META = {
 /* THE LEAF BLOWER IS GONE FROM HERE (driver-walkthrough-fixes-1, owner walkthrough 2026-10-22: the words still said "and a
    leaf blower or broom" over two ticks, since the owner removed the blower tick on 10/18). The blower or broom is still
    named on the cleanup tick at every stop and stays the optional BLOWER_BROOM departure item. The red line says
-   "means", never an equals sign. */
+   "means", never an equals sign. SUPERSEDED 2026-10-24 by the owner (below): the blower or broom is a third must tick. */
+/* THE BLOWER OR BROOM IS BACK, ON THE SAME LEVEL (owner 2026-10-24: "Make sure bringing a blower/broom is on the same
+   level as bringing a strap and wheelbarrow. Those are all three very important."). Three `must` ticks, equal, under one
+   red line; a missing one stops YOU'RE READY and START TODAY the same way. */
 HSF.YOU_BRING = {
   title: 'YOU BRING',
-  text: 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.',
-  must: 'No wheelbarrow or strap means you can\u2019t drive',
+  text: 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap and your own leaf blower or broom.',
+  must: 'No wheelbarrow, strap or blower/broom means you can\u2019t drive',
   /* The tick boxes under the sentence (owner 2026-10-14: "make them have to check off what
      they have to bring"). Ids are the Driver's own; START TODAY keeps its server items. */
   items: [
     { id: 'barrow', text: 'I have my own wheelbarrow', short: 'My wheelbarrow', must: true },
-    { id: 'strap',  text: 'I have my own tie-down strap', short: 'My strap', must: true }
+    { id: 'strap',  text: 'I have my own tie-down strap', short: 'My strap', must: true },
+    { id: 'blower', text: 'I have my own leaf blower or broom', short: 'My blower or broom', must: true }
   ]
 };
 
@@ -113,8 +117,9 @@ HSF.START_CHECKLIST = [
     hint: 'Look in your truck. A tick from last night does not count.' },
   { id: 'strap',     stage: 'barn', departure: 'STRAPS', text: 'Strap is in my truck right now', required: true, today: true,
     hint: 'Look in your truck. A tick from last night does not count.' },
-  { id: 'cleanup',   stage: 'pre', departure: 'BLOWER_BROOM', text: 'One working cleanup tool: leaf blower OR broom', required: true,
-    hint: 'Physically in the truck. You are responsible for bringing it — the route does not start without one.' },
+  /* Asked fresh at the barn with the wheelbarrow and the strap (owner 2026-10-24: all three on the same level). */
+  { id: 'cleanup',   stage: 'barn', departure: 'BLOWER_BROOM', text: 'Blower or broom is in my truck right now', required: true, today: true,
+    hint: 'Look in your truck. A tick from last night does not count. One working cleanup tool: leaf blower OR broom.' },
   { id: 'weather',   stage: 'pre', departure: 'WEATHER_GEAR', text: 'Needed weather gear / weather checked' },
   { id: 'flashlight', stage: 'pre', departure: 'WEATHER_GEAR',
     text: 'Dark-route flashlight: not needed today OR my own flashlight is in the truck',

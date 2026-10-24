@@ -102,8 +102,12 @@
    v91: 4.26.3 - address-truth-1 (owner 2026-10-23: a nav button took Conrad to the wrong town; the customer typed Cumming
    with a Roswell ZIP). Apple Maps, Google Maps and Waze navigate by the verified coordinates of the address, with the
    verified address as the label and shown big on the stop. (v90 is access-notes-1 and stale-route-1: relabel at merge.)
+   v92: 4.26.4 - release-m-2 (owner 2026-10-24: "Make sure bringing a blower/broom is on the same level as bringing a
+   strap and wheelbarrow. Those are all three very important."). The blower or broom is the third must tick on setup,
+   Practice and Prepare for tomorrow, and the third "in my truck right now" at the barn; a missing one stops the route
+   the same way.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v91';
+self.HSF_CACHE = 'hsf-driver-v92';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

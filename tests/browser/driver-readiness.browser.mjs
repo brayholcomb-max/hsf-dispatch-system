@@ -153,7 +153,8 @@ try {
   /* driver-redesign-1 (owner-approved design 2026-10-18): START TODAY asks only the wheelbarrow and the strap, fresh,
      as the server's rows; the rest of the departure checklist is on Help, one tap away, and works as it did. */
   /* ...and, since the owner's decision 2026-10-18, the moisture meter: START TODAY's three are the departure check. */
-  eq('START TODAY asks the wheelbarrow, the strap and the moisture meter, as the server\'s rows', entry.departureRows, 3);
+  /* ...and, since the owner 2026-10-24, the blower or broom, on the same level as the wheelbarrow and the strap. */
+  eq('START TODAY asks the wheelbarrow, the strap, the blower or broom and the moisture meter, as the server\'s rows', entry.departureRows, 4);
   /* Owner round 2 (2026-10-22): the rest of the server's checklist is on the same page, tap-to-check, not required. */
   ok('  and the rest of the server\'s checklist below them, tap each one', entry.checklistRows >= 5, entry.checklistRows);
   eq('  and does not ask the same things a second time from the SOP list', entry.duplicateAsks, 0);

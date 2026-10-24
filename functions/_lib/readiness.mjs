@@ -25,10 +25,11 @@ import { businessDate } from './business-date.mjs';
    the Operator's screen, the Driver's screen and the gate all move together.
 
    WHAT HOLDS THE TRUCK AT THE BARN (driver-redesign-1, owner's decision via the coordinator 2026-10-18: "keep it
-   simple for the drivers"). The Driver app's START TODAY asks three things, fresh, that morning: the wheelbarrow,
-   the strap and the moisture meter (every stop uses the meter). Those three and the system LOAD CHECKED are the
-   REQUIRED departure items; a truck missing one is refused (DEPARTURE_CHECKLIST_INCOMPLETE), exactly as before.
-   Everything else on the list (fuel, phone, water, gloves and boots, blower or broom, the shirt, offline media)
+   simple for the drivers"). The Driver app's START TODAY asks four things, fresh, that morning: the wheelbarrow,
+   the strap, the blower or broom (owner 2026-10-24: the three are on the same level) and the moisture meter (every
+   stop uses the meter). Those four and the system LOAD CHECKED are the REQUIRED departure items; a truck missing one
+   is refused (DEPARTURE_CHECKLIST_INCOMPLETE), exactly as before.
+   Everything else on the list (fuel, phone, water, gloves and boots, the shirt, offline media)
    is now `optional`: it stays on the checklist (Help, on the phone) and on the Operator's screen, a driver can
    still tick it or say it is missing, and leaving without ticking it is an ordinary departure. What is recorded
    as OUTSTANDING is only what the driver actively marked missing (PROBLEM), never an item he simply was not
@@ -43,7 +44,10 @@ export const DEPARTURE_ITEMS = [
      before does not let the truck leave in the morning (isStaleToday). */
   { key: 'WHEELBARROW',   label: 'Wheelbarrow is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Most stacks are not next to the driveway.', today_only: true },
   { key: 'STRAPS',        label: 'Strap is in my truck right now', ownership: 'DRIVER_OWNED', why: 'A shifting load is the one that ends up on the road.', today_only: true },
-  { key: 'BLOWER_BROOM',  label: 'Blower or broom',              ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', optional: true },
+  /* THE THIRD OF THE THREE (owner 2026-10-24: "Make sure bringing a blower/broom is on the same level as bringing a
+     strap and wheelbarrow. Those are all three very important."). Required and asked fresh at the barn, exactly like
+     the wheelbarrow and the strap. */
+  { key: 'BLOWER_BROOM',  label: 'Blower or broom is in my truck right now', ownership: 'DRIVER_OWNED', why: 'Leaving the driveway clean is most of the review.', today_only: true },
   { key: 'WEATHER_GEAR',  label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.', optional: true },
   /* Asked on START TODAY with the wheelbarrow and the strap, fresh: a meter ticked last night is not in the truck now. */
@@ -83,7 +87,7 @@ export const RETURN_ITEMS = [
 export const REQUIRED_DEPARTURE = DEPARTURE_ITEMS.filter((i) => !i.optional).map((i) => i.key);
 export const TODAY_ONLY = DEPARTURE_ITEMS.filter((i) => i.today_only).map((i) => i.key);
 
-/* A wheelbarrow or strap CONFIRMED on an earlier business day than `now` is not an answer now: it is
+/* A wheelbarrow, strap or blower/broom CONFIRMED on an earlier business day than `now` is not an answer now: it is
    still to confirm, and the time it was last said is kept beside it (earlier_confirmed_at). */
 export function isStaleToday(itemKey, state, confirmedAt, now = Date.now()) {
   if (state !== 'CONFIRMED' || TODAY_ONLY.indexOf(itemKey) === -1) return false;

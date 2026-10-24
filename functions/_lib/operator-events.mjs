@@ -1096,7 +1096,7 @@ export const EVENT_WORDS = {
   PLANNER_FAILURE: 'Staffing answer failed',
   ROUTE_NOT_STARTED: 'Driver has not left',
   DRIVER_LOCATION_NOT_ALWAYS: 'Driver location setting',
-  DRIVER_GEAR_NOT_CONFIRMED: 'Wheelbarrow and strap not confirmed',
+  DRIVER_GEAR_NOT_CONFIRMED: 'Wheelbarrow, strap and blower or broom not confirmed',
   CUSTOMER_COMPLAINT: 'Customer complaint',
   PAYMENT_MISMATCH: 'Payment does not match',
   REORDER_DUE: 'Reorder texts due',

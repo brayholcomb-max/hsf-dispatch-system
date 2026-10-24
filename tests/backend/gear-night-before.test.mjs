@@ -1,4 +1,5 @@
-/* WHEELBARROW AND STRAP: THE NIGHT BEFORE, AND AT THE BARN (release-c gear, owner 2026-10-17).
+/* WHEELBARROW, STRAP AND BLOWER OR BROOM: THE NIGHT BEFORE, AND AT THE BARN (release-c gear, owner 2026-10-17;
+ * the blower or broom joined them 2026-10-24: "Those are all three very important.").
  *
  * Saturday 10/17: Bowman arrived at the barn with no wheelbarrow. He never opened the app the night before,
  * so nobody knew until he was standing there.
@@ -6,7 +7,7 @@
  *   (b) THE NIGHT BEFORE. From 7:00 PM Eastern, a driver on tomorrow's APPROVED production route whose phone
  *       has not confirmed his gear for that date (he may not have opened the app at all) is one alert to Lyle
  *       AND Bray, and one TODAY card on both of their screens:
- *         "<first name> hasn’t confirmed his wheelbarrow and strap for tomorrow, text him"
+ *         "<first name> hasn’t confirmed his wheelbarrow, strap and blower or broom for tomorrow, text him"
  *       with ONE action (TEXT him: the words are copied, Google Voice opens, HSF sends nothing). Deduped per
  *       driver per day; it clears by itself when his phone's readiness receipt for that date says the gear is
  *       ticked. Before 7 PM: nothing for tomorrow. A driver not on tomorrow's approved route never raises.
@@ -108,11 +109,11 @@ const after = await gc.gearNotConfirmed(db, { now: Date.parse(AFTER) });
 eq('after 7 PM: Bowman (never opened HSF) and Cole (opened, did not tick), nobody else',
    after.map((g) => g.driver_id), ['drv_bowman', 'drv_cole']);
 const bowman = after.find((g) => g.driver_id === 'drv_bowman') || {};
-eq('  in the owner’s words, with his first name', bowman.headline, 'Bowman hasn’t confirmed his wheelbarrow and strap for tomorrow, text him');
+eq('  in the owner’s words, with his first name', bowman.headline, 'Bowman hasn’t confirmed his wheelbarrow, strap and blower or broom for tomorrow, text him');
 ok('  says his phone has not checked in for that day', /has not opened HSF for tomorrow/.test(bowman.detail || ''), bowman.detail);
 ok('  Cole: opened HSF and did not tick them', /opened HSF but has not ticked/.test((after.find((g) => g.driver_id === 'drv_cole') || {}).detail || ''));
 ok('  carries his number and the text Lyle sends himself (never sent by HSF)',
-   bowman.driver_phone === '(555) 010-0161' && /^Hi Bowman, /.test(bowman.text || '') && /No wheelbarrow or strap = you can’t drive\./.test(bowman.text || ''), bowman);
+   bowman.driver_phone === '(555) 010-0161' && /^Hi Bowman, /.test(bowman.text || '') && /No wheelbarrow, strap or blower\/broom = you can’t drive\./.test(bowman.text || ''), bowman);
 
 console.log('\n== (b) TODAY: one card for each, on Lyle’s and Bray’s TODAY, one action ==');
 {
@@ -122,7 +123,7 @@ console.log('\n== (b) TODAY: one card for each, on Lyle’s and Bray’s TODAY, 
   const cards = gearCards(body);
   eq('TODAY after 7 PM: one card each for Bowman and Cole', cards.map((c) => c.driver_id).sort(), ['drv_bowman', 'drv_cole']);
   const c = cards.find((x) => x.driver_id === 'drv_bowman') || {};
-  eq('  the title is the owner’s sentence', c.title, 'Bowman hasn’t confirmed his wheelbarrow and strap for tomorrow, text him');
+  eq('  the title is the owner’s sentence', c.title, 'Bowman hasn’t confirmed his wheelbarrow, strap and blower or broom for tomorrow, text him');
   ok('  carries his number and the words for the ONE action (TEXT him)', c.driver_phone === '(555) 010-0161' && /^Hi Bowman, /.test(c.gear_text || ''), c);
   ok('  and the key a push names', (c.card_keys || []).includes('gear:rte_bowman'), c.card_keys);
   ok('the card type is mapped and SHARED: on Lyle’s and Bray’s TODAY', isMapped('DRIVER_GEAR_NOT_CONFIRMED') &&
@@ -160,7 +161,7 @@ console.log('\n== (b) the alert: Lyle and Bray, once per driver per day, clears 
 
   const evRow = raw.prepare(`SELECT * FROM operator_events WHERE state_key = 'GEAR:rte_bowman' AND resolved_at IS NULL`).get();
   const note = notificationFor(evRow || {}, { driver_id: 'drv_bowman', driverFirst: 'Bowman', route_date: SAT, today: FRI });
-  ok('the push names him and opens his card on TODAY', note && note.title === 'Bowman hasn’t confirmed his wheelbarrow and strap' &&
+  ok('the push names him and opens his card on TODAY', note && note.title === 'Bowman hasn’t confirmed his gear' && /wheelbarrow, strap or blower\/broom/.test(note.body) &&
      /tomorrow/.test(note.body) && /text him/i.test(note.body) && /^\/operator\/#to=today&card=gear%3Arte_bowman/.test(note.url), note);
 
   /* Bowman opens HSF and ticks them: his phone's receipt for Saturday carries the gear. */
@@ -179,7 +180,7 @@ console.log('\n== (b) the alert: Lyle and Bray, once per driver per day, clears 
   await driverDay(raw, { id: 'ike', name: 'ZZ Ike Fixture', date: SAT });
   const sat = await gc.gearNotConfirmed(db, { now: Date.parse(MORNING) });
   eq('the next morning Cole is still asked about, for today (and not Ike, sent that morning)', sat.map((g) => [g.driver_id, g.headline]),
-     [['drv_cole', 'Cole hasn’t confirmed his wheelbarrow and strap for today, text him']]);
+     [['drv_cole', 'Cole hasn’t confirmed his wheelbarrow, strap and blower or broom for today, text him']]);
   hits.length = 0;
   await syncOperatorEvents(db, ENV, { now: MORNING, throttle: false });
   eq('  the same alert, not a second buzz', [open(), hits.length], [['GEAR:rte_cole'], 0]);
@@ -195,11 +196,11 @@ console.log('\n== (c) at the barn: "in my truck right now" counts only on the da
   const DAY = businessToday();
   await driverDay(r2, { id: 'ivan', name: 'ZZ Ivan Fixture', date: DAY });
   const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
-  eq('the barn words are the server’s WHEELBARROW and STRAPS items',
-     [byKey.WHEELBARROW && byKey.WHEELBARROW.label, byKey.STRAPS && byKey.STRAPS.label],
-     ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now']);
-  ok('  both required, both marked as said-today-only', byKey.WHEELBARROW && !byKey.WHEELBARROW.optional && byKey.WHEELBARROW.today_only === true &&
-     byKey.STRAPS && !byKey.STRAPS.optional && byKey.STRAPS.today_only === true, [byKey.WHEELBARROW, byKey.STRAPS]);
+  eq('the barn words are the server’s WHEELBARROW, STRAPS and BLOWER_BROOM items',
+     [byKey.WHEELBARROW && byKey.WHEELBARROW.label, byKey.STRAPS && byKey.STRAPS.label, byKey.BLOWER_BROOM && byKey.BLOWER_BROOM.label],
+     ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', 'Blower or broom is in my truck right now']);
+  ok('  all three required, all three marked as said-today-only', ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) =>
+     byKey[k] && !byKey[k].optional && byKey[k].today_only === true), [byKey.WHEELBARROW, byKey.STRAPS, byKey.BLOWER_BROOM]);
   const post = async (body) => (await (await readinessPost(ctxFor(d2, 'ivan', '/api/driver/readiness', { date: DAY, route_id: 'rte_ivan', ...body }))).json());
   for (const i of DEPARTURE_ITEMS.filter((x) => !x.optional)) await post({ item_key: i.key, state: 'CONFIRMED', write_key: 'w1_' + i.key });
   let st = await readinessState(d2, 'drv_ivan', DAY);
@@ -224,7 +225,44 @@ console.log('\n== (c) at the barn: "in my truck right now" counts only on the da
   ok('  and the route starts', left && left.departed === true, left);
   /* The other items keep yesterday's tick: only these two are "right now". */
   r2.prepare(`UPDATE driver_readiness SET confirmed_at = ? WHERE driver_id = 'drv_ivan' AND item_key = 'FUEL'`).run(yesterday);
-  eq('  (only the wheelbarrow and the strap are said-today-only)', (await readinessState(d2, 'drv_ivan', DAY)).ready, true);
+  eq('  (only the barn items are said-today-only)', (await readinessState(d2, 'drv_ivan', DAY)).ready, true);
+}
+
+console.log('\n== (d) the blower or broom is on the same level (owner 2026-10-24) ==');
+{
+  /* "Make sure bringing a blower/broom is on the same level as bringing a strap and wheelbarrow." A driver who says
+     the wheelbarrow and the strap but not the blower or broom has not confirmed his gear: the card stays and the
+     truck does not leave. */
+  const { raw: r3, db: d3 } = freshDb();
+  const DAY = businessToday();
+  const EVE = addDays(DAY, -1);
+  await driverDay(r3, { id: 'jay', name: 'ZZ Jay Fixture', date: DAY });
+  /* Raised the evening before (the card carries into the morning only if it was raised then). */
+  await syncOperatorEvents(d3, ENV, { now: at(EVE, '19:30'), throttle: false });
+  ok('raised the evening before', !!r3.prepare(`SELECT 1 FROM operator_events WHERE state_key = 'GEAR:rte_jay'`).get());
+  const post = async (body) => (await (await readinessPost(ctxFor(d3, 'jay', '/api/driver/readiness', { date: DAY, route_id: 'rte_jay', ...body }))).json());
+  for (const i of DEPARTURE_ITEMS.filter((x) => !x.optional && x.key !== 'BLOWER_BROOM')) await post({ item_key: i.key, state: 'CONFIRMED', write_key: 'w1_' + i.key });
+  const now = Date.now();
+  const still = await gc.gearNotConfirmed(d3, { now });
+  eq('wheelbarrow and strap said at the barn, no blower or broom: he is still asked about', still.map((g) => g.driver_id), ['drv_jay']);
+  let st = await readinessState(d3, 'drv_jay', DAY);
+  eq('  and he is not ready, missing exactly the blower or broom', [st.ready, st.missing.map((m) => m.key)], [false, ['BLOWER_BROOM']]);
+  const refused = await (await readinessPost(ctxFor(d3, 'jay', '/api/driver/readiness', { action: 'DEPART', route_id: 'rte_jay', date: DAY }))).json();
+  ok('  START is refused, naming the blower or broom', refused && refused.ok === false &&
+     /Blower or broom is in my truck right now/.test(JSON.stringify(refused)), refused);
+  /* A night-before receipt whose phone ticked only the wheelbarrow and the strap carries GEAR_NOT_CONFIRMED (the phone
+     decides that from all three must items, driver-gear-must.browser.mjs); it does not clear the card. */
+  await receipt(d3, 'jay', DAY, false);
+  eq('  a receipt still saying GEAR_NOT_CONFIRMED does not clear him', (await gc.gearNotConfirmed(d3, { now })).map((g) => g.driver_id), ['drv_jay']);
+  await post({ item_key: 'BLOWER_BROOM', state: 'CONFIRMED', write_key: 'w1_BLOWER_BROOM' });
+  eq('the blower or broom said too: the card clears', (await gc.gearNotConfirmed(d3, { now })).length, 0);
+  st = await readinessState(d3, 'drv_jay', DAY);
+  eq('  and he is ready to leave', st.ready, true);
+  /* Said last night is not said this morning, for the blower or broom as for the other two. */
+  r3.prepare(`UPDATE driver_readiness SET confirmed_at = ? WHERE driver_id = 'drv_jay' AND item_key = 'BLOWER_BROOM'`)
+    .run(new Date(Date.now() - 26 * 3600000).toISOString());
+  st = await readinessState(d3, 'drv_jay', DAY);
+  eq('  a blower or broom ticked last night is not an answer this morning', [st.ready, st.missing.map((m) => m.key)], [false, ['BLOWER_BROOM']]);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

@@ -57,10 +57,13 @@ console.log('\n== the two items the phone can answer for itself ==');
      system, ['LOAD_CHECKED', 'OFFLINE_MEDIA']);
   const physical = DEPARTURE_ITEMS.filter((i) => !i.system && !i.optional).map((i) => i.key);
   /* driver-redesign-1 (owner's decision 2026-10-18): what holds the truck is what START TODAY asks, fresh. */
-  eq('  and what is physically in the truck is still the driver’s to confirm: the START TODAY three',
-     physical.slice().sort(), ['MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
-  ok('  the rest of the list stays on it, optional (fuel, phone, water, gloves and boots, blower or broom, shirt, offline media)',
-     ['FUEL', 'PHONE', 'WATER', 'GLOVES_BOOTS', 'BLOWER_BROOM', 'HSF_SHIRT', 'OFFLINE_MEDIA'].every((k) => {
+  /* owner 2026-10-24: the blower or broom is on the same level as the wheelbarrow and the strap. */
+  eq('  and what is physically in the truck is still the driver’s to confirm: the START TODAY four',
+     physical.slice().sort(), ['BLOWER_BROOM', 'MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
+  ok('  the blower or broom is asked fresh at the barn like the wheelbarrow and the strap (today only)',
+     ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => { const d = DEPARTURE_ITEMS.find((i) => i.key === k); return !!d && d.today_only === true && !d.optional; }));
+  ok('  the rest of the list stays on it, optional (fuel, phone, water, gloves and boots, shirt, offline media)',
+     ['FUEL', 'PHONE', 'WATER', 'GLOVES_BOOTS', 'HSF_SHIRT', 'OFFLINE_MEDIA'].every((k) => {
        const d = DEPARTURE_ITEMS.find((i) => i.key === k); return !!d && d.optional === true; }));
   ok('  no system item pretends to know about physical wood or equipment',
      !system.includes('FUEL') && !system.includes('HSF_SHIRT'), system);
@@ -217,7 +220,7 @@ console.log('\n== a clean departure after START TODAY, and outstanding only what
   const state = await call('/api/driver/readiness?date=' + DAY, { token: B.token });
   const required = (state.data.items || []).filter((i) => !i.optional);
   eq('the required items are what START TODAY asks, plus the system load check',
-     required.map((i) => i.key).sort(), ['LOAD_CHECKED', 'MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
+     required.map((i) => i.key).sort(), ['BLOWER_BROOM', 'LOAD_CHECKED', 'MOISTURE_METER', 'STRAPS', 'WHEELBARROW']);
   for (const item of required) {
     await call('/api/driver/readiness', { token: B.token,
       body: { item_key: item.key, state: 'CONFIRMED', date: DAY, phase: 'DEPARTURE',

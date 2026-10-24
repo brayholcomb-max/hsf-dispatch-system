@@ -50,7 +50,8 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 /* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
    wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
 /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING; its tick went on 10/18. */
-const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.';
+/* release-m-2 (owner 2026-10-24): the blower or broom is back, on the same level as the wheelbarrow and the strap. */
+const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap and your own leaf blower or broom.';
 const tail = String(Date.now()).slice(-6);
 const DRIVER_NAME = 'ZZ Gear ' + tail;
 const chrome = await Chrome.launch(ART);
@@ -125,10 +126,10 @@ async function checkBlock(screen, shotName) {
     ok(tag + ': the YOU BRING block is there', m.present && m.shown, m);
     if (!m.present) continue;
     eq(tag + ': exactly one block', m.count, 1);
-    if (m.night) eq(tag + ': it says "Bring your wheelbarrow and your strap"', m.head, 'Bring your wheelbarrow and your strap');
+    if (m.night) eq(tag + ': it says "Bring your wheelbarrow, your strap and your blower or broom"', m.head, 'Bring your wheelbarrow, your strap and your blower or broom');
     else { eq(tag + ': it says YOU BRING', m.head, 'YOU BRING'); eq(tag + ': the exact words', m.sentence, SENTENCE); }
     ok(tag + ': no em dash', !/—|–/.test(m.text), m.text);
-    eq(tag + ': no button or link in it, only the two tick boxes (the wheelbarrow and the strap)', [m.controls, m.boxes], [0, 2]);
+    eq(tag + ': no button or link in it, only the three tick boxes (the wheelbarrow, the strap, the blower or broom)', [m.controls, m.boxes], [0, 3]);
     ok(tag + ': readable text', m.fontPx >= (big ? 28 : 14), m.fontPx);
     ok(tag + ': inside the screen', m.inside, m);
     ok(tag + ': no sideways scroll', !m.hScroll, { hScroll: m.hScroll, vw: m.vw, wide: m.wide });

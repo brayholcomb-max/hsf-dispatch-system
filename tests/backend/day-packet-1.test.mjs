@@ -79,7 +79,7 @@ const facts = (over = {}) => ({
   ok('LYLE: when he must arrive, the first driver, later arrivals', /Be at the barn by 7:15 AM, when Lowell arrives\./.test(j) &&
     /First driver: Lowell 7:15 AM\. Later: Wren 8:00 AM\./.test(j), j);
   ok('LYLE: loading order and one truck in the barn', /Loading order: Lowell, then Wren\. One truck in the barn at a time; the others park clear\./.test(j), j);
-  ok('LYLE: what drivers handle themselves', /Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow and strap\./.test(j), j);
+  ok('LYLE: what drivers handle themselves', /Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow, strap and blower or broom\./.test(j), j);
   ok('LYLE: owner-out is the end of the last load at the barn', /You are out of the barn 11:05 AM, after the last load at the barn\./.test(j) && p.texts.LYLE.owner_out.at === '11:05 AM', j);
   ok('LYLE: the reload before he is out, and the pile to stage', /Reloads before you are out: Lowell 10:40 AM: stage 210 pieces at the barn\./.test(j), j);
   ok('LYLE: expected returns', /Back at the barn: Wren 12:05 PM, Lowell 1:20 PM\./.test(j), j);
@@ -177,8 +177,11 @@ console.log('\n== LYLE: reload piles away from the barn, and only the true excep
   eq('the Operator panel still names every gap with its owner', exc.drivers.map((d) => d.blockers.map((b) => b.label + ':' + b.owner)),
     [['ROUTE NOT DOWNLOADED:LYLE', 'TRUCK CAPACITY UNKNOWN:BRAY'], ['WORK WINDOW NOT ACCEPTED:LYLE']]);
   eq('"To watch" is today\'s status, not the plan: it never changes the fingerprint', exc.texts.LYLE.fingerprint, buildDayPacket(facts()).texts.LYLE.fingerprint);
-  const today = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }] }));
+  const today = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'BLOWER_BROOM', state: 'CONFIRMED' }] }));
   ok('on the day, unconfirmed gear is a Lyle exception; confirmed gear is silent', /To watch: Wren: required gear unconfirmed\./.test(today.texts.LYLE.text), today.texts.LYLE.text);
+  /* owner 2026-10-24: the blower or broom is on the same level. Wheelbarrow and strap without it is still unconfirmed. */
+  const twoOnly = buildDayPacket(facts({ isToday: true, gear: [{ driver_id: 'drv_a', item_key: 'STRAPS', state: 'CONFIRMED' }, { driver_id: 'drv_a', item_key: 'WHEELBARROW', state: 'CONFIRMED' }] }));
+  ok('  wheelbarrow and strap without the blower or broom is still unconfirmed gear', /Lowell: required gear unconfirmed/.test(twoOnly.texts.LYLE.text), twoOnly.texts.LYLE.text);
   const one = buildDayPacket(facts({ plan: { ...facts().plan, assignments: [A()] } }));
   ok('one driver: no loading order is invented', !/loads first/.test(one.texts.DRIVER_GROUP.text) && /^One truck in the barn at a time\.$/m.test(one.texts.LYLE.text), one.texts.LYLE.text);
 }

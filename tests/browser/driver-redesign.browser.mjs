@@ -143,18 +143,22 @@ try {
   ok('  the barn time in its box', /Be at the barn by \d/.test(s.text), s.text.slice(0, 200));
   ok('  your stops: the customer, the town', /Your stops/.test(s.text) && s.text.indexOf(NAME) !== -1 && /Dawsonville/.test(s.text), s.text.slice(0, 400));
   const gearRows = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear="youbring"] [data-gear-item]'), function (l) { return [l.getAttribute('data-gear-item'), l.querySelector('.rd-tick-txt').textContent.trim()]; }))`));
-  eq('  only the wheelbarrow and the strap (the leaf blower tick is gone)', gearRows, [['barrow', 'My wheelbarrow'], ['strap', 'My strap']]);
-  ok('  "Bring your wheelbarrow and your strap"', /Bring your wheelbarrow and your strap/.test(s.text));
+  /* release-m-2 (owner 2026-10-24): the blower or broom is back, on the same level as the wheelbarrow and the strap. */
+  eq('  the wheelbarrow, the strap and the blower or broom', gearRows, [['barrow', 'My wheelbarrow'], ['strap', 'My strap'], ['blower', 'My blower or broom']]);
+  ok('  "Bring your wheelbarrow, your strap and your blower or broom"', /Bring your wheelbarrow, your strap and your blower or broom/.test(s.text));
   /* driver-walkthrough-fixes-1: a grey button names its action, and says why in one line under it. */
   ok('  the main button is grey "I\'m ready" and says what is missing under it', mainLabel(s) === 'I’m ready' && s.main[s.main.length - 1].off &&
-    J(s.why) === J(['Tick both first: your wheelbarrow and your strap.']), s);
+    J(s.why) === J(['Tick all three first: your wheelbarrow, your strap and your blower or broom.']), s);
   await click('[data-gear="youbring"] input[data-key="barrow"]'); await wait(400);
   s = await screen();
   ok('  one ticked: still grey, the same reason', mainLabel(s) === 'I’m ready' && s.main[s.main.length - 1].off && s.why.length === 1, s);
   await chrome.screenshot('redesign-D3-prepare-for-tomorrow');
   await click('[data-gear="youbring"] input[data-key="strap"]'); await wait(400);
   s = await screen();
-  ok('  both ticked: "I\'m ready", red', mainLabel(s) === 'I’m ready' && !s.main[s.main.length - 1].off, s.main);
+  ok('  two ticked, no blower or broom: still grey', mainLabel(s) === 'I’m ready' && s.main[s.main.length - 1].off && s.why.length === 1, s);
+  await click('[data-gear="youbring"] input[data-key="blower"]'); await wait(400);
+  s = await screen();
+  ok('  all three ticked: "I\'m ready", red', mainLabel(s) === 'I’m ready' && !s.main[s.main.length - 1].off, s.main);
   noDash('D3', s);
   await click('#actionbar [data-act="rd-ready"]'); await wait(1800);
   s = await screen();
@@ -170,7 +174,7 @@ try {
   await click('#actionbar [data-act="goto-start"]'); await wait(1200);
   s = await screen();
   eq('  the start page asks what is in the truck right now', s.h1, 'In your truck right now?');
-  ok('  the route cannot start until the wheelbarrow and the strap are ticked today (grey, the reason under it)', s.main.length === 1 && s.main[0].off &&
+  ok('  the route cannot start until the wheelbarrow, the strap and the blower or broom are ticked today (grey, the reason under it)', s.main.length === 1 && s.main[0].off &&
     s.main[0].label === 'Start the route' && /^Tick (both|all \d) first\. They have to be in your truck right now\.$/.test(s.why[0] || ''), s);
   /* Owner round 2 (2026-10-22): the whole checklist is in front of him before GO, every item tap-to-check; the two
      required items still decide the button. */
@@ -178,6 +182,7 @@ try {
     (await js(`document.querySelectorAll('#main [data-checklist] .rd-tick').length`)) >= 5, s.text.slice(0, 600));
   await chrome.screenshot('redesign-D4a-start-today');
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
+  ok('  the blower or broom is one of them, beside the wheelbarrow and the strap', ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => startTicks.includes(k)), startTicks);
   for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
   s = await screen();
   ok('  ticked (' + startTicks.join(', ') + '): Start the route is red', s.main.length === 1 && !s.main[0].off && s.main[0].label === 'Start the route', s.main);

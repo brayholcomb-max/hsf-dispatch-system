@@ -102,6 +102,8 @@ try {
   await click('#actionbar [data-act="goto-checkapp"]'); await wait(600);
   await click('[data-gear="youbring"] input[data-key="barrow"]'); await wait(300);
   await click('[data-gear="youbring"] input[data-key="strap"]'); await wait(300);
+  /* release-m-2 (owner 2026-10-24): the blower or broom is the third, on the same level. */
+  await click('[data-gear="youbring"] input[data-key="blower"]'); await wait(300);
   await click('#actionbar [data-act="rd-ready"]'); await wait(1500);
   h = await home();
   eq('  prepared: You\'re set for <day>', h.h1, 'You’re set for ' + dayName(D1) + '.');
@@ -128,7 +130,7 @@ try {
   await chrome.screenshot('prepare-card-later-today');
   await click('#actionbar [data-act="goto-start"]'); await wait(1500);
   const ticks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return [b.getAttribute('data-key'), b.getAttribute('aria-pressed')]; }))`));
-  ok('  ticked days early, Start today still asks the wheelbarrow, the strap and the meter fresh', ticks.length >= 3 && ticks.every((t) => t[1] === 'false'), ticks);
+  ok('  ticked days early, Start today still asks the wheelbarrow, the strap, the blower or broom and the meter fresh', ticks.length >= 4 && ticks.every((t) => t[1] === 'false'), ticks);
   await setToday(null);
 } catch (err) {
   failures++;

@@ -213,12 +213,14 @@ try {
   const list = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-checklist] .rd-tick'), function (b) { return [b.getAttribute('data-key'), b.innerText.trim()]; }))`));
   ok('  Prepare shows the rest of HSF\'s checklist, every item tap-to-check (' + list.length + ')', list.length >= 6 &&
     ['FUEL', 'PHONE', 'WATER', 'GLOVES_BOOTS', 'HSF_SHIRT'].every((k) => list.some((x) => x[0] === k)), list);
-  ok('  with the two must items (wheelbarrow, strap) above it', (await js(`document.querySelectorAll('[data-gear="youbring"] [data-gear-item]').length`)) === 2);
+  /* release-m-2 (owner 2026-10-24): the blower or broom is the third must item, not on the optional list. */
+  ok('  with the three must items (wheelbarrow, strap, blower or broom) above it', (await js(`document.querySelectorAll('[data-gear="youbring"] [data-gear-item]').length`)) === 3 &&
+    !list.some((x) => x[0] === 'BLOWER_BROOM'), list);
   await snap('prepare-checklist');
   await click('[data-checklist] .rd-tick[data-key="FUEL"]'); await wait(1500);
   const rdy = await api('/api/driver/readiness?date=' + DAY, { token });
   eq('  a tap is recorded on HSF\'s list', ((rdy.data.items || []).find((i) => i.key === 'FUEL') || {}).state, 'CONFIRMED');
-  ok('  "I\'m ready" still waits for the wheelbarrow and the strap only', await js(`!!document.querySelector('#actionbar [data-act="rd-ready"][disabled]')`));
+  ok('  "I\'m ready" still waits for the wheelbarrow, the strap and the blower or broom only', await js(`!!document.querySelector('#actionbar [data-act="rd-ready"][disabled]')`));
   await render('#/help'); await wait(300);
   ok('  Help points to it', /It is on Prepare and on Start today/.test(await text()));
   await click('[data-act="goto-checklist"]'); await wait(500);
@@ -230,7 +232,7 @@ try {
   ok('  Start today shows the checklist inline, tap to check', (await js(`document.querySelectorAll('[data-checklist] .rd-tick').length`)) >= 6 &&
     !(await js(`!!document.querySelector('[data-act="goto-readiness"] .rd-row-txt') && /The rest of the checklist/.test(document.querySelector('[data-start-more]').innerText)`)));
   for (const k of ['PHONE', 'WATER', 'GLOVES_BOOTS', 'HSF_SHIRT']) { await click('[data-checklist] .rd-tick[data-key="' + k + '"]'); await wait(700); }
-  ok('  every optional item ticked: the route still cannot start without the wheelbarrow, strap and meter', await js(`!!document.querySelector('#actionbar [data-act="start-route-now"][disabled]')`));
+  ok('  every optional item ticked: the route still cannot start without the wheelbarrow, strap, blower or broom and meter', await js(`!!document.querySelector('#actionbar [data-act="start-route-now"][disabled]')`));
   await snap('start-today-checklist');
   const must = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
   for (const k of must) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }

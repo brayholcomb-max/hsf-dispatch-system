@@ -80,30 +80,32 @@ console.log('\n== one start checklist: an SOP item that is a server fact is aske
   /* release-c gear (owner 2026-10-17): the "you do not leave" half is now the red must line over the wheelbarrow and strap. */
   /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING (its tick went 10/18,
      the words still named it), and the red line says "means", not an equals sign. */
-  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.');
-  ok('  and never names the leaf blower', !/blower/i.test((sop.YOU_BRING || {}).text || ''));
-  eq('  and the red line over the two is the owner\'s plain words', (sop.YOU_BRING || {}).must, 'No wheelbarrow or strap means you can\u2019t drive');
-  eq('  the wheelbarrow and the strap are the must items, and the only ones', ((sop.YOU_BRING || {}).items || []).map((i) => !!i.must), [true, true]);
+  /* release-m-2 (owner 2026-10-24: "Make sure bringing a blower/broom is on the same level as bringing a strap and
+     wheelbarrow. Those are all three very important."): the blower or broom is back, as the third must item. */
+  eq('the YOU BRING sentence is the owner\'s words', (sop.YOU_BRING || {}).text, 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap and your own leaf blower or broom.');
+  eq('  and the red line over the three is the owner\'s plain words', (sop.YOU_BRING || {}).must, 'No wheelbarrow, strap or blower/broom means you can\u2019t drive');
+  eq('  the wheelbarrow, the strap and the blower or broom are all must items', ((sop.YOU_BRING || {}).items || []).map((i) => !!i.must), [true, true, true]);
   eq('  headed YOU BRING', (sop.YOU_BRING || {}).title, 'YOU BRING');
   ok('  no em dash', !/[\u2014\u2013]/.test((sop.YOU_BRING || {}).text || ''));
   const gear = ['barrow', 'strap', 'cleanup'].map((id) => sop.START_CHECKLIST.filter((i) => i.id === id)[0] || {});
-  ok('  the three checklist items it matches are still there: in my truck right now (asked today), and leaf blower OR broom',
-    gear[0].text === 'Wheelbarrow is in my truck right now' && gear[1].text === 'Strap is in my truck right now' && gear[0].today === true &&
-    gear[1].today === true && /leaf blower OR broom/.test(gear[2].text || ''), gear.map((g) => g.text));
+  ok('  the three checklist items it matches are there, all three in my truck right now (asked today)',
+    gear[0].text === 'Wheelbarrow is in my truck right now' && gear[1].text === 'Strap is in my truck right now' &&
+    gear[2].text === 'Blower or broom is in my truck right now' && gear.every((g) => g.today === true && g.required === true && g.stage === 'barn') &&
+    /leaf blower OR broom/.test(gear[2].hint || ''), gear.map((g) => g.text));
   /* Driver 4.20.10: the notice is a check-off. Three tick boxes, the owner's plain words, in the SOP data. */
-  eq('the YOU BRING check-off has two tick boxes with the exact labels',
+  eq('the YOU BRING check-off has three tick boxes with the exact labels',
     ((sop.YOU_BRING || {}).items || []).map((i) => i.text),
-    ['I have my own wheelbarrow', 'I have my own tie-down strap']);
+    ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have my own leaf blower or broom']);
   ok('  no em dash in them', ((sop.YOU_BRING || {}).items || []).every((i) => !/[\u2014\u2013]/.test(i.text)));
   /* START TODAY is already the required check-off for the same three, on the server departure list. */
   const byKey = Object.fromEntries(DEPARTURE_ITEMS.map((i) => [i.key, i]));
   /* driver-redesign-1 (owner's decision 2026-10-18): the departure list requires exactly what START TODAY asks,
-     plus the system LOAD CHECKED; the blower or broom and the rest stay on the list, optional. */
-  ok('START TODAY\'s departure list requires the wheelbarrow, the strap and the moisture meter (none optional)',
-    ['WHEELBARROW', 'STRAPS', 'MOISTURE_METER'].every((k) => byKey[k] && !byKey[k].optional));
-  ok('  the blower or broom is still on the list, optional', !!byKey.BLOWER_BROOM && byKey.BLOWER_BROOM.optional === true);
-  eq('  and asks all three fresh at the barn', [byKey.WHEELBARROW.label, byKey.STRAPS.label, !!byKey.WHEELBARROW.today_only, !!byKey.STRAPS.today_only, !!byKey.MOISTURE_METER.today_only],
-    ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', true, true, true]);
+     plus the system LOAD CHECKED; the rest stay on the list, optional. Since 2026-10-24 the blower or broom is required. */
+  ok('START TODAY\'s departure list requires the wheelbarrow, the strap, the blower or broom and the moisture meter (none optional)',
+    ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM', 'MOISTURE_METER'].every((k) => byKey[k] && !byKey[k].optional));
+  eq('  and asks all four fresh at the barn', [byKey.WHEELBARROW.label, byKey.STRAPS.label, byKey.BLOWER_BROOM.label,
+    !!byKey.WHEELBARROW.today_only, !!byKey.STRAPS.today_only, !!byKey.BLOWER_BROOM.today_only, !!byKey.MOISTURE_METER.today_only],
+    ['Wheelbarrow is in my truck right now', 'Strap is in my truck right now', 'Blower or broom is in my truck right now', true, true, true, true]);
 }
 
 console.log('\n== one departure ==');

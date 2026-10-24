@@ -327,7 +327,7 @@ console.log('\n== 8. migration and labels ==');
   const mig = readFileSync(join(ROOT, 'migrations/0110_address_truth.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig));
   ok('Operator 5.0H.145.0 (promise-arrival-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.145\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
-  ok('Driver 4.26.3 / hsf-driver-v91', /Driver build 4\.26\.3 \/ hsf-driver-v91/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.26.4 / hsf-driver-v92 (release-m-2 follows: the blower or broom)', /Driver build 4\.26\.4 \/ hsf-driver-v92/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

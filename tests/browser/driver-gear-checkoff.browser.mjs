@@ -63,10 +63,13 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 /* release-c gear (owner 2026-10-17): "No strap or cleanup tool means you do not leave" became the red line over the
    wheelbarrow and the strap, "No wheelbarrow or strap = you can’t drive" (driver-gear-must.browser.mjs holds it). */
 /* driver-walkthrough-fixes-1 (owner walkthrough 2026-10-22): the leaf blower is out of YOU BRING; its tick went on 10/18. */
-const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow and your own tie-down strap.';
-const LABELS_PRACTICE = ['I have my own wheelbarrow', 'I have my own tie-down strap'];
-const LABELS_NIGHT = ['My wheelbarrow', 'My strap'];
-const KEYS = ['barrow', 'strap'];
+/* release-m-2 (owner 2026-10-24: "Make sure bringing a blower/broom is on the same level as bringing a strap and
+   wheelbarrow. Those are all three very important."): the blower or broom is the third box, everywhere. */
+const SENTENCE = 'You bring these. HSF does not provide them: your own wheelbarrow, your own tie-down strap and your own leaf blower or broom.';
+const LABELS_PRACTICE = ['I have my own wheelbarrow', 'I have my own tie-down strap', 'I have my own leaf blower or broom'];
+const LABELS_NIGHT = ['My wheelbarrow', 'My strap', 'My blower or broom'];
+const KEYS = ['barrow', 'strap', 'blower'];
+const NEED_ALL = 'OFF I\u2019m ready / Tick all three first: your wheelbarrow, your strap and your blower or broom.';
 const tail = String(Date.now()).slice(-6);
 const NAME_A = 'ZZ Gearcheck A ' + tail, NAME_B = 'ZZ Gearcheck B ' + tail;
 
@@ -130,10 +133,10 @@ async function layout(screen, shot, want) {
       eq(tag + ': it says YOU BRING', m.head, 'YOU BRING');
       eq(tag + ': the exact sentence', m.sentence, SENTENCE);
     }
-    eq(tag + ': two real checkboxes, in order (the wheelbarrow and the strap)', m.rows.map((r) => r.text), m.night ? LABELS_NIGHT : LABELS_PRACTICE);
-    ok(tag + ': they are type checkbox', m.inputs === 2 && m.rows.every((r) => r.type === 'checkbox'), m.rows);
+    eq(tag + ': three real checkboxes, in order (the wheelbarrow, the strap, the blower or broom)', m.rows.map((r) => r.text), m.night ? LABELS_NIGHT : LABELS_PRACTICE);
+    ok(tag + ': they are type checkbox', m.inputs === 3 && m.rows.every((r) => r.type === 'checkbox'), m.rows);
     eq(tag + ': no button, link or other control in the block', m.otherControls, 0);
-    eq(tag + ': ' + want + ' of 2 ticked', m.rows.filter((r) => r.checked).length, want);
+    eq(tag + ': ' + want + ' of 3 ticked', m.rows.filter((r) => r.checked).length, want);
     ok(tag + ': each row is a big tap target (60px and a 28px box)', m.rows.every((r) => r.h >= 56 && r.boxW >= 28 && r.boxH >= 28), m.rows);
     ok(tag + ': each row is on screen and tappable', m.rows.every((r) => r.inside && r.tappable), m.rows.filter((r) => !(r.inside && r.tappable)).map((r) => ({ t: r.text.slice(0, 12), cover: r.cover, inside: r.inside })));
     ok(tag + ': readable', m.sentenceFs >= (big ? 28 : 14) && m.rows.every((r) => r.fs >= (big ? 28 : 14)), { s: m.sentenceFs, rows: m.rows.map((r) => r.fs) });
@@ -225,7 +228,7 @@ try {
   }
   eq('the route is on the phone: one stop', Number(await ev(`HSFApp.getShift().stops.length`)), 1);
   /* setup was long ago: finished (so Home is not blocked) but the ticks are about another date */
-  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(A)}, items: { barrow: true, strap: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true })); return 1; })()`);
+  await ev(`(function(){ localStorage.setItem(${J(GEAR_KEY)}, JSON.stringify({ driver: ${J(A)}, items: { barrow: true, strap: true, blower: true }, on: '2000-01-01', 'for': '2000-01-01', setup: true })); return 1; })()`);
   const runCheck = async () => {
     await ev(`(function(){ var b = document.querySelector('[data-act="run-app-check"]'); if (b) b.click(); return !!b; })()`);
     await wait(4500);
@@ -240,35 +243,41 @@ try {
   };
   await ev(`location.hash = '#/checkapp'`); await wait(900);
   eq('Prepare for tomorrow is open', await hash(), '#/checkapp');
-  eq('the ticks are empty for this date', await ticked(), [false, false]);
+  eq('the ticks are empty for this date', await ticked(), [false, false, false]);
   await ev(`HSF.shared.reportReadiness()`); await wait(2500);
   let v = await verdict();
-  ok('with nothing ticked the button is grey and says what is missing', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
+  ok('with nothing ticked the button is grey and says what is missing', v === NEED_ALL, v);
   let rc = await receipt();
   ok('  the receipt Lyle reads says the driver has not ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') !== -1, rc && rc.reason_codes);
   await layout('Prepare for tomorrow, nothing ticked', 'tomorrow-unticked', 0);
   await tick('barrow');
   v = await verdict();
-  ok('one tick: still grey, same words', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
+  ok('one tick: still grey, same words', v === NEED_ALL, v);
   await tick('strap');
   v = await verdict();
-  ok('both ticked: I\'m ready, red', v === 'ON I\u2019m ready', v);
-  await layout('Prepare for tomorrow, both ticked', 'tomorrow-ticked', 2);
+  ok('wheelbarrow and strap without the blower or broom: still grey, same words', v === NEED_ALL, v);
+  await ev(`HSF.shared.reportReadiness()`); await wait(2500);
+  rc = await receipt();
+  ok('  and the receipt Lyle reads still says the driver has not ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') !== -1, rc && rc.reason_codes);
+  await tick('blower');
+  v = await verdict();
+  ok('all three ticked: I\'m ready, red', v === 'ON I\u2019m ready', v);
+  await layout('Prepare for tomorrow, all three ticked', 'tomorrow-ticked', 3);
   for (let i = 0; i < 10; i++) { rc = await receipt(); if (rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') === -1) break; await wait(1000); }
   ok('  and the receipt now says the driver ticked', !!rc && rc.reason_codes.indexOf('GEAR_NOT_CONFIRMED') === -1, rc && rc.reason_codes);
   await chrome.goto(API + '/#/checkapp'); await wait(1800);
-  eq('the ticks are still there after the app is closed and opened', await ticked(), [true, true]);
+  eq('the ticks are still there after the app is closed and opened', await ticked(), [true, true, true]);
 
   console.log('\n== (b2) a new date starts unticked ==');
   await ev(`(function(){ window.__realToday = HSFBusinessDate.today; HSFBusinessDate.today = function () { return ${J(DAY2)}; };
     var r = HSFApp.getShift().sharedRoute; r.routeDate = ${J(DAY2)}; HSFApp.render(); return 1; })()`);
   await wait(500);
-  eq('next route date: both are empty again', await ticked(), [false, false]);
+  eq('next route date: all three are empty again', await ticked(), [false, false, false]);
   v = await verdict();
-  ok('  and the button is grey again', v === 'OFF I\u2019m ready / Tick both first: your wheelbarrow and your strap.', v);
+  ok('  and the button is grey again', v === NEED_ALL, v);
   for (const k of KEYS) await tick(k);
   v = await verdict();
-  ok('  ticking the two for the new date gives I\'m ready', v === 'ON I\u2019m ready', v);
+  ok('  ticking the three for the new date gives I\'m ready', v === 'ON I\u2019m ready', v);
   await ev(`(function(){ HSFBusinessDate.today = window.__realToday; var r = HSFApp.getShift().sharedRoute; r.routeDate = ${J(DAY)}; HSFApp.render(); return 1; })()`);
   await wait(400);
 
@@ -278,8 +287,10 @@ try {
   const start = await bodyText();
   ok('the barn list has "Wheelbarrow is in my truck right now"', /Wheelbarrow is in my truck right now/.test(start), start.slice(0, 500));
   ok('  and "Strap is in my truck right now"', /Strap is in my truck right now/.test(start), start.slice(0, 500));
+  ok('  and "Blower or broom is in my truck right now"', /Blower or broom is in my truck right now/.test(start), start.slice(0, 500));
   eq('  and the night-before tick boxes are NOT repeated there', Number(await ev(`document.querySelectorAll('[data-gear="youbring"]').length`)), 0);
-  ok('  the two rows stand out (the owner\'s "can\'t drive" pair)', Number(await ev(`document.querySelectorAll('#main [data-gear="barn"] .rd-tick--standout').length`)) >= 2);
+  ok('  the three rows stand out (the owner\'s "can\'t drive" three)', Number(await ev(`document.querySelectorAll('#main [data-gear="barn"] .rd-tick--standout').length`)) >= 3);
+  eq('  the blower or broom is not repeated in the rest of the checklist', Number(await ev(`document.querySelectorAll('#main [data-checklist] [data-key="BLOWER_BROOM"]').length`)), 0);
   /* Owner round 2 (2026-10-22): the whole checklist is in front of him before GO, tap-to-check, below the two that decide it. */
   ok('  the rest of the departure checklist is on the page too, tap each one (owner round 2)', /The rest of the checklist/.test(start) &&
     Number(await ev(`document.querySelectorAll('#main [data-checklist] .rd-tick').length`)) >= 5, start.slice(0, 500));
@@ -291,7 +302,7 @@ try {
   await ev(`location.hash = '#/help'`); await wait(600);
   await ev(`document.querySelector('[data-act="goto-practice"]').click()`); await wait(800);
   eq('Practice Mode is open', await hash(), '#/practice');
-  eq('the two ticks are at the start, empty', await ticked(), [false, false]);
+  eq('the three ticks are at the start, empty', await ticked(), [false, false, false]);
   const rowsOff = JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="practice-start"]'), function(b){ return !!b.disabled; }))`));
   ok('every scenario is switched off', rowsOff.length >= 4 && rowsOff.every(Boolean), rowsOff);
   ok('  with one line saying what to do', Number(await ev(`document.querySelectorAll('[data-gear="practice-hint"]').length`)) === 1);
@@ -301,8 +312,8 @@ try {
   await layout('Practice Mode start, nothing ticked', 'practice-unticked', 0);
   for (const k of KEYS) await tick(k);
   const rowsOn = JSON.parse(await ev(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="practice-start"]'), function(b){ return !!b.disabled; }))`));
-  ok('both ticked: the scenarios are on', rowsOn.length >= 4 && rowsOn.every((x) => !x), rowsOn);
-  await layout('Practice Mode start, both ticked', 'practice-ticked', 2);
+  ok('all three ticked: the scenarios are on', rowsOn.length >= 4 && rowsOn.every((x) => !x), rowsOn);
+  await layout('Practice Mode start, all three ticked', 'practice-ticked', 3);
   await ev(`document.querySelector('[data-act="practice-start"][data-scenario="typical"]').click()`); await wait(900);
   ok('a scenario now starts', (await hash()) !== '#/practice', await hash());
   await ev(`location.hash = '#/practice'`); await wait(500);
@@ -323,16 +334,16 @@ try {
   ok('the name list still has A under his id', await pickDriver(A));
   ok('the phone is paired as A again', await pairedAs(A));
   await ev(`location.hash = '#/checkapp'`); await wait(800);
-  eq('same driver: his two ticks are still there', await ticked(), [true, true]);
+  eq('same driver: his three ticks are still there', await ticked(), [true, true, true]);
   await unpair();
   await ev(`location.hash = '#/setup'`); await wait(1500);
   ok('the name list has B under his id', await pickDriver(B));
   ok('the phone is paired as B', await pairedAs(B));
   await wait(1000);
   await ev(`location.hash = '#/checkapp'`); await wait(900);
-  eq('a different driver is asked again: nothing ticked for him', await ticked(), [false, false]);
+  eq('a different driver is asked again: nothing ticked for him', await ticked(), [false, false, false]);
   for (const k of KEYS) await tick(k);
-  eq('  after his two ticks the record is his', (await recorded() || {}).driver, B);
+  eq('  after his three ticks the record is his', (await recorded() || {}).driver, B);
 } catch (e) {
   failures++; console.log('FAIL suite threw: ' + (e && e.stack || e));
 } finally {

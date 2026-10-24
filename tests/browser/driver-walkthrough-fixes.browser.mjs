@@ -154,7 +154,8 @@ try {
   s = await screen();
   ok('  never "CORE PRACTICE (REQUIRED)", never "required"', !/CORE PRACTICE/i.test(s.text) && !/required/i.test(s.text), s.text.slice(0, 900));
   ok('  neutral words instead: Start with these', /Start with these/i.test(s.text));
-  ok('  YOU BRING says the wheelbarrow and the strap, no leaf blower', /your own wheelbarrow and your own tie-down strap\./.test(s.text) && !/blower/i.test(s.text.split('Start with these')[0]), s.text.slice(0, 500));
+  /* release-m-2 (owner 2026-10-24): the blower or broom is back in YOU BRING, on the same level. */
+  ok('  YOU BRING says the wheelbarrow, the strap and the blower or broom', /your own wheelbarrow, your own tie-down strap and your own leaf blower or broom\./.test(s.text), s.text.slice(0, 500));
   ok('  and no equals sign as a word', !/strap = you/.test(s.text));
   ok('  the practice banner has no em dash', !/—/.test(await js(`document.getElementById('practicebar').textContent`)));
   await snap('05-practice-menu');
@@ -163,7 +164,7 @@ try {
      3, 9, 10. A practice stop, walked through the real controls
      ====================================================================================================== */
   console.log('\n== 10. a practice stop: the step total never moves ==');
-  await js(`(function(){ localStorage.setItem('hsf_driver_gear_v1', JSON.stringify({ driver: '', items: { barrow: true, strap: true }, on: '', 'for': '', setup: true })); return 1; })()`);
+  await js(`(function(){ localStorage.setItem('hsf_driver_gear_v1', JSON.stringify({ driver: '', items: { barrow: true, strap: true, blower: true }, on: '', 'for': '', setup: true })); return 1; })()`);
   await render('#/practice'); await wait(500);
   await js(SPY);
   eq('  the typical delivery starts', await click('[data-act="practice-start"][data-scenario="typical"]'), 'OK'); await wait(800);
@@ -334,7 +335,7 @@ try {
   await render('#/start'); await wait(1000);
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
   s = await screen();
-  ok('  Start today: the grey button names its action and says why under it', mainLabel(s) === 'Load the truck' && s.main[s.main.length - 1].off && /Tick all 3 first/.test(s.why[0] || ''), s);
+  ok('  Start today: the grey button names its action and says why under it', mainLabel(s) === 'Load the truck' && s.main[s.main.length - 1].off && /Tick all 4 first/.test(s.why[0] || ''), s);
   for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
   eq('  Load the truck', await click('#actionbar [data-act="start-route-now"]'), 'OK'); await wait(1500);
 

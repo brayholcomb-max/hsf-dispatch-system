@@ -143,7 +143,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.3';
+  var APP_BUILD = 'Driver build 4.26.4';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2632,10 +2632,11 @@
      for exactly that route day), so every new date starts unticked. */
   var GEAR_KEY = 'hsf_driver_gear_v1';
   var gearMem = null, gearNoStore = false;
-  /* THE TWO THAT DECIDE WHETHER HE CAN DRIVE (driver-redesign-1). The design took the leaf blower or broom
-     tick off Prepare for tomorrow: the wheelbarrow and the strap are the owner's "can't drive without" pair
-     (10/17), and they are what every check reads now. The blower or broom is still on the departure checklist
-     (Help) and still in the SOP. */
+  /* THE THREE THAT DECIDE WHETHER HE CAN DRIVE (owner 2026-10-24: "Make sure bringing a blower/broom is on the same
+     level as bringing a strap and wheelbarrow. Those are all three very important."). driver-redesign-1 had taken the
+     leaf blower or broom tick off Prepare for tomorrow; it is back as the third `must` item (sop-data.js YOU_BRING),
+     so every check that reads the must items (setup, Practice, Prepare for tomorrow, the receipt's
+     GEAR_NOT_CONFIRMED) now needs all three. */
   function gearItemDefs() {
     var y = (window.HSF && HSF.YOU_BRING) || null;
     return ((y && y.items) || []).filter(function (it) { return !!it.must; });
@@ -2689,10 +2690,10 @@
   /* Did this phone's driver confirm the gear for this date? Read by the shared layer for the receipt. */
   function gearConfirmedFor(date) { return gearAll('night', date || readinessDate()); }
 
-  /* NO WHEELBARROW OR STRAP = YOU CAN'T DRIVE (owner 2026-10-17, after Bowman reached the barn with no
-     wheelbarrow). The `must` items (wheelbarrow, strap) come first, big and red, under the owner's plain
-     words; the leaf blower or broom stays, quieter, after them. Still three real checkboxes and nothing
-     else: a tick is a statement, not a commit. */
+  /* NO WHEELBARROW, STRAP OR BLOWER/BROOM MEANS YOU CAN'T DRIVE (owner 2026-10-17, after Bowman reached the barn
+     with no wheelbarrow; the blower or broom joined them 2026-10-24). The `must` items come first, big and red,
+     under the owner's plain words. Still three real checkboxes and nothing else: a tick is a statement, not a
+     commit. */
   function gearMustLine(words) {
     return '<p class="gear-must-line" data-gear="must-line">' + esc(words) + '</p>';
   }
@@ -4778,9 +4779,9 @@
 
   /* ---------- Prepare for tomorrow (D3) ----------
 
-     The barn time, the stops (each opens the order, read only), and the two things that decide whether he can
-     drive: his wheelbarrow and his strap. The leaf blower tick is gone from here (it is still on the departure
-     checklist, on Help). "I'm ready" also runs the phone check quietly; Home speaks up only if it failed. */
+     The barn time, the stops (each opens the order, read only), and the three things that decide whether he can
+     drive: his wheelbarrow, his strap and his blower or broom (owner 2026-10-24: all three on the same level).
+     "I'm ready" also runs the phone check quietly; Home speaks up only if it failed. */
   Screens.checkapp = function () {
     if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() && HSF.shared.loadReadiness) {
       HSF.shared.loadReadiness(readinessDate());
@@ -4816,7 +4817,7 @@
         dayTruckRow(d),
         shift.stops.length ? '<p class="rd-label" style="margin-top:6px">Your stops</p>' : '',
         stopsHtml,
-        '<p class="rd-strong" style="margin-top:4px" data-gear="must-line">Bring your wheelbarrow and your strap</p>',
+        '<p class="rd-strong" style="margin-top:4px" data-gear="must-line">Bring your wheelbarrow, your strap and your blower or broom</p>',
         '<div data-gear="youbring" class="rd-ticks">' + defs.map(function (it) {
           var on = !!ticks[it.id];
           return '<label class="rd-tick' + (on ? ' is-on' : '') + '" data-gear-item="' + esc(it.id) + '">' +
@@ -4827,19 +4828,20 @@
         }).join('') + '</div>',
         y.must ? '<p class="rd-sub small">' + esc(y.must) + '.</p>' : '',
         rdChecklistHtml('Also bring (tap each one)'),
-        '<p class="rd-sub small" data-meter-note="1">The moisture meter is handed to you at the barn. You tick it there, with the wheelbarrow and the strap.</p>'
+        '<p class="rd-sub small" data-meter-note="1">The moisture meter is handed to you at the barn. You tick it there, with the wheelbarrow, the strap and the blower or broom.</p>'
       ]),
       /* Never "ready" on evidence it does not have: with no route on the phone there is nothing to be ready for. */
       actionbar: rdMain('I’m ready', 'rd-ready', null, !allOn || !truth.hasRoute,
         !truth.hasRoute ? 'Your route is not on this phone yet.'
-          : (defs.length === 2 ? 'Tick both first: your wheelbarrow and your strap.' : 'Tick them all first.'))
+          : (defs.length === 3 ? 'Tick all three first: your wheelbarrow, your strap and your blower or broom.' : 'Tick them all first.'))
     };
   };
 
   /* ---------- Start today (the gear check before the route) ----------
 
-     Asked fresh at the barn on the route's morning, as the owner ruled (10/17: no wheelbarrow or strap = you
-     can't drive): a tick from last night does not count. These two are the server's WHEELBARROW and STRAPS rows
+     Asked fresh at the barn on the route's morning, as the owner ruled (10/17: no wheelbarrow or strap means you
+     can't drive; 10/24: the blower or broom on the same level): a tick from last night does not count. These are the
+     server's WHEELBARROW, STRAPS and BLOWER_BROOM rows (with the moisture meter)
      (Lyle sees them), or this phone's own when it has no list. On a one-load day the load itself is the third
      tick, because it is what tells every stop there is enough wood on the truck. Fuel, water, the shirt and the
      rest of the departure checklist are on Help. */
@@ -4865,10 +4867,11 @@
     return rows;
   }
   /* THE WHOLE CHECKLIST, IN FRONT OF HIM (owner walkthrough round 2, 2026-10-22: Help's "prepare" only said strap and
-     wheelbarrow). Every other item on HSF's departure list (fuel, phone and charger, water, gloves and boots, blower or
-     broom, weather gear, the HSF shirt, location sharing), each a tap-to-check recorded on that list (rdy-toggle). They
-     are the list's optional items, so they never hold the truck: what blocks leaving is unchanged (rdBarnGearOk: the
-     wheelbarrow, the strap and the moisture meter, asked fresh at the barn; the server refuses the same). */
+     wheelbarrow). Every other item on HSF's departure list (fuel, phone and charger, water, gloves and boots,
+     weather gear, the HSF shirt, location sharing), each a tap-to-check recorded on that list (rdy-toggle). They
+     are the list's optional items, so they never hold the truck: what blocks leaving is rdBarnGearOk (the
+     wheelbarrow, the strap, the blower or broom and the moisture meter, asked fresh at the barn; the server refuses
+     the same). */
   function rdChecklistRows() {
     if (!departureListOn()) {
       return SOP.START_CHECKLIST.filter(function (i) { return !i.today && i.id !== 'load' && i.stage === 'pre'; }).map(function (i) {
@@ -5409,13 +5412,14 @@
     var hit = SOP.START_CHECKLIST.filter(function (i) { return i.departure === key && i.required && i.hint; })[0];
     return hit ? hit.hint : '';
   }
-  var DEPARTURE_AT_BARN = { HSF_SHIRT: 1, MOISTURE_METER: 1, LOCATION: 1, WHEELBARROW: 1, STRAPS: 1 };
-  /* IN MY TRUCK RIGHT NOW (owner 2026-10-17). The wheelbarrow and the strap are asked fresh at the barn, in
+  var DEPARTURE_AT_BARN = { HSF_SHIRT: 1, MOISTURE_METER: 1, LOCATION: 1, WHEELBARROW: 1, STRAPS: 1, BLOWER_BROOM: 1 };
+  /* IN MY TRUCK RIGHT NOW (owner 2026-10-17; the blower or broom too since 2026-10-24). The wheelbarrow, the strap
+     and the blower or broom are asked fresh at the barn, in
      START TODAY's red block, and a tick counts only on the business day it was made: one from last night
      (on the server list, or on this phone) is not an answer this morning. The server judges the same
      (readiness.mjs today_only). Both days are read from instants, so a suite that pretends "today" is a
      fixture Saturday still compares a tap with the moment it is now. */
-  var BARN_NOW = { WHEELBARROW: 1, STRAPS: 1, MOISTURE_METER: 1 };
+  var BARN_NOW = { WHEELBARROW: 1, STRAPS: 1, BLOWER_BROOM: 1, MOISTURE_METER: 1 };
   function saidToday(at) {
     var t = Date.parse(at || '');
     if (!isFinite(t)) return true;
@@ -5846,7 +5850,7 @@
         if (departureKnown()) return;
         var rd = readinessData();
         /* THE DEPARTURE CHECK IS START TODAY (driver-redesign-1, owner's decision 2026-10-18). The server's
-           required items are now exactly what START TODAY asks (the wheelbarrow, the strap, the moisture meter)
+           required items are now exactly what START TODAY asks (the wheelbarrow, the strap, the blower or broom, the moisture meter)
            and the system LOAD CHECKED, so after START TODAY this is an ordinary departure. The rest of the list is
            optional, on Help; only what the driver marked missing there goes up as outstanding. A required item
            that is somehow still open (a tick that never landed) is asked about here, and LEAVE ANYWAY stays the
@@ -11540,7 +11544,7 @@
     },
 
     'toggle-start': function (d) {
-      /* A `today` item (wheelbarrow, strap) keeps the day it was ticked, so last night's tick is not this morning's. */
+      /* A `today` item (wheelbarrow, strap, blower or broom) keeps the day it was ticked, so last night's tick is not this morning's. */
       var item = SOP.START_CHECKLIST.filter(function (i) { return i.id === d.key; })[0];
       if (item && item.today) shift.startChecklist[d.key] = localTicked(item) ? false : HSFBusinessDate.today(Date.now());
       else shift.startChecklist[d.key] = !shift.startChecklist[d.key];
@@ -11577,7 +11581,7 @@
         return;
       }
       if (routeDayAhead()) { toast(notYetWords()); return; }
-      /* NO WHEELBARROW OR STRAP = YOU CAN'T DRIVE (owner 2026-10-17). Ticked on START TODAY, fresh, today. */
+      /* NO WHEELBARROW, STRAP OR BLOWER/BROOM MEANS YOU CAN'T DRIVE (owner 2026-10-17, 2026-10-24). Ticked on START TODAY, fresh, today. */
       if (!rdBarnGearOk() && !practiceState.active) { toast('Tick what is in your truck first'); go('start'); return; }
       shift.startRouteSent = true;
       markShiftStarted();
@@ -11849,7 +11853,7 @@
     'rd-ready': function () {
       var date = readinessDate();
       if (!routeTruthNow().hasRoute) { toast(routeMissingWords(routeTruthNow())); return; }
-      if (!gearAll('night', date)) { toast('Tick both first'); return; }
+      if (!gearAll('night', date)) { toast('Tick all three first'); return; }
       var rec = gearRead() || {};
       rec.readyFor = heldRouteDate() || date;
       gearWrite(rec);

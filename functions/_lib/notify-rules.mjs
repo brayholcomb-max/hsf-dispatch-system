@@ -97,7 +97,7 @@ export const NOTIFY_KINDS = [
      strap. Once per driver per day (notification_sends keys it on the route), cleared by itself when his phone
      confirms them (gear-check.mjs). */
   { category: 'DRIVER_GEAR_NOT_CONFIRMED', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
-    label: 'A driver on tomorrow\u2019s route has not confirmed his wheelbarrow and strap (from 7 PM the night before)' },
+    label: 'A driver on tomorrow\u2019s route has not confirmed his wheelbarrow, strap and blower or broom (from 7 PM the night before)' },
   /* ops-lane-1 (owner 2026-10-05): both of them are reminded, whoever acts first wins. Once an
      evening at most, never in quiet hours (reorder-notify.mjs). */
   { category: 'REORDER_DUE', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
@@ -125,7 +125,7 @@ export const DRIVER_NOTIFY_KINDS = [
   { category: 'DRIVER_DAY_BEFORE', audience: 'DRIVER', urgent: false,
     label: 'Driver: the morning before his route day (9 AM), "Tomorrow you\u2019re driving" with his barn time' },
   { category: 'DRIVER_NIGHT_BEFORE', audience: 'DRIVER', urgent: false,
-    label: 'Driver: 7 PM the night before, if he has not done Prepare for tomorrow (wheelbarrow, strap, barn time)' }
+    label: 'Driver: 7 PM the night before, if he has not done Prepare for tomorrow (wheelbarrow, strap, blower or broom, barn time)' }
 ];
 const DRIVER_KIND = new Map(DRIVER_NOTIFY_KINDS.map((k) => [k.category, k]));
 export const isDriverKind = (c) => DRIVER_KIND.has(String(c || ''));

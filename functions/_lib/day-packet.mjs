@@ -120,7 +120,8 @@ export function fingerprintOf(value) {
 }
 
 /* ------------------------------------------------------------------ ONE DRIVER'S FACTS */
-const GEAR_ITEMS = ['STRAPS', 'WHEELBARROW'];
+const GEAR_ITEMS = ['STRAPS', 'WHEELBARROW', 'BLOWER_BROOM'];
+const GEAR_WORDS = { STRAPS: 'the strap', WHEELBARROW: 'the wheelbarrow', BLOWER_BROOM: 'the blower or broom' };
 
 function loadWords(seg) {
   if (!seg) return null;
@@ -179,7 +180,7 @@ export function driverFacts(a, f) {
     const confirmed = new Set((f.gear || []).filter((g) => g.driver_id === a.driver_id && g.state === 'CONFIRMED').map((g) => g.item_key));
     const open = GEAR_ITEMS.filter((k) => !confirmed.has(k));
     if (open.length) blockers.push({ code: 'GEAR', label: 'REQUIRED GEAR UNCONFIRMED', operator: first + ' has not confirmed ' +
-      open.map((k) => (k === 'STRAPS' ? 'the strap' : 'the wheelbarrow')).join(' or ') + ' in the app.', owner: 'LYLE' });
+      open.map((k) => GEAR_WORDS[k]).join(' or ') + ' in the app.', owner: 'LYLE' });
   }
 
   const reloads = segs.filter((s) => s.is_reload).map((r) => {
@@ -257,7 +258,7 @@ function referralWords(lines) {
 
      Tobin: not needed this time, thanks!
 
-     Everything's in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.
+     Everything's in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow, strap and blower or broom.
 
    The barn line keeps its exact shape ("Silas: at the barn 7:00 AM"): pay starts at the barn time the sent text
    told him (told-barn-time.mjs reads that line). "loads first" only when more than one truck loads; a reload
@@ -265,7 +266,10 @@ function referralWords(lines) {
    carries one: enough for a driver to recognise the stop, nothing a stranger reading the chat could use.
    Every driver who said YES for the day and got no route gets one line (owner 10/17: nobody who offered
    time goes unanswered). */
-export const CREW_CLOSING = 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.';
+/* The blower or broom joined the wheelbarrow and the strap on 2026-10-24 (owner: "Those are all three very important").
+   A crew text sent before then ends with the old closing and is still a crew text (isCrewText). */
+export const CREW_CLOSING = 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow, strap and blower or broom.';
+const CREW_CLOSINGS_BEFORE = ['Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.'];
 const CREW_UNIT = /^([^:\n]+): (at the barn|not needed)/;
 export const notNeededLine = (name) => firstName(name) + ': not needed this time, thanks!';
 
@@ -345,7 +349,10 @@ export function driverGroupText(f, drivers, { weather = null } = {}) {
    that drifts ten minutes never re-asks Bray to text anybody (owner 10/17: changes only when something actually
    changes); a new barn time or a stop added, moved or dropped does. Read from the words themselves, so the text
    that was sent (day_packets.text) and the draft are compared the same way. */
-export function isCrewText(text) { return String(text || '').includes(CREW_CLOSING); }
+export function isCrewText(text) {
+  const t = String(text || '');
+  return t.includes(CREW_CLOSING) || CREW_CLOSINGS_BEFORE.some((c) => t.includes(c));
+}
 export function crewUnits(text) {
   const units = new Map();
   for (const block of String(text || '').split(/\n\s*\n/)) {
@@ -411,7 +418,7 @@ export function lyleText(f, drivers, timeline, { weather = null } = {}) {
       '. One truck in the barn at a time; the others park clear.');
   } else lines.push('One truck in the barn at a time.');
   const ex = drivers.filter((d) => d.equipment);
-  lines.push('Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow and strap' +
+  lines.push('Drivers load, count, strap and run the app themselves, and bring their own wheelbarrow, strap and blower or broom' +
     (ex.length ? ' (' + ex.map((d) => d.first_name + ' has ' + equipmentWords(d.equipment) + ' today').join('; ') + ')' : '') + '.');
   const refs = referralLines(f);
   if (refs.length) lines.push('Referrals: ' + referralWords(refs) + '.');
@@ -526,7 +533,7 @@ export async function dayPacketFacts(db, date, { env = null, requestUrl = null, 
          FROM driver_availability WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all()) : none,
     driverIds.length ? rows(db.prepare(
       `SELECT driver_id, item_key, state, confirmed_at FROM driver_readiness
-        WHERE delivery_date = ? AND driver_id IN (${marks}) AND item_key IN ('STRAPS', 'WHEELBARROW')
+        WHERE delivery_date = ? AND driver_id IN (${marks}) AND item_key IN ('STRAPS', 'WHEELBARROW', 'BLOWER_BROOM')
           AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'`).bind(date, ...driverIds).all()) : none,
     driverIds.length ? rows(db.prepare(
       `SELECT driver_id FROM route_departures WHERE delivery_date = ? AND driver_id IN (${marks})`).bind(date, ...driverIds).all()) : none,

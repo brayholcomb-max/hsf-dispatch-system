@@ -69,7 +69,7 @@ const T0 = crew(facts()).text;
     'Warrick: at the barn 7:15 AM.\n1. Silas M. (Ball Ground) around 9:20\n2. Pat L. around 10:40\nDone about 12:05 PM.');
   eq('every driver who said YES and got no route is answered', blocks[3], 'Tobin: not needed this time, thanks!');
   eq('one closing line, exactly the owner’s', blocks[4], CREW_CLOSING);
-  eq('  which is', CREW_CLOSING, 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow and strap.');
+  eq('  which is', CREW_CLOSING, 'Everything\'s in the app. Open it tonight, tap Prepare for tomorrow, bring your wheelbarrow, strap and blower or broom.');
   ok('no em or en dash anywhere, even from a customer’s name', !DASH.test(T0), T0);
   ok('no order id, street or ZIP reaches the chat', !/o[1-5]\b|Zzfixture|Academy|30028|Timber/.test(T0), T0);
   ok('the barn line keeps the shape pay reads ("Silas: at the barn 6:45 AM")', /^Silas: at the barn 6:45 AM\b/m.test(T0) && /^Warrick: at the barn 7:15 AM\b/m.test(T0));
