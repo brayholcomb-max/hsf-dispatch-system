@@ -1,7 +1,7 @@
 /* /api/operator/wood-type — WHICH WOOD IS GOING OUT (wood-type-1, owner 2026-10-24 9 AM).
  *
- * HSF sells normal wood and "Mexican wood" (bigger pieces: a Junior is 190 of them, not 210; a
- * Sophomore 63, not 70; a Freshman 20 either way; the same prices). Most of the first day's orders
+ * HSF sells normal wood and "Mexican wood" (bigger pieces: a Junior is 180 of them, not 210; a
+ * Sophomore 60, not 70; a Freshman 20 either way; the same prices). Most of the first day's orders
  * were Mexican. The owner sets which wood is going out on a day, once, and every order on that day
  * follows it unless the order sheet says otherwise for that one order (see _lib/wood-type.mjs).
  *

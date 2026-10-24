@@ -210,7 +210,7 @@ export async function loadInputs(db, date) {
     }
     /* EACH ORDER'S WOOD (wood-type-1, 2026-10-24): its own, else the day's, else the default, else
        NORMAL — resolved once here, so every planner caller packs a Mexican custom order at
-       pieces / 190 of a Junior and counts a Mexican Junior as 190 pieces. buildOptInput reads it as
+       pieces / 180 of a Junior and counts a Mexican Junior as 180 pieces. buildOptInput reads it as
        `wood_effective`; the raw column stays what the Operator set. */
     const wood = await woodContext(db);
     for (const o of orders) {

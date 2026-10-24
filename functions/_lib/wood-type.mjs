@@ -1,7 +1,7 @@
 /* WHICH WOOD AN ORDER IS (wood-type-1, owner 2026-10-24 9 AM).
  *
- * HSF sells two kinds of firewood now. "Mexican wood" has bigger pieces: a Junior is 190 of them
- * where a normal Junior is 210, the Sophomore 63 where normal is 70, the Freshman 20 either way, and
+ * HSF sells two kinds of firewood now. "Mexican wood" has bigger pieces: a Junior is 180 of them
+ * where a normal Junior is 210, the Sophomore 60 where normal is 70, the Freshman 20 either way, and
  * the prices are the same. The counts live in the standards (standards.mjs, pricing.js
  * packagesForWood); this file answers the other half: WHICH wood a given order is.
  *

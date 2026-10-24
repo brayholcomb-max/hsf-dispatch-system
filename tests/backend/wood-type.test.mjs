@@ -1,17 +1,18 @@
 /* TWO KINDS OF WOOD (wood-type-1, migration 0111, Operator 5.0H.146.0 / Driver 4.26.5 / v93).
  *
  * Owner, Sat 2026-10-24 9 AM: HSF now sells "Mexican wood" beside its normal wood. Bigger pieces, same
- * pile, same price: a Mexican Junior is 190 pieces (normal 210), a Mexican Sophomore 63 (normal 70), a
+ * pile, same price: a Mexican Junior is 180 pieces (normal 210; owner 11 AM, "more around 180", was 190 at 9 AM),
+ * a Mexican Sophomore 60 (normal 70, the same third of a Junior), a
  * Freshman 20 either way, $295 / $109 / $39. A custom order is priced by the piece, so on the curve of its
- * wood: 190 Mexican pieces = $295, 210 normal pieces = $295. The stopgap that morning was standards rev 2
+ * wood: 180 Mexican pieces = $295, 210 normal pieces = $295. The stopgap that morning was standards rev 2
  * = 190 / 63 / 20 for everything, and the phones (which priced from their own 210) disagreed with it.
  *
  *   1  pricing.js: packagesForWood, the curve endpoints for both woods, prices never move, a one-list
  *      revision is the same for every wood
  *   2  phone and server agree: the phone's chain (seeded wood_pricing -> packagesForWood -> customTotalCents
  *      -> serviceTotalCents) equals priceCountedCustom for both woods, every service, a sweep of counts
- *   3  junior-equivalents and loads: a Mexican Junior is one Junior; 110 Mexican pieces is 110/190; a
- *      counted Mexican Junior is 190 pieces (target 200); the planner input agrees
+ *   3  junior-equivalents and loads: a Mexican Junior is one Junior; 110 Mexican pieces is 110/180; a
+ *      counted Mexican Junior is 180 pieces (target 189); the planner input agrees
  *   4  the migration on a production-shaped database (revs 1 / 2 / 3, rev 3 normal active): rev 4 = MAX + 1 with
  *      both woods at the ACTIVE row's prices and wage, revs 1-3 untouched, no business default written (NORMAL);
  *      the stopgap-active shape and a rev-1 database likewise; on a fresh one nothing
@@ -58,28 +59,30 @@ const NORMAL = { FRESHMAN: { label: 'Freshman', count: 20, price: 39 }, SOPHOMOR
   JUNIOR: { label: 'Junior', count: 210, price: 295 } };
 const STOPGAP = { FRESHMAN: { label: 'Freshman', count: 20, price: 39 }, SOPHOMORE: { label: 'Sophomore', count: 63, price: 109 },
   JUNIOR: { label: 'Junior', count: 190, price: 295 } };
-const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 63 }, JUNIOR: { count: 190 } } };
+const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } } };
 
 console.log('\n== 1. pricing.js: one price list, two woods ==');
 {
   const mx = Pricing.packagesForWood(NORMAL, WC, 'MEXICAN');
-  eq('Mexican counts 20 / 63 / 190', [mx.FRESHMAN.count, mx.SOPHOMORE.count, mx.JUNIOR.count], [20, 63, 190]);
+  eq('Mexican counts 20 / 60 / 180', [mx.FRESHMAN.count, mx.SOPHOMORE.count, mx.JUNIOR.count], [20, 60, 180]);
+  eq('  the Mexican Sophomore is the same third of its Junior as the normal one (photo match)', mx.SOPHOMORE.count / mx.JUNIOR.count, 70 / 210);
   eq('  prices unchanged $39 / $109 / $295', [mx.FRESHMAN.price, mx.SOPHOMORE.price, mx.JUNIOR.price], [39, 109, 295]);
   ok('  the input is not mutated', NORMAL.JUNIOR.count === 210);
   ok('NORMAL is the list itself', Pricing.packagesForWood(NORMAL, WC, 'NORMAL') === NORMAL);
   ok('an unknown wood is NORMAL', Pricing.packagesForWood(NORMAL, WC, 'OAK') === NORMAL);
   ok('a revision with no wood counts is the same for every wood', Pricing.packagesForWood(NORMAL, null, 'MEXICAN') === NORMAL);
-  eq('190 Mexican pieces = $295', Pricing.customTotalCents(190, mx), 29500);
+  eq('180 Mexican pieces = $295', Pricing.customTotalCents(180, mx), 29500);
   eq('210 normal pieces = $295', Pricing.customTotalCents(210, NORMAL), 29500);
-  eq('63 Mexican pieces = $109 (the Sophomore)', Pricing.customTotalCents(63, mx), 10900);
+  eq('60 Mexican pieces = $109 (the Sophomore)', Pricing.customTotalCents(60, mx), 10900);
   eq('70 normal pieces = $109', Pricing.customTotalCents(70, NORMAL), 10900);
   eq('20 pieces = $39 either way', [Pricing.customTotalCents(20, mx), Pricing.customTotalCents(20, NORMAL)], [3900, 3900]);
   const m110 = Pricing.customTotalCents(110, mx), n110 = Pricing.customTotalCents(110, NORMAL);
-  eq('110 Mexican pieces: $109 + 47 x ($186/127)', m110, Pricing.roundHalfUp(10900 + 47 * 18600 / 127));
-  eq('110 normal pieces: $109 + 40 x ($186/140)', n110, Pricing.roundHalfUp(10900 + 40 * 18600 / 140));
+  eq('110 Mexican pieces: $109 + 50 x ($186/120) = $186.50', m110, 18650);
+  eq('110 normal pieces: $109 + 40 x ($186/140) = $162.14', n110, 16214);
   ok('  a Mexican piece is worth more than a normal one (bigger)', m110 > n110, [m110, n110]);
-  eq('above a Junior, the Junior rate of its wood: 380 Mexican = 2 Juniors', Pricing.customTotalCents(380, mx), 59000);
-  eq('Better Value on 170 Mexican pieces: 20 more is a Junior', (Pricing.betterValue(170, mx) || {}).addPieces, 20);
+  eq('above a Junior, the Junior rate of its wood: 360 Mexican = 2 Juniors', Pricing.customTotalCents(360, mx), 59000);
+  eq('  and 190 Mexican pieces is more than a Junior now: 190 x $295/180', Pricing.customTotalCents(190, mx), Pricing.roundHalfUp(190 * 29500 / 180));
+  eq('Better Value on 160 Mexican pieces: 20 more is a Junior', (Pricing.betterValue(160, mx) || {}).addPieces, 20);
   eq('woodMatters: two lists / one list', [Pricing.woodMatters(NORMAL, WC), Pricing.woodMatters(NORMAL, null)], [true, false]);
   eq('normalizeWoodType', ['mexican', ' Normal ', 'x', null].map(Pricing.normalizeWoodType), ['MEXICAN', 'NORMAL', null, null]);
 }
@@ -105,7 +108,7 @@ const ts = '2031-01-01T12:00:00.000Z';
 console.log('\n== 2. phone and server price a counted custom stop the same, in both woods ==');
 const std0 = await getActiveStandards(db);
 {
-  eq('a fresh database seeds rev 1 with both woods', [std0.rev, std0.packages.JUNIOR.count, packagesFor(std0, 'MEXICAN').JUNIOR.count], [1, 210, 190]);
+  eq('a fresh database seeds rev 1 with both woods', [std0.rev, std0.packages.JUNIOR.count, packagesFor(std0, 'MEXICAN').JUNIOR.count], [1, 210, 180]);
   ok('  and the wood matters on it', woodMatters(std0));
   /* The phone's inputs are exactly what the route sends (woodPricingFor), through the seed the phone uses. */
   const seed = stopSeedFromSnapshot({ stop_id: 's', order_id: 'o', wood_type: 'MEXICAN', wood_pricing: woodPricingFor(std0), snapshot: {} });
@@ -116,7 +119,7 @@ const std0 = await getActiveStandards(db);
   let disagree = [];
   for (const wood of ['NORMAL', 'MEXICAN']) {
     for (const [ordered, service, atDoor] of [['STACKED', 'STACKED', false], ['DUMPED', 'DUMPED', false], ['DUMPED', 'STACKED', false], ['STACKED', 'DUMPED', true]]) {
-      for (const n of [1, 7, 19, 20, 21, 40, 62, 63, 64, 69, 70, 71, 110, 150, 189, 190, 191, 209, 210, 211, 250, 400]) {
+      for (const n of [1, 7, 19, 20, 21, 40, 59, 60, 61, 69, 70, 71, 110, 150, 179, 180, 181, 190, 209, 210, 211, 400]) {
         const server = priceCountedCustom(std0, ordered, { custom_pieces: n, service, at_door_dump: atDoor, wood_type: wood }, null).amount_due_cents;
         const p = phone(n, wood, service, atDoor);
         if (server !== p) disagree.push({ wood, ordered, service, n, server, phone: p });
@@ -124,13 +127,15 @@ const std0 = await getActiveStandards(db);
     }
   }
   eq('no disagreement over 2 woods x 4 services x 22 counts', disagree, []);
-  eq('server: 190 Mexican stacked = $295', priceCountedCustom(std0, 'STACKED', { custom_pieces: 190, wood_type: 'MEXICAN' }).amount_due_cents, 29500);
+  eq('server: 180 Mexican stacked = $295', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180, wood_type: 'MEXICAN' }).amount_due_cents, 29500);
   eq('server: 210 normal stacked = $295', priceCountedCustom(std0, 'STACKED', { custom_pieces: 210, wood_type: 'NORMAL' }).amount_due_cents, 29500);
-  eq('server: 190 Mexican pre-selected dumped = $287.62', priceCountedCustom(std0, 'DUMPED', { custom_pieces: 190, wood_type: 'MEXICAN', service: 'DUMPED' }).amount_due_cents, 28762);
-  eq('no wood said: the stop\'s wood (MEXICAN)', priceCountedCustom(std0, 'STACKED', { custom_pieces: 190 }, 'MEXICAN').amount_due_cents, 29500);
-  eq('no wood anywhere: NORMAL', priceCountedCustom(std0, 'STACKED', { custom_pieces: 190 }, null).amount_due_cents,
-    Pricing.customTotalCents(190, NORMAL));
-  const said = priceCountedCustom(std0, 'STACKED', { custom_pieces: 190, wood_type: 'NORMAL' }, 'MEXICAN');
+  eq('server: 180 Mexican pre-selected dumped = $287.62', priceCountedCustom(std0, 'DUMPED', { custom_pieces: 180, wood_type: 'MEXICAN', service: 'DUMPED' }).amount_due_cents, 28762);
+  eq('server: 110 Mexican stacked = $186.50, 110 normal = $162.14', [priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'MEXICAN' }).amount_due_cents,
+    priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'NORMAL' }).amount_due_cents], [18650, 16214]);
+  eq('no wood said: the stop\'s wood (MEXICAN)', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180 }, 'MEXICAN').amount_due_cents, 29500);
+  eq('no wood anywhere: NORMAL', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180 }, null).amount_due_cents,
+    Pricing.customTotalCents(180, NORMAL));
+  const said = priceCountedCustom(std0, 'STACKED', { custom_pieces: 180, wood_type: 'NORMAL' }, 'MEXICAN');
   eq('the driver\'s word wins over the stop\'s: NORMAL, changed at the door', [said.final_wood_type, said.wood_changed_at_door], ['NORMAL', true]);
 }
 
@@ -140,13 +145,13 @@ console.log('\n== 3. junior-equivalents, pieces and the barn count ==');
   eq('a Mexican Junior is one Junior of truck', [juniorEquivalent('JUNIOR', mx), juniorEquivalent('JUNIOR', std0)], [1, 1]);
   eq('a Sophomore is a third either way', [juniorEquivalent('SOPHOMORE', mx), juniorEquivalent('SOPHOMORE', std0)].map((x) => Math.round(x * 1000)), [333, 333]);
   eq('a Senior is three either way', [juniorEquivalent('SENIOR', mx), juniorEquivalent('SENIOR', std0)], [3, 3]);
-  eq('110 Mexican custom pieces = 110/190 JE', juniorEquivalent('CUSTOM', mx, 110), 110 / 190);
+  eq('110 Mexican custom pieces = 110/180 JE', juniorEquivalent('CUSTOM', mx, 110), 110 / 180);
   eq('110 normal custom pieces = 110/210 JE', juniorEquivalent('CUSTOM', std0, 110), 110 / 210);
-  eq('190 Mexican pieces is exactly one Junior of truck', juniorEquivalent('CUSTOM', mx, 190), 1);
-  eq('a counted Mexican Junior is 190 pieces', piecesFor({ package: 'JUNIOR' }, mx), 190);
-  eq('  its barn count target is 200 (190 x 1.05, up)', countTargetPieces(piecesFor({ package: 'JUNIOR' }, mx)), 200);
+  eq('180 Mexican pieces is exactly one Junior of truck', juniorEquivalent('CUSTOM', mx, 180), 1);
+  eq('a counted Mexican Junior is 180 pieces', piecesFor({ package: 'JUNIOR' }, mx), 180);
+  eq('  its barn count target is 189 (180 x 1.05)', countTargetPieces(piecesFor({ package: 'JUNIOR' }, mx)), 189);
   eq('a normal Junior: 210 pieces, target 221', [piecesFor({ package: 'JUNIOR' }, std0), countTargetPieces(210)], [210, 221]);
-  eq('2 Mexican Sophomores + a Freshman = 146 pieces', piecesFor({ items: [{ package: 'SOPHOMORE', quantity: 2 }, { package: 'FRESHMAN', quantity: 1 }] }, mx), 146);
+  eq('2 Mexican Sophomores + a Freshman = 140 pieces', piecesFor({ items: [{ package: 'SOPHOMORE', quantity: 2 }, { package: 'FRESHMAN', quantity: 1 }] }, mx), 140);
   ok('forWood on a plain standards object (tests, old callers) is the object', forWood({ packages: NORMAL }, 'MEXICAN').packages === NORMAL);
 }
 
@@ -174,7 +179,7 @@ console.log('\n== 4. the migration on a production-shaped database ==');
   const r4 = rows[3];
   eq('  rev 4 normal counts 20 / 70 / 210 at the ACTIVE row\'s prices (Junior $305)', (() => { const k = JSON.parse(r4.packages_json);
     return [k.FRESHMAN.count, k.SOPHOMORE.count, k.JUNIOR.count, k.JUNIOR.price, k.SOPHOMORE.price, k.SOPHOMORE.label]; })(), [20, 70, 210, 305, 109, 'Sophomore']);
-  eq('  rev 4 Mexican counts 20 / 63 / 190', JSON.parse(r4.wood_counts_json), WC);
+  eq('  rev 4 Mexican counts 20 / 60 / 180', JSON.parse(r4.wood_counts_json), WC);
   eq('  the active row\'s wage and dump rate carry forward', [r4.driver_hourly_cents, r4.dump_discount_bp], [1750, 300]);
   eq('revs 1, 2 and 3 untouched (one list each)', [rows[0].wood_counts_json, JSON.parse(rows[1].packages_json).JUNIOR.count,
     rows[2].wood_counts_json, JSON.parse(rows[2].packages_json).JUNIOR.price], [null, 190, null, 305]);
@@ -182,9 +187,9 @@ console.log('\n== 4. the migration on a production-shaped database ==');
     p.prepare(`SELECT COUNT(*) AS n FROM operator_settings WHERE key LIKE 'wood_type%'`).get().n, 0);
   const pdb = d1Over(p);
   const a = await getActiveStandards(pdb);
-  eq('  read back: rev 4, normal 210, Mexican 190, Junior $305 for both', [a.rev, a.packages.JUNIOR.count, packagesFor(a, 'MEXICAN').JUNIOR.count,
-    packagesFor(a, 'MEXICAN').JUNIOR.price], [4, 210, 190, 305]);
-  eq('  190 Mexican pieces on rev 4 = the Junior price $305', priceStop(a, { pkg: 'CUSTOM', customPieces: 190, woodType: 'MEXICAN' }).amount_due_cents, 30500);
+  eq('  read back: rev 4, normal 210, Mexican 180, Junior $305 for both', [a.rev, a.packages.JUNIOR.count, packagesFor(a, 'MEXICAN').JUNIOR.count,
+    packagesFor(a, 'MEXICAN').JUNIOR.price], [4, 210, 180, 305]);
+  eq('  180 Mexican pieces on rev 4 = the Junior price $305', priceStop(a, { pkg: 'CUSTOM', customPieces: 180, woodType: 'MEXICAN' }).amount_due_cents, 30500);
   const old = await getStandardsByRev(pdb, 2);
   eq('  a stop stamped rev 2 prices 190 pieces at $295 in either wood (as it did)',
     [priceStop(old, { pkg: 'CUSTOM', customPieces: 190, woodType: 'NORMAL' }).amount_due_cents,
@@ -230,7 +235,7 @@ console.log('\n== 5. which wood: the order, else its day, else the default, else
 
   const g = await call(woodGet, '/api/operator/wood-type?date=' + DAY);
   eq('GET: the day follows the fallback', [g.status, g.data.day.wood_type, g.data.day.source], [200, 'NORMAL', 'FALLBACK']);
-  eq('  and names both woods\' Junior', g.data.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR]), [['NORMAL', 210], ['MEXICAN', 190]]);
+  eq('  and names both woods\' Junior', g.data.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR]), [['NORMAL', 210], ['MEXICAN', 180]]);
   const bad = await call(woodPost, '/api/operator/wood-type', { method: 'POST', body: { date: DAY, wood_type: 'OAK' } });
   eq('an unknown wood is refused', bad.status, 400);
   const noAuth = await call(woodPost, '/api/operator/wood-type', { method: 'POST', auth: 'Bearer nope', body: { date: DAY, wood_type: 'MEXICAN' } });
@@ -271,10 +276,10 @@ const CN = await create([{ package: 'CUSTOM', quantity: 1, custom_pieces: 110 }]
   const sheet = await call(orderGet, '/api/operator/orders/' + C110.id, { params: { orderId: C110.id } });
   eq('the order sheet: Mexican wood, from its day', [sheet.data.pricing.wood.wood_type, sheet.data.pricing.wood.source], ['MEXICAN', 'DAY']);
 
-  const pv = await call(pricePost, '/api/operator/price', { method: 'POST', body: { items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: 190 }],
+  const pv = await call(pricePost, '/api/operator/price', { method: 'POST', body: { items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: 180 }],
     service: 'STACKED', order_id: C110.id } });
-  eq('the price preview for this order: 190 pieces = $295 (Mexican)', [pv.data.amount_due_cents, pv.data.wood_type], [29500, 'MEXICAN']);
-  const pvN = await call(pricePost, '/api/operator/price', { method: 'POST', body: { items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: 190 }],
+  eq('the price preview for this order: 180 pieces = $295 (Mexican)', [pv.data.amount_due_cents, pv.data.wood_type], [29500, 'MEXICAN']);
+  const pvN = await call(pricePost, '/api/operator/price', { method: 'POST', body: { items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: 180 }],
     service: 'STACKED', order_id: C110.id, wood_type: 'NORMAL' } });
   ok('  and with Normal picked on the sheet, less', pvN.data.amount_due_cents < 29500 && pvN.data.wood_type === 'NORMAL', pvN.data);
 
@@ -301,7 +306,7 @@ const stopOf = (oid) => raw.prepare(`SELECT * FROM route_stops WHERE order_id = 
   const inputs = await loadInputs(db, DAY);
   const by = Object.fromEntries(inputs.orders.map((o) => [o.id, o]));
   eq('the planner input: each order\'s wood', [by[C110.id].wood_effective, by[CN.id].wood_effective, by[JR.id].wood_effective], ['MEXICAN', 'NORMAL', 'MEXICAN']);
-  eq('  the Mexican custom is 110/190 of a truck, the normal one 110/210', [by[C110.id].items_je, by[CN.id].items_je], [110 / 190, 110 / 210]);
+  eq('  the Mexican custom is 110/180 of a truck, the normal one 110/210', [by[C110.id].items_je, by[CN.id].items_je], [110 / 180, 110 / 210]);
 
   const res = await buildCommit(db, { date: DAY, actorId: 'test',
     assignments: [{ driver_id: 'drv_wt', stops: [C110.id, JR.id, CN.id].map((order_id) => ({ order_id })) }] });
@@ -310,14 +315,14 @@ const stopOf = (oid) => raw.prepare(`SELECT * FROM route_stops WHERE order_id = 
   const s1 = stopOf(C110.id), s2 = stopOf(JR.id), s3 = stopOf(CN.id);
   eq('stops stamped MEXICAN / MEXICAN / NORMAL', [s1.wood_type, s2.wood_type, s3.wood_type], ['MEXICAN', 'MEXICAN', 'NORMAL']);
   eq('  the snapshot says it too', JSON.parse(s1.operational_snapshot_json).wood_type, 'MEXICAN');
-  eq('  load JE by wood: 110/190, 1, 110/210', [s1.load_je, s2.load_je, s3.load_je].map((x) => Math.round(x * 1000)),
-    [Math.round(110 / 190 * 1000), 1000, Math.round(110 / 210 * 1000)]);
+  eq('  load JE by wood: 110/180, 1, 110/210', [s1.load_je, s2.load_je, s3.load_je].map((x) => Math.round(x * 1000)),
+    [Math.round(110 / 180 * 1000), 1000, Math.round(110 / 210 * 1000)]);
   eq('  the Mexican custom is approved at its Mexican estimate', s1.finalized_amount_cents, order(C110.id).amount_due_cents);
   const r = raw.prepare(`SELECT barn_events_json FROM routes WHERE route_date = ?`).get(DAY);
   const evs = r && r.barn_events_json ? JSON.parse(r.barn_events_json) : [];
   const last = evs.filter((e) => e.count === 'COUNT').pop();
-  eq('  the counted load is in real pieces: ceil((110 Mexican + 190 + 110 normal) x 1.05)', last && last.count_target_pieces,
-    countTargetPieces(110 + 190 + 110));
+  eq('  the counted load is in real pieces: ceil((110 Mexican + a 180 Mexican Junior + 110 normal) x 1.05) = 420', last && last.count_target_pieces,
+    countTargetPieces(110 + 180 + 110));
 }
 
 console.log('\n== 7. the driver: the route, the seed, the price at the door ==');
@@ -331,15 +336,15 @@ let routeStops;
   const st = routeStops[C110.id];
   eq('a stop carries its wood', [st.wood_type, routeStops[CN.id].wood_type], ['MEXICAN', 'NORMAL']);
   eq('  and its revision\'s packages + wood counts', [st.wood_pricing.packages.JUNIOR.count, st.wood_pricing.wood_counts.MEXICAN.JUNIOR.count,
-    st.wood_pricing.wood_matters], [210, 190, true]);
+    st.wood_pricing.wood_matters], [210, 180, true]);
   const withheld = data.stops.find((s) => s.detail_withheld);
   if (withheld) ok('  a withheld stop carries them too (the barn count reads every stop)', !!withheld.wood_pricing && !!withheld.wood_type, withheld);
   const seed = stopSeedFromSnapshot(st);
   eq('the seed: woodType + woodPricing', [seed.woodType, seed.woodPricing.packages.JUNIOR.count, seed.woodPricing.woodCounts.MEXICAN.JUNIOR.count, seed.woodPricing.woodMatters],
-    ['MEXICAN', 210, 190, true]);
+    ['MEXICAN', 210, 180, true]);
   eq('an older server (no wood fields): nothing', [stopSeedFromSnapshot({ snapshot: {} }).woodType, stopSeedFromSnapshot({ snapshot: {} }).woodPricing], ['', null]);
-  const at = (wood) => Pricing.customTotalCents(190, Pricing.packagesForWood(seed.woodPricing.packages, seed.woodPricing.woodCounts, wood));
-  eq('choosing the wood changes the price on the phone: 190 Mexican $295, 190 normal less', [at('MEXICAN'), at('NORMAL') < 29500], [29500, true]);
+  const at = (wood) => Pricing.customTotalCents(180, Pricing.packagesForWood(seed.woodPricing.packages, seed.woodPricing.woodCounts, wood));
+  eq('choosing the wood changes the price on the phone: 180 Mexican $295, 180 normal less', [at('MEXICAN'), at('NORMAL') < 29500], [29500, true]);
 
   const ev = async (events) => {
     const request = new Request('https://hsf.test/api/driver/events', { method: 'POST',
@@ -348,9 +353,9 @@ let routeStops;
     return { status: res.status, data: await res.json() };
   };
   const now = new Date().toISOString();
-  /* The driver said NORMAL at the door on the Mexican custom, and counted 190. */
+  /* The driver said NORMAL at the door on the Mexican custom, and counted 180. */
   const d1 = await ev([{ event_id: 'ev_wt_1', route_stop_id: st.stop_id, event_type: 'DELIVERED', client_created_at: now,
-    payload: { pieces: 190, custom_pieces: 190, service: 'STACKED', at_door_dump: false, wood_type: 'NORMAL', counted_loads: 1, at: now } }]);
+    payload: { pieces: 180, custom_pieces: 180, service: 'STACKED', at_door_dump: false, wood_type: 'NORMAL', counted_loads: 1, at: now } }]);
   ok('the count is accepted', d1.status === 200 && d1.data.results[0].ok, d1.data);
   const after = stopOf(C110.id);
   eq('the server priced it with the wood he said (NORMAL): the phone\'s number', after.finalized_amount_cents, at('NORMAL'));
@@ -367,13 +372,13 @@ let routeStops;
   /* A Mexican-stamped stop counted with no wood said: Mexican. */
   raw.prepare(`UPDATE route_stops SET wood_type = 'MEXICAN' WHERE id = ?`).run(st3.stop_id);
   const d3 = await ev([{ event_id: 'ev_wt_3', route_stop_id: st3.stop_id, event_type: 'CORRECTION', client_created_at: now,
-    payload: { custom_pieces: 190, service: 'STACKED', at_door_dump: false } }]);
+    payload: { custom_pieces: 180, service: 'STACKED', at_door_dump: false } }]);
   ok('accepted', d3.status === 200 && d3.data.results[0].ok, d3.data);
-  eq('server finalize uses the stop\'s wood: 190 Mexican = $295', stopOf(CN.id).finalized_amount_cents, 29500);
+  eq('server finalize uses the stop\'s wood: 180 Mexican = $295', stopOf(CN.id).finalized_amount_cents, 29500);
 
   /* The payment check uses the same number: collecting the phone's figure raises no mismatch. */
   const d4 = await ev([{ event_id: 'ev_wt_4', route_stop_id: st.stop_id, event_type: 'PAYMENT', client_created_at: now,
-    payload: { method: 'CASH', verified_amount_cents: at('NORMAL'), tip_cents: 0, due_cents: at('NORMAL'), custom_pieces: 190,
+    payload: { method: 'CASH', verified_amount_cents: at('NORMAL'), tip_cents: 0, due_cents: at('NORMAL'), custom_pieces: 180,
       service: 'STACKED', at_door_dump: false, wood_type: 'NORMAL' } }]);
   ok('payment accepted', d4.status === 200 && d4.data.results[0].ok, d4.data);
   ok('  no PAYMENT_MISMATCH for collecting what the phone said', !raw.prepare(
@@ -386,7 +391,7 @@ console.log('\n== 8. nothing changes for orders with no wood, and for stops on a
   const s = await getActiveStandards(plain.db);
   const w = await woodContext(plain.db);
   eq('no setting anywhere: every order is NORMAL', w.of({ requested_date: DAY }), 'NORMAL');
-  for (const n of [20, 63, 110, 190, 210, 300]) {
+  for (const n of [20, 60, 110, 180, 190, 210, 300]) {
     const a = priceStop(s, { pkg: 'CUSTOM', customPieces: n, service: 'STACKED' }).amount_due_cents;
     const b = priceStop(s, { pkg: 'CUSTOM', customPieces: n, service: 'STACKED', woodType: w.of({}) }).amount_due_cents;
     const legacy = Pricing.customTotalCents(n, NORMAL);
@@ -410,11 +415,11 @@ console.log('\n== 8. nothing changes for orders with no wood, and for stops on a
 console.log('\n== 8b. the standards screen and a price edit keep both woods ==');
 {
   const d = deriveStandards(await getActiveStandards(db));
-  eq('the screen shows both woods\' counts', d.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR, t.counts.SOPHOMORE]), [['NORMAL', 210, 70], ['MEXICAN', 190, 63]]);
+  eq('the screen shows both woods\' counts', d.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR, t.counts.SOPHOMORE]), [['NORMAL', 210, 70], ['MEXICAN', 180, 60]]);
   eq('  and the curve ends at $295 for each Junior', d.wood_types.map((t) => t.custom_curve[t.custom_curve.length - 1].total_cents), [29500, 29500]);
   const saved = await saveStandards(db, { JUNIOR: { price: 305 } }, { id: 'test' });
   eq('a Junior price edit reaches both woods and keeps the Mexican counts', [saved.packages.JUNIOR.price, packagesFor(saved, 'MEXICAN').JUNIOR.count,
-    packagesFor(saved, 'MEXICAN').JUNIOR.price], [305, 190, 305]);
+    packagesFor(saved, 'MEXICAN').JUNIOR.price], [305, 180, 305]);
   const mx = await saveStandards(db, { MEXICAN: { SOPHOMORE: { count: 64 } } }, { id: 'test' });
   eq('a Mexican count edit', packagesFor(mx, 'MEXICAN').SOPHOMORE.count, 64);
   let threw = null;

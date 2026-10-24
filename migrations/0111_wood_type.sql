@@ -5,10 +5,11 @@
 -- and every stop stamped with one keeps pricing exactly as it did.
 --
 -- Sat 10/24: HSF now sells "Mexican wood" beside its normal wood. Bigger pieces, same pile, same
--- price: a Mexican Junior is 190 pieces (normal 210), a Mexican Sophomore 63 (normal 70, scaled to
--- the website's package photo), a Freshman 20 either way, $295 / $109 / $39 and the fixed Senior
+-- price: a Mexican Junior is 180 pieces (normal 210, owner 11 AM: "more around 180"), a Mexican
+-- Sophomore 60 (normal 70, the same third of a Junior, so it still matches the website's package
+-- photo), a Freshman 20 either way, $295 / $109 / $39 and the fixed Senior
 -- for both. A CUSTOM order is priced by the piece, so it must be priced on the curve of ITS wood:
--- 190 Mexican pieces = $295, 210 normal pieces = $295.
+-- 180 Mexican pieces = $295, 210 normal pieces = $295.
 --
 -- The stopgap that morning was standards revision 2 = 190 / 63 / 20, which priced EVERY custom
 -- order as Mexican (the normal-wood ones included), while the phones priced counted custom stops from
@@ -28,7 +29,7 @@
 -- And, once, on a database that already has an active revision (production):
 --   a new active revision numbered MAX(rev) + 1 (no revision number is assumed), built from the ACTIVE
 --   row: its prices, dump rate, Better Value, recheck tolerance, Senior sections and driver wage carry
---   forward, the normal counts are 210 / 70 / 20 and the Mexican counts 190 / 63 / 20. Every older
+--   forward, the normal counts are 210 / 70 / 20 and the Mexican counts 180 / 60 / 20. Every older
 --   revision stays exactly as it is, and every stop stamped with one keeps pricing exactly as it did.
 --   NO business default is written: an order with no wood on a day with no wood set is NORMAL. The
 --   owner says when Mexican is going out, per day, with WOOD GOING OUT on the day plan.
@@ -63,9 +64,9 @@ SELECT 'std_wood_' || lower(hex(randomblob(8))),
        (SELECT MAX(rev) FROM standards_revisions) + 1,
        json_set(a.packages_json, '$.FRESHMAN.count', 20, '$.SOPHOMORE.count', 70, '$.JUNIOR.count', 210),
        a.dump_discount_bp, a.better_value_bp, a.senior_sections, a.recheck_tolerance_bp,
-       'wood-type-1 (0111): normal 210/70/20 and Mexican 190/63/20, same prices (owner 2026-10-24)',
+       'wood-type-1 (0111): normal 210/70/20 and Mexican 180/60/20, same prices (owner 2026-10-24)',
        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'MIGRATION:0111', 2, a.driver_hourly_cents,
-       '{"MEXICAN":{"FRESHMAN":{"count":20},"SOPHOMORE":{"count":63},"JUNIOR":{"count":190}}}'
+       '{"MEXICAN":{"FRESHMAN":{"count":20},"SOPHOMORE":{"count":60},"JUNIOR":{"count":180}}}'
   FROM standards_revisions a
  WHERE a.active = 1 AND a.wood_counts_json IS NULL
  ORDER BY a.rev DESC LIMIT 1;

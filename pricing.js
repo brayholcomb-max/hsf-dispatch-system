@@ -166,8 +166,9 @@
   /* TWO KINDS OF WOOD, ONE PRICE LIST (wood-type-1, owner 2026-10-24).
 
      HSF now sells "Mexican wood" beside its normal wood. The pieces are bigger, so the same pile
-     is fewer pieces: a Mexican Junior is 190 pieces where a normal Junior is 210, a Mexican
-     Sophomore 63 where a normal one is 70 (scaled to the website's package photo), and a Freshman
+     is fewer pieces: a Mexican Junior is 180 pieces where a normal Junior is 210, a Mexican
+     Sophomore 60 where a normal one is 70 (the same third of a Junior, so it matches the website's
+     package photo), and a Freshman
      is 20 either way. THE PRICES DO NOT CHANGE: a Junior is $295 whichever wood it is.
 
      What changes is the CUSTOM curve, because a custom order is priced by the piece and the curve

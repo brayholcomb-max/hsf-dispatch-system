@@ -1,13 +1,13 @@
 /* MEXICAN WOOD OR NORMAL WOOD, AT THE DOOR (wood-type-1, Operator 5.0H.146.0 / Driver 4.26.5 / v93)
  *
- * Owner, Sat 2026-10-24 9 AM: HSF sells "Mexican wood" (bigger pieces: a Junior is 190 of them, not 210)
+ * Owner, Sat 2026-10-24 9 AM / 11 AM: HSF sells "Mexican wood" (bigger pieces: a Junior is 180 of them, not 210)
  * beside its normal wood, at the same prices. A custom order is priced by the piece in its wood, so the
  * driver says at the door, before counting, which wood is going on the stack. This runs the real app on a
  * real synced route on a day the Operator set to Mexican wood:
  *
  *   the stop arrives MEXICAN; the count page asks "Which wood is this?" with two big buttons (the ordered
- *   wood primary); NORMAL is tapped; the counter says "Normal wood · 210 pieces is a Junior"; 190 pieces
- *   are counted OFFLINE and the payment screen shows the NORMAL price of 190; back online, the server's
+ *   wood primary); NORMAL is tapped; the counter says "Normal wood · 210 pieces is a Junior"; 180 pieces
+ *   are counted OFFLINE and the payment screen shows the NORMAL price of 180; back online, the server's
  *   finalized amount is that same price and the stop remembers NORMAL. At 390 and 320 px.
  *
  *     node tests/browser/wood-type.browser.mjs
@@ -66,7 +66,7 @@ const priceOf = async (pieces, wood) => {
 };
 
 const stamp = String(Date.now()).slice(-6);
-const ESTIMATE = 150, COUNTED = 190;
+const ESTIMATE = 150, COUNTED = 180;
 const RUNS = [{ width: 390, height: 844, tag: 'w390' }, { width: 320, height: 640, tag: 'w320' }];
 const DAYS = await emptyDays((p) => api(p).then((r) => r.data), { seed: 9611, count: RUNS.length });
 
@@ -98,7 +98,7 @@ for (const [i, run] of RUNS.entries()) {
   eq(run.tag + ': the stop goes out as Mexican wood', sql(`SELECT wood_type FROM route_stops WHERE id = ${lit(run.stopId)}`), 'MEXICAN');
   run.normalCents = await priceOf(COUNTED, 'NORMAL');
   run.mexicanCents = await priceOf(COUNTED, 'MEXICAN');
-  ok(run.tag + ': 190 Mexican pieces is $295, 190 normal pieces is less', run.mexicanCents === 29500 && run.normalCents < 29500,
+  ok(run.tag + ': 180 Mexican pieces is $295, 180 normal pieces is less', run.mexicanCents === 29500 && run.normalCents < 29500,
     { mexican: run.mexicanCents, normal: run.normalCents });
 }
 
@@ -133,7 +133,7 @@ try {
 
     const seeded = JSON.parse(String(await js(`(function(){ var s = ${findStop(run.order)}; return JSON.stringify(s ? { wood: s.woodType,
       matters: !!(s.woodPricing && s.woodPricing.woodMatters), mx: s.woodPricing && s.woodPricing.woodCounts && s.woodPricing.woodCounts.MEXICAN.JUNIOR.count } : null); })()`)));
-    eq('the stop arrives as Mexican wood, with both woods to price by', JSON.stringify(seeded), JSON.stringify({ wood: 'MEXICAN', matters: true, mx: 190 }));
+    eq('the stop arrives as Mexican wood, with both woods to price by', JSON.stringify(seeded), JSON.stringify({ wood: 'MEXICAN', matters: true, mx: 180 }));
 
     await network(false);
     /* At the door, nothing counted yet. */
@@ -166,7 +166,7 @@ try {
     ok('the counter says "Normal wood · 210 pieces is a Junior"', /Normal wood/.test(line) && /210 pieces is a Junior/.test(line), line);
     ok('  and now shows the counter', String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'true');
 
-    /* He stacks 190 and the customer says stop. */
+    /* He stacks 180 and the customer says stop. */
     await js(`(function(){ var a = window.HSFApp; var s = ${findStop(run.order)};
       s.flow.loads[0] = [${COUNTED}]; s.flow.checks.delivered = true; s.flow.checks.neat = true; a.saveShift(); a.render(); return 1; })()`);
     await sleep(500);
@@ -179,7 +179,7 @@ try {
       a.saveShift(); a.render(); var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO_SHOWN'; b.click(); return 'OK'; })()`), 'OK');
     await sleep(700);
     const money = String(await js(`((document.querySelector('.rd-money') || {}).textContent || '').trim()`));
-    eq('PAYMENT: 190 pieces at the NORMAL price, worked out offline', money, '$' + dollars(run.normalCents));
+    eq('PAYMENT: 180 pieces at the NORMAL price, worked out offline', money, '$' + dollars(run.normalCents));
     ok('  not the Mexican $295.00', money !== '$295.00', money);
     await chrome.screenshot('wood-03-payment-' + run.width);
 

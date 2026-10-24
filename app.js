@@ -3940,7 +3940,7 @@
     return t;
   }
   /* MEXICAN WOOD OR NORMAL WOOD, BEFORE THE COUNT (wood-type-1, owner 2026-10-24). A custom order is
-     priced by the piece and the two woods have different pieces: 190 Mexican pieces is a Junior's $295,
+     priced by the piece and the two woods have different pieces: 180 Mexican pieces is a Junior's $295,
      and so is 210 normal ones. So on a custom stop whose revision knows both woods, the count page asks
      first, with two big buttons, which wood is going on this customer's stack — the approved wood is
      named, and is the primary button. One question, one screen (owner rule); the count comes after,

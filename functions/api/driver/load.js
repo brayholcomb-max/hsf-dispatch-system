@@ -643,7 +643,7 @@ export const onRequestPost = handler(async (context) => {
       }
       const went = onLoad.filter((r) => !named.has(r.id)).map((r) => {
         const lines = lineRows.get(r.order_id);
-        /* In the stop's wood (wood-type-1): a Mexican Junior that went on is 190 pieces, not 210. */
+        /* In the stop's wood (wood-type-1): a Mexican Junior that went on is 180 pieces, not 210. */
         const pieces = std ? piecesFor({ items: lines && lines.length ? lines : null,
           package: r.package, custom_pieces: r.custom_pieces }, forWood(std, r.wood_type)) : null;
         return { id: r.id, je: Number(r.load_je) || 0, pieces: pieces === undefined ? null : pieces };
