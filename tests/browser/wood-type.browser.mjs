@@ -1,14 +1,16 @@
-/* MEXICAN WOOD OR NORMAL WOOD, AT THE DOOR (wood-type-1, Operator 5.0H.146.0 / Driver 4.26.5 / v93)
+/* NORMAL WOOD OR SECONDARY WOOD, AT THE DOOR (wood-type-1, Operator 5.0H.146.0 / Driver 4.26.5 / v93;
+ * pay-wood-1, Operator 5.0H.148.0 / Driver 4.27.0 / v99)
  *
- * Owner, Sat 2026-10-24 9 AM / 11 AM: HSF sells "Mexican wood" (bigger pieces: a Junior is 180 of them, not 210)
- * beside its normal wood, at the same prices. A custom order is priced by the piece in its wood, so the
- * driver says at the door, before counting, which wood is going on the stack. This runs the real app on a
- * real synced route on a day the Operator set to Mexican wood:
+ * Owner, Sat 2026-10-24: HSF sells a second wood (bigger pieces: a Junior is 180 of them, not 210) beside its normal
+ * wood, at the same prices. Owner, Sun 2026-10-25: never "Mexican" on screen (it is "Secondary wood"), and on a
+ * custom order the wood is asked AFTER the final count and BEFORE the total. This runs the real app on a real synced
+ * route on a day the Operator set to the secondary wood:
  *
- *   the stop arrives MEXICAN; the count page asks "Which wood is this?" with two big buttons (the ordered
- *   wood primary); NORMAL is tapped; the counter says "Normal wood · 210 pieces is a Junior"; 180 pieces
- *   are counted OFFLINE and the payment screen shows the NORMAL price of 180; back online, the server's
- *   finalized amount is that same price and the stop remembers NORMAL. At 390 and 320 px.
+ *   the stop arrives MEXICAN; the count page is the counter (no question first); 180 pieces are counted OFFLINE and
+ *   "Customer said stop" opens "Which wood did you stack?" (Normal / Secondary, the truck's wood pre-selected, no
+ *   dollar amount, nothing final); NORMAL is tapped; the payment screen shows the NORMAL price of 180 and "Priced at
+ *   the normal wood rate"; back online, the server's finalized amount is that same price and the stop remembers
+ *   NORMAL. At 390 and 320 px.
  *
  *     node tests/browser/wood-type.browser.mjs
  *
@@ -150,37 +152,47 @@ try {
       s.flow.loads[0] = []; s.flow.adj[0] = 0; s.flow.customFinal = false; s.flow.step = 'count';
       a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 'OK'; })()`), 'OK');
     await sleep(700);
-    const page = String(await js(`(document.getElementById('main') || document.body).innerText`));
-    ok('the page asks "Which wood is this?" and says the order is Mexican wood', /Which wood is this\?/.test(page) && /Mexican wood/.test(page), page.slice(0, 400));
-    const btns = JSON.parse(String(await js(`(function(){ return JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="rd-wood"]'),
-      function (b) { var r = b.getBoundingClientRect(); return { v: b.getAttribute('data-v'), primary: b.classList.contains('btn--primary'),
-        h: Math.round(r.height), left: r.left, right: r.right, vw: window.innerWidth }; })); })()`)));
-    eq('two big buttons, Mexican (the order\'s) first and primary', btns.map((b) => b.v + (b.primary ? '*' : '')).join(','), 'MEXICAN*,NORMAL');
-    ok('  each at least 44 px tall and on screen', btns.length === 2 && btns.every((b) => b.h >= 44 && b.left >= 0 && b.right <= b.vw + 0.5), btns);
-    ok('  no counter yet: one question on the screen', String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'false');
-    await chrome.screenshot('wood-01-which-wood-' + run.width);
-
-    eq('he taps NORMAL WOOD', await click('[data-act="rd-wood"][data-v="NORMAL"]'), 'OK');
-    await sleep(600);
-    const line = String(await js(`((document.querySelector('[data-wood]') || {}).innerText || '')`));
-    ok('the counter says "Normal wood · 210 pieces is a Junior"', /Normal wood/.test(line) && /210 pieces is a Junior/.test(line), line);
-    ok('  and now shows the counter', String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'true');
+    /* pay-wood-1 (owner 2026-10-25): the count comes FIRST now; the wood is asked after the final number, before the total. */
+    const page0 = String(await js(`(document.getElementById('main') || document.body).innerText`));
+    ok('the count page is the counter, no wood question before the count', !/Which wood/.test(page0) &&
+      String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'true', page0.slice(0, 400));
+    ok('  and never says "Mexican"', !/Mexican/i.test(page0), page0.slice(0, 400));
 
     /* He stacks 180 and the customer says stop. */
     await js(`(function(){ var a = window.HSFApp; var s = ${findStop(run.order)};
-      s.flow.loads[0] = [${COUNTED}]; s.flow.checks.delivered = true; s.flow.checks.neat = true; a.saveShift(); a.render(); return 1; })()`);
+      s.flow.countDraft = { 0: '${COUNTED}' }; a.saveShift(); a.render(); return 1; })()`);
     await sleep(500);
-    await chrome.screenshot('wood-02-count-normal-' + run.width);
-    eq('he taps CUSTOMER SAID STOP', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
+    await chrome.screenshot('wood-01-count-' + run.width);
+    eq('he taps CUSTOMER SAID STOP: ' + COUNTED + ' stacked', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
     await sleep(600);
-    eq('  on to the after photo', await js(`(function(){ var a = window.HSFApp; var s = ${findStop(run.order)};
-      if (s.flow.step !== 'photo') return 'AT_' + s.flow.step;
+    const page = String(await js(`(document.getElementById('main') || document.body).innerText`));
+    ok('the next screen asks "Which wood did you stack?" with the count he entered', /Which wood did you stack\?/.test(page) &&
+      new RegExp('You stacked ' + COUNTED + ' pieces').test(page), page.slice(0, 400));
+    ok('  no total, no dollar amount, before he answers', !/\$\d/.test(page + String(await js(`(document.getElementById('actionbar') || {}).innerText || ''`))), page.slice(0, 400));
+    ok('  never "Mexican": Normal wood / Secondary wood (bigger pieces)', !/Mexican/i.test(page) && /Normal wood/.test(page) &&
+      /Secondary wood/.test(page) && /bigger pieces/.test(page), page.slice(0, 400));
+    const btns = JSON.parse(String(await js(`(function(){ return JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-act="rd-wood"]'),
+      function (b) { var r = b.getBoundingClientRect(); return { v: b.getAttribute('data-v'), primary: b.classList.contains('btn--primary'),
+        pre: !!b.querySelector('[data-wood-preselected]'), h: Math.round(r.height), left: r.left, right: r.right, vw: window.innerWidth }; })); })()`)));
+    eq('two big buttons, Normal then Secondary, the truck\'s wood (secondary, this day) pre-selected', btns.map((b) => b.v + (b.primary ? '*' : '') + (b.pre ? '+' : '')).join(','), 'NORMAL,MEXICAN*+');
+    ok('  each at least 44 px tall and on screen', btns.length === 2 && btns.every((b) => b.h >= 44 && b.left >= 0 && b.right <= b.vw + 0.5), btns);
+    eq('  nothing is final until he taps one (still the count, not delivered)', await js(`(function(){ var s = ${findStop(run.order)};
+      return [s.flow.step, !!s.flow.customFinal, !!s.flow.checks.delivered].join(); })()`), 'count,false,false');
+    await chrome.screenshot('wood-02-which-wood-' + run.width);
+
+    eq('he taps NORMAL WOOD', await click('[data-act="rd-wood"][data-v="NORMAL"]'), 'OK');
+    await sleep(600);
+    eq('  the count is final, delivered, on to the after photo', await js(`(function(){ var a = window.HSFApp; var s = ${findStop(run.order)};
+      if (s.flow.step !== 'photo') return 'AT_' + s.flow.step + ':' + s.flow.customFinal;
+      if (!s.flow.customFinal || !s.flow.checks.delivered || s.woodType !== 'NORMAL') return 'NOT_FINAL';
       s.flow.checks.cleanup = true; s.flow.checks.photo = true; s.flow.photoSent = true; s.flow.step = 'final';
       a.saveShift(); a.render(); var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO_SHOWN'; b.click(); return 'OK'; })()`), 'OK');
     await sleep(700);
     const money = String(await js(`((document.querySelector('.rd-money') || {}).textContent || '').trim()`));
     eq('PAYMENT: 180 pieces at the NORMAL price, worked out offline', money, '$' + dollars(run.normalCents));
-    ok('  not the Mexican $295.00', money !== '$295.00', money);
+    ok('  not the secondary wood $295.00', money !== '$295.00', money);
+    eq('  "180 pieces. Priced at the normal wood rate."', String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)),
+      COUNTED + ' pieces. Priced at the normal wood rate.');
     await chrome.screenshot('wood-03-payment-' + run.width);
 
     console.log('-- signal back: the server prices the same count with the same wood --');
@@ -206,6 +218,9 @@ try {
   await js(`(function(){
     var pc=document.getElementById('pinCard');
     if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return new Promise(function(r){setTimeout(function(){r('PIN')},2200)})}
+    /* A database with no named phone yet shows "Who's using this phone?" (name enrolment): Lyle. */
+    var nc=document.getElementById('nameCard'), nb=document.querySelector('[data-name-enroll="OPERATOR"]');
+    if(nc&&!nc.hidden&&nb){nb.click();return new Promise(function(r){setTimeout(function(){r('NAMED')},3200)})}
     var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       document.getElementById('deviceLabel').value='Woodtype '+Date.now();
@@ -215,21 +230,19 @@ try {
     return 'OPEN';})()`);
   await wait(800);
   const day = RUNS[0].day;
-  await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s){s.click();return 1}
-    var h=document.querySelector('.tab[data-screen="today"]');if(h)h.click();return 2;})()`);
-  await waitFor(`document.querySelector('[data-act="stage-go"]')`, 20000);
-  await js(`(function(){var s=document.querySelector('[data-act="stage-go"]');if(s)s.click();return 1;})()`);
-  await waitFor(`document.getElementById('routeDate')`, 10000);
-  await js(`(function(){var d=document.getElementById('routeDate');d.value=${JSON.stringify(day)};d.dispatchEvent(new Event('change'));return 1;})()`);
+  /* The day by its date (the shared helper; TODAY's stage button is not there on every database). */
+  await chrome.openOperatorDay(day);
+  await js(`(function(){var d=document.getElementById('routeDate');if(!d)return 0;if(d.value!==${JSON.stringify(day)}){d.value=${JSON.stringify(day)};d.dispatchEvent(new Event('change'));}return 1;})()`);
   ok('the day opens with its wood on the plan heading', await waitFor(`document.getElementById('planRegion') &&
     document.getElementById('planRegion').getAttribute('data-for-date') === ${JSON.stringify(day)} &&
-    document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#planWood [data-act="wood-open"]')`, 30000));
+    document.querySelector('#wsPlan .plan-driver, #wsPlan .plan-big') && document.querySelector('#planWood [data-act="wood-open"]')`, 30000),
+    String(await js(`location.hash + ' | ' + ((document.getElementById('main') || document.body).innerText || '').slice(0, 500)`)));
   const tag = JSON.parse(String(await js(`(function(){ var b=document.querySelector('#planWood [data-act="wood-open"]'), h=document.getElementById('planH'),
     row=document.querySelector('.wsp-hrow'); var rb=b.getBoundingClientRect(), rh=h.getBoundingClientRect(), rr=row.getBoundingClientRect();
     return JSON.stringify({ text: b.textContent, wood: b.getAttribute('data-wood-day'), heading: h.textContent, tapH: Math.round(rb.height),
       sameLine: Math.abs((rb.top + rb.bottom) / 2 - (rh.top + rh.bottom) / 2) < 14, rowH: Math.round(rr.height), headH: Math.round(rh.height),
       right: rb.right, vw: window.innerWidth }); })()`)));
-  eq('  it says MEXICAN WOOD', [tag.text.replace(/\s*▾$/, ''), tag.wood], ['MEXICAN WOOD', 'MEXICAN']);
+  eq('  it says SECONDARY WOOD (never "Mexican" on screen)', [tag.text.replace(/\s*▾$/, ''), tag.wood], ['SECONDARY WOOD', 'MEXICAN']);
   ok('  the heading itself is unchanged', /^(HSF’s plan|Your plan|Sent to the drivers)$/.test(tag.heading), tag.heading);
   ok('  on the heading\'s own line, a full tap target, adding no row', tag.sameLine && tag.tapH >= 44 && tag.right <= tag.vw + 0.5 &&
     tag.rowH <= tag.headH + 12, tag);

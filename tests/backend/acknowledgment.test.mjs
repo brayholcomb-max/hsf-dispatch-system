@@ -22,7 +22,11 @@ function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
   else { passes++; console.log('PASS ' + label); }
 }
-function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+   thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
+const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), noZ(a) === noZ(b), { expected: b }); }
 
 const call = async (path, opts = {}) => {
   const res = await fetch(API + path, {
@@ -108,7 +112,7 @@ for (const v of card.variants) {
 const rec = card.variants.find((v) => v.id === 'RECOMMENDED');
 /* NO TIME PROMISED (this fixture order has none): the first text asks for one (owner 2026-10-08). */
 ok('the draft is the owner-approved wording, and with no time promised it asks the earliest and latest before the final thanks',
-  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! Your delivery is on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\. We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(rec.text), rec.text);
+  /^Hi ZZ, this is High School Firewood\. Thank you so much for your order[^!]*! Your delivery is on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\. We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\. What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(noZ(rec.text)) && rec.text.includes("\n\n" + ZELLE_LINE_T + "\n\n"), rec.text);
 
 /* The rejected wording is gone from the codebase, not merely unused. */
 const { readFileSync } = await import('node:fs');

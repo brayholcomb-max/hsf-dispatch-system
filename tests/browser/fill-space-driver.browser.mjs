@@ -145,6 +145,9 @@ async function operatorSheet(orderId) {
   await sleep(1800);
   await js(`(function(){var pc=document.getElementById('pinCard');
     if(pc&&!pc.hidden){document.getElementById('pinInput').value='3131';document.getElementById('pinBtn').click();return 1;}
+    /* A database with no named phone yet asks "Who's using this phone?" first (name enrolment): Lyle. */
+    var nc=document.getElementById('nameCard'), nb=document.querySelector('[data-name-enroll="OPERATOR"]');
+    if(nc&&!nc.hidden&&nb){nb.click();return 1;}
     var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
       var s=document.getElementById('identitySel');if(s)s.value='OPERATOR';
@@ -330,6 +333,10 @@ try {
   await chrome.screenshot('fill-space-count-390');
   eq('  and nothing is final until he confirms', (await stopOf(CASEY)).customFinal, false);
   eq('he confirms SPACE FULL with the actual count', await click('#actionbar [data-act="rd-count-done"][data-v="SPACE_FULL"]'), 'OK');
+  await sleep(600);
+  /* pay-wood-1: the wood is asked after the final count, before the total; SPACE FULL is kept through the answer. */
+  eq('  "Which wood did you stack?" comes next, nothing final yet', (await stopOf(CASEY)).customFinal, false);
+  eq('  he confirms the pre-selected wood', await click('[data-act="rd-wood"].btn--primary'), 'OK');
   await sleep(600);
   const st1 = await stopOf(CASEY);
   eq('the count is final, set by SPACE FULL — not by a customer', [st1.customFinal, st1.finalBy], [true, 'SPACE_FULL']);

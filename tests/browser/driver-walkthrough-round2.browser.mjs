@@ -155,7 +155,8 @@ try {
   const zdue = await js(`HSFApp.getShift().stops[0].amountDue`);
   ok('  the Zelle code is up at once, full screen, with no button to pick or open it', !!code && code.kind === 'ZELLE' && code.full && !code.showCode, code);
   ok('  the big QR (most of the width), the amount, the handle', !!code && code.qrW >= code.vw * 0.8 && code.amount === '$' + zdue && /HIGH SCHOOL FIREWOOD LLC/.test(code.handle || ''), code);
-  eq('  one "Paid, continue" for the driver, and the small "Paying another way?"', code && code.buttons, ['Paid, continue', 'Paying another way?']);
+  /* pay-wood-1: a Zelle code also has "Copy the email" under the email (Zelle goes to the email, never our phone number). */
+  eq('  "Copy the email", one "Paid, continue" for the driver, and the small "Paying another way?"', code && code.buttons, ['Copy the email', 'Paid, continue', 'Paying another way?']);
   ok('  no "Show customer" on the payment page', !!code && !code.showCustomer, code);
   await snap('zelle-code-full-screen');
   await chrome.setViewport(320, 700); await render(); await wait(300);

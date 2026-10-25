@@ -157,7 +157,7 @@ console.log('\n== 4. TODAY says the wood each driver loaded ==');
 {
   const t = await req('/api/operator/today?date=' + DAY);
   const row = (((t.data && t.data.saturday && t.data.saturday.drivers) || [])).find((d) => d.driver_id === DRIVER);
-  eq('his row: load 1, Mexican wood', row && (row.load_woods || []).map((x) => [x.load_index, x.wood_type, x.label]), [[1, 'MEXICAN', 'Mexican wood']]);
+  eq('his row: load 1, secondary wood (never "Mexican" on screen, pay-wood-1)', row && (row.load_woods || []).map((x) => [x.load_index, x.wood_type, x.label]), [[1, 'MEXICAN', 'Secondary wood']]);
 }
 
 console.log('\n== 5. money: the custom count in the load\'s wood, package prices unchanged ==');

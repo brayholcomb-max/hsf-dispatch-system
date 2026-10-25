@@ -45,7 +45,8 @@ export function presentToday(needs, { today, summary = null, entryDay = new Map(
   if (summary && summary.days > 0) {
     const inBooks = [];
     for (const n of needs) {
-      if (n.urgent || n.folded_under || !BOOKS_TYPES.has(String(n.type))) continue;
+      /* A Zelle to check against Chase is its own card (pay-wood-1): it may need a text to the customer today. */
+      if (n.urgent || n.folded_under || n.zelle || !BOOKS_TYPES.has(String(n.type))) continue;
       const day = booksCardDay(n, { entryDay });
       if (day === null ? true : (open.has(day) || day < today)) inBooks.push(n);
     }

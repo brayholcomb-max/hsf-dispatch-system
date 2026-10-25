@@ -231,7 +231,7 @@ console.log('\n== 5. which wood: the order, else its day, else the default, else
   eq('the day beats the default', w1.of({ requested_date: DAY2 }), 'NORMAL');
   eq('planned date beats requested date', w1.of({ requested_date: DAY, planned_date: DAY2 }), 'NORMAL');
   eq('the order beats the day', w1.of({ wood_type: 'MEXICAN', requested_date: DAY2 }), 'MEXICAN');
-  eq('  and says so', w1.describe({ wood_type: 'MEXICAN', requested_date: DAY2 }), { wood_type: 'MEXICAN', label: 'Mexican wood', source: 'ORDER' });
+  eq('  and says so', w1.describe({ wood_type: 'MEXICAN', requested_date: DAY2 }), { wood_type: 'MEXICAN', label: 'Secondary wood', source: 'ORDER' });
 
   const g = await call(woodGet, '/api/operator/wood-type?date=' + DAY);
   eq('GET: the day follows the fallback', [g.status, g.data.day.wood_type, g.data.day.source], [200, 'NORMAL', 'FALLBACK']);
@@ -424,22 +424,27 @@ console.log('\n== 8b. the standards screen and a price edit keep both woods ==')
   eq('a Mexican count edit', packagesFor(mx, 'MEXICAN').SOPHOMORE.count, 64);
   let threw = null;
   try { await saveStandards(db, { MEXICAN: { SOPHOMORE: { count: 200 } } }, { id: 'test' }); } catch (e) { threw = e.message; }
-  ok('  Mexican counts must increase', /Mexican counts must increase/.test(String(threw)), threw);
+  ok('  secondary wood counts must increase', /Secondary wood counts must increase/.test(String(threw)), threw);
 }
 
 console.log('\n== 9. the phone source ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('stdPk prices through Pricing.packagesForWood with the stop\'s woodPricing', /function stdPk\(s\)[\s\S]{0,300}Pricing\.packagesForWood\(s\.woodPricing\.packages, s\.woodPricing\.woodCounts \|\| null, stopWood\(s\) \|\| 'NORMAL'\)/.test(app));
-  ok('the count page asks the wood first on a custom stop', /function rdCountPage\(s\) \{\s*if \(woodChoiceDue\(s\)\) return rdWoodPage\(s\);/.test(app));
-  ok('  two big buttons: Mexican wood / Normal wood', /Which wood is this\?/.test(app) && /'rd-wood'/.test(app));
-  ok('  only when the revision knows both woods and nothing is counted yet',
-    /s\.pkg === 'CUSTOM' && stopWoodMatters\(s\) && !f\.woodChosen && !f\.customFinal && rdCountTotal\(s\) === 0/.test(app));
+  /* pay-wood-1 (owner 2026-10-25): the wood is asked AFTER the final count and BEFORE the total, never before the count. */
+  ok('the count page asks the wood after "Customer said stop", on a custom stop', /function rdCountPage\(s\) \{\s*if \(woodAskDue\(s\)\) return rdWoodPage\(s\);/.test(app));
+  ok('  "Which wood did you stack?" with two big buttons, Normal wood / Secondary wood', /Which wood did you stack\?/.test(app) && /'rd-wood'/.test(app) &&
+    /MEXICAN: 'Secondary wood'/.test(app) && !/'Mexican wood'/.test(app));
+  ok('  only on a custom stop whose revision knows both woods, once the count is in and nothing is final',
+    /s\.pkg === 'CUSTOM' && stopWoodMatters\(s\) && !!f\.woodAsk && !f\.customFinal/.test(app));
+  ok('  "Customer said stop" asks it instead of finishing; the answer finishes the count',
+    /if \(s\.pkg === 'CUSTOM' && stopWoodMatters\(s\)\) \{[\s\S]{0,200}f\.woodAsk = true;/.test(app) &&
+    /if \(f\.woodAsk && s\.pkg === 'CUSTOM' && rdCountTotal\(s\) > 0\) rdFinishCount\(s,/.test(app));
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.26.10 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1 and driver-flow-next-1 follow)', /var APP_BUILD = 'Driver build 4\.26\.10'/.test(app));
-  ok('hsf-driver-v98', /self\.HSF_CACHE = 'hsf-driver-v98'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
-  ok('Operator 5.0H.147.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.147\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Driver 4.27.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1 and pay-wood-1 follow)', /var APP_BUILD = 'Driver build 4\.27\.0'/.test(app));
+  ok('hsf-driver-v99', /self\.HSF_CACHE = 'hsf-driver-v99'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Operator 5.0H.148.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.148\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));
 }

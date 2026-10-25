@@ -1222,3 +1222,10 @@ html:has(.paycode) { overflow: hidden; }
 .paycode-sub { margin: 4px 0 0; font-size: 17px; color: #39404c; overflow-wrap: anywhere; }
 .paycode-handle { margin: 8px 0 16px; font-size: 18px; overflow-wrap: anywhere; word-break: break-word; }
 .paycode .rd-main { margin-bottom: 8px; }
+/* pay-wood-1: Zelle goes to the email, never the phone. The email big enough to read off the screen, one copy button. */
+.paycode-zelle { margin: 12px 0 4px; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
+.paycode-email { display: block; margin: 4px 0; font-family: var(--font-head); font-weight: 800; font-size: clamp(16px, 5.4vw, 26px); line-height: 1.2; color: #16181d; overflow-wrap: anywhere; }
+.paycode-not { font-weight: 800; }
+.paycode .paycode-copy { display: inline-block; width: auto; min-height: 44px; margin: 4px auto 6px; padding: 8px 18px; }
+.paycode-handle:empty { display: none; }
+.rd-wood-btn .small { font-weight: 600; }

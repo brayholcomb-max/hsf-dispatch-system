@@ -32,7 +32,11 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 600) : '')); } else { passes++; console.log('PASS ' + l); } };
-const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+   thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
+const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(noZ(a)) === JSON.stringify(noZ(b)), { expected: b });
 
 const today = businessToday();
 /* The confirmation names the order's day (operator-walkthrough-fixes-1); every order here is booked five days out. */

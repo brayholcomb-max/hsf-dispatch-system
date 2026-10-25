@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.147.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.148.0';
 
   var state = {
     screen: 'today',
@@ -6259,8 +6259,10 @@
         FOLLOW_UP_UNPAID: 1, PAYMENT_NEEDS_VERIFICATION: 1, PROBLEM_UNPAID: 1,
         PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1, MONEY_DATA_QUESTION: 1,
         CASH_WITH_DRIVER: 1 };
+      /* A Zelle to check against Chase stays its own card (pay-wood-1): it names the customer, the amount and where to
+         look, and after a day it carries the resend text. */
       var moneyOnes = real.filter(function (n) {
-        return !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
+        return !n.zelle && !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
       });
       var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
@@ -6724,7 +6726,25 @@
       (inside.length ? '<details class="books-inside"><summary class="btn btn--quiet btn--sm">One at a time (' + inside.length + ')</summary>' + folded + '</details>' : ''),
       nx.card_keys).replace('<div class="exc"', '<div class="exc exc--books"');
   }
+  /* THE ZELLE CHECK (pay-wood-1, owner 2026-10-25). One card per Zelle a driver reported: "Confirm Zelle from <full name>
+     $X — check Chase (highschool.firewood@gmail.com)". After a day it says the money may have gone to the phone number
+     (Chase refuses it as a Zelle ID) and carries the resend text, ready to copy. The main button opens MONEY, where the
+     payment is confirmed as seen in the bank. */
+  function zelleCardHtml(nx) {
+    var z = nx.zelle || {};
+    var copy = z.late && z.text
+      ? '<textarea class="zelle-text" readonly rows="7" data-zelle-text="1" aria-label="Text to send">' + esc(z.text) + '</textarea>' : '';
+    return exceptionCard(esc(nx.title || ''), esc(nx.detail || ''), '',
+      copy +
+      '<div class="rowcard-actions">' +
+        (z.late && z.text
+          ? '<button type="button" class="btn btn--primary" data-main="1" data-act="zelle-copy">COPY THE TEXT</button>' +
+            '<button type="button" class="btn btn--quiet" data-act="go-money">OPEN MONEY</button>'
+          : '<button type="button" class="btn btn--primary" data-main="1" data-act="go-money">OPEN MONEY</button>') +
+      '</div>', nx.card_keys).replace('<div class="exc"', '<div class="exc exc--zelle" data-zelle-check="' + (z.late ? 'LATE' : 'CHECK') + '"');
+  }
   function todayExceptionHtmlInner(nx) {
+    if (nx.zelle) return zelleCardHtml(nx);
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     if (nx.type === 'BOOKS_TO_CLOSE') return booksCardHtml(nx);
     var actions = '';
@@ -9348,7 +9368,8 @@
     return '<button type="button" class="btn btn--quiet btn--sm wood-tag" data-act="wood-open" data-wood-day="' + esc(w.day.wood_type) +
       '" data-wood-source="' + esc(w.day.source || '') + '"' +
       /* A full-size tap target that borrows the heading's own line instead of adding a row. */
-      ' style="min-height:2.75rem;margin:-.875rem 0 -.5rem;padding:0 .5rem;font-size:.8125rem;font-weight:800;letter-spacing:.04em"' +
+      /* pay-wood-1: "SECONDARY WOOD" is longer than the old label; tighter letters keep it on the heading's line at 390. */
+      ' style="min-height:2.75rem;margin:-.875rem 0 -.5rem;padding:0 .375rem;font-size:.75rem;font-weight:800;letter-spacing:0;white-space:nowrap"' +
       ' aria-label="Wood going out: ' + esc(w.day.label || w.day.wood_type) +
       '. Change">' + esc(String(w.day.label || w.day.wood_type).toUpperCase()) + ' ▾</button>';
   }
@@ -9368,10 +9389,10 @@
         label + '<br><span style="font-weight:600;font-size:.875rem;color:inherit">' + esc(junior(k)) + '</span></button>';
     };
     var mixed = (w.orders && w.orders.NORMAL && w.orders.MEXICAN)
-      ? w.orders.MEXICAN + ' Mexican and ' + w.orders.NORMAL + ' normal on this day.' : '';
+      ? w.orders.MEXICAN + ' secondary and ' + w.orders.NORMAL + ' normal on this day.' : '';
     openSheet({ title: 'Wood going out ' + shortDay(state.routeDate), okLabel: null, cancelLabel: 'Close', staticActions: true,
       subtitle: 'Every order on the day follows this unless its own sheet says otherwise. Custom orders are priced by the piece in this wood.',
-      body: '<div class="wood-sheet" data-wood-sheet="' + esc(cur) + '">' + big('MEXICAN', 'MEXICAN WOOD') + big('NORMAL', 'NORMAL WOOD') +
+      body: '<div class="wood-sheet" data-wood-sheet="' + esc(cur) + '">' + big('MEXICAN', 'SECONDARY WOOD') + big('NORMAL', 'NORMAL WOOD') +
         (mixed ? '<p class="sub">' + esc(mixed) + '</p>' : '') +
         (w.set_on_order ? '<p class="sub">' + w.set_on_order + (w.set_on_order === 1 ? ' order has' : ' orders have') +
           ' its own wood set on the order sheet.</p>' : '') + '</div>' });
@@ -14245,6 +14266,12 @@
        queue a message card starts, holding only that day's texts, so "1 of 4"
        means the four customers that day. */
     if (act === 'texts-open') return openDayTexts(t.getAttribute('data-date'));
+    if (act === 'zelle-copy') {
+      var zc = t.closest ? t.closest('.exc') : null;
+      var zt = zc ? zc.querySelector('[data-zelle-text]') : null;
+      if (zt) copyText(zt.value, 'Copied. Paste it to the customer');
+      return;
+    }
     if (act === 'go-money') {
       if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
       /* A card or a review line can name the day and the place on MONEY it is about
@@ -19691,10 +19718,10 @@
         '</div>' +
         /* MEXICAN WOOD (wood-type-1, owner 2026-10-24): bigger pieces, so fewer to the same package. Counts only;
            the prices above are the prices for both woods. */
-        (i.MEXICAN ? '<p class="sub" style="margin-top:10px"><strong>Mexican wood</strong> — pieces per package (same prices)</p>' +
+        (i.MEXICAN ? '<p class="sub" style="margin-top:10px"><strong>Secondary wood</strong> (bigger pieces): pieces per package (same prices)</p>' +
           '<div class="row" data-mexican-counts>' +
             ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map(function (k) {
-              return '<label class="field"><span>' + k + ' count (Mexican)</span>' +
+              return '<label class="field"><span>' + k + ' count (secondary)</span>' +
                 '<input type="number" id="mx_' + k + '" value="' + esc(i.MEXICAN[k].count) + '"></label>';
             }).join('') +
           '</div>' : '') +
@@ -21024,8 +21051,8 @@
       /* TALL ENOUGH TO READ THE WHOLE THING (5.0H.67). At six rows the Friday
          message clipped its own last line, and the screen directly above it
          says "Read it before you send it." A person cannot check a sentence
-         they have to scroll a textarea to see. */
-      '<textarea id="msgText" rows="9" style="width:100%;font:inherit;padding:10px">' +
+         they have to scroll a textarea to see. pay-wood-1: the Zelle line adds two lines of its own, so 13. */
+      '<textarea id="msgText" rows="13" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 
       /* THE WINDOW THEY ARE BEING GIVEN, READ FROM THE WORDS ABOVE (FIELD RELIABILITY SPRINT 1).
@@ -21962,7 +21989,7 @@
     var day = now && now.source !== 'ORDER' && now.label ? now.label : null;
     return selectHtml(id, 'Wood', value || '', [
       { value: '', label: day ? 'The day\u2019s wood (' + day + ')' : 'The day\u2019s wood' },
-      { value: 'MEXICAN', label: 'Mexican wood' },
+      { value: 'MEXICAN', label: 'Secondary wood (bigger pieces)' },
       { value: 'NORMAL', label: 'Normal wood' }
     ]);
   }

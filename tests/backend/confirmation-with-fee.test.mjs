@@ -49,7 +49,11 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 700) : '')); } else { passes++; console.log('PASS ' + l); } };
-const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+   thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
+const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(noZ(a)) === JSON.stringify(noZ(b)), { expected: b });
 
 /* Push goes to the test's wire, never the internet. */
 const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
@@ -159,7 +163,7 @@ let feeText, plainText, addressText;
   eq('a time already promised: it is not asked again; a recorded title is used; the wood has no price yet, so no total is said',
     a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE + ' Because your address is more than a 45-minute drive from us, delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule. ' + PROMISE + ' Thanks again for choosing High School Firewood!');
   eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. /, ''),
-    a2.suggested_text.replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! /, '').replace(DAY_LINE + ' ', '').replace(' ' + PROMISE, '').replace(/ Thanks again for choosing High School Firewood!$/, ''));
+    noZ(a2.suggested_text).replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! /, '').replace(DAY_LINE + ' ', '').replace(' ' + PROMISE, '').replace(/ Thanks again for choosing High School Firewood!$/, ''));
 
   /* A DUMPED order and a quantity. */
   const dumped = w.order('Dee Dumped', { items: [{ package: 'SOPHOMORE', quantity: 2 }], service: 'DUMPED', due: 50000 });

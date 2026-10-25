@@ -16,7 +16,11 @@ function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
   else { passes++; console.log('PASS ' + label); }
 }
-function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { expected: b }); }
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+   thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
+const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
+function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), noZ(a) === noZ(b), { expected: b }); }
 const EM = /[\u2014\u2013]/;
 
 const LINE = 'This could change, and we\'ll let you know if it does.';
@@ -37,12 +41,12 @@ console.log('\n== C1: a plain-window customer, exactly, with the change line ON 
     'for a total of $885. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated ' +
     'arrival time when he leaves with your order. This could change, and we\'ll let you know if it does. Thank you!');
   const off = dayBeforeRouteText({ ...args, changeLine: OFF });
-  eq('line off: it is the only difference, and it sat right before the thanks', off, on.replace(' ' + LINE + ' Thank you!', ' Thank you!'));
+  eq('line off: it is the only difference, and it sat right before the thanks', off, noZ(on).replace(' ' + LINE + ' Thank you!', ' Thank you!'));
   ok('line on: no em dash', !EM.test(on), on);
   ok('line off: the line is absent', !off.includes('This could change'), off);
   eq('the explicit on setting is the default', dayBeforeRouteText({ ...args, changeLine: ON }), on);
   const co = dayBeforeRouteText({ ...args, actor: 'ADMIN' });
-  ok('the company voice carries the same line', co.includes(LINE + ' Thank you!') && /this is High School Firewood\./.test(co), co);
+  ok('the company voice carries the same line', noZ(co).includes(LINE + ' Thank you!') && /this is High School Firewood\./.test(co), co);
   const bray = dayBeforeRouteText({ ...args, actor: 'BRAY' });
   ok('Bray signs as Bray and the line is the same', /this is Bray with/.test(bray) && bray.includes(LINE), bray);
   eq('a plain customer has no appointment gap', appointmentGap({ commitmentText: '8am-4pm', rangeStart: 480, rangeEnd: 960, notes: null }), null);
@@ -63,7 +67,7 @@ const SPLIT = '8:00am-10:00am or 11:00am-6:00pm';
     'He\'ll text you an updated arrival time when he leaves with your order. ' +
     LINE + ' Thank you!');
   const tOff = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after, what: 'Junior', totalCents: 29500, changeLine: OFF });
-  eq('and with the change line off', tOff, t.replace(' ' + LINE + ' Thank you!', ' Thank you!'));
+  eq('and with the change line off', tOff, noZ(t).replace(' ' + LINE + ' Thank you!', ' Thank you!'));
   ok('  no em dash', !EM.test(t), t);
 
   const some = appointmentGap({ commitmentText: SPLIT, rangeStart: 660, rangeEnd: 720, notes: 'gate code 1234' });

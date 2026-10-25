@@ -19,6 +19,7 @@ import { hasNoPackage, NO_PACKAGE_WORDS } from './no-package.mjs';
 import { feeQuoteSentence, FEE_SENTENCE_RE } from './long-distance.mjs';
 
 import { withAckContext, ackFeeSummary } from './ack-context.mjs';
+import { withZelleLine } from './zelle.mjs';
 
 /* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
    when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
@@ -94,7 +95,8 @@ function confirmation(o, actor, ctx, middle) {
   if (hasNoDay(o)) parts.push(ACK_ASK_DAY);
   if (!hasTimePromised(o)) parts.push(ACK_ASK_TIME);
   parts.push(ACK_THANKS_END);
-  return withoutEmDash(parts.filter(Boolean).join(' '));
+  /* WHERE ZELLE GOES (pay-wood-1, owner 2026-10-25), on its own line: our phone number can't receive Zelle. */
+  return withZelleLine(withoutEmDash(parts.filter(Boolean).join(' ')), ACK_THANKS_END);
 }
 
 export const ACK_VARIANTS = [

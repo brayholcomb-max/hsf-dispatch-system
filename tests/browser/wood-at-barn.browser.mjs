@@ -132,7 +132,7 @@ try {
   ok('  "Which wood is on the truck?"', /Which wood is on the truck\?/.test(page), page.slice(0, 300));
   let b = await buttons();
   eq('  two big buttons, MEXICAN then NORMAL, the approved NORMAL lit', b.map((x) => x.v + (x.primary ? '*' : '')).join(','), 'MEXICAN,NORMAL*');
-  ok('  each names its Junior count', b.length === 2 && b[0].text.indexOf('MEXICAN WOOD') === 0 && b[0].text.indexOf('Junior = ' + MJ + ' pieces') !== -1 &&
+  ok('  each names its Junior count', b.length === 2 && b[0].text.indexOf('SECONDARY WOOD') === 0 && b[0].text.indexOf('Junior = ' + MJ + ' pieces') !== -1 &&
     b[1].text.indexOf('NORMAL WOOD') === 0 && b[1].text.indexOf('Junior = ' + NJ + ' pieces') !== -1, b);
   ok('  each at least 44 px tall and on screen at 390 px', b.every((x) => x.h >= 44 && x.left >= 0 && x.right <= x.vw + 0.5), b);
   ok('  nothing else to do on it: no counter, no LOAD READY', String(await js(`String(!!document.querySelector('.rd-counter, [data-act="load-confirm"]'))`)) === 'false');
@@ -157,7 +157,7 @@ try {
   eq('he taps MEXICAN WOOD', await click('[data-act="load-wood"][data-v="MEXICAN"]'), 'OK');
   await sleep(700);
   page = await text();
-  ok('  the load says Mexican wood on the truck, a Junior about ' + MJ, /Mexican wood on the truck\./.test(page) &&
+  ok('  the load says Secondary wood on the truck, a Junior about ' + MJ, /Secondary wood on the truck\./.test(page) && !/Mexican/i.test(page) &&
     page.indexOf('A Junior is about ' + MJ + ' pieces') !== -1, page.slice(0, 400));
   eq('  the count target changes ' + T_NORMAL + ' -> ' + T_MEX, await targetPill(), 'TARGET ' + T_MEX);
   await chrome.screenshot('woodbarn-02-load-mexican-390');
@@ -197,7 +197,7 @@ try {
     a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 'OK'; })()`), 'OK');
   await sleep(700);
   const door = String(await js(`((document.querySelector('.rd-addr') || {}).innerText || '').replace(/\\s+/g, ' ')`));
-  ok('"This trip: Junior · Mexican wood · about ' + MJ + ' pieces."', door.indexOf('Junior · Mexican wood · about ' + MJ + ' pieces') !== -1, door);
+  ok('"This trip: Junior · Secondary wood · about ' + MJ + ' pieces."', door.indexOf('Junior · Secondary wood · about ' + MJ + ' pieces') !== -1 && !/Mexican/i.test(door), door);
   await chrome.screenshot('woodbarn-03-door-390');
 } catch (e) {
   failures++;

@@ -122,8 +122,13 @@
    under that label): finishing a stop opens the next customer's one page (address, map app, one-tap minutes, the
    on-my-way text); no HSF stop is ever held on its Edit card; "They said they already left a review" records ALREADY
    REVIEWED, always asks for referrals, and the thank-you carries our info to share.
+   v99: 4.27.0 - pay-wood-1 (owner Sun 2026-10-25). ZELLE: the Zelle code screen says, under the QR, "Send to
+   highschool.firewood@gmail.com, NOT our phone number" with the email big and a copy button; the ETA and thank-you texts
+   carry "Zelle: highschool.firewood@gmail.com (our phone number can't receive Zelle)"; the phone's Zelle recipient is
+   always that email. WOOD: a custom stop asks "Which wood did you stack?" AFTER the final count and BEFORE the total
+   (the truck's wood pre-selected, one tap required); never "Mexican" on screen, it is "Secondary wood".
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v98';
+self.HSF_CACHE = 'hsf-driver-v99';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

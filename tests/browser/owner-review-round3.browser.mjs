@@ -139,7 +139,7 @@ console.log('\n== the text sheet: ONE draft, the question, Google Voice, room be
     !/earliest and latest/.test(card.variants[0].text) && /We'll text you the day before with your driver and arrival window/.test(card.variants[0].text), card && card.variants && card.variants[0].text);
   const noTime = await api('/api/operator/orders/' + ROUTED + '/acknowledge', { body: { preview: true } });
   const t2 = noTime.data && noTime.data.card && noTime.data.card.variants && noTime.data.card.variants[0] && noTime.data.card.variants[0].text;
-  ok('  with no time promised the first text asks the earliest and latest before the final thanks (owner 2026-10-12)', /What's the earliest and latest time that works for you\? Thanks again for choosing High School Firewood!$/.test(t2 || ''), t2);
+  ok('  with no time promised the first text asks the earliest and latest before the final thanks (owner 2026-10-12)', /What's the earliest and latest time that works for you\?\n\nZelle: highschool\.firewood@gmail\.com \(our phone number can\u2019t receive Zelle\)\n\nThanks again for choosing High School Firewood!$/.test(t2 || ''), t2);  /* pay-wood-1: where Zelle goes, before the final thanks */
   ok('  no recorded title, an obvious first name: "Hi Mr. <last name>" (owner 2026-10-12)', /^Hi Mr\. \w+, /.test(t2 || ''), t2);
 
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','ack'); b.setAttribute('data-id','${TIMED}'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);

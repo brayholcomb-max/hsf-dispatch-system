@@ -4288,3 +4288,7 @@ a.btn-text { display: inline-flex; align-items: center; }
 .roster-truck { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem; }
 .roster-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
 .roster-actions .btn { white-space: normal; }
+
+/* pay-wood-1: the Zelle resend text, ready to copy (rem: large text must not break it). */
+.exc--zelle .zelle-text { display: block; width: 100%; box-sizing: border-box; margin: 0.625rem 0 0; padding: 0.625rem 0.75rem;
+  font: inherit; font-size: 0.9375rem; line-height: 1.45; border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: var(--card, #fff); color: inherit; resize: vertical; }

@@ -40,7 +40,9 @@ import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
 import { dueTodayCount, dueWords } from '../../_lib/reorder-notify.mjs';
 import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_lib/day-cycle.mjs';
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
-import { properFirstName } from '../../_lib/customer-name.mjs';
+import { properFirstName, customerSalutation } from '../../_lib/customer-name.mjs';
+import { zelleCheck, ZELLE_EMAIL } from '../../_lib/zelle.mjs';
+import { senderPhrase } from '../../_lib/sender-identity.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
 import { locationProblems } from '../../_lib/location-permission.mjs';
 import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
@@ -369,6 +371,44 @@ export const onRequestGet = handler(async (context) => {
         ...((o.type === 'APPROVE_ROUTE' || o.type === 'REAPPROVE')
           ? { route_date: ((/\b(\d{4}-\d{2}-\d{2})\b/.exec(String(o.summary || '')) || [])[1]) || null } : {}),
         ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}) });
+  }
+  /* A ZELLE TO CHECK IS ITS OWN CARD (pay-wood-1, owner 2026-10-25): "Confirm Zelle from <full name> $X — check Chase
+     (highschool.firewood@gmail.com)", and after a day unconfirmed "it may have gone to the phone number", with the resend
+     text ready to copy (signed by whoever is looking, never a hard-coded name). The obligation's words are the same
+     helper's (zelle.mjs zelleCheck); this read adds the customer's greeting, phone and the text. */
+  {
+    const zIds = needs.filter((n) => n.obligation_type === 'VERIFY_PAYMENT' && n.entity_type === 'revenue_entry' && n.entity_id)
+      .map((n) => String(n.entity_id));
+    if (zIds.length) {
+      try {
+        const { results: zr = [] } = await db.prepare(
+          `SELECT re.id, re.customer_name, re.amount_cents, re.created_at, re.occurred_date, re.order_id,
+                  p.verified_amount_cents, o.customer_name AS order_name, o.title, o.phone
+             FROM revenue_entries re
+             LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
+             LEFT JOIN orders o ON o.id = re.order_id
+            WHERE re.id IN (${zIds.map(() => '?').join(',')}) AND UPPER(COALESCE(re.payment_method, '')) = 'ZELLE'`
+        ).bind(...zIds).all();
+        const byId = new Map(zr.map((r) => [String(r.id), r]));
+        const nowMs = Date.now();
+        for (const n of needs) {
+          const r = n.obligation_type === 'VERIFY_PAYMENT' ? byId.get(String(n.entity_id)) : null;
+          if (!r) continue;
+          const name = r.order_name || r.customer_name;
+          const sal = customerSalutation(name, { title: r.title });
+          const at = Date.parse(r.created_at || (r.occurred_date + 'T12:00:00.000Z'));
+          const z = zelleCheck({ name, cents: r.verified_amount_cents, amountCents: r.amount_cents,
+            hours: Number.isFinite(at) ? (nowMs - at) / 3600000 : 0,
+            greeting: sal && sal.ok ? sal.salutation : null, sender: senderPhrase(actor) });
+          n.title = z.summary;
+          n.detail = z.detail;
+          if (z.late) n.severity = 'HARD';
+          n.order_id = n.order_id || r.order_id || null;
+          n.zelle = { late: z.late, customer_name: name || null, amount_text: z.amount_text, email: ZELLE_EMAIL,
+            phone: r.phone || null, text: z.late ? z.text : null };
+        }
+      } catch { /* the plain payment card still draws */ }
+    }
   }
   /* WHERE THE BUTTON GOES (today-focus-1). A route-approval card's entity is a route; its day is read
      from the route itself (the dead-ends pass above only had the date in the sentence, a fallback that

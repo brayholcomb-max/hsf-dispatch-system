@@ -135,7 +135,7 @@ HSF.START_CHECKLIST = [
   { id: 'reviewqr',  stage: 'barn', text: 'Google review QR available offline' },
   { id: 'venmoqr',   stage: 'barn', text: 'Venmo QR available offline' },
   { id: 'zelle',     stage: 'barn', text: 'HSF ZELLE QR READY (the official QR image shows)',
-    hint: 'Pre-shift you only confirm the image renders. The recipient-name check happens when a customer actually pays by Zelle.' },
+    hint: 'Pre-shift you only confirm the image renders. It pays highschool.firewood@gmail.com, never our phone number. The recipient-name check happens when a customer actually pays by Zelle.' },
   { id: 'load',      stage: 'barn', text: 'Loaded as fully as practical, load stacked, wheelbarrow strapped' }
 ];
 
@@ -453,6 +453,12 @@ HSF.greetSuffix = function (d) {
 /* HSF's public number, as the website gives it (highschoolfirewood.com: 404-698-1463). Customer-facing only. */
 HSF.PUBLIC_PHONE = '(404) 698-1463';
 
+/* ZELLE GOES TO THE EMAIL, NEVER THE PHONE (pay-wood-1, owner 2026-10-25). The public number above is a VoIP line that
+   Chase refuses as a Zelle ID: Zelle sent to it sits pending and is cancelled after 14 days. Every customer text that
+   carries payment or contact information carries this line too, on its own line. */
+HSF.ZELLE_EMAIL = 'highschool.firewood@gmail.com';
+HSF.ZELLE_LINE = 'Zelle: ' + HSF.ZELLE_EMAIL + ' (our phone number can\u2019t receive Zelle)';
+
 HSF.MESSAGES = {
   /* v4.6: sent only as a remote-start exception — the ETA segment appears
      only if the driver actually entered one; never a guessed time. */
@@ -493,7 +499,8 @@ HSF.MESSAGES = {
   preArrival: function (d) {
     return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) + '. This is ' + d.driver +
            ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
-           '. I am looking forward to completing your delivery!';
+           '. I am looking forward to completing your delivery!' +
+           (d.zelle ? '\n\n' + HSF.ZELLE_LINE : '');
   },
 
   /* Driver SOP, UNEXPECTED ABSENCE, ENOUGH INFORMATION */
@@ -535,7 +542,8 @@ HSF.MESSAGES = {
      thank-you message but gives no wording. Editable draft. */
   thankYouDraft: function (d) {
     return 'Thank you' + HSF.greetSuffix(d) +
-           '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.';
+           '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.' +
+           (d.zelle ? '\n\n' + HSF.ZELLE_LINE : '');
   },
 
   /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
@@ -566,6 +574,7 @@ HSF.MESSAGES = {
     lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
     lines.push('highschoolfirewood.com');
     lines.push(HSF.PUBLIC_PHONE);
+    lines.push(HSF.ZELLE_LINE);
     lines.push('Thanks for supporting our students!');
     return lines.join('\n\n');
   },
@@ -851,8 +860,9 @@ HSF.REFERENCE = [
         'Before getting the customer, compare Sophomore/Junior work to the correct package photo and adjust it.',
         'Take one attractive completion photo in the normal Camera app and text it to the Operator at (404) 555-0188. No signal? Mark it PHOTO PENDING and send when you have bars.',
         'Show the finished result, describe a real above-and-beyond step, ask if the customer is satisfied, and make reasonable changes.',
-        'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle once the operator has completed HSF Zelle setup. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
-        'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources. If payment is not clearly completed, report UNPAID rather than guessing.',
+        'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
+        'ZELLE GOES TO highschool.firewood@gmail.com, NEVER OUR PHONE NUMBER. Our phone number can\u2019t receive Zelle: a payment sent to it sits pending and the bank cancels it after 14 days. Show the customer the Zelle code (it is that email) or have them type the email. If they already sent it to the phone number, tell the owner.',
+        'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources (Zelle: highschool.firewood@gmail.com, never the phone number). If payment is not clearly completed, report UNPAID rather than guessing.',
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
         /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how
            happy they seemed is review gating, which Google prohibits. */
@@ -874,7 +884,7 @@ HSF.REFERENCE = [
     body: [
       { t: 'ul', v: [
         'Pull a few houses away and park before touching the phone.',
-        'Check cash/check and confirm Venmo or Zelle payer information if applicable. Record the amount only if you actually verified it.',
+        'Check cash/check and confirm Venmo or Zelle payer information if applicable (Zelle went to highschool.firewood@gmail.com, not the phone number). Record the amount only if you actually verified it.',
         'Send the thank-you message.',
         'Send the COMPLETE update immediately. Do not wait until several deliveries are finished. COMPLETE has no Next ETA.',
         'Open the next stop — it starts on NAVIGATE / SEND ETA, where you review the next customer, confirm enough wood remains, and send their ETA before driving.'

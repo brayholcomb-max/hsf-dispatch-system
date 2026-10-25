@@ -82,6 +82,10 @@ const enroll = async (who) => {
   await chrome.goto(API + '/operator/');
   await wait(1800);
   return js(`(function(){
+    /* A database with no named phone yet asks "Who's using this phone?" first (name enrolment): tap the name. */
+    var nc = document.getElementById('nameCard'), nb = document.querySelector('[data-name-enroll="' + ${JSON.stringify(who)} + '"]');
+    if (nc && !nc.hidden && nb) { nb.click();
+      return new Promise(function(r){ setTimeout(function(){ r(document.getElementById('tabs').hidden ? 'LOCKED' : 'UNLOCKED'); }, 3200); }); }
     var e = document.getElementById('enrollCard');
     if (!e || e.hidden) return 'NO_ENROLL_CARD';
     var t = document.getElementById('bootstrapToggle'); if (t) t.click();
@@ -139,7 +143,8 @@ try {
       new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. Thank you so much for your order of a Junior! " + dayLine +
         " Because your address is more than a 45-minute drive from us, delivery to you has a \\$20 long-distance delivery fee, so your total would be \\$\\d+(\\.\\d\\d)?\\. Does that work for you\\? Just reply YES and we will get you on the schedule\\. " +
         "We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\\. " +
-        "What's the earliest and latest time that works for you\\? Thanks again for choosing High School Firewood!$").test(t || ''), t);
+        /* pay-wood-1: where Zelle goes, on its own line before the final thanks. */
+        "What's the earliest and latest time that works for you\\?\n\nZelle: highschool\\.firewood@gmail\\.com \\(our phone number can\u2019t receive Zelle\\)\n\nThanks again for choosing High School Firewood!$").test(t || ''), t);
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);

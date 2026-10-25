@@ -96,7 +96,10 @@
     }
     return (s && s.std && s.std.packages) ? s.std.packages : settings.packages;
   }
-  var WOOD_WORDS = { MEXICAN: 'Mexican wood', NORMAL: 'Normal wood' };
+  /* THE WORDS A DRIVER OR CUSTOMER SEES (pay-wood-1, owner 2026-10-25): never "Mexican wood". The second wood is
+     "Secondary wood"; the stored value stays MEXICAN so every record, event and revision reads as before. */
+  var WOOD_WORDS = { MEXICAN: 'Secondary wood', NORMAL: 'Normal wood' };
+  var WOOD_HINT = { MEXICAN: 'bigger pieces', NORMAL: '' };
   function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
   function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
 
@@ -175,12 +178,17 @@
      The QR payload names exactly this token and business name. */
   var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
   var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
+  /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (404) 698-1463 is a VoIP line
+     Chase refuses as a Zelle ID: a customer who sends Zelle to it sees "pending" and the bank cancels it after 14
+     days. Every screen and text that says where to send Zelle says this email, whatever an older phone saved in
+     Settings (that field used to invite a mobile number too, and is no longer editable). */
+  function zelleRecipient() { return OFFICIAL_ZELLE_EMAIL; }
 
   /* Default operator number. Editable in Settings if the operator changes. */
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.10';
+  var APP_BUILD = 'Driver build 4.27.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -304,6 +312,8 @@
       s.settingsVersion = 3;
       writeJSON(SETTINGS_KEY, s);
     }
+    /* pay-wood-1: the one Zelle recipient. An older phone may have saved the texting number here. */
+    if (s.zelleRecipient !== OFFICIAL_ZELLE_EMAIL) { s.zelleRecipient = OFFICIAL_ZELLE_EMAIL; writeJSON(SETTINGS_KEY, s); }
     return s;
   })();
 
@@ -3164,8 +3174,9 @@
         '<div class="card">' +
           '<h3 class="h3">Contact & payment destinations</h3>' +
           field('Operator phone number', textInput('settings.operatorPhone', s.operatorPhone, { type: 'tel', inputmode: 'tel' })) +
-          field('Approved HSF Zelle recipient', textInput('settings.zelleRecipient', s.zelleRecipient, {}),
-            'Email or U.S. mobile number only — never a bank account number. Shows as HIGH SCHOOL FIREWOOD LLC.') +
+          '<div class="field" data-zelle-setting="1"><span class="field-label">HSF Zelle recipient</span>' +
+            '<p class="rd-strong">' + esc(zelleRecipient()) + '</p>' +
+            '<p class="small muted">Email only. Our phone number can\u2019t receive Zelle. Shows as HIGH SCHOOL FIREWOOD LLC.</p></div>' +
           field('Venmo recipient name', textInput('settings.venmoHandle', s.venmoHandle, {})) +
           field('Google review link', textInput('settings.reviewLink', s.reviewLink, {})) +
           field('Load / return location', textInput('settings.loadLocation', s.loadLocation, {})) +
@@ -3716,7 +3727,7 @@
   function rdEtaTold(s) { return s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : ''; }
   function rdEtaDefault(s, told) {
     return SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
-      driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]' });
+      driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', zelle: paymentDue(s) });
   }
   function rdPromiseCall(s, told) {
     var breach = told ? promiseBreach(s, told) : null;
@@ -3988,49 +3999,79 @@
     for (var i = 0; i < sectionCount(s); i++) t += rdCountValue(s, i);
     return t;
   }
-  /* MEXICAN WOOD OR NORMAL WOOD, BEFORE THE COUNT (wood-type-1, owner 2026-10-24). A custom order is
-     priced by the piece and the two woods have different pieces: 180 Mexican pieces is a Junior's $295,
-     and so is 210 normal ones. So on a custom stop whose revision knows both woods, the count page asks
-     first, with two big buttons, which wood is going on this customer's stack — the approved wood is
-     named, and is the primary button. One question, one screen (owner rule); the count comes after,
-     priced with the wood he chose, and "change" under the counter reopens it until the count is final. */
-  function woodChoiceDue(s) {
+  /* WHICH WOOD, AFTER THE FINAL COUNT AND BEFORE THE TOTAL (pay-wood-1, owner 2026-10-25: "when they're doing custom
+     orders, they can choose: is it [secondary] wood or normal wood? That needs to pop up when they enter in the final
+     number, when they go to get the total ... It needs to directly come to them before they can get the total.").
+     A custom order is priced by the piece and the two woods have different pieces (210 normal or 180 secondary pieces
+     is a Junior's $295). wood-type-1 asked before the count; now the driver counts first, taps "Customer said stop: N
+     stacked", and THIS one-question screen comes before anything else: the wood his load went out as (or the order's)
+     is pre-selected, and he must tap one to go on. Nothing about money is on this screen. His answer prices the count
+     (stdPk follows stopWood), goes out on DELIVERED / COMPLETE as wood_type, as before, and the payment page shows the
+     total in that wood. Package stops never see it. */
+  function woodAskDue(s) {
     var f = s.flow || {};
-    return s.pkg === 'CUSTOM' && stopWoodMatters(s) && !f.woodChosen && !f.customFinal && rdCountTotal(s) === 0;
+    return s.pkg === 'CUSTOM' && stopWoodMatters(s) && !!f.woodAsk && !f.customFinal;
   }
   function rdWoodPage(s) {
-    var said = stopWood(s) || 'NORMAL';
-    var other = said === 'MEXICAN' ? 'NORMAL' : 'MEXICAN';
-    var pk = function (w) { return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, w); };
-    var line = function (w) {
-      return pk(w).JUNIOR.count + ' pieces = $' + money(fromCents(Pricing.customTotalCents(pk(w).JUNIOR.count, pk(w))));
+    var f = s.flow;
+    var lit = woodNorm(f.woodPrev) || stopWood(s) || 'NORMAL';
+    var pieces = rdCountTotal(s);
+    var known = loadWoodOf(stopLoad(s)) ? 'Your truck has ' + WOOD_WORDS[loadWoodOf(stopLoad(s))].toLowerCase() + '.'
+      : 'The order says ' + WOOD_WORDS[approvedWoodOf(s)].toLowerCase() + '.';
+    var big = function (w) {
+      var on = w === lit;
+      return btn(esc(WOOD_WORDS[w]) + (WOOD_HINT[w] ? '<br><span class="small">(' + esc(WOOD_HINT[w]) + ')</span>' : '') +
+        (on ? '<br><span class="small" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
+        'rd-wood', (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', { id: s.id, v: w });
     };
     return {
       html: rdPage('', [
         stepLabelHtml(s),
-        '<h1 class="rd-h1">Which wood is this?</h1>',
-        (loadWoodOf(stopLoad(s))
-          ? '<p class="rd-addr">Your truck has <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>'
-          : '<p class="rd-addr">The order says <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>'),
-        '<p class="rd-sub">The count is priced by the wood. Tap the wood you are stacking.</p>',
-        '<div class="rd-wood-choice" data-wood-choice="1">' +
-          btn(esc(WOOD_WORDS[said]) + '<br><span class="small">' + esc(line(said)) + '</span>', 'rd-wood',
-            'btn--primary rd-main', { id: s.id, v: said }) +
-          btn(esc(WOOD_WORDS[other]) + '<br><span class="small">' + esc(line(other)) + '</span>', 'rd-wood',
-            'btn--ghost rd-quiet', { id: s.id, v: other }) +
-        '</div>'
+        '<h1 class="rd-h1" data-wood-ask="1">Which wood did you stack?</h1>',
+        '<p class="rd-addr">You stacked <b data-wood-ask-count="' + pieces + '">' + pieces + ' pieces</b>.</p>',
+        '<p class="rd-sub" data-wood-known="' + lit + '">' + esc(known) + ' Tap the wood you stacked to see the total.</p>',
+        '<div class="rd-wood-choice" data-wood-choice="1" data-wood-lit="' + lit + '">' + big('NORMAL') + big('MEXICAN') + '</div>'
       ]),
-      actionbar: ''
+      actionbar: rdTextBtn('Fix the count', 'rd-wood-back', { id: s.id })
     };
   }
   function rdWoodLineHtml(s) {
-    if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s)) return '';
+    if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s) || !s.flow.customFinal) return '';
     var w = stopWood(s) || 'NORMAL';
     return '<p class="rd-sub" data-wood="' + w + '"><b>' + esc(WOOD_WORDS[w]) + '</b> · ' + stdPk(s).JUNIOR.count +
-      ' pieces is a Junior</p>' + (s.flow.customFinal ? '' : rdTextBtn('Change the wood', 'rd-wood-change', { id: s.id }));
+      ' pieces is a Junior</p>';
+  }
+  /* "Priced at the secondary wood rate": the line under a counted custom total, once the wood is said. */
+  function rdWoodRateHtml(s) {
+    if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s) || !customCountFinal(s)) return '';
+    var w = stopWood(s) || 'NORMAL';
+    return '<p class="rd-sub" data-pay-wood="' + w + '">' + stopTotalPieces(s) + ' pieces. Priced at the ' +
+      (w === 'MEXICAN' ? 'secondary' : 'normal') + ' wood rate.</p>';
+  }
+  /* The count is final: what "Customer said stop" / "N stacked" always did (inside a withStop mutation). */
+  function rdFinishCount(s, finalBy, total) {
+    var f = s.flow;
+    var sections = s.pkg === 'CUSTOM' ? 1 : sectionCount(s);
+    if (total === undefined) { total = 0; for (var i = 0; i < sections; i++) total += stopSectionTotal(s, i); }
+    if (s.pkg === 'CUSTOM') {
+      f.customFinal = true;
+      f.finalBy = finalBy === 'SPACE_FULL' && isFillStop(s) ? 'SPACE_FULL' : 'CUSTOMER_SAID_STOP';
+      f.spaceFullAsk = false;
+    }
+    f.woodAsk = false;
+    f.checks.delivered = true;
+    f.checks.neat = true;
+    var target = s.pkg === 'CUSTOM' ? 0 : stopTargetCount(s, stdPk(s)) * sections;
+    if (target && materiallyOff(total, target) && f.countOffToldAt !== total) {
+      f.countOffToldAt = total;
+      sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE',
+        message: 'Count far from the package: ' + total + ' stacked, about ' + target + ' expected.' });
+    }
+    maybeRecordDelivered(s);
+    rdAdvance(s);
   }
   function rdCountPage(s) {
-    if (woodChoiceDue(s)) return rdWoodPage(s);
+    if (woodAskDue(s)) return rdWoodPage(s);
     var f = s.flow;
     var sections = s.pkg === 'CUSTOM' ? 1 : sectionCount(s);
     var target = s.pkg === 'CUSTOM' ? rdTargetFor(s, 0) : stopTargetCount(s, stdPk(s));
@@ -4268,16 +4309,26 @@
     var r = s.result;
     var zelle = r.payMethod === 'ZELLE';
     var img = zelle ? './assets/img/qr-zelle.png' : './assets/img/qr-venmo.png';
+    /* ZELLE GOES TO THE EMAIL, NEVER THE PHONE (pay-wood-1, owner 2026-10-25). Customers sent Zelle to HSF's texting
+       number, which Chase refuses as a Zelle ID (it is a VoIP line): the money sat pending and was cancelled after 14
+       days. The QR is the bank's own code for highschool.firewood@gmail.com (decoded from HSF_Zelle_QR.jpeg), and under
+       it the email itself, big, with a copy button, and the one warning. */
+    var zelleTo = zelleRecipient();
     var handle = zelle
-      ? (settings.zelleRecipient ? esc(settings.zelleRecipient) + '<br>shows as <b>' + esc(ZELLE_BUSINESS_NAME) + '</b>' : esc(ZELLE_BUSINESS_NAME))
-      : (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood');
+      ? 'Shows as <b>' + esc(ZELLE_BUSINESS_NAME) + '</b>'
+      : 'To ' + (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood');
     return '<div class="paycode" role="dialog" aria-label="Payment code" data-pay-code="' + esc(r.payMethod) + '">' +
       '<div class="paycode-in">' +
         '<p class="paycode-title">Scan to pay with ' + (zelle ? 'Zelle' : 'Venmo') + '</p>' +
         '<img class="paycode-qr" src="' + img + '" alt="High School Firewood ' + (zelle ? 'Zelle' : 'Venmo') + ' QR code">' +
         '<p class="paycode-amt" data-pay-code-amount="1">$' + esc(money(fromCents(stopDueCents(s)))) + '</p>' +
         (rdBreakdownWords(s) ? '<p class="paycode-sub">' + esc(rdBreakdownWords(s)) + '</p>' : '') +
-        '<p class="paycode-handle" data-pay-code-handle="1">To ' + handle + '</p>' +
+        (zelle
+          ? '<p class="paycode-zelle" data-zelle-to="' + esc(zelleTo) + '">Send to <b class="paycode-email">' + esc(zelleTo) +
+              '</b> <span class="paycode-not">\u2014 NOT our phone number.</span></p>' +
+            '<button type="button" class="btn btn--ghost paycode-copy" data-act="copy-zelle">Copy the email</button>'
+          : '') +
+        '<p class="paycode-handle" data-pay-code-handle="1">' + handle + '</p>' +
         '<button type="button" class="btn btn--primary rd-main" data-act="pay-code-paid" data-id="' + esc(s.id) + '">Paid, continue</button>' +
         '<button type="button" class="btn rd-linkbtn" data-act="pay-method-change" data-id="' + esc(s.id) + '">Paying another way?</button>' +
       '</div></div>';
@@ -4287,14 +4338,14 @@
     var f0 = s.flow;
     /* The customer said Venmo or Zelle on the order: that method is already picked, and its code is up. */
     var known = String(s.payMethodKnown || '').toUpperCase();
-    if (!r.payMethod && !f0.payAutoSkip && (known === 'VENMO' || (known === 'ZELLE' && settings.zelleRecipient))) {
+    if (!r.payMethod && !f0.payAutoSkip && (known === 'VENMO' || (known === 'ZELLE' && zelleRecipient()))) {
       r.payMethod = known;
       saveShift();
     }
     var due = fromCents(stopDueCents(s));
     var first = rdFirst(s);
     var g = stepGate(s);
-    var codeUp = (r.payMethod === 'VENMO' || (r.payMethod === 'ZELLE' && settings.zelleRecipient)) && !f0.payCodeDone;
+    var codeUp = (r.payMethod === 'VENMO' || (r.payMethod === 'ZELLE' && zelleRecipient())) && !f0.payCodeDone;
     var chosen = RD_PAY.filter(function (p) { return p[0] === r.payMethod; })[0];
     var extra = '';
     /* THE NAME ON AN ELECTRONIC PAYMENT (driver-parity-1, the old payer-name field): it goes into the COMPLETE update
@@ -4305,8 +4356,9 @@
       extra = '<p class="rd-sub" data-never-guess="1">Make sure they used this exact HSF Venmo. Never guess recipient information.</p>' + payerField +
         rdTextBtn('Show the code again', 'pay-code-again', { id: s.id });
     } else if (r.payMethod === 'ZELLE') {
-      extra = settings.zelleRecipient
-        ? rdTick('zelleNameConfirmed', first + ' saw it go to ' + ZELLE_BUSINESS_NAME, !!r.zelleNameConfirmed,
+      extra = zelleRecipient()
+        ? '<p class="rd-sub" data-zelle-email-line="1">Zelle goes to <b>' + esc(zelleRecipient()) + '</b>, never our phone number.</p>' +
+          rdTick('zelleNameConfirmed', first + ' saw it go to ' + ZELLE_BUSINESS_NAME, !!r.zelleNameConfirmed,
             'zelle-confirm', { id: s.id }) + payerField + rdTextBtn('Show the code again', 'pay-code-again', { id: s.id }) +
           '<p class="rd-sub" data-never-guess="1">If you cannot confidently confirm the payment went through, pick Didn’t pay instead. The owner checks it.</p>'
         : '<p class="rd-sub">Zelle is not set up on this phone. Pick another way, or Didn’t pay.</p>';
@@ -4333,6 +4385,7 @@
         stepLabelHtml(s),
         '<p class="rd-sub">' + esc(first) + ' owes</p>',
         '<p class="rd-money" data-owes="' + esc(money(due)) + '">$' + esc(money(due)) + '</p>',
+        rdWoodRateHtml(s),
         rdFeeSplit(s).fee ? '<p class="rd-sub" data-fee-line="1">$' + esc(money(fromCents(rdFeeSplit(s).wood))) + ' for the wood + $' +
           esc(money(fromCents(rdFeeSplit(s).fee))) + ' delivery fee (they agreed to it)</p>' : '',
         s.service === 'DUMPED' ? '<p class="rd-sub" data-dumped="1">' + (s.atDoorDump
@@ -5243,7 +5296,7 @@
     var text = '';
     if (told) {
       var def = SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
-        driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]' });
+        driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', zelle: paymentDue(s) });
       text = f.prearrivalText === null || f.prearrivalText.indexOf(fmtTime12(told)) === -1 ? def : f.prearrivalText;
     }
     return {
@@ -5514,7 +5567,7 @@
 
   function startChecklistApplicable(item) {
     /* The SOP conditions the Zelle item on "once configured". */
-    if (item.id === 'zelle' && !settings.zelleRecipient) return false;
+    if (item.id === 'zelle' && !zelleRecipient()) return false;
     return true;
   }
 
@@ -6092,7 +6145,7 @@
         '<h1 class="rd-h1">Which wood is on the truck?</h1>',
         '<p class="rd-sub">Tap the wood you loaded. Every customer on this load gets it.</p>',
         '<div class="rd-wood-choice" data-load-wood-choice="' + n + '">' +
-          big('MEXICAN', 'MEXICAN WOOD') + big('NORMAL', 'NORMAL WOOD') +
+          big('MEXICAN', 'SECONDARY WOOD') + big('NORMAL', 'NORMAL WOOD') +
         '</div>'
       ]),
       actionbar: ''
@@ -7267,10 +7320,10 @@
         /* CASH NEEDS THE AMOUNT (driver-walkthrough-fixes-1, the Bollingham null amount): "I have the $X" (or the amount
            typed) before the stop can go on. A cash payment with no amount reached the books as "amount not seen". */
         var cashNoAmt = cashAmountMissing(s);
-        var zelleOff = r.payMethod === 'ZELLE' && (!settings.zelleRecipient || !r.zelleNameConfirmed);
+        var zelleOff = r.payMethod === 'ZELLE' && (!zelleRecipient() || !r.zelleNameConfirmed);
         var ok = !!r.payMethod && !zelleOff && !cashNoAmt;
         var whyPay = !r.payMethod ? 'Pick how ' + rdFirst(s) + ' paid.'
-          : zelleOff ? (!settings.zelleRecipient ? 'Zelle is not set up on this phone. Pick another way.'
+          : zelleOff ? (!zelleRecipient() ? 'Zelle is not set up on this phone. Pick another way.'
              : 'Tick that ' + rdFirst(s) + ' saw it go to ' + ZELLE_BUSINESS_NAME + '.')
           : cashNoAmt ? 'Tap “I have the $' + money(fromCents(stopDueCents(s))) + '” first, or type the amount.'
           : '';
@@ -8557,7 +8610,8 @@
     }
     /* One enthusiastic closer — the only exclamation point we add. */
     parts.push('We appreciate your business and your support of our students!');
-    return parts.join(' ');
+    /* pay-wood-1: where Zelle goes, on its own line, whenever this stop had money to pay. */
+    return parts.join(' ') + (paymentDue(s) && SOP.ZELLE_LINE ? '\n\n' + SOP.ZELLE_LINE : '');
   }
 
   function renderStepComplete(s) {
@@ -8911,9 +8965,9 @@
           qr('./assets/img/qr-zelle.png', 'Official High School Firewood Zelle QR code', 'Zelle') +
         '</div>',
         '<h2 class="rd-sec">Zelle recipient</h2>',
-        settings.zelleRecipient
+        zelleRecipient()
           ? '<div class="rd-res-list"><div class="rd-res-row rd-res-row--text" data-res-zelle="1"><span class="rd-res-txt"><b>' +
-              esc(ZELLE_BUSINESS_NAME) + '</b><span class="rd-res-break">' + esc(settings.zelleRecipient) + '</span></span></div></div>' +
+              esc(ZELLE_BUSINESS_NAME) + '</b><span class="rd-res-break">' + esc(zelleRecipient()) + '</span><span class="rd-res-break">NOT our phone number. Our phone number can\u2019t receive Zelle.</span></span></div></div>' +
             rdQuiet('Copy the Zelle recipient', 'copy-zelle')
           : '<p class="rd-sub">No Zelle recipient is set up on this phone. Never guess one.</p>',
         settings.reviewLink ? rdQuiet('Copy the review link', 'copy-reviewlink') : '',
@@ -9339,7 +9393,7 @@
 
     zelle: {
       title: 'Zelle / unpaid',
-      sub: 'Official Zelle QR · confirm the LLC name · UNPAID if unclear',
+      sub: 'Zelle to highschool.firewood@gmail.com, never the phone · confirm the LLC name · UNPAID if unclear',
       build: function () {
         return pStop({
           name: 'Nora Bell', title: 'Mrs.', phone: '(555) 010-0007',
@@ -9349,7 +9403,7 @@
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
           expectedHome: 'YES', payMethodKnown: 'ZELLE',
           placement: 'Beside the front porch steps.',
-          notes: 'PRACTICE: the customer wants to pay by Zelle. Confirm the recipient shows as HIGH SCHOOL FIREWOOD LLC — or, if you cannot confirm the payment completed, mark it UNPAID.'
+          notes: 'PRACTICE: the customer wants to pay by Zelle. It goes to highschool.firewood@gmail.com, never our phone number (it can\u2019t receive Zelle). Confirm the recipient shows as HIGH SCHOOL FIREWOOD LLC, or, if you cannot confirm the payment completed, mark it UNPAID.'
         });
       },
       checks: [
@@ -12059,21 +12113,19 @@
           f.adj[i] = 0;
         }
         if (f.countDraft) f.countDraft = {};
-        if (s.pkg === 'CUSTOM') {
-          f.customFinal = true;
-          f.finalBy = d.v === 'SPACE_FULL' && isFillStop(s) ? 'SPACE_FULL' : 'CUSTOMER_SAID_STOP';
+        var finalBy = d.v === 'SPACE_FULL' && isFillStop(s) ? 'SPACE_FULL' : 'CUSTOMER_SAID_STOP';
+        /* pay-wood-1: a custom stop whose revision knows two woods asks the wood NOW, after the final number and
+           before any total. Nothing is final, delivered or sent until he taps one (rd-wood finishes it). */
+        if (s.pkg === 'CUSTOM' && stopWoodMatters(s)) {
+          if (f.woodChosen) f.woodPrev = woodNorm(s.woodType);
+          f.customFinal = false;
+          f.woodChosen = false;
+          f.woodAsk = true;
+          f.woodAskFinalBy = finalBy;
           f.spaceFullAsk = false;
+          return;
         }
-        f.checks.delivered = true;
-        f.checks.neat = true;
-        var target = s.pkg === 'CUSTOM' ? 0 : stopTargetCount(s, stdPk(s)) * sections;
-        if (target && materiallyOff(total, target) && f.countOffToldAt !== total) {
-          f.countOffToldAt = total;
-          sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE',
-            message: 'Count far from the package: ' + total + ' stacked, about ' + target + ' expected.' });
-        }
-        maybeRecordDelivered(s);
-        rdAdvance(s);
+        rdFinishCount(s, finalBy, total);
       });
     },
 
@@ -13062,15 +13114,18 @@
 
     /* ---- Better Value ---- */
 
-    /* wood-type-1: the wood the driver says he is stacking on a custom stop. Recorded on the stop
-       (woodType, sent with the count) and as a NOTE event, so the owner sees a change from the order. */
+    /* The wood the driver says he stacked on a custom stop (wood-type-1; pay-wood-1: asked after the final count).
+       Recorded on the stop (woodType, sent with the count) and, when it differs from the order or the load, as a
+       NOTE event, so the owner sees it. Then the count is final and the stop moves on to the total. */
     'rd-wood': function (d) {
       var v = String(d.v || '').toUpperCase();
       if (v !== 'MEXICAN' && v !== 'NORMAL') return;
       withStop(d.id, function (s) {
-        var before = stopWood(s) || 'NORMAL';
+        var f = s.flow;
+        var before = loadWoodOf(stopLoad(s)) || approvedWoodOf(s);
         s.woodType = v;
-        s.flow.woodChosen = true;
+        f.woodChosen = true;
+        f.woodPrev = v;
         s.bvDismissed = false;
         if (v !== before && s.sharedStopId) {
           sharedMirror('NOTE', s, { kind: 'WOOD_AT_DOOR', wood_type: v, ordered_wood_type: before,
@@ -13078,7 +13133,12 @@
               WOOD_WORDS[before] + ').' },
             { eventId: milestoneEventId(s, 'WOOD_' + v) });
         }
+        if (f.woodAsk && s.pkg === 'CUSTOM' && rdCountTotal(s) > 0) rdFinishCount(s, f.woodAskFinalBy || 'CUSTOMER_SAID_STOP');
       });
+    },
+    /* "Fix the count": back to the counter, nothing final. */
+    'rd-wood-back': function (d) {
+      withStop(d.id, function (s) { s.flow.woodAsk = false; });
     },
     'rd-wood-change': function (d) {
       withStop(d.id, function (s) { if (!s.flow.customFinal) s.flow.woodChosen = false; });
@@ -13172,7 +13232,7 @@
         venmo: { img: './assets/img/qr-venmo.png', alt: 'High School Firewood Venmo QR code', cap: 'SCAN TO PAY WITH VENMO',
           fb: settings.venmoHandle ? 'Recipient: ' + esc(settings.venmoHandle) : '' },
         zelle: { img: './assets/img/qr-zelle.png', alt: 'Official High School Firewood Zelle QR code', cap: 'SCAN TO PAY WITH ZELLE',
-          fb: settings.zelleRecipient ? 'Recipient: ' + esc(settings.zelleRecipient) + ' · shows as ' + esc(ZELLE_BUSINESS_NAME) : '' }
+          fb: zelleRecipient() ? 'Recipient: ' + esc(zelleRecipient()) + ' (NOT our phone number)' + ' · shows as ' + esc(ZELLE_BUSINESS_NAME) : '' }
       };
       var k = kinds[d.v];
       if (!k) return;
@@ -13297,7 +13357,7 @@
       obShare(e.id);
     },
 
-    'copy-zelle': function () { copyText(settings.zelleRecipient); },
+    'copy-zelle': function () { copyText(zelleRecipient()); },
     'copy-reviewlink': function () { copyText(settings.reviewLink); },
 
     'calc-dumped': function () {

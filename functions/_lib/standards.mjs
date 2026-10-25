@@ -36,7 +36,8 @@ export const DEFAULT_WOOD_COUNTS = {
   MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } }
 };
 export const WOOD_TYPES = Pricing.WOOD_TYPES;
-export const WOOD_LABELS = { NORMAL: 'Normal wood', MEXICAN: 'Mexican wood' };
+/* Never "Mexican" on any screen or text (pay-wood-1, owner 2026-10-25): the stored value stays MEXICAN, the words are these. */
+export const WOOD_LABELS = { NORMAL: 'Normal wood', MEXICAN: 'Secondary wood' };
 export const normalizeWoodType = Pricing.normalizeWoodType;
 
 const BP = 10000;
@@ -384,14 +385,14 @@ export async function saveStandards(db, input, actor) {
       const v = mx[key] && typeof mx[key] === 'object' ? mx[key].count : mx[key];
       if (v === undefined || v === null || v === '') return;
       const n = Math.round(Number(v));
-      if (!isFinite(n) || n <= 0) throw new Error('Mexican ' + key + ' count must be a positive whole number');
+      if (!isFinite(n) || n <= 0) throw new Error('Secondary wood ' + key + ' count must be a positive whole number');
       woodCounts.MEXICAN = woodCounts.MEXICAN || {};
       woodCounts.MEXICAN[key] = { count: n };
     });
   }
   const mxp = Pricing.packagesForWood(packages, woodCounts, 'MEXICAN');
   if (mxp.FRESHMAN.count >= mxp.SOPHOMORE.count || mxp.SOPHOMORE.count >= mxp.JUNIOR.count) {
-    throw new Error('Mexican counts must increase: Freshman < Sophomore < Junior');
+    throw new Error('Secondary wood counts must increase: Freshman < Sophomore < Junior');
   }
   if (packages.FRESHMAN.price >= packages.SOPHOMORE.price ||
       packages.SOPHOMORE.price >= packages.JUNIOR.price) {

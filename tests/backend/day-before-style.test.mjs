@@ -28,7 +28,11 @@ const messagesApi = await import('../../functions/api/operator/messages.js');
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 600) : '')); } else { passes++; console.log('PASS ' + l); } };
-const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+   thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
+const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
+const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(noZ(a)) === JSON.stringify(noZ(b)), { expected: b });
 
 const TODAY = businessToday();
 const TOMORROW = dayBeforeDeliveryDate(TODAY);
@@ -86,10 +90,11 @@ const cardFor = (cards, id) => cards.find((c) => c.order_id === id) || null;
 function guarded(label, text) {
   ok(label + ': drafted', typeof text === 'string' && text.length > 0, text);
   if (typeof text !== 'string') return;
-  for (const re of NEVER) ok(label + ': never ' + re.source, !re.test(text), text);
+  for (const re of NEVER) ok(label + ': never ' + re.source, !re.test(noZ(text)), text);
+  ok(label + ': says where Zelle goes, on its own line, before the thanks', text.endsWith('\n\n' + ZELLE_LINE_T + '\n\nThank you!'), text);
   const w = parseSentWindow(text);
   ok(label + ': exactly one window the send can read back', !!w && !w.ambiguous, w);
-  ok(label + ': ends with the change line and the thanks', text.endsWith(LINE + ' Thank you!'), text);
+  ok(label + ': ends with the change line and the thanks', noZ(text).endsWith(LINE + ' Thank you!'), text);
 }
 
 console.log('\n== 1. the words, exactly ==');

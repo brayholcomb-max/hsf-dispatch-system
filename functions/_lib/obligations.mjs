@@ -17,6 +17,7 @@
       payment is confirmed because a reconciliation happened. That way the list
       cannot drift from the truth. */
 
+import { zelleCheck } from './zelle.mjs';
 import { newId, nowIso } from './db.mjs';
 import { suppressedKeys, suppressKey } from './task-actions.mjs';
 import { businessToday, businessDayRange, businessStamp } from './business-date.mjs';
@@ -417,7 +418,7 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
       ).bind(today).all()),
     awaiting: quiet(db.prepare(
         `SELECT re.id, re.customer_name, re.payment_method, re.occurred_date, re.route_stop_id,
-                p.verified_amount_cents, re.amount_cents
+                p.verified_amount_cents, re.amount_cents, re.created_at
            FROM revenue_entries re
            LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
           WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
@@ -646,6 +647,16 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
   /* ---- VERIFY_PAYMENT: delivered, money reported, nobody confirmed ---- */
   const { results: awaiting = [] } = await pre.awaiting;
   for (const a of awaiting) {
+    /* A ZELLE IS CHECKED AGAINST CHASE, BY NAME (pay-wood-1, owner 2026-10-25). Customers sent Zelle to the texting
+       number, which Chase refuses (VoIP): it sits pending and is cancelled after 14 days. The card says where to look,
+       and after a day unconfirmed it says the money may have gone to the phone, with a resend text (today.js). */
+    if (String(a.payment_method || '').toUpperCase() === 'ZELLE') {
+      const z = zelleCheck({ name: a.customer_name, cents: a.verified_amount_cents, amountCents: a.amount_cents,
+        hours: hoursSince(a.created_at || (a.occurred_date + 'T12:00:00.000Z')) });
+      pending.push({ type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: a.id,
+        urgency: z.late ? 'HIGH' : 'NORMAL', summary: z.summary, detail: z.detail });
+      continue;
+    }
     const late = hoursSince(a.occurred_date + 'T12:00:00.000Z') >= GRACE_HOURS.VERIFY_PAYMENT;
     pending.push({
       type: 'VERIFY_PAYMENT', entityType: 'revenue_entry', entityId: a.id,
