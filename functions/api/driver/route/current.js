@@ -488,6 +488,8 @@ export const onRequestGet = handler(async (context) => {
              (wood-type-1). Sent with a withheld stop too: the barn count for a load reads every stop
              on it. wood_type null = a stop approved before 0111 (one list, the wood changes nothing). */
           wood_type: stopWoodOf(s, snap),
+          /* The wood approval built the plan in (wood-at-barn-1); wood_type above is the driver's once he says it. */
+          approved_wood_type: stopWoodOf({}, snap),
           wood_pricing: s.standards_rev == null ? null : (woodPricingByRev.get(Number(s.standards_rev)) || null)
         };
 

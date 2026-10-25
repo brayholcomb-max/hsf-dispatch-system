@@ -1904,7 +1904,7 @@ function loadEventKey(routeId, loadIndex, event) {
 
 async function recordLoad({ routeId, loadIndex, event, note, je = null,
   counted = null, countStartedAt = null, countCompletedAt = null,
-  leftBehind = null, cause = null }) {
+  leftBehind = null, cause = null, woodType = null, woodSeq = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
@@ -1918,13 +1918,16 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
      replay of the same count is the same fact (5.0H.81F). */
   const writeKey = loadEventKey(routeId, loadIndex, event) +
     (je === null || je === undefined ? '' : ':' + je) +
-    (counted === null || counted === undefined ? '' : ':n' + counted);
+    (counted === null || counted === undefined ? '' : ':n' + counted) +
+    /* WHICH WOOD (wood-at-barn-1): each answer is its own fact, so a change of mind is never swallowed as a replay of
+       the first one; a replay of the same answer is the same key. */
+    (event === 'WOOD_LOADED' ? ':' + (woodType || '') + ':' + (woodSeq || 1) : '');
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
   if (!already) {
     /* clientAt: the phone's time of the tap (OS1, migration 0079). The server keeps it only when
        plausible, so a LEFT_BARN flushed from the road is timed at the barn. */
     state.loadEventQueue.push({ routeId, loadIndex, event, note, je, writeKey,
-      counted, countStartedAt, countCompletedAt, leftBehind, cause,
+      counted, countStartedAt, countCompletedAt, leftBehind, cause, woodType,
       clientAt: new Date().toISOString() });
     /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a refresh at a barn with no
        signal cannot lose it. */

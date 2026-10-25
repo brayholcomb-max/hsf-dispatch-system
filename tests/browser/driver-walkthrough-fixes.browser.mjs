@@ -338,6 +338,8 @@ try {
   ok('  Start today: the grey button names its action and says why under it', mainLabel(s) === 'Load the truck' && s.main[s.main.length - 1].off && /Tick all 4 first/.test(s.why[0] || ''), s);
   for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
   eq('  Load the truck', await click('#actionbar [data-act="start-route-now"]'), 'OK'); await wait(1500);
+  /* wood-at-barn-1: every load first asks which wood is on the truck (the approved wood lit). */
+  eq('  which wood is on the truck: the approved one', await click('[data-act="load-wood"].btn--primary'), 'OK'); await wait(1000);
 
   console.log('\n== 2. load 1: every customer by name, one instruction ==');
   s = await screen();
@@ -384,6 +386,7 @@ try {
   s = await screen();
   ok('  Home between loads: "Load the truck" (it opens the load screen, it does not claim loaded)', mainLabel(s) === 'Load the truck', s.main);
   await click('#actionbar [data-act="goto-load"]'); await wait(1000);
+  eq('  load 2 asks the wood too', await click('[data-act="load-wood"].btn--primary'), 'OK'); await wait(1000);
 
   console.log('\n== 2. load 2: the one counter, and a count far over the target ==');
   s = await screen();

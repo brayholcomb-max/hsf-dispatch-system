@@ -306,6 +306,8 @@ try {
   const startBtn = async () => JSON.parse(await ev(`JSON.stringify((function(){ var b = document.querySelector('[data-act="start-route-now"]'); return b ? { text: b.textContent.trim(), disabled: !!b.disabled } : null; })())`));
   /* The one-load day's own row (the load on the truck) is ticked; only the two remain. */
   if (await ev(`!!document.querySelector('[data-gear="barn"] [data-key="load"][aria-pressed="false"]')`)) { await ev(`document.querySelector('[data-gear="barn"] [data-key="load"]').click()`); await wait(700); }
+  /* wood-at-barn-1: that tick asks which wood is on the truck first, then comes back to START TODAY ticked. */
+  if (await ev(`!!document.querySelector('[data-act="load-wood"]')`)) { await ev(`document.querySelector('[data-act="load-wood"].btn--primary').click()`); await wait(700); }
   /* START TODAY's third (owner's decision 2026-10-18): the moisture meter, in the truck right now. */
   ok('START TODAY also asks the moisture meter, fresh', await ev(`!!document.querySelector('[data-gear="barn"] [data-key="MOISTURE_METER"][aria-pressed="false"]')`));
   await ev(`document.querySelector('[data-gear="barn"] [data-key="MOISTURE_METER"]').click()`); await wait(700);

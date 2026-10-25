@@ -1011,6 +1011,11 @@ body { font-family: var(--font-body); }
   min-height: 64px; border-radius: var(--r); background: var(--brand); border: 2px solid var(--brand); color: #fff;
   font-family: var(--font-head); font-weight: 800; font-size: 21px; letter-spacing: 0;
 }
+/* MEXICAN WOOD / NORMAL WOOD (wood-type-1 at the door, wood-at-barn-1 at the barn): two big buttons, one above the
+   other, the lit one red, the other plain; the name on one line and its Junior count under it. */
+.rd-wood-choice { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.rd-wood-choice .btn { flex-direction: column; width: 100%; min-height: 72px; line-height: 1.25; }
+.rd-wood-choice .btn .small { font-size: 16px; font-weight: 600; }
 .rd-main[disabled], .rd-main.is-off { background: var(--surface-2); border-color: var(--surface-2); color: var(--muted); font-size: 20px; opacity: 1; }
 .rd-quiet { min-height: 56px; border-radius: var(--r); border: 2px solid var(--line); background: var(--bg); font-family: var(--font-head); font-weight: 700; font-size: 18px; }
 .rd-text { min-height: 52px; border: 0; background: none; color: var(--ink-2); font-family: var(--font-head); font-weight: 700; font-size: 17px; }

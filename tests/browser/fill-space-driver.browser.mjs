@@ -133,6 +133,10 @@ const stopOf = (orderId) => js(`(function(){ var sh = window.HSFApp.getShift();
     customFinal: !!(s.flow && s.flow.customFinal), pay: s.result && s.result.payMethod, status: s.status }) : 'null'; })()`)
   .then((t) => JSON.parse(String(t)));
 const show = async (hash) => { await js(`(function(){ window.location.hash = ${JSON.stringify(hash)}; window.HSFApp.render(); return 1; })()`); await sleep(700); };
+/* wood-at-barn-1: a load screen first asks which wood is on the truck; the approved wood answers it here. */
+const showLoad = async (hash) => { await show(hash);
+  if (await js(`!!document.querySelector('[data-act="load-wood"]')`)) {
+    await js(`(function(){ document.querySelector('[data-act="load-wood"].btn--primary').click(); return 1; })()`); await sleep(700); } };
 
 /* ---------------------------------------------------------------- the Operator, before */
 async function operatorSheet(orderId) {
@@ -215,7 +219,7 @@ try {
   ok('  and never COUNT FINAL LOAD with a piece target', !/COUNT FINAL LOAD:\s*\d+/.test(list), list.slice(0, 900));
   eq('  no bare 275 on the route list', bare275(list), []);
   await chrome.screenshot('fill-space-route-list-390');
-  await show('#/load/2');
+  await showLoad('#/load/2');
   const load2 = await mainText();
   const need = await js(`(function(){ var e = document.querySelector('[data-fill-need="2"]'); return e ? e.innerText : ''; })()`);
   const reserve = await js(`(function(){ var e = document.querySelector('[data-fill-reserve="2"]'); return e ? e.innerText : ''; })()`);
@@ -237,7 +241,7 @@ try {
   const start = await mainText();
   ok('the barn card (final load) says load for fill my space, no COUNT number', start.includes('Load for fill my space: bring enough to fill the space; the truck limit is the ceiling.') && !/COUNT \d+/.test(start), start.slice(0, 900));
   eq('  no bare 275 at the barn', bare275(start), []);
-  await show('#/load/1');
+  await showLoad('#/load/1');
   const load1 = await mainText();
   ok('the load screen: EXPECTED NEED ~275 (estimate) and LOAD RESERVE (fill; truck limit)', /EXPECTED NEED/.test(load1) && /LOAD RESERVE/.test(load1) && !/Pieces to load/.test(load1), load1.slice(0, 700));
   eq('  no bare 275 and no target on the load screen', [bare275(load1), /TARGET \d+|\b289\b/.test(load1)], [[], false]);

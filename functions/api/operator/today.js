@@ -8,6 +8,7 @@
 
      GET ?date=YYYY-MM-DD  (defaults to today) */
 
+import { loadWoodsByRoute } from '../../_lib/load-wood.mjs';
 import { handler, ok, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { assignOwnership, isMine, OWNERS } from '../../_lib/task-ownership.mjs';
@@ -1707,6 +1708,8 @@ export const onRequestGet = handler(async (context) => {
   const liveByDriver = new Map();
   for (const d of ((live && live.drivers) || [])) liveByDriver.set(d.driver_id, d);
 
+  /* THE WOOD EACH DRIVER SAID IS ON HIS TRUCK (wood-at-barn-1), per load, once he has said it. */
+  const woodsByRoute = await loadWoodsByRoute(db, dayRoutes.map((r) => r.route_id)).catch(() => new Map());
   const driverRows = dayRoutes.map((r) => {
     const lv = liveByDriver.get(r.driver_id) || null;
     const rc = receipts.get(r.route_id) || null;
@@ -1725,6 +1728,8 @@ export const onRequestGet = handler(async (context) => {
       says: r.working ? (behind > 0 ? 'Running behind' : 'On the road') : r.work_words,
       stops: r.stops,
       completed: r.completed,
+      /* [{ load_index, wood_type, label }] — what the driver said at the barn; empty until he says it. */
+      load_woods: woodsByRoute.get(r.route_id) || [],
       next_customer: nextStop ? nextStop.name : null,
       next_eta: nextStop ? (nextStop.projected_arrival || nextStop.planned_arrival || null) : null,
       /* Lateness only when it is worth acting on. A projection that is a

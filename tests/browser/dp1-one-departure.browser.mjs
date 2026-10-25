@@ -115,8 +115,15 @@ async function startDay(full = true) {
     const r = await tap('[data-act="toggle-start"][aria-pressed="false"]:not([disabled]), [data-act="rdy-toggle"][aria-pressed="false"]');
     if (r !== 'OK') { await wait(600); if ((await tap('[data-act="toggle-start"][aria-pressed="false"]:not([disabled]), [data-act="rdy-toggle"][aria-pressed="false"]')) !== 'OK') break; }
     await wait(350);
+    await answerWood();
   }
   await wait(1500);
+}
+/* wood-at-barn-1: the load screen (and a one-load day's "loaded" tick) asks which wood is on the truck first. */
+async function answerWood() {
+  if (await chrome.eval(`!!document.querySelector('[data-act="load-wood"]')`)) {
+    await tap('[data-act="load-wood"].btn--primary'); await wait(700);
+  }
 }
 async function toLoad1() {
   await tap('[data-act="start-route-now"]'); await wait(900);
@@ -124,6 +131,7 @@ async function toLoad1() {
     await home();
     await tap('[data-act="goto-load"][data-id="1"]'); await wait(700);
   }
+  await answerWood();
 }
 
 try {
@@ -287,6 +295,7 @@ try {
   eq('START THE ROUTE', await tap('[data-act="start-route-now"]'), 'OK');
   await wait(1200);
   let goControl = 'START THE ROUTE';
+  await answerWood();
   if ((await hash()).indexOf('#/load/1') === 0) {
     eq('  on a reload day it opens load 1: LOAD READY', await tap('[data-act="load-confirm"]'), 'OK');
     await wait(800);

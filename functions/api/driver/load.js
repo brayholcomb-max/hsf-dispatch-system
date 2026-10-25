@@ -46,6 +46,8 @@ import { writeInstant, routeIsBehind, onlyRouteFor, isDayClosed, quarantineDrive
   from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
 import { recordLoadEventFact } from '../../_lib/shift-evidence.mjs';
+import { normalizeWoodType } from '../../_lib/standards.mjs';
+import { countTargetInWood, applyLoadWood } from '../../_lib/load-wood.mjs';
 
 const today = () => businessToday();
 
@@ -70,7 +72,10 @@ const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN
                 'EXTRA_WOOD_ABOARD',
                 /* 5.0H.81F: what the driver counted onto a COUNT load, with when
                    counting began and ended. Refused on a NO COUNT load. */
-                'LOAD_COUNTED'];
+                'LOAD_COUNTED',
+                /* wood-at-barn-1 (owner 2026-10-24 9:40 PM): which wood is on the truck, MEXICAN or NORMAL,
+                   said by the driver once per load at the barn. Every stop on the load gets it. */
+                'WOOD_LOADED'];
 
 /* Every column the POST reads from a route, in one place, because the day guard can swap the
    route the phone named for the one the write actually belongs to (driver-day-guard-1). */
@@ -199,7 +204,7 @@ export const onRequestGet = handler(async (context) => {
 
   const { results: events = [] } = await db.prepare(
     `SELECT load_index, event, COALESCE(client_created_at, created_at) AS created_at, note,
-            counted_pieces, count_started_at, count_completed_at
+            counted_pieces, count_started_at, count_completed_at, wood_type
        FROM route_load_events
       WHERE route_id = ? ORDER BY COALESCE(client_created_at, created_at) ASC`
   ).bind(route.id).all();
@@ -257,6 +262,8 @@ export const onRequestGet = handler(async (context) => {
       confirmed_at: at('LOAD_CONFIRMED'),
       left_barn_at: at('LEFT_BARN'),
       returned_at: at('RETURNED_TO_BARN'),
+      /* The wood he said is on the truck for this load (wood-at-barn-1), or null: the stops' approved wood. */
+      wood_type: (mineEvents.filter((e) => e.wood_type && (e.event === 'WOOD_LOADED' || e.event === 'LOAD_CONFIRMED')).pop() || {}).wood_type || null,
       /* THE BARN COUNT, latest recount wins (5.0H.81F). Null when nobody counted. */
       counted: (() => {
         const row = mineEvents.filter((e) => e.event === 'LOAD_COUNTED').pop();
@@ -420,6 +427,15 @@ export const onRequestPost = handler(async (context) => {
     }
   }
 
+  /* WHICH WOOD IS ON THE TRUCK (wood-at-barn-1). WOOD_LOADED must name one of the two woods; LOAD_CONFIRMED
+     may carry the same answer. An older phone (4.26.5) sends neither, and its loads are recorded exactly as
+     before: every stop keeps the wood approval stamped. */
+  const woodSaid = normalizeWoodType(body.wood_type);
+  if (event === 'WOOD_LOADED' && !woodSaid) {
+    return badRequest('wood_type must be MEXICAN or NORMAL.', { recorded: false, reason: 'BAD_WOOD' });
+  }
+  const eventWood = (event === 'WOOD_LOADED' || event === 'LOAD_CONFIRMED') ? woodSaid : null;
+
   /* IDEMPOTENT REPLAY. The phone records these offline and flushes later; a
      retried confirmation must not become a second one, because the timings are
      the evidence base Part 4 measures actual-versus-planned against. */
@@ -515,6 +531,17 @@ export const onRequestPost = handler(async (context) => {
       }
     } catch (e) { barnEventJson = null; }
   }
+  /* A COUNT LOAD'S TARGET IN THE WOOD HE LOADED (wood-at-barn-1). The approved target was worked out in the
+     office's wood: 221 for a normal Junior, 189 for a Mexican one. Kept on the WOOD_LOADED row, so the
+     barn-count learning judges what he counted against the wood that was really on the truck. */
+  let woodTarget = null;
+  if (event === 'WOOD_LOADED') {
+    woodTarget = await countTargetInWood(db, route, loadIndex, woodSaid).catch(() => null);
+    if (woodTarget !== null) {
+      barnEventJson = JSON.stringify({ load_index: loadIndex, count: 'COUNT', count_target_pieces: woodTarget,
+        wood_type: woodSaid, derived: 'WOOD_AT_BARN', frozen_at: ts });
+    }
+  }
 
   /* THE PHONE'S OWN TIME (OS1, plan D gap 3.2, migration 0079). A LEFT_BARN tapped at a barn
      with no signal is queued and reaches here from the road; `created_at` is this receipt and
@@ -527,13 +554,13 @@ export const onRequestPost = handler(async (context) => {
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id, barn_event_json,
-        counted_pieces, count_started_at, count_completed_at, client_created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        counted_pieces, count_started_at, count_completed_at, client_created_at, wood_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(rowId, routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
     compositionJson, truckIdForLoad, barnEventJson,
-    countedPieces, countStartedAt, countCompletedAt, clientAt).run();
+    countedPieces, countStartedAt, countCompletedAt, clientAt, eventWood).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {
@@ -544,6 +571,12 @@ export const onRequestPost = handler(async (context) => {
       at: seen ? seen.created_at : null, event, load_index: loadIndex,
       note: 'Already recorded. Nothing was written a second time.' });
   }
+
+  /* EVERY STOP ON THE LOAD GOES OUT IN THE WOOD HE SAID (wood-at-barn-1). The latest statement by the phone's own
+     time wins, so a late-flushed early answer never overrides his correction. Best-effort: the event is the record,
+     and the next statement (or LOAD_CONFIRMED) applies it again. */
+  let woodApplied = null;
+  if (eventWood) woodApplied = await applyLoadWood(db, routeId, loadIndex).catch(() => null);
 
   /* THE SHIFT'S OWN FACTS, AT THE TAP (timekeeping-1). Load 1 being loaded puts the driver at the barn; the last
      load's RETURNED_TO_BARN is the truck back at the barn. Written to shift_events after the day guard has placed the
@@ -777,6 +810,8 @@ export const onRequestPost = handler(async (context) => {
   }
 
   return ok({ recorded: true, event, load_index: loadIndex, at: ts,
+    ...(eventWood ? { wood_type: eventWood, wood_applied: woodApplied ? woodApplied.wood_type || null : null,
+      ...(woodTarget !== null ? { count_target_pieces: woodTarget } : {}) } : {}),
     ...(redirectedFrom ? { route_id: routeId, redirected_from: redirectedFrom } : {}),
     ...(repair ? { repair: { verdict: repair.verdict, reasons: repair.reasons || [] } } : {}),
     /* The miss changes today's route, so the phone is told a new route is on

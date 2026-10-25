@@ -187,6 +187,10 @@ export function stopSeedFromSnapshot(remoteStop) {
        same call the server makes. Null from an older server: the phone's own packages, as before.
        woodType is the approved wood until the driver says otherwise at the door (a custom stop). */
     woodType: woodTypeSeed(remoteStop.wood_type || s.wood_type),
+    /* THE WOOD THE PLAN WAS BUILT IN (wood-at-barn-1): the snapshot's, frozen at approval. The barn count target
+       arrives worked out in this wood; when the driver says another wood is on the truck, the phone works the
+       target out again in his. woodType above may already be his answer, once HSF has it. */
+    approvedWood: woodTypeSeed(remoteStop.approved_wood_type || s.wood_type || remoteStop.wood_type),
     woodPricing: woodPricingSeed(remoteStop.wood_pricing),
     /* The order revision this route was built from. A correction sends it back
        as `expected_revision`, so a phone that has been in a dead spot since
@@ -869,9 +873,11 @@ export function fetchLoads(date) {
 }
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
   counted = null, countStartedAt = null, countCompletedAt = null,
-  leftBehind = null, cause = null, clientAt = null }) {
+  leftBehind = null, cause = null, clientAt = null, woodType = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* WOOD_LOADED / LOAD_CONFIRMED (wood-at-barn-1): MEXICAN or NORMAL, which wood is on the truck. */
+    wood_type: woodType || undefined,
     /* When it happened on the phone (OS1, migration 0079); the server keeps it if plausible. */
     client_created_at: clientAt || undefined,
     /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The first

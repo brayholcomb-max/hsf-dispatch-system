@@ -166,6 +166,8 @@ try {
     await chrome.eval(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400);
     await tap('#actionbar .btn--primary', 'home to load');
   }
+  /* wood-at-barn-1: the load screen asks which wood is on the truck first (one tap, the approved wood lit). */
+  if (await q('[data-act="load-wood"]')) { await tap('[data-act="load-wood"].btn--primary', 'WHICH WOOD'); await wait(600); }
   await tap('[data-act="load-confirm"]', 'LOAD READY'); await wait(600);
   await layout('load 1 ready (GO in the bar)');
   await chrome.eval(`(function(){ location.hash = '#/home'; HSFApp.render(); return 1; })()`); await wait(400);

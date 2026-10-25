@@ -116,6 +116,9 @@ try {
   /* ---- the barn: load 1 ---- */
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','goto-load');
     b.setAttribute('data-id','1'); document.body.appendChild(b); b.click(); return 1; })()`);
+  /* wood-at-barn-1: the load screen first asks which wood is on the truck; the approved wood answers it. */
+  ok('it asks which wood is on the truck first', await waitFor(`!!document.querySelector('[data-act="load-wood"]')`, 15000));
+  await js(`document.querySelector('[data-act="load-wood"].btn--primary').click()`);
   ok('the load screen opens', await waitFor(`/What goes on the truck/i.test(document.body.innerText)`, 15000));
   ok('TRUCK IS FULL is offered, quietly, beside LOAD READY', await js(
     `!!document.querySelector('[data-act="truck-full-open"]') && /LOAD READY|CONFIRM THIS LOAD/i.test(document.body.innerText)`));

@@ -437,9 +437,9 @@ console.log('\n== 9. the phone source ==');
     /s\.pkg === 'CUSTOM' && stopWoodMatters\(s\) && !f\.woodChosen && !f\.customFinal && rdCountTotal\(s\) === 0/.test(app));
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.26.5', /var APP_BUILD = 'Driver build 4\.26\.5'/.test(app));
-  ok('hsf-driver-v93', /self\.HSF_CACHE = 'hsf-driver-v93'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
-  ok('Operator 5.0H.146.0', /OPERATOR_BUILD = 'Operator 5\.0H\.146\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Driver 4.26.6 (wood-at-barn-1 follows)', /var APP_BUILD = 'Driver build 4\.26\.6'/.test(app));
+  ok('hsf-driver-v94', /self\.HSF_CACHE = 'hsf-driver-v94'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Operator 5.0H.146.1', /OPERATOR_BUILD = 'Operator 5\.0H\.146\.1'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));
 }

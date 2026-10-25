@@ -255,6 +255,10 @@ try {
     await chrome.eval(`(function(){
       document.querySelector('[data-act="goto-load"]').click(); return 1; })()`);
     await wait(1500);
+    /* wood-at-barn-1: the load screen first asks which wood is on the truck (the approved wood lit). */
+    eq('the load screen asks which wood is on the truck first', await chrome.eval(`(function(){
+      var b = document.querySelector('[data-act="load-wood"].btn--primary'); if (!b) return 'MISSING'; b.click(); return 'OK'; })()`), 'OK');
+    await wait(1200);
 
     const man = JSON.parse(await chrome.eval(`(function(){
       var text = document.getElementById('main').innerText;
@@ -445,6 +449,10 @@ try {
       if (b) b.click();
       return 1; })()`);
     await wait(2600);
+    /* wood-at-barn-1: every load asks which wood is on the truck, load 2 too. */
+    eq('load 2 asks which wood is on the truck too', await chrome.eval(`(function(){
+      var b = document.querySelector('[data-act="load-wood"].btn--primary'); if (!b) return 'MISSING'; b.click(); return 'OK'; })()`), 'OK');
+    await wait(1200);
 
     const load2Screen = JSON.parse(await chrome.eval(`(function(){
       var app = window.HSFApp;

@@ -64,9 +64,28 @@
      custom stop is the same dollars on the phone and in the books. Before this, the phone priced every
      server stop from its OWN settings (the shipped 210 / 70 / 20), whatever revision it was approved
      under. A stop without woodPricing (an older server, a stop added on the phone) is unchanged. */
-  function stopWood(s) {
-    var w = String((s && s.woodType) || '').toUpperCase();
+  function woodNorm(v) {
+    var w = String(v || '').toUpperCase();
     return w === 'MEXICAN' || w === 'NORMAL' ? w : '';
+  }
+  /* WHICH WOOD THIS STOP IS NOW (wood-at-barn-1, owner 2026-10-24 9:40 PM: the driver says, at the barn, which wood
+     he loaded). A custom stop's own answer at the door wins; else the answer for the stop's LOAD at the barn; else
+     the wood the stop came with (approval's, or the driver's once HSF has it). The count target, the door's piece
+     target and the price of a counted custom stop all follow it. Package prices never change with the wood. */
+  function stopWood(s) {
+    if (!s) return '';
+    if (s.pkg === 'CUSTOM' && s.flow && s.flow.woodChosen) return woodNorm(s.woodType);
+    return loadWoodOf(stopLoad(s)) || woodNorm(s.woodType);
+  }
+  /* The wood the approved plan (and its barn count target) was worked out in. */
+  function approvedWoodOf(s) {
+    return woodNorm(s && s.approvedWood) || woodNorm(s && s.woodType) || 'NORMAL';
+  }
+  /* The driver's answer for load n at the barn, or '' (never read through loadState, which creates rows). */
+  function loadWoodOf(n) {
+    var L = (typeof shift === 'object' && shift && shift.loads) || null;
+    var st = L ? L[String(n)] : null;
+    return st ? woodNorm(st.wood) : '';
   }
   function stopWoodMatters(s) {
     return !!(s && s.woodPricing && s.woodPricing.packages && s.woodPricing.woodMatters);
@@ -161,7 +180,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.5';
+  var APP_BUILD = 'Driver build 4.26.6';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -975,7 +994,7 @@
 
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
-  function sharedLoadEvent(loadIndex, event, note, je, count, miss) {
+  function sharedLoadEvent(loadIndex, event, note, je, count, miss, wood) {
     try {
       if (practiceState.active) return;
       if (previewMode()) return;
@@ -993,7 +1012,10 @@
           /* TRUCK IS FULL (P2R): whose wood is still at the barn, and why. The
              server does the arithmetic — the driver never works in Juniors. */
           leftBehind: miss ? miss.leftBehind : null,
-          cause: miss ? miss.cause : null });
+          cause: miss ? miss.cause : null,
+          /* WOOD_LOADED / LOAD_CONFIRMED (wood-at-barn-1): which wood is on the truck, and which answer this is. */
+          woodType: wood ? wood.wood : null,
+          woodSeq: wood && wood.seq ? wood.seq : null });
       }
     } catch (e) { /* never let reporting break a load */ }
   }
@@ -3960,13 +3982,15 @@
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1">Which wood is this?</h1>',
-        '<p class="rd-addr">The order says <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>',
+        (loadWoodOf(stopLoad(s))
+          ? '<p class="rd-addr">Your truck has <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>'
+          : '<p class="rd-addr">The order says <b data-wood-ordered="' + said + '">' + esc(WOOD_WORDS[said]) + '</b>.</p>'),
         '<p class="rd-sub">The count is priced by the wood. Tap the wood you are stacking.</p>',
         '<div class="rd-wood-choice" data-wood-choice="1">' +
           btn(esc(WOOD_WORDS[said]) + '<br><span class="small">' + esc(line(said)) + '</span>', 'rd-wood',
             'btn--primary rd-main', { id: s.id, v: said }) +
           btn(esc(WOOD_WORDS[other]) + '<br><span class="small">' + esc(line(other)) + '</span>', 'rd-wood',
-            'btn--ghost rd-main', { id: s.id, v: other }) +
+            'btn--ghost rd-quiet', { id: s.id, v: other }) +
         '</div>'
       ]),
       actionbar: ''
@@ -3988,7 +4012,10 @@
     var what = s.pkg === 'CUSTOM'
       ? (isFillStop(s) ? 'Fill the space. Count what you stack.' : 'Stack until the customer says stop. Count what you stack.')
       : 'This trip: <b>' + esc(itemsLabel(s) || pkgLabel(s)) + '</b>' +
-        (target ? ', about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '') + '.';
+        /* wood-at-barn-1: "Junior · Mexican wood · about N pieces" (N from the revision), the wood his load went out as. */
+        (stopWoodMatters(s) ? ' · <span data-stop-wood="' + (stopWood(s) || 'NORMAL') + '">' + esc(WOOD_WORDS[stopWood(s) || 'NORMAL']) + '</span>' +
+          (target ? ' · about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')
+          : (target ? ', about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')) + '.';
     if (s.pkg === 'FRESHMAN') what = 'This trip: <b>' + esc(pkgLabel(s)) + '</b>, exactly <b>' + target + ' pieces</b>.';
     var counters = '';
     for (i = 0; i < sections; i++) {
@@ -5936,6 +5963,83 @@
       });
   }
 
+  /* ---------- WHICH WOOD IS ON THE TRUCK (wood-at-barn-1, owner 2026-10-24 9:40 PM) ----------
+
+     "When these guys get wood, they're going to need a feature (if they're delivering a Junior) to say if it's
+     Mexican wood or normal wood that they have. This needs to be perfect. I'm not going to be able to tell you
+     that." So at the barn, once per load, before anything else on the load screen, ONE question with two big
+     buttons: MEXICAN WOOD / NORMAL WOOD, each with its Junior count from the stops' own revision, the approved wood lit.
+     His answer is every stop on that load: their piece targets and the load's count target follow it, the
+     package prices do not. Recorded on the phone first and sent as a WOOD_LOADED load event (queued offline,
+     one write key per answer), and again with LOAD READY. Asked only when the stops' revision knows two woods. */
+  function loadWoodMatters(n) {
+    return stopsInLoad(n).some(function (s) { return s.status === 'PENDING' && stopWoodMatters(s); });
+  }
+  function loadWoodDue(n) {
+    if (loadWoodOf(n) || !loadWoodMatters(n)) return false;
+    var st = (shift.loads && shift.loads[String(n)]) || {};
+    return !st.confirmedAt && !st.leftBarnAt;
+  }
+  /* The wood the load was planned in: what most of its stops were approved as (NORMAL on a tie or none). */
+  function loadApprovedWood(n) {
+    var m = 0, k = 0;
+    stopsInLoad(n).forEach(function (s) { if (stopWoodMatters(s)) { if (approvedWoodOf(s) === 'MEXICAN') m++; else k++; } });
+    return m > k ? 'MEXICAN' : 'NORMAL';
+  }
+  function loadWoodPricing(n) {
+    var st = stopsInLoad(n).filter(function (s) { return stopWoodMatters(s); })[0];
+    return st ? st.woodPricing : null;
+  }
+  function juniorCountIn(n, wood) {
+    var wp = loadWoodPricing(n);
+    if (!wp) return null;
+    var pk = Pricing.packagesForWood(wp.packages, wp.woodCounts || null, wood);
+    return pk && pk.JUNIOR ? Number(pk.JUNIOR.count) : null;
+  }
+  /* THE COUNT TARGET IN THE WOOD HE LOADED. The approved target was worked out in the approved wood; when every
+     stop on the load is still that wood, it is used exactly as sent. Otherwise it is worked out again the one way
+     count.ts does: ceil(pieces x 1.05) over the load's stops, each in the wood now on the truck. */
+  function loadCountTarget(n, bev) {
+    var t = bev && bev.count === 'COUNT' && Number(bev.count_target_pieces) > 0 ? Number(bev.count_target_pieces) : null;
+    if (t === null || !loadWoodOf(n)) return t;
+    var changed = stopsInLoad(n).some(function (s) { return stopWoodMatters(s) && stopWood(s) !== approvedWoodOf(s); });
+    if (!changed) return t;
+    var p = loadPlannedPieces(n);
+    return p ? Math.ceil((p * 105) / 100) : t;
+  }
+  function loadWoodLineHtml(n) {
+    var w = loadWoodOf(n);
+    if (!w) return '';
+    var jr = juniorCountIn(n, w);
+    return '<div class="note note--info" data-load-wood="' + w + '"><strong>' + esc(WOOD_WORDS[w]) + ' on the truck.</strong>' +
+      (jr ? ' A Junior is about ' + jr + ' pieces.' : '') +
+      (loadConfirmed(n) || loadState(n).leftBarnAt ? '' : ' ' + rdTextBtn('Change', 'load-wood-change', { id: n })) + '</div>';
+  }
+  Screens.loadwood = function (idParam, extra) {
+    var n = Math.min(Math.max(1, parseInt(idParam, 10) || activeLoad()), loadCount());
+    var st = loadState(n);
+    var lit = woodNorm(st.woodPrev) || loadApprovedWood(n);
+    var big = function (w, label) {
+      var jr = juniorCountIn(n, w);
+      return btn(label + (jr ? '<br><span class="small">Junior = ' + jr + ' pieces</span>' : ''), 'load-wood',
+        w === lit ? 'btn--primary rd-main' : 'btn--ghost rd-quiet', { id: n, v: w, then: extra || '' });
+    };
+    return {
+      title: loadLabel(n),
+      showBack: true,
+      rd: true,
+      html: rdPage('', [
+        '<p class="rd-kicker">' + esc(loadLabel(n)) + '</p>',
+        '<h1 class="rd-h1">Which wood is on the truck?</h1>',
+        '<p class="rd-sub">Tap the wood you loaded. Every customer on this load gets it.</p>',
+        '<div class="rd-wood-choice" data-load-wood-choice="' + n + '">' +
+          big('MEXICAN', 'MEXICAN WOOD') + big('NORMAL', 'NORMAL WOOD') +
+        '</div>'
+      ]),
+      actionbar: ''
+    };
+  };
+
   Screens.load = function (idParam) {
     var total = loadCount();
     var n = Math.min(Math.max(1, parseInt(idParam, 10) || activeLoad()), total);
@@ -5946,6 +6050,8 @@
     var pieces = loadPlannedPieces(n);
     var delivered = stops.filter(function (s) { return s.status !== 'PENDING'; }).length;
     var hasNext = n < total;
+    /* WHICH WOOD FIRST (wood-at-barn-1): one question, its own screen, before the load. */
+    if (loadWoodDue(n) && !st.truckFullOpen) return Screens.loadwood(String(n));
 
     /* DOES IT FIT. Three genuinely different answers, and the third one is the
        honest one — not a hidden default. */
@@ -5989,10 +6095,10 @@
           var lineHtml = lines.length
             ? '<ul class="small" style="margin:6px 0 0 0;padding-left:18px">' +
                 lines.map(function (l) {
-                  /* A fill-my-space line has no pieces to load: its count is an estimate. */
-                  var per = l.fillMySpace ? 0 : (l.package === 'CUSTOM'
-                    ? (Number(l.customPieces) || 0)
-                    : pkgTargetCount(l.package, stdPk(s)));
+                  /* A fill-my-space line has no pieces to load: its count is an estimate. A package line has no
+                     piece number at the barn either (owner 2026-10-24 10:05 PM: "we're just loading in as many as
+                     possible"); its pieces are matched to the photo at the door. A custom order's pieces are its order. */
+                  var per = l.fillMySpace ? 0 : (l.package === 'CUSTOM' ? (Number(l.customPieces) || 0) : 0);
                   var qty = Number(l.quantity) || 1;
                   return '<li>' + esc(lineLabel(l)) + (qty > 1 ? ' &times; ' + qty : '') +
                     (per ? ' <span class="muted">(' + esc(String(per * qty)) + ' pieces)</span>' : '') +
@@ -6067,7 +6173,7 @@
     var bev = barnEventFor(n);
     var fillLoad = loadHasFill(n);
     var countTarget = bev && bev.count === 'COUNT' && Number(bev.count_target_pieces) > 0 && !fillLoad
-      ? Number(bev.count_target_pieces) : null;
+      ? loadCountTarget(n, bev) : null;
     var counted = barnCountTotal(n);
     var bc = loadState(n).barnCount || { loads: [], adj: 0 };
     var countHtml = '';
@@ -6201,6 +6307,7 @@
             '</div>'
           : '') +
         reloadFirst +
+        loadWoodLineHtml(n) +
         fitHtml +
         countHtml +
         '<div class="card"><h2 class="h">This load</h2>' + timings + '</div>' +
@@ -6336,7 +6443,7 @@
     /* FILL MY SPACE (0082): the load's target was built from a planning estimate. Counting
        out exactly that is the one thing a fill-my-space load must never be told to do. */
     if (loadHasFill(activeLoad())) return null;
-    var target = Number(e.count_target_pieces);
+    var target = Number(loadCountTarget(activeLoad(), e));
     return target > 0 ? target : null;
   }
 
@@ -6531,7 +6638,7 @@
                         return ' <strong>' + esc(FILL_LOAD_WORDS) + '</strong>';
                       }
                       return be.count === 'COUNT'
-                        ? ' <strong>COUNT FINAL LOAD' + (Number(be.count_target_pieces) > 0 ? ': ' + be.count_target_pieces + ' pieces' : '') + '.</strong>'
+                        ? ' <strong>COUNT FINAL LOAD' + (Number(be.count_target_pieces) > 0 ? ': ' + loadCountTarget(band, be) + ' pieces' : '') + '.</strong>'
                         : ' <strong>NO COUNT: fill the truck.</strong>';
                     })() + '</p>' +
                   /* One red button on the list: the next customer (the bar). The reload is a quiet one here. */
@@ -10107,7 +10214,7 @@
     return key;
   }
 
-  var PRACTICE_ALLOWED = { welcome: 1, help: 1, done: 1, eta: 1, stopcard: 1, practice: 1, presult: 1, stop: 1, stopedit: 1, change: 1, invhelp: 1, outbox: 1, truck: 1, reference: 1, resources: 1, calculator: 1, operator: 1, load: 1, readiness: 1 };
+  var PRACTICE_ALLOWED = { welcome: 1, help: 1, done: 1, eta: 1, stopcard: 1, practice: 1, presult: 1, stop: 1, stopedit: 1, change: 1, invhelp: 1, outbox: 1, truck: 1, reference: 1, resources: 1, calculator: 1, operator: 1, load: 1, loadwood: 1, readiness: 1 };
 
 
   function render() {
@@ -11150,6 +11257,32 @@
       toast('Sent. Your route updates as soon as there is signal.');
       render();
     },
+    /* WHICH WOOD IS ON THE TRUCK (wood-at-barn-1). Saved on the phone first, then sent (queued offline). */
+    'load-wood': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var v = woodNorm(d && d.v);
+      if (!v) return;
+      var st = loadState(n);
+      st.wood = v;
+      st.woodAt = new Date().toISOString();
+      st.woodSeq = (Number(st.woodSeq) || 0) + 1;
+      if (d && d.then === 'tick') shift.startChecklist.load = true;
+      saveShift();
+      sharedLoadEvent(n, 'WOOD_LOADED', 'Driver: ' + WOOD_WORDS[v] + ' on the truck', undefined, undefined, undefined,
+        { wood: v, seq: st.woodSeq });
+      toast(WOOD_WORDS[v] + ' on load ' + n);
+      if (d && d.then === 'tick') { go('start'); return; }
+      go('load/' + n);
+    },
+    'load-wood-change': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (st.confirmedAt || st.leftBarnAt) { render(); return; }
+      st.woodPrev = st.wood || '';
+      st.wood = '';
+      saveShift();
+      go('loadwood/' + n);
+    },
     'load-confirm': function (d) {
       var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
       var st = loadState(n);
@@ -11157,7 +11290,7 @@
       /* ARE YOU SURE? (driver-walkthrough-fixes-1). A barn count above about 120% of the target is asked about once,
          with the target in front of him; "Yes" records exactly what he counted, "Fix the count" goes back to it. */
       var bevA = barnEventFor(n);
-      var tgt = bevA && bevA.count === 'COUNT' && !loadHasFill(n) ? Number(bevA.count_target_pieces) : 0;
+      var tgt = bevA && bevA.count === 'COUNT' && !loadHasFill(n) ? Number(loadCountTarget(n, bevA)) || 0 : 0;
       var cnt = barnCountTotal(n);
       if (tgt > 0 && barnOverCount(cnt, tgt) && !(d && d.sure)) {
         openModal({
@@ -11184,7 +11317,8 @@
         sharedLoadEvent(n, 'LOAD_COUNTED', '', undefined, { counted: st.countedPieces,
           startedAt: st.countStartedAt || null, completedAt: st.countCompletedAt });
       }
-      sharedLoadEvent(n, 'LOAD_CONFIRMED');
+      /* wood-at-barn-1: LOAD READY carries the wood he said, so HSF has it even if the answer itself never landed. */
+      sharedLoadEvent(n, 'LOAD_CONFIRMED', '', undefined, undefined, undefined, loadWoodOf(n) ? { wood: loadWoodOf(n) } : null);
       toast(bevC ? 'Load ' + n + ' ready' : 'Load ' + n + ' confirmed');
       render();
     },
@@ -11611,6 +11745,8 @@
     },
 
     'toggle-start': function (d) {
+      /* ONE-LOAD DAY (wood-at-barn-1): the "loaded" tick is the load, so the wood is asked first, on its own screen. */
+      if (d.key === 'load' && !shift.startChecklist.load && loadWoodDue(1)) { go('loadwood/1/tick'); return; }
       /* A `today` item (wheelbarrow, strap, blower or broom) keeps the day it was ticked, so last night's tick is not this morning's. */
       var item = SOP.START_CHECKLIST.filter(function (i) { return i.id === d.key; })[0];
       if (item && item.today) shift.startChecklist[d.key] = localTicked(item) ? false : HSFBusinessDate.today(Date.now());
@@ -12827,7 +12963,8 @@
         s.bvDismissed = false;
         if (v !== before && s.sharedStopId) {
           sharedMirror('NOTE', s, { kind: 'WOOD_AT_DOOR', wood_type: v, ordered_wood_type: before,
-            message: 'Driver says this is ' + WOOD_WORDS[v] + ' (order said ' + WOOD_WORDS[before] + ').' },
+            message: 'Driver says this is ' + WOOD_WORDS[v] + ' (' + (loadWoodOf(stopLoad(s)) ? 'his truck had ' : 'order said ') +
+              WOOD_WORDS[before] + ').' },
             { eventId: milestoneEventId(s, 'WOOD_' + v) });
         }
       });
