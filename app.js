@@ -180,7 +180,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.9';
+  var APP_BUILD = 'Driver build 4.26.10';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2429,11 +2429,11 @@
       app.id + '"' + (navPt(address) ? ' data-nav-point="' + esc(navLL(navPt(address))) + '"' : '') + '>' + label + '</a>';
   }
   /* ONE BUTTON FOR HIS MAP APP, AND THE OTHER TWO ONE TAP AWAY. Tapping one remembers it. */
-  function navButtonsHtml(address) {
+  function navButtonsHtml(address, mainCls) {
     var now = navAppNow();
     var mine = NAV_APPS.filter(function (a) { return a.id === now; })[0];
     var others = NAV_APPS.filter(function (a) { return a.id !== now; });
-    return '<div class="rd-nav" data-nav="' + now + '">' + navLink(mine, address, 'btn--ghost rd-quiet', 'Open ' + esc(mine.label)) +
+    return '<div class="rd-nav" data-nav="' + now + '">' + navLink(mine, address, mainCls || 'btn--ghost rd-quiet', 'Open ' + esc(mine.label)) +
       '<p class="rd-sub small rd-nav-other">Other map app: ' + others.map(function (a) {
         return navLink(a, address, 'rd-linkbtn', esc(a.label));
       }).join(' · ') + '</p></div>';
@@ -3727,6 +3727,26 @@
           : '. This is about ' + breach.by + ' minutes early.') + ' A text is not enough when a promise moves.',
       phoneAction('Call ' + esc(rdFirst(s)), s.phone, 'btn--primary rd-main'));
   }
+  var RD_ETA_MINUTES = [5, 10, 15, 20, 25, 30, 40, 50];
+  function rdEtaMinutesHtml(s) {
+    return '<p class="rd-label">2. Tap the minutes your map shows</p>' +
+      '<div class="rd-minutes" data-eta-minutes="1">' +
+      RD_ETA_MINUTES.map(function (n) {
+        return btn(n + ' min', 'rd-eta-min', 'btn--ghost rd-min', { id: s.id, v: n });
+      }).join('') + '</div>';
+  }
+  /* A newer route waiting (an update found when the last stop was finished): said on the next customer's page too,
+     because that page is where he sets off from now (driver-flow-next-1). */
+  function rdRouteChangedHtml() {
+    if (practiceState.active || previewMode()) return '';
+    var st = null;
+    try { st = window.HSF && HSF.shared && HSF.shared.status ? HSF.shared.status() : null; } catch (e) { st = null; }
+    var closedDay = false;
+    try { closedDay = !!dayClose().closed; } catch (e) { closedDay = false; }
+    if (!st || !st.pendingUpdate || closedDay) return '';
+    return rdBanner('route-changed', 'Your route changed.', 'The owner moved a stop. Check your new list before you drive.',
+      rdMain('See my new route', 'rd-new-route'));
+  }
   function rdEtaPage(s) {
     var f = s.flow;
     var first = rdFirst(s);
@@ -3739,7 +3759,7 @@
     }
     var opened = !!f.etaTextOpenedAt;
     var bar;
-    if (!told) bar = rdMain('Text ' + esc(first), 'noop', null, true, 'Type the time your map shows first.');
+    if (!told) bar = rdMain('Text ' + esc(first), 'noop', null, true, 'Tap the minutes your map shows first.');
     else if (stale) bar = rdMain('Text ' + esc(first), 'noop', null, true, 'Fix the time in the text first.');
     else if (!opened) bar = rdStepBar(rdTextBtn('I already sent it. Start driving', 'start-driving', { id: s.id, sent: 1 }),
       rdMain('Text ' + esc(first), 'rd-eta-text', { id: s.id }));
@@ -3750,6 +3770,8 @@
          on-my-way text is right under the heading, in full and editable, with Copy and Reset; the map, the time and
          the old buffer lines are under it, to change the time. Before a time is in, the map and the time box lead. */
       html: rdPage('', [
+        rdJustDoneHtml(s),
+        rdRouteChangedHtml(),
         stepLabelHtml(s),
         '<h1 class="rd-h1" data-eta-page="1">Text ' + esc(first) + ' your arrival time</h1>',
         told ? '<p class="rd-label">Send ' + esc(first) + ' this on-my-way text</p>' : '',
@@ -3764,12 +3786,17 @@
         rdPromiseCall(s, told),
         stopAddrHtml(s, addr, 'margin-top:14px'),
         '<p class="rd-label">' + (told ? 'The map' : '1. Open your map to see when you get there') + '</p>',
-        navButtonsHtml(stopDest(s, addr)),
-        '<p class="rd-label">' + (told ? 'Your map says you get there at' : '2. Your map says you get there at') + '</p>',
+        /* THE ONE BUTTON BEFORE THE TEXT (driver-flow-next-1): until a time is in, his map app is the thing to tap. */
+        navButtonsHtml(stopDest(s, addr), told ? '' : 'btn--ghost rd-quiet rd-nav-big'),
+        /* ONE TAP FOR THE TIME (driver-flow-next-1): the minutes his map shows, from now, right under the map button;
+           the clock time is the other way in. The same field, the same +5 minute buffer; the time still comes off his
+           map. */
+        told ? '' : rdEtaMinutesHtml(s),
+        '<p class="rd-label">' + (told ? 'Your map says you get there at' : 'Or the time your map says you get there') + '</p>',
         textInput('stop.' + s.id + '.flow.mapsArrival', f.mapsArrival, { type: 'time' }),
         practiceState.active
           ? '<p class="rd-sub" data-practice-time="1">Practice: a sample map time is filled in. On a route you read it off your map app.</p>'
-          : (told ? '' : '<p class="rd-sub" data-time-hint="1">Tap the box and set the time your map shows. The text to ' + esc(first) + ' appears at the top.</p>'),
+          : (told ? '' : '<p class="rd-sub" data-time-hint="1">Tap the minutes or set the time. The text to ' + esc(first) + ' appears at the top.</p>'),
         promiseWords(s) ? '<p class="rd-sub" data-promised="1">Promised: <b>' + esc(promiseWords(s)) + '</b></p>' : '',
         /* THE OLD "3. Send the customer their ETA" lines (6de094f4): the navigation arrival, HSF's +5 minute buffer,
            and the time the text says. */
@@ -4362,10 +4389,14 @@
           stepLabelHtml(s),
           '<h1 class="rd-h1">Ask ' + esc(first) + ' to refer friends</h1>',
           '<p class="rd-label">Say this</p>',
-          '<div class="rd-say" data-say="referral">“' + esc(SOP.MESSAGES.referralAsk) + '”</div>',
+          /* THEY ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): the owner's question, always asked. */
+          '<div class="rd-say" data-say="referral">“' + esc(r.reviewOutcome === 'ALREADY REVIEWED' && SOP.MESSAGES.referralAskReviewed
+            ? SOP.MESSAGES.referralAskReviewed : SOP.MESSAGES.referralAsk) + '”</div>',
           field('Did they name anyone? (optional)', textInput('stop.' + s.id + '.flow.referralWho', s.flow.referralWho,
             { placeholder: 'Names they mentioned' })),
-          '<p class="rd-sub">If yes, you text them our contact information after you pull away.</p>'
+          '<p class="rd-sub">' + (r.reviewOutcome === 'ALREADY REVIEWED'
+            ? 'Either way, your thank-you text after you pull away gives them our info to share.'
+            : 'If yes, you text them our contact information after you pull away.') + '</p>'
         ]),
         actionbar: rdStepBar(rdTextBtn('No', 'rd-referral', { id: s.id, v: 'no' }),
           rdMain('Yes', 'rd-referral', { id: s.id, v: 'yes' }))
@@ -4402,6 +4433,7 @@
           stepLabelHtml(s),
           '<h1 class="rd-h1">Why didn’t you ask?</h1>',
           '<p class="rd-sub">Something not right yet, or they already reviewed? Say so. The owner reads this.</p>',
+          rdQuiet('They said they already left a review', 'rd-review', { id: s.id, v: 'said' }),
           textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'A short, true reason' })
         ]),
         actionbar: rdStepBar(rdTextBtn('I asked after all', 'rd-review', { id: s.id, v: 'asked' }),
@@ -4427,6 +4459,9 @@
         '<h1 class="rd-h1">Ask for a review</h1>',
         '<p class="rd-label">Say something like this</p>',
         '<div class="rd-say" data-say="review">“' + esc(ask) + '”</div>',
+        /* "I ALREADY DID" (driver-flow-next-1, owner 2026-10-25): recorded as ALREADY REVIEWED, then the referral
+           question (always), and the thank-you text after pulling away thanks them and gives our info to share. */
+        rdQuiet('They said they already left a review', 'rd-review', { id: s.id, v: 'said' }),
         /* THE SAME NEUTRAL RULE FOR EVERYBODY (OS1, owner correction): asking only the customers who seemed happy
            is review gating, which Google prohibits. */
         /* The old review step's rule (OS1, owner correction), in its own words: who not to ask, and everyone else the
@@ -4450,6 +4485,11 @@
      (nothing about the driver, no discount) is offered on the last page, after pulling away, with the thank-you text.
      Nobody home with a review on file: the note goes by text, no question. Both answers, and the text being sent, are
      recorded on the stop (NOTE events, REFERRAL_ASK). */
+  /* A CUSTOMER WHO ALREADY REVIEWED, AT THE DOOR (driver-flow-next-1): the thank-you text thanks them for the review
+     and gives HSF's information to share (SOP.MESSAGES.reviewedThankYou). */
+  function rdReviewedThanks(s) {
+    return !!(s && s.result && s.result.reviewOutcome === 'ALREADY REVIEWED' && s.flow.present !== false && !laterTripFollows(s));
+  }
   function rdReferralAskNow(s) {
     var f = s.flow;
     return f.present !== false && !f.referralAnswer && rdReferralApplies(s) && rdReviewAnswered(s);
@@ -4465,6 +4505,8 @@
   function rdReferralTextDue(s) {
     var f = s.flow;
     if (!rdCustomerReviewed(s)) return false;
+    /* They already reviewed: the thank-you text itself carries our info to share (driver-flow-next-1), one text. */
+    if (rdReviewedThanks(s)) return false;
     if (f.present === false) return !laterTripFollows(s) && f.referralAnswer !== 'NO';
     return f.referralAnswer === 'YES' || f.referralAnswer === 'SENT';
   }
@@ -4525,7 +4567,9 @@
           rdQuiet('I sent it', 'rd-photo-sent', { id: s.id })) : '',
         f.present !== false ? field('Something you talked about (optional)', textInput('stop.' + s.id + '.result.conversationTopic',
           r.conversationTopic, { placeholder: 'e.g. baseball season' }), 'Only if it is true. Leave it blank otherwise.') : '',
-        textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: 5 }),
+        rdReviewedThanks(s) ? '<p class="rd-sub" data-reviewed-thanks="1">' + esc(first) +
+          ' already reviewed HSF. This text thanks them for it and gives our info to share with friends.</p>' : '',
+        textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: rdReviewedThanks(s) ? 12 : 5 }),
         lastNameFlagHtml(s),
         rdTick('thankYouSent', 'I sent the thank-you', !!f.thankYouSent, 'flow-absent-check', { id: s.id }),
         rdReferralTextHtml(s),
@@ -4535,6 +4579,21 @@
       actionbar: rdStepBar(rdTextBtn('Text ' + esc(first) + ' thank you', 'rd-thanks-text', { id: s.id }),
         rdMain('Finish the stop', 'finish-stop', { id: s.id }))
     };
+  }
+
+  /* The customer just finished, shown on the next customer's page until the on-my-way text is opened
+     (driver-flow-next-1). Kept in memory only: a reload of the app simply does not show the line. */
+  var rdJustDone = null;
+  function rdJustDoneHtml(next) {
+    var j = rdJustDone;
+    if (!j || !next || j.next !== next.id || next.flow.etaTextOpenedAt || next.flow.etaTextSent) return '';
+    var prev = getStop(j.id);
+    if (!prev || prev.status !== 'COMPLETE') return '';
+    var e = !serverOnlyDone(prev) ? obCompleteEntry(prev) : null;
+    return '<p class="rd-sub rd-justdone" data-just-done="' + esc(prev.id) + '"><b>&#10003; ' +
+      esc(prev.name || 'That stop') + ' is done.</b>' +
+      (e && e.status !== 'SENT' ? ' <button type="button" class="btn rd-linkbtn" data-act="complete-share" data-id="' + esc(prev.id) +
+        '">Send the owner the stop update</button>' : '') + '</p>';
   }
 
   /* D13. STOP DONE, AND WHAT IS NEXT. */
@@ -8403,6 +8462,17 @@
   /* v4.6: a stop is not runnable until its operationally essential choices
      are explicitly made — nothing is silently preselected. */
   function stopIncomplete(s) {
+    /* A STOP HSF SENT IS NEVER HELD ON ITS CARD (driver-flow-next-1, owner Sun 2026-10-25: "when they go to the next
+       one, all they have to do is put in the address and then start sending the messages"). Every field of an HSF
+       stop was decided by HSF at approval, and each one that can still come through blank has its answer later, at
+       the door, with a default, never as a form between two customers:
+         Package       the order's lines (stopLines) are what he counts against;
+         Stacked/dumped blank is stacked (the server prices a blank service as the order's: orders.mjs, doorService),
+                       and the door can still change it;
+         Expected home "Is the customer here?" at the door (hotfix-stop-card-1);
+         Review status blank is ASK (the server's default), and the review page has every answer.
+       A stop typed on the phone still has to say all four (v4.6, unchanged). */
+    if (s && s.sharedOrderId) return [];
     var missing = [];
     if (!s.pkg) missing.push('Package');
     if (!s.service) missing.push('Stacked or dumped');
@@ -8465,6 +8535,9 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
+    if (rdReviewedThanks(s) && SOP.MESSAGES.reviewedThankYou) {
+      return SOP.MESSAGES.reviewedThankYou({ title: s.title, name: s.name, topic: r.conversationTopic });
+    }
     /* Recorded title + last name; with none, Mr./Ms. + last name for an obvious first name, else the first name; or a plain "Thank you." when the stop has no usable name. */
     var name = SOP.greetName(s.title, s.name);
     var parts = ['Thank you' + (name ? ', ' + name : '') + '. Your High School Firewood delivery is complete.'];
@@ -12010,11 +12083,13 @@
       var r = s.result;
       /* driver-parity-1: "I asked" asks what happened next, "I didn't ask" asks why; only thanking a reviewer moves on. */
       if (d.v === 'already') { r.reviewOutcome = 'ALREADY REVIEWED'; r.reviewDetail = ''; }
+      /* "They said they already left a review" (driver-flow-next-1): the customer's own word, kept as such. */
+      else if (d.v === 'said') { r.reviewOutcome = 'ALREADY REVIEWED'; r.reviewDetail = 'CUSTOMER_SAID'; }
       else if (d.v === 'not') { r.reviewOutcome = 'NOT ASKED'; r.reviewDetail = ''; }
       else { r.reviewOutcome = 'ASKED'; r.reviewDetail = ''; }
       r.reviewAgreed = false;
       saveShift();
-      if (d.v === 'already' && !rdReferralAskNow(s)) Actions['step-next']({ id: s.id });
+      if ((d.v === 'already' || d.v === 'said') && !rdReferralAskNow(s)) Actions['step-next']({ id: s.id });
       else render();
     },
 
@@ -12068,6 +12143,16 @@
       gearWrite(rec);
       Actions['run-app-check']();
       go('home');
+    },
+
+    /* "15 min": the arrival time is now + the minutes his map shows (driver-flow-next-1). */
+    'rd-eta-min': function (d) {
+      if (routeDayAhead() && !shift.startedAt) { toast(notYetWords()); return; }
+      var n = parseInt(d.v, 10);
+      if (!(n > 0)) return;
+      withStop(d.id, function (s) {
+        s.flow.mapsArrival = addMinutes(nowHHMM(), n);
+      });
     },
 
     'rd-eta-sent': function (d) {
@@ -12394,6 +12479,16 @@
           sharedMirror('ETA_SENT', s, {
             told_eta: s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : null,
             maps_arrival: s.flow.mapsArrival });
+        }
+        /* THE THANK-YOU TO A CUSTOMER WHO ALREADY REVIEWED CARRIES OUR INFO TO SHARE (driver-flow-next-1): sending it
+           is the referral note going out, recorded the way "I sent our information" is (NOTE REFERRAL_ASK, sent), with
+           the answer he got at the door kept. */
+        if (d.key === 'thankYouSent' && s.flow.thankYouSent && rdReviewedThanks(s) && !s.flow.referralShareSentAt) {
+          s.flow.referralShareSentAt = Date.now();
+          var who0 = String(s.flow.referralWho || '').trim();
+          sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: s.flow.referralAnswer === 'NO' ? 'NO' : 'YES', sent: true,
+            asked: true, who: who0 || null, via: 'THANK_YOU', at: new Date(s.flow.referralShareSentAt).toISOString() },
+            { eventId: milestoneEventId(s, 'REFERRAL_SENT') });
         }
       });
     },
@@ -12877,6 +12972,16 @@
 
       /* D13: the Done page says what is next. The COMPLETE message above is kept in the Outbox as a record;
          it is never again a "required message" the driver is chased for (owner 2026-10-18). */
+      /* STRAIGHT TO THE NEXT CUSTOMER (driver-flow-next-1, owner Sun 2026-10-25). With a next customer on this load and
+         nobody else left part way, finishing opens that customer's one page: the address, his map app, and the
+         on-my-way text. The line "<name> is done" and the stop update for the owner ride on top of it. A reload, the
+         end of the day, or another customer still open keeps the Done page, which says what is next. */
+      var nx = nextPendingStop();
+      if (nx && !reloadDue() && !openStopOtherThan(nx.id)) {
+        rdJustDone = { id: s.id, next: nx.id };
+        go('stop/' + nx.id);
+        return;
+      }
       go('done/' + s.id);
     },
 

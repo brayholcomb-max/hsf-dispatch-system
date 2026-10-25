@@ -118,8 +118,12 @@
    customer three times). A new route version replaces the phone's list for that route: each customer once, recorded
    work kept on one copy with the new stop id and load; duplicates already on a phone are repaired on the next sync;
    no route sync in Practice; load state follows its customers. (v96 / 4.26.8 is driver-flow-next-1's.)
+   v98: 4.26.10 - driver-flow-next-1 on route-merge-fix-1 (owner Sun 2026-10-25; built as 4.26.8 / v96, never shipped
+   under that label): finishing a stop opens the next customer's one page (address, map app, one-tap minutes, the
+   on-my-way text); no HSF stop is ever held on its Edit card; "They said they already left a review" records ALREADY
+   REVIEWED, always asks for referrals, and the thank-you carries our info to share.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v97';
+self.HSF_CACHE = 'hsf-driver-v98';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

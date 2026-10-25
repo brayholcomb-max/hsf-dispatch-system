@@ -549,6 +549,27 @@ HSF.MESSAGES = {
      is offered. */
   referralAsk: 'Would you be willing to refer us to your friends? If so, we can send you our contact information.',
 
+  /* THE REFERRAL QUESTION FOR A CUSTOMER WHO ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): always asked at the
+     door when they say they already left a review, in the owner's words. */
+  referralAskReviewed: 'Do you know anyone who might want firewood?',
+
+  /* THE THANK-YOU FOR A CUSTOMER WHO ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): thanks for the delivery and
+     for the review, and HSF's information to pass along. The sharing sentence is SHARE_ASK_TEXT's (Lyle's step-3 words,
+     functions/_lib/referral-followup.mjs). Nothing about the driver, no "tell them who sent you", no discount (owner
+     decision 2026-10-25). One blank line between lines, so it pastes clean. */
+  reviewedThankYou: function (d) {
+    var n = HSF.greetName(d.title, d.name);
+    var topic = String(d.topic || '').trim().replace(/[.!?\s]+$/, '');
+    var lines = ['Thank you' + (n ? ', ' + n : '') + '! Your High School Firewood delivery is complete.'];
+    if (topic) lines.push('I enjoyed talking with you about ' + topic + '.');
+    lines.push('Thank you for leaving us a review. It means a lot to our students.');
+    lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
+    lines.push('highschoolfirewood.com');
+    lines.push(HSF.PUBLIC_PHONE);
+    lines.push('Thanks for supporting our students!');
+    return lines.join('\n\n');
+  },
+
   /* The note the customer shares (owner 2026-10-20): simply HSF's contact information. Nothing about the driver and
      nothing about a discount. One blank line between lines, so it pastes clean. */
   referralNote: function (d) {

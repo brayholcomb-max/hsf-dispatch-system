@@ -123,6 +123,23 @@ console.log('\n== the long-distance fee text is greeted and signed, and the owne
      (dist.match(/customer_message:\s*customerFeeText\(/g) || []).length === 2 && !/customer_message:\s*customerMessage\(/.test(dist));
 }
 
+console.log('\n== the thank-you to a customer who already reviewed (driver-flow-next-1, owner 2026-10-25) ==');
+{
+  const { SHARE_ASK_TEXT, HSF_WEBSITE, HSF_PUBLIC_PHONE } = await import('../../functions/_lib/referral-followup.mjs');
+  const t = M.reviewedThankYou({ title: 'Mr.', name: NAME, topic: 'baseball season.' });
+  clean('already-reviewed thank-you', t);
+  noDriver('already-reviewed thank-you', t);
+  ok('  greets Mr. + last name and thanks them for the review', /^Thank you, Mr\. Cedarby! /.test(t) && /Thank you for leaving us a review\./.test(t), t);
+  ok('  the website and the HSF phone, each on its own line', t.split('\n\n').indexOf(HSF_WEBSITE) !== -1 && t.split('\n\n').indexOf(HSF_PUBLIC_PHONE) !== -1, t);
+  ok('  the sharing words are Lyle\'s step-3 words (SHARE_ASK_TEXT)', /If you have a friend or neighbor who could use some/.test(SHARE_ASK_TEXT) &&
+     /we'd be grateful if you passed along our info/.test(SHARE_ASK_TEXT) && /If you have a friend or neighbor who could use some firewood, we'd be grateful if you passed along our info:/.test(t), t);
+  ok('  a blank line between every line (pastes clean)', t.split('\n').every((l, i, a) => i % 2 === 1 ? l === '' : l.trim() !== '') && t.split('\n').length >= 11, t);
+  ok('  nothing about who sent them, no driver, no discount, no "barn"', !/sent you|mention|discount|barn|\bdriver\b/i.test(t), t);
+  ok('  the conversation topic, when said, is one line', /\n\nI enjoyed talking with you about baseball season\.\n\n/.test(t), t);
+  ok('  no topic, no topic line', !/enjoyed talking/.test(M.reviewedThankYou({ title: '', name: NAME })));
+  ok('  the referral question is the owner\'s', M.referralAskReviewed === 'Do you know anyone who might want firewood?');
+}
+
 console.log('\n== the Driver\'s own guidance never gates the ask on mood ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');

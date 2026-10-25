@@ -247,7 +247,10 @@ try {
     checks: s.flow.checks, parked: s.flow.parked, card: s.flow.cardReviewed, wood: s.flow.enoughWood, review: s.result.reviewOutcome,
     delivered: !!s.flow.deliveredRecordedAt, paid: !!s.flow.paymentRecordedAt }; })())`));
   eq('the delivery is complete', s.status, 'COMPLETE');
-  eq('  and the Done page says what is next', await chrome.eval('location.hash').then((h) => h.indexOf('#/done/') === 0), true);
+  /* driver-flow-next-1 (owner 2026-10-25): with a next customer on this load, finishing opens that customer's page at once
+     ("<name> is done" on top); the Done page is for a reload or the end of the day. */
+  ok('  and what is next is on screen: the next customer\'s page, or the Done page',
+     await chrome.eval(`(location.hash.indexOf('#/done/') === 0) || (location.hash.indexOf('#/stop/') === 0 && !!document.querySelector('[data-just-done="${id}"]') && !!document.querySelector('[data-eta-page]'))`), await chrome.eval('location.hash'));
   console.log('   taps per delivery: ' + taps + ', typed fields: ' + fields);
   /* driver-parity-1 (owner 2026-10-20: the old app's concepts back on the path): open the stop; Text and I sent it;
      I'm parked; they answered; five agenda points and Done; moisture; placement; the count; the photo match; cleanup,

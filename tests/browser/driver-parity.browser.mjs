@@ -151,7 +151,7 @@ try {
   ok('  no "I\'m parked" before the text', !/I.m parked/.test(s.text));
   /* driver-walkthrough-fixes-1: a grey button names its action and says why in one line under it. */
   ok('  the red button waits for the map\'s time, and says so under it', mainLabel(s) === 'Text Harold' && s.main[s.main.length - 1].off &&
-    s.why[0] === 'Type the time your map shows first.', s);
+    s.why[0] === 'Tap the minutes your map shows first.', s);   /* driver-flow-next-1: one-tap minutes, the time box under them */
   let st = await stopNow(sid);
   ok('  nothing said yet: not driving, no ETA', !st.flow.startedDriving && !st.flow.etaTextSent);
   await showCustomerCheck('ETA');
