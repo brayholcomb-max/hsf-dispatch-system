@@ -180,7 +180,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.26.6';
+  var APP_BUILD = 'Driver build 4.26.7';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -8213,7 +8213,7 @@
       return {
         html:
           '<h3 class="h3 center" style="margin:10px 0 8px;font-size:23px">Was the customer expected to be absent?</h3>' +
-          '<p class="sub center">The route card says <strong>Expected home: ' + esc(s.expectedHome) + '</strong>.</p>' +
+          '<p class="sub center">The route card says <strong>Expected home: ' + esc(s.expectedHome || 'not known') + '</strong>.</p>' +
           btn('YES — planned absence', 'absent-expected', 'btn--dark btn--big', { id: s.id, v: 'yes' }) +
           btn('NO — they were supposed to be here', 'absent-expected', 'btn--dark btn--big', { id: s.id, v: 'no' })
       };
@@ -8406,7 +8406,13 @@
     var missing = [];
     if (!s.pkg) missing.push('Package');
     if (!s.service) missing.push('Stacked or dumped');
-    if (!s.expectedHome) missing.push('Expected home');
+    /* NOT ASKED OF A STOP HSF SENT (hotfix-stop-card-1, production Sun 2026-10-25). HSF sends "Expected home" as
+       UNKNOWN for nearly every order (61 of 63 October stops), which the phone reads as blank, so GO after LOAD READY
+       and "Go to <name>" opened the raw Edit form with a disabled "Choose: Expected home" button and the dropdown
+       below the fold: Warrick F. sat on his first customer's card unable to drive. Whether the customer is home is
+       answered at the door ("Is the customer here?"), so for an HSF stop it is not a card blocker. A stop typed on
+       the phone still has to say it. */
+    if (!s.expectedHome && !s.sharedOrderId) missing.push('Expected home');
     if (!s.reviewStatus) missing.push('Review status');
     return missing;
   }

@@ -112,8 +112,10 @@
    v94: 4.26.6 - wood-at-barn-1 (owner 2026-10-24 9:40 PM: the driver says which wood is on the truck). At the barn,
    once per load, "Which wood is on the truck?" MEXICAN WOOD / NORMAL WOOD (Junior counts from the stop's own revision);
    every stop on the load follows it (targets and the count target, never prices), sent as WOOD_LOADED.
+   v95: 4.26.7 - hotfix-stop-card-1 (production Sun 2026-10-25): an HSF stop sent with Expected home UNKNOWN no longer
+   stops GO / "Go to <name>" on the raw Edit card; whether the customer is home is answered at the door.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v94';
+self.HSF_CACHE = 'hsf-driver-v95';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
