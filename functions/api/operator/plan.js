@@ -741,25 +741,17 @@ export const onRequestGet = handler(async (context) => {
          repair that served 13 of 15 and gave Warrick Chalmers two stops ending 3:14 PM while he could work to 6:45,
          beside a fresh plan of the same day that served everybody. While no delivery is done, started or on
          its way and no wood has left the barn (the whole-day repair's own classification says so: nothing
-         fixed), the whole-day solve is run as well and kept when it serves MORE customers, or the same number
-         for at least replanImprovementThresholdMinutes (15) less driver time than ROLLING's answer. A tie keeps
-         ROLLING's: it moves fewer customers who have already been told a window. */
+         fixed), the whole-day solve is run as well and kept when it serves MORE customers. Serving the same
+         customers for less driver time is NOT enough (gate round 1 on release-o, browser/operator-capacity G): the
+         whole-day solve re-orders every future stop, so the driver who stayed got his own customers back in a
+         different order after they had been told a window, which release-c-1 ruled out. ROLLING's answer stands
+         unless the whole-day solve gets somebody delivered that ROLLING leaves out. */
       if (repairKind !== 'BARN_START' && !((repaired && repaired.inventory) || []).some((i) => Number(i.load_index) > 0)) {
         const whole = await repairPlan(db, context.env, date).catch(() => null);
         if (whole && whole.assignments && whole.assignments.length && Number(whole.summary.fixed_count || 0) === 0) {
           const served = (r) => (r && r.assignments ? r.assignments.reduce((n, a) => n + (a.stops || []).length, 0) : 0);
-          const paidOf = (r, kind) => {
-            if (!r) return null;
-            if (kind === 'BARN_START') return Number.isFinite(Number(r.objective && r.objective.paid_minutes)) ? Number(r.objective.paid_minutes) : null;
-            const sent = ((r.committed && r.committed.assignments) || []).map((a) => Number(a.paid_minutes));
-            if (!sent.length || sent.some((m) => !Number.isFinite(m))) return null;
-            return sent.reduce((n, m) => n + m, 0) + (Number(r.summary && r.summary.extra_paid_minutes) || 0);
-          };
           const sw = served(whole), sr = served(repaired);
-          const pw = paidOf(whole, 'BARN_START'), pr = paidOf(repaired, 'ROLLING');
-          const threshold = defaultAssumptions().replanImprovementThresholdMinutes;
-          if (!repaired || !repaired.assignments.length || sw > sr ||
-              (sw === sr && pw !== null && pr !== null && pw <= pr - threshold)) {
+          if (!repaired || !repaired.assignments.length || sw > sr) {
             repaired = whole;
             repairKind = 'BARN_START';
           }
