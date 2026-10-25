@@ -278,6 +278,116 @@ export function stopStarted(localStop) {
   return !!(f.serviceStartedAt || f.parked || f.etaTextSent || f.startedDriving);
 }
 
+/* ONE CUSTOMER, ONE STOP ON THE PHONE (route-merge-fix-1, Driver 4.26.9 / v97).
+
+   Rhett, Sunday 2026-10-25: his phone held 14 stops for a 4-stop route, and his first customer was listed three
+   times after he finished her. Every accepted update ADDED its stops again: a plan worked out against one stop list
+   (the Practice shift, or a list a second sync had already changed) was applied to another, and applyRouteSync
+   trusted the plan's "add" list without looking at what the phone already held. Once a customer was on the phone
+   twice nothing could take the copy off, because every later sync matched the order and kept both.
+
+   A copy is chosen per customer: the one with the most recorded work (done, then moved-on/skipped, then started,
+   then untouched); on a tie the one already carrying the server's stop id, then the first. */
+function progressRank(ls) {
+  if (!ls) return 0;
+  if (ls.status === 'COMPLETE') return 4;
+  if (ls.status && ls.status !== 'PENDING') return 3;
+  if (stopStarted(ls)) return 2;
+  return 1;
+}
+export function pickHeldCopy(copies, remoteStop) {
+  let best = null;
+  for (const c of copies || []) {
+    if (!best) { best = c; continue; }
+    const a = progressRank(c), b = progressRank(best);
+    if (a > b) best = c;
+    else if (a === b && remoteStop && remoteStop.stop_id &&
+             c.sharedStopId === remoteStop.stop_id && best.sharedStopId !== remoteStop.stop_id) best = c;
+  }
+  return best;
+}
+/* The phone's server stops grouped by customer (order + trip), in the order the phone holds them. */
+export function heldCopiesByKey(localStops) {
+  const groups = new Map();
+  for (const ls of localStops || []) {
+    if (!ls || !ls.sharedOrderId) continue;
+    const k = syncKeyLocal(ls);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(ls);
+  }
+  return groups;
+}
+/* How many extra copies of a server customer the phone holds (0 on a healthy phone). */
+export function duplicateSharedStops(localStops) {
+  let n = 0;
+  for (const copies of heldCopiesByKey(localStops).values()) n += copies.length - 1;
+  return n;
+}
+
+/* A STARTED OR FINISHED STOP KEEPS WHAT HAPPENED AND TAKES THE NEW VERSION'S IDENTITY. Its count, payment, photos and
+   texts are the driver's and are never rewritten; which server stop it is and which truckload it is on are the
+   server's, so the next event goes to the right row and the list bands it with the load it is really on. */
+export function adoptRemoteIdentity(ls, rs) {
+  if (!ls || !rs) return ls;
+  if (rs.stop_id) ls.sharedStopId = rs.stop_id;
+  const v = rs.snapshot && rs.snapshot.route_version;
+  if (v !== undefined && v !== null) ls.sharedRouteVersion = v;
+  ls.loadIndex = rs.load_index == null ? 1 : Number(rs.load_index);
+  if (rs.load_je !== undefined) ls.loadJe = rs.load_je == null ? null : Number(rs.load_je);
+  return ls;
+}
+
+/* LOAD STATE BELONGS TO A TRUCKLOAD OF CUSTOMERS, NOT TO A NUMBER (route-merge-fix-1).
+
+   shift.loads is keyed "1", "2", ... and nothing ever looked at it again when a new version arrived. A re-approval
+   that re-bands the day would leave "load 2 started / confirmed / left the barn" on whatever customers are load 2
+   now. Per old load number, by the customers it carried before and carries after:
+     same customers at the same number              kept
+     the same customers now under another number    moved there
+     some of the same customers still at the number kept (the same truckload, re-planned)
+     nobody it carried is on that load any more     dropped (it was about other customers)
+   A load the phone held no customers for keeps its state while the day still has that load. Pure; returns a new
+   object, and the numbers it moved or dropped. */
+export function rekeyLoadState(beforeStops, afterStops, loads, afterLoadCount = null) {
+  const src = (loads && typeof loads === 'object') ? loads : {};
+  const setsOf = (stops) => {
+    const m = new Map();
+    for (const s of stops || []) {
+      if (!s || !s.sharedOrderId) continue;
+      const n = Number(s.loadIndex) >= 1 ? Math.floor(Number(s.loadIndex)) : 1;
+      if (!m.has(n)) m.set(n, new Set());
+      m.get(n).add(syncKeyLocal(s));
+    }
+    return m;
+  };
+  const before = setsOf(beforeStops), after = setsOf(afterStops);
+  const same = (a, b) => !!a && !!b && a.size === b.size && [...a].every((k) => b.has(k));
+  const meets = (a, b) => !!a && !!b && [...a].some((k) => b.has(k));
+  const maxAfter = Math.max(1, Number(afterLoadCount) || 0, ...(after.size ? [...after.keys()] : [1]));
+  const out = {}, moved = [], dropped = [];
+  const keys = Object.keys(src).filter((k) => /^\d+$/.test(k)).sort((a, b) => Number(a) - Number(b));
+  const place = (n, st) => { if (!out[String(n)]) { out[String(n)] = st; return true; } return false; };
+  /* Exact matches first, so a moved load never loses its slot to a partial one. */
+  const pending = [];
+  for (const k of keys) {
+    const n = Number(k), st = src[k], was = before.get(n);
+    if (!was || !was.size) { pending.push([n, st, 'EMPTY']); continue; }
+    if (same(was, after.get(n))) { place(n, st); continue; }
+    let target = null;
+    for (const [m, set] of after) if (same(was, set)) { target = m; break; }
+    if (target !== null) { if (place(target, st)) moved.push({ from: n, to: target }); else dropped.push(n); continue; }
+    pending.push([n, st, 'PARTIAL']);
+  }
+  for (const [n, st, why] of pending) {
+    const keep = why === 'EMPTY' ? n <= maxAfter : meets(before.get(n), after.get(n));
+    if (keep && place(n, st)) continue;
+    dropped.push(n);
+  }
+  /* Anything that is not a load number is carried as it was. */
+  for (const k of Object.keys(src)) if (!/^\d+$/.test(k)) out[k] = src[k];
+  return { loads: out, moved, dropped };
+}
+
 /* Decide what a sync should do. Pure function: no I/O, no mutation — the
    caller shows the plan to the driver and only then applies it. */
 export function planRouteSync(local, remote) {
@@ -332,8 +442,13 @@ export function planRouteSync(local, remote) {
     /* FILL MY SPACE is carried too (0082): it is read live, so marking an order on an approved
        day changes nothing else, and the phone must still rewrite that unstarted stop. Appended only
        when set, so every other stop fingerprints exactly as before. */
-    const localPrint = localStops
-      .filter((ls) => ls.sharedOrderId)
+    /* One copy per customer (route-merge-fix-1): a phone holding a customer twice compares as the route it should
+       hold, and the extra copies are a REPAIR below, never a question for the driver. */
+    const heldGroups = heldCopiesByKey(localStops);
+    const remoteByKey = new Map(remoteStops.map((rs) => [syncKeyRemote(rs), rs]));
+    const dupCount = duplicateSharedStops(localStops);
+    const localPrint = [...heldGroups.entries()]
+      .map(([k, copies]) => pickHeldCopy(copies, remoteByKey.get(k)))
       .map((ls) => [syncKeyLocal(ls), ls.sharedStopId || '',
         ls.loadIndex === undefined || ls.loadIndex === null ? 1 : ls.loadIndex].join('~') +
         (ls.fillMySpace ? '~FMS' : ''))
@@ -344,6 +459,21 @@ export function planRouteSync(local, remote) {
         (rs.snapshot && rs.snapshot.fill_mode === 'FILL_SPACE' ? '~FMS' : ''))
       .join('|');
     const sameStops = localPrint === remotePrint;
+
+    /* THE SAME ROUTE, WITH A CUSTOMER LISTED MORE THAN ONCE: nothing on the server changed, so there is nothing
+       to ask the driver. The extra copies come off and every recorded tap stays on the copy that is kept. */
+    if (sameStops && dupCount > 0) {
+      return {
+        action: 'REPAIR_DUPLICATES',
+        routeId: remote.route.route_id,
+        version: remote.route.version,
+        fromVersion: localRoute.version,
+        differentRoute: false,
+        add: [], update: [], protectedStops: [], remove: [], keptBecauseStarted: [],
+        duplicates: dupCount,
+        reason: 'This phone listed a customer more than once'
+      };
+    }
 
     if (sameStops) {
       return {
@@ -358,12 +488,12 @@ export function planRouteSync(local, remote) {
   }
 
   /* Either a new version of the same route, or a different route entirely. */
-  const byOrder = new Map();
-  localStops.forEach((ls) => { if (ls.sharedOrderId) byOrder.set(syncKeyLocal(ls), ls); });
+  /* The copy that is kept when the phone holds a customer more than once (route-merge-fix-1). */
+  const groups = heldCopiesByKey(localStops);
 
   const add = [], update = [], protectedStops = [];
   remoteStops.forEach((rs) => {
-    const localMatch = byOrder.get(syncKeyRemote(rs));
+    const localMatch = pickHeldCopy(groups.get(syncKeyRemote(rs)), rs);
     if (!localMatch) { add.push(rs); return; }
     if (stopStarted(localMatch)) { protectedStops.push({ remote: rs, local: localMatch, why: 'ALREADY_STARTED' }); return; }
     update.push({ remote: rs, local: localMatch });
@@ -382,6 +512,7 @@ export function planRouteSync(local, remote) {
     add, update, protectedStops,
     remove: remove.filter((r) => !r.started),
     keptBecauseStarted: remove.filter((r) => r.started).map((r) => r.local),
+    duplicates: duplicateSharedStops(localStops),
     reason: sameRoute
       ? (Number(localRoute.version) === Number(remote.route.version)
           ? 'The Operator changed which customers are on your route'
@@ -519,27 +650,72 @@ export function applyRouteSync(local, remote, plan, makeStop) {
     return { changed: false, stops: (local && local.stops) || [], summary: plan };
   }
 
-  const stops = ((local && local.stops) || []).slice();
-  /* Remove only unstarted stops the operator took off the route. */
-  const removeIds = new Set((plan.remove || []).map((r) => syncKeyLocal(r.local)));
-  /* ...and any unstarted stop typed on this phone for another route or another day (livefix-3-store-4). */
-  const kept = stops.filter((s) => !(s.sharedOrderId && removeIds.has(syncKeyLocal(s))))
-    .filter((s) => !staleLocalStop(s, remote && remote.route));
-  const droppedLocal = stops.length - (plan.remove || []).length - kept.length;
+  /* THE NEW VERSION REPLACES THE PHONE'S LIST FOR THIS ROUTE (route-merge-fix-1, Driver 4.26.9 / v97).
 
-  /* Rewrite unstarted stops in place — same local id, so anything referencing
-     the stop (resume card, outbox entries) keeps pointing at the right thing. */
-  (plan.update || []).forEach(({ remote: rs, local: ls }) => {
-    const target = kept.find((s) => syncKeyLocal(s) === syncKeyLocal(ls));
-    if (target) Object.assign(target, stopSeedFromSnapshot(rs));
+     This used to replay the plan's add / update lists onto whatever the phone held when the plan was APPLIED,
+     which was not always the list it was worked out from: a plan made while the Practice shift was on screen, or
+     before a second sync had already added the same customers, put every one of them on the phone again. The
+     result is now worked out from the stops the phone holds right now and the server's list, whatever the plan
+     says, so applying it twice gives the same phone:
+       every server stop appears exactly once, in the server's order;
+       a customer the phone already holds keeps ONE local copy (the one with the most recorded work), with the
+         same local id, so the resume card and the outbox keep pointing at it;
+       untouched, it is rewritten from the new version; started or finished, it keeps everything the driver
+         recorded and takes the new version's stop id and truckload (adoptRemoteIdentity);
+       a server stop the operator took off goes when untouched and stays when started, unless the plan names it
+         (a closed earlier day, replaceFinishedDayPlan);
+       a stop typed on this phone stays unless it belongs to another route or day (livefix-3-store-4). */
+  const stops = ((local && local.stops) || []).slice();
+  /* What each truckload carried BEFORE this version (the copies below are rewritten in place). */
+  const loadsBefore = stops.map((s) => (s && s.sharedOrderId
+    ? { sharedOrderId: s.sharedOrderId, visit: s.visit || null, loadIndex: s.loadIndex } : null)).filter(Boolean);
+  const remoteStops = (remote && remote.stops) || [];
+  const remoteKeys = new Set(remoteStops.map(syncKeyRemote));
+  const removeIds = new Set((plan.remove || []).map((r) => syncKeyLocal(r.local)));
+  const groups = heldCopiesByKey(stops);
+  const chosen = new Map();          /* key -> the one local copy that stays */
+  const replacedIds = {};            /* local id of a dropped copy -> local id of the kept one */
+  let updated = 0, protectedCount = 0, collapsed = 0;
+  for (const rs of remoteStops) {
+    const k = syncKeyRemote(rs);
+    if (chosen.has(k)) continue;
+    const keep = pickHeldCopy(groups.get(k), rs);
+    if (!keep) continue;
+    chosen.set(k, keep);
+    if (stopStarted(keep)) { adoptRemoteIdentity(keep, rs); protectedCount += 1; }
+    else { Object.assign(keep, stopSeedFromSnapshot(rs)); updated += 1; }
+  }
+  /* A started stop the operator took off: one copy stays (the driver's work is never dropped). */
+  for (const [k, copies] of groups) {
+    if (chosen.has(k) || remoteKeys.has(k) || removeIds.has(k)) continue;
+    const keep = pickHeldCopy(copies, null);
+    if (keep && stopStarted(keep)) chosen.set(k, keep);
+  }
+  let droppedLocal = 0, removedCount = 0;
+  const kept = stops.filter((s) => {
+    if (!s.sharedOrderId) {
+      if (staleLocalStop(s, remote && remote.route)) { droppedLocal += 1; return false; }
+      return true;
+    }
+    const k = syncKeyLocal(s);
+    const keep = chosen.get(k);
+    if (keep === s) return true;
+    if (keep) { collapsed += 1; if (s.id && keep.id) replacedIds[s.id] = keep.id; return false; }
+    removedCount += 1;
+    return false;
   });
 
-  /* Add the new ones. */
-  (plan.add || []).forEach((rs) => {
+  /* Add the server stops the phone does not hold. */
+  let addedCount = 0;
+  for (const rs of remoteStops) {
+    const k = syncKeyRemote(rs);
+    if (chosen.has(k)) continue;
     const fresh = typeof makeStop === 'function' ? makeStop() : {};
     Object.assign(fresh, stopSeedFromSnapshot(rs));
+    chosen.set(k, fresh);
     kept.push(fresh);
-  });
+    addedCount += 1;
+  }
 
   /* A stop the server finished that this phone never did (4.20.5): keep what HSF recorded for it current, so the
      phone can show the payment HSF has instead of guessing. A stop with a local completion is never touched. */
@@ -558,22 +734,37 @@ export function applyRouteSync(local, remote, plan, makeStop) {
   const seqOf = new Map((remote.stops || []).map((rs) => [syncKeyRemote(rs), Number(rs.stop_sequence) || 999]));
   kept.sort((a, b) => (seqOf.get(syncKeyLocal(a)) ?? 999) - (seqOf.get(syncKeyLocal(b)) ?? 999));
 
+  /* The truckload state follows its customers (rekeyLoadState), on the same route only: another route's loads are
+     replaceStops' business (a closed day starts clean). */
+  const sameRoute = !!(local && local.sharedRoute && remote && remote.route &&
+    (local.sharedRoute.route_id || local.sharedRoute.routeId) === remote.route.route_id);
+  const shape = routeShapeFromRemote(remote);
+  const loadRekey = (sameRoute && local && local.loads && typeof local.loads === 'object')
+    ? rekeyLoadState(loadsBefore, kept, local.loads, shape.loadCount) : null;
+
   return {
     changed: true,
     stops: kept,
+    /* Present only when the truckload state was looked at; the caller writes it back to shift.loads. */
+    loads: loadRekey ? loadRekey.loads : undefined,
+    replacedIds,
     sharedRoute: Object.assign({
       route_id: remote.route.route_id,
       route_date: remote.route.route_date,
       version: remote.route.version,
       synced_at: new Date().toISOString()
-    }, routeShapeFromRemote(remote)),
+    }, shape),
     summary: {
       action: plan.action,
-      added: (plan.add || []).length,
-      updated: (plan.update || []).length,
-      removed: (plan.remove || []).length,
-      protectedStops: (plan.protectedStops || []).length,
-      droppedLocal: Math.max(0, droppedLocal)
+      added: addedCount,
+      updated,
+      removed: removedCount,
+      protectedStops: protectedCount,
+      droppedLocal: Math.max(0, droppedLocal),
+      /* Extra copies of a customer taken off this phone (route-merge-fix-1). */
+      collapsed,
+      loadsMoved: loadRekey ? loadRekey.moved : [],
+      loadsDropped: loadRekey ? loadRekey.dropped : []
     }
   };
 }

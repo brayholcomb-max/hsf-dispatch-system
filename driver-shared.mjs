@@ -2205,6 +2205,14 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
   const a = app();
   if (!a) return { ok: false, error: 'NO_APP' };
   if (state.syncing) return { ok: false, error: 'BUSY' };
+  /* PRACTICE NEVER TOUCHES THE ROUTE (route-merge-fix-1, Driver 4.26.9 / v97). While Practice is open getShift() is
+     the Practice shift: a plan worked out against it adds every customer of the real day, and when it waited for a
+     tap it was accepted later onto the REAL shift. Rhett's phone, Sat 2026-10-24 to Sun 10-25: 4, 8, 6, 10, 14 stops
+     for a 4-stop route, his first customer three times. The route is checked when he is back on his day. */
+  if (isPracticeMode()) {
+    if (manual) toast('Practice is open. Your route is checked when you leave Practice.');
+    return { ok: false, error: 'PRACTICE' };
+  }
   state.syncing = true;
 
   /* A PHONE THAT ALREADY HOLDS A ROUTE WITH A STRAY STOP IN IT (livefix-3-store-4). The route on the server
@@ -2218,7 +2226,7 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
     }
   } catch { /* a tidy-up never blocks a sync */ }
 
-  const shift = a.getShift();
+  let shift = a.getShift();
   const result = await checkForAssignedRoute(shift);
   state.syncing = false;
   /* Anything typed with no signal goes up on the next successful sync. */
@@ -2255,7 +2263,12 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
     return result;
   }
 
-  const plan = result.plan;
+  /* THE PLAN IS WORKED OUT AGAINST THE PHONE AS IT IS NOW (route-merge-fix-1). The one checkForAssignedRoute made
+     is from before the barn outboxes were flushed; in that gap another sync (open, return, a push, a recovery) can
+     have changed the stops, and a plan from before it would put its customers on the phone a second time. */
+  if (isPracticeMode()) return { ok: false, error: 'PRACTICE' };
+  shift = a.getShift();
+  const plan = planRouteSync(shift, result.remote);
   state.lastResult = { ok: true, plan };
   state.routeCheck = { at: Date.now(), server: 'ROUTE',
     routeId: (result.remote && (result.remote.route_id || (result.remote.route && result.remote.route.route_id))) || null,
@@ -2277,6 +2290,15 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
     refreshRouteFacts(result.remote);
     if (manual) toast('Route is up to date');
     return { ok: true, action: 'UP_TO_DATE' };
+  }
+
+  /* THE SAME ROUTE WITH A CUSTOMER LISTED MORE THAN ONCE (route-merge-fix-1): nothing changed on the server, so
+     there is no decision to ask for. The extra copies come off; every recorded tap stays on the copy kept. */
+  if (plan.action === 'REPAIR_DUPLICATES') {
+    apply(result.remote, plan);
+    state.routeUpdate = '';
+    toast('Route fixed \u2014 each customer is on your list once');
+    return { ok: true, action: 'REPAIRED', duplicates: plan.duplicates || 0 };
   }
 
   /* A first install with nothing started can be applied straight away — there
@@ -2384,10 +2406,15 @@ function refreshNavFacts(remote) {
 
 function apply(remote, plan) {
   const a = app();
-  if (!a) return;
+  if (!a || isPracticeMode()) return;
   const shift = a.getShift();
   const applied = applyRouteSync(shift, remote, plan, a.newStop);
   if (!applied.changed) return;
+  /* The truckload state follows its customers to the new version (route-merge-fix-1, rekeyLoadState), and a
+     reference to a copy that was taken off points at the copy that stayed. */
+  if (applied.loads) shift.loads = applied.loads;
+  const moved = applied.replacedIds || {};
+  if (shift.startRouteCustomerId && moved[shift.startRouteCustomerId]) shift.startRouteCustomerId = moved[shift.startRouteCustomerId];
   a.replaceStops(applied.stops, applied.sharedRoute);
   state.pendingPlan = null;
   a.render();
@@ -2463,9 +2490,24 @@ function pendingRouteSummary() {
 
 function acceptPending() {
   if (!state.pendingPlan) return;
-  const { remote, plan } = state.pendingPlan;
+  /* A tap in Practice is not a tap on the day (route-merge-fix-1). */
+  if (isPracticeMode()) { toast('Leave Practice first, then take the new route.'); return; }
+  const { remote } = state.pendingPlan;
   const version = remote.version || (remote.route && remote.route.version) || null;
   const routeId = remote.route_id || (remote.route && remote.route.route_id) || null;
+  /* WORKED OUT AGAIN AGAINST THE PHONE AS IT IS AT THE TAP (route-merge-fix-1). The waiting plan was made minutes or
+     hours ago, against whatever was on screen then (the Practice shift, on Rhett's phone); applied to today's stops it
+     added every customer a second time. The server's route it carries is still the one being accepted. */
+  const a = app();
+  const plan = a ? planRouteSync(a.getShift(), remote) : state.pendingPlan.plan;
+  if (plan.action === 'UP_TO_DATE' || plan.action === 'NO_ROUTE') {
+    state.pendingPlan = null;
+    refreshRouteFacts(remote);
+    toast('Route is up to date');
+    if (a) a.render();
+    reportAcceptance(routeId, version, 'APPLIED');
+    return;
+  }
   apply(remote, plan);
   toast('Route updated — started stops were kept');
 
@@ -2743,6 +2785,8 @@ function compareProgress(shift, remote) {
 
 async function checkForRecovery() {
   if (!sharedDataEnabled() || state.revoked) return null;
+  /* Practice is not the day: its shift is never compared with, or rebuilt from, the day's checkpoint (route-merge-fix-1). */
+  if (isPracticeMode()) return null;
   const a = app();
   if (!a) return null;
   const remote = await fetchServerCheckpoint();

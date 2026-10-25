@@ -114,8 +114,12 @@
    every stop on the load follows it (targets and the count target, never prices), sent as WOOD_LOADED.
    v95: 4.26.7 - hotfix-stop-card-1 (production Sun 2026-10-25): an HSF stop sent with Expected home UNKNOWN no longer
    stops GO / "Go to <name>" on the raw Edit card; whether the customer is home is answered at the door.
+   v97: 4.26.9 - route-merge-fix-1 (production Sun 2026-10-25, Rhett: 14 stops on the phone for a 4-stop route, his first
+   customer three times). A new route version replaces the phone's list for that route: each customer once, recorded
+   work kept on one copy with the new stop id and load; duplicates already on a phone are repaired on the next sync;
+   no route sync in Practice; load state follows its customers. (v96 / 4.26.8 is driver-flow-next-1's.)
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v95';
+self.HSF_CACHE = 'hsf-driver-v97';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
