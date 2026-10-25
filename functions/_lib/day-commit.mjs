@@ -1356,6 +1356,8 @@ export async function buildCommit(db, { date, assignments, actorId }) {
               std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
               visitKey, visitIndex, visitCount, ts, existing.id));
             /* wood_type is not written here either: a counted stop keeps the wood it was counted as. */
+            /* wood-at-barn-1: nor below, once the driver SAID the wood (at the barn or the door, wood_source):
+               a re-approval re-plans the day, it does not re-decide what is already on his truck. */
           } else {
             statements.push(db.prepare(
               `UPDATE route_stops
@@ -1364,7 +1366,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
                       planned_arrival_min = ?, planned_departure_min = ?,
                       finalized_amount_cents = ?, finalized_basis = ?, finalized_at = ?,
                       visit_key = ?, visit_index = ?, visit_count = ?,
-                      wood_type = ?, updated_at = ?
+                      wood_type = CASE WHEN wood_source IS NOT NULL THEN wood_type ELSE ? END, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
               std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,

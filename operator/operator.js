@@ -1662,6 +1662,12 @@
           : '';
         var call = r.version_receipt
           ? '<p class="drow-call"><strong>' + esc(r.version_receipt) + '</strong></p>' : '';
+        /* THE WOOD HE SAID IS ON HIS TRUCK (wood-at-barn-1), once he has said it: "Load 1: Mexican wood". */
+        var lw = r.load_woods || [];
+        var wood = lw.length
+          ? '<p class="drow-wood sub" data-driver-wood="' + esc(lw.map(function (x) { return x.load_index + ':' + x.wood_type; }).join(',')) + '">' +
+              esc(lw.map(function (x) { return (lw.length > 1 || x.load_index > 1 ? 'Load ' + x.load_index + ': ' : 'On the truck: ') + x.label; }).join(' · ')) + '</p>'
+          : '';
         return '<div class="drow' + (r.working ? ' drow--out' : '') + '">' +
             '<div class="drow-top">' +
               '<span class="drow-who">' + esc(r.driver_name) + '</span>' +
@@ -1672,7 +1678,7 @@
                 esc(String(r.stops)) + ' done</span>' +
               next + late +
             '</div>' +
-            call +
+            wood + call +
           '</div>';
       }).join('') +
     '</section>';
@@ -8262,6 +8268,10 @@
            case; picking one sets it for this order only. A custom order is priced by the piece in that
            wood (180 Mexican pieces or 210 normal pieces is a Junior's $295). */
         woodSelectHtml('o_wood', o.wood_type, d.pricing && d.pricing.wood) +
+        /* wood-at-barn-1: what the driver SAID he had, once he said it (at the barn for his load, or at the door). */
+        (d.driver_wood ? '<p class="sub" data-driver-wood="' + esc(d.driver_wood.wood_type) + '">Driver says: <strong>' +
+          esc(d.driver_wood.label) + '</strong>' + (d.driver_wood.source === 'DOOR' ? ' (at the door)'
+            : ' (loaded at the barn' + (d.driver_wood.load_index ? ', load ' + esc(String(d.driver_wood.load_index)) : '') + ')') + '</p>' : '') +
         /* REAL TIMES, AND THEY REACH THE PLANNER. The dropdown that used to be
            here offered MORNING / AFTERNOON / EVENING, none of which
            `commitmentInterval` reads as a constraint — so a "preference" set
@@ -20042,16 +20052,36 @@
      This is deliberately in MORE and deliberately not on TODAY. It is worth
      reading once a month, not once a morning, and a recommendation that showed
      up on the front screen would start reading as a chore. */
+  /* PIECES PER PACKAGE, BY WOOD (wood-at-barn-1, owner 2026-10-24). The drivers stop stacking when it matches the
+     photo and the phone already sends that count; this is its average per Junior / Sophomore / Freshman in each wood,
+     beside what HSF plans with, so the standards can be set from real stacks. It never changes a standard. */
+  function woodPiecesHtml(w) {
+    if (!w || !w.rows) return '';
+    var NAMES = { JUNIOR: 'Junior', SOPHOMORE: 'Sophomore', FRESHMAN: 'Freshman' };
+    var rows = w.rows.map(function (r) {
+      return '<tr data-wood-pieces="' + esc(r.wood_type + ':' + r.package) + '"><td>' + esc(r.wood_label) + '</td><td>' + esc(NAMES[r.package] || r.package) +
+        '</td><td>' + (r.average === null ? '—' : '<strong>' + esc(String(r.average)) + '</strong>' +
+          (r.stops > 1 ? ' <span class="sub">(' + esc(String(r.min)) + '–' + esc(String(r.max)) + ')</span>' : '')) +
+        '</td><td>' + esc(String(r.stops)) + '</td><td>' + (r.standard === null ? '—' : esc(String(r.standard))) + '</td></tr>';
+    }).join('');
+    return '<section class="card" id="woodPieces"><h2>Pieces per package, by wood</h2>' +
+      '<p class="sub">What drivers actually stacked to match the photo. ' + esc(String(w.recorded || 0)) + ' deliveries so far.</p>' +
+      '<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Wood</th><th>Package</th><th>Average</th><th>Stops</th><th>HSF uses</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table></div>' +
+      '<p class="sub">' + esc(w.basis || '') + '</p></section>';
+  }
+
   function loadLearning() {
     var box = el('learnBody');
     if (!box) return;
     api('/operator/learning').then(function (d) {
       var t = d.totals || {};
+      var woodPieces = woodPiecesHtml(d.wood_pieces);
       var recs = (d.recommendations || []).filter(function (r) { return r.recommend; });
       var quarantined = (d.observations || []).filter(function (o) {
         return o.quality === 'QUARANTINED'; });
 
-      box.innerHTML =
+      box.innerHTML = woodPieces +
         (recs.length
           ? recs.map(function (r) {
               return '<section class="card card--stage">' +

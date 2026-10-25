@@ -509,8 +509,12 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
     const counted = real.filter((e) => e.event === 'LOAD_COUNTED' && Number(e.counted_pieces) > 0).pop();
     let target = null;
     if (counted) {
+      /* In the wood he said was on the truck (wood-at-barn-1): the WOOD_LOADED row carries the target in that wood. */
+      const woodE = real.filter((e) => e.event === 'WOOD_LOADED' && e.barn_event_json).pop();
+      const inWood = safeJson(woodE && woodE.barn_event_json, null);
+      if (inWood && Number(inWood.count_target_pieces) > 0) target = Number(inWood.count_target_pieces);
       const startedBarn = safeJson(startE && startE.barn_event_json, null);
-      if (startedBarn && Number(startedBarn.count_target_pieces) > 0) target = Number(startedBarn.count_target_pieces);
+      if (target === null && startedBarn && Number(startedBarn.count_target_pieces) > 0) target = Number(startedBarn.count_target_pieces);
       if (target === null) {
         const plan = safeJson(rt.barn_events_json, []);
         const seg = Array.isArray(plan) ? plan.find((b) => Number(b.load_index) === Number(li)) : null;

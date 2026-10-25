@@ -13,6 +13,7 @@
  * accepting it a deliberate act with an audit trail behind it.
  */
 
+import { woodPiecesSummary } from '../../_lib/load-wood.mjs';
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
@@ -357,8 +358,12 @@ export const onRequestGet = handler(async (context) => {
   }
 
   const totals = summarise(obs);
+  /* PIECES PER PACKAGE, BY WOOD (wood-at-barn-1): the stacking counts the drivers already send, averaged per
+     Junior / Sophomore / Freshman in each wood. Read-only, like everything here: it never changes a standard. */
+  const woodPieces = await woodPiecesSummary(db).catch(() => null);
   return ok({
     derived_now: derived,
+    wood_pieces: woodPieces,
     observations: obs.map((o) => ({
       id: o.id, metric: o.metric, subject: o.subject, delivery_date: o.delivery_date,
       driver_id: o.driver_id, observed_value: o.observed_value, planned_value: o.planned_value,

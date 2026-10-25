@@ -323,11 +323,11 @@ console.log('\n== 7. the driver ==');
 console.log('\n== 8. migration and labels ==');
 {
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0110, then only wood-type-1\'s 0111 (0109 is access-notes-1, not on this base)', files.slice(-2), ['0110_address_truth.sql', '0111_wood_type.sql']);
+  eq('0110, then only wood-type-1\'s 0111 and wood-at-barn-1\'s 0112 (0109 is access-notes-1, not on this base)', files.slice(-3), ['0110_address_truth.sql', '0111_wood_type.sql', '0112_wood_at_barn.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0110_address_truth.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig));
   ok('Operator 5.0H.147.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.147\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
-  ok('Driver 4.26.5 / hsf-driver-v93 (wood-type-1 follows)', /Driver build 4\.26\.5 \/ hsf-driver-v93/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.26.6 / hsf-driver-v94 (wood-type-1 and wood-at-barn-1 follow)', /Driver build 4\.26\.6 \/ hsf-driver-v94/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

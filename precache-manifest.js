@@ -109,8 +109,11 @@
    v93: 4.26.5 - wood-type-1 (owner 2026-10-24: HSF sells Mexican wood, bigger pieces: a Junior is 180, a Sophomore 60).
    A stop carries its revision's packages and its wood; the phone prices and counts it with pricing.js packagesForWood,
    the server's own call. A custom stop asks "Mexican wood or normal wood?" before the count.
+   v94: 4.26.6 - wood-at-barn-1 (owner 2026-10-24 9:40 PM: the driver says which wood is on the truck). At the barn,
+   once per load, "Which wood is on the truck?" MEXICAN WOOD / NORMAL WOOD (Junior counts from the stop's own revision);
+   every stop on the load follows it (targets and the count target, never prices), sent as WOOD_LOADED.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v93';
+self.HSF_CACHE = 'hsf-driver-v94';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

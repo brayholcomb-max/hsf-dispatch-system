@@ -19,7 +19,7 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
   from '../../_lib/http.mjs';
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop, priceCountedCustom } from '../../_lib/standards.mjs';
+import { getStandardsByRev, priceStop, priceCountedCustom, normalizeWoodType } from '../../_lib/standards.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
@@ -422,6 +422,11 @@ export const onRequestPost = handler(async (context) => {
             (p.wood_type || stopRow.wood_type)) {
           fx.push(db.prepare(`UPDATE route_stops SET wood_type = ? WHERE id = ?`)
             .bind(priced.final_wood_type, stopId));
+        }
+        /* wood-at-barn-1: a wood he said at the door is his, and a re-approval keeps it (wood_source DOOR). */
+        if (normalizeWoodType(p.wood_type)) {
+          fx.push(db.prepare(`UPDATE route_stops SET wood_source = 'DOOR', wood_said_at = ? WHERE id = ?`)
+            .bind(received, stopId));
         }
 
         /* FAR FROM THE ESTIMATE, A PERSON IS TOLD (LD-3 review flag). Policy-neutral: the

@@ -18,7 +18,7 @@ import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, aud
 import { pendingStopRefreezeStatements, customerTotalView } from '../../../_lib/price-truth.mjs';
 import { pendingFeeCents, woodLabel } from '../../../_lib/customer-total.mjs';
 import { getActiveStandards, getStandardsByRev, priceStop, normalizeWoodType } from '../../../_lib/standards.mjs';
-import { woodContext } from '../../../_lib/wood-type.mjs';
+import { woodContext, WOOD_LABELS } from '../../../_lib/wood-type.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
 import { juniorEquivalent } from '../../../_lib/optimizer/adapter.mjs';
@@ -186,7 +186,17 @@ export const onRequestGet = handler(async (context) => {
       ? undefined : pricingView.amount_due_cents,
     pendingFeeCents: await pendingFeeCents(db, order),
     label: woodLabel(sheetItems, order.package) });
+  /* THE WOOD THE DRIVER SAID (wood-at-barn-1): at the barn for this stop's load, or at the door. Null until he says. */
+  const saidRow = await db.prepare(
+    `SELECT s.wood_type, s.wood_source, s.wood_said_at, s.load_index, r.route_date
+       FROM route_stops s JOIN routes r ON r.id = s.route_id
+      WHERE s.order_id = ? AND s.wood_source IS NOT NULL AND s.status != 'CANCELED'
+      ORDER BY s.wood_said_at DESC LIMIT 1`).bind(order.id).first().catch(() => null);
+  const driverWood = saidRow && WOOD_LABELS[saidRow.wood_type] ? { wood_type: saidRow.wood_type,
+    label: WOOD_LABELS[saidRow.wood_type], source: saidRow.wood_source, said_at: saidRow.wood_said_at || null,
+    load_index: saidRow.load_index == null ? null : Number(saidRow.load_index), route_date: saidRow.route_date } : null;
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    driver_wood: driverWood,
     customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,
     paid_how: paidHow, reviews_page: REVIEW_LINK.replace(/\/review$/, ''),
     no_package: noPackage, no_package_words: NO_PACKAGE_WORDS,
