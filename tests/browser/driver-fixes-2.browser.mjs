@@ -116,7 +116,9 @@ try {
   let s = await screen();
   ok('  Check the weather (it never stops the route)', /Check the weather/.test(s.text) && await js(`!!document.querySelector('a[data-weather][href^="https://weather.com"]')`), s.text.slice(0, 600));
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
-  for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
+  for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900);
+    /* wood-at-barn-1: the one-load day's "loaded" tick asks which wood is on the truck first; the approved wood answers. */
+    if (await js(`!!document.querySelector('[data-act="load-wood"]')`)) { await click('[data-act="load-wood"].btn--primary'); await wait(900); } }
   await click('#actionbar [data-act="start-route-now"]'); await wait(2500);
   await render('#/home'); await wait(600);
   const sid = await js(`HSFApp.getShift().stops[0].id`);

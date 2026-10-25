@@ -235,7 +235,9 @@ try {
   ok('  every optional item ticked: the route still cannot start without the wheelbarrow, strap, blower or broom and meter', await js(`!!document.querySelector('#actionbar [data-act="start-route-now"][disabled]')`));
   await snap('start-today-checklist');
   const must = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
-  for (const k of must) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
+  for (const k of must) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900);
+    /* wood-at-barn-1: the one-load day's "loaded" tick asks which wood is on the truck first; the approved wood answers. */
+    if (await js(`!!document.querySelector('[data-act="load-wood"]')`)) { await click('[data-act="load-wood"].btn--primary'); await wait(900); } }
   ok('  ticked: the route can start', await js(`!!document.querySelector('#actionbar [data-act="start-route-now"]:not([disabled])')`));
   await click('#actionbar [data-act="start-route-now"]'); await wait(2500);
 

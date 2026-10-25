@@ -183,7 +183,9 @@ try {
   await chrome.screenshot('redesign-D4a-start-today');
   const startTicks = JSON.parse(await js(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('#main [data-gear="barn"] .rd-tick'), function (b) { return b.getAttribute('data-key'); }))`));
   ok('  the blower or broom is one of them, beside the wheelbarrow and the strap', ['WHEELBARROW', 'STRAPS', 'BLOWER_BROOM'].every((k) => startTicks.includes(k)), startTicks);
-  for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900); }
+  for (const k of startTicks) { await click('#main [data-gear="barn"] .rd-tick[data-key="' + k + '"]'); await wait(900);
+    /* wood-at-barn-1: the one-load day's "loaded" tick asks which wood is on the truck first; the approved wood answers. */
+    if (await js(`!!document.querySelector('[data-act="load-wood"]')`)) { await click('[data-act="load-wood"].btn--primary'); await wait(900); } }
   s = await screen();
   ok('  ticked (' + startTicks.join(', ') + '): Start the route is red', s.main.length === 1 && !s.main[0].off && s.main[0].label === 'Start the route', s.main);
   await click('#actionbar [data-act="start-route-now"]'); await wait(2500);
