@@ -50,7 +50,12 @@ export interface SolveOptions {
    *  always runs, and a restart that has begun runs exactly as it would have, so the search itself is the
    *  same one; there are only fewer restarts once the request's budget is spent. */
   restartCap?: number;
+  /** planner-fit-1: false turns the rescue of a day that leaves somebody out off (tests compare). */
+  rescue?: boolean;
 }
+
+/** Tests only: turn the rescue off everywhere to compare against the search alone. */
+export const RESCUE = { enabled: true };
 
 export interface SolveResult {
   solution: Solution;
@@ -344,6 +349,34 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
      A plan must say who it could not serve. Every stop the seed did not place
      is unassigned, which is the truth, and which every caller already knows how
      to explain to a person. */
+  /* SOMEBODY LEFT OUT: THE RESCUE (planner-fit-1). See rescueUnassigned. It runs only when the request's
+     budget can carry all of it (`restartCap`, plan-cpu-1), and it is all or nothing, so an answer remembered
+     for one cap is the answer for every cap that would have run the same work (adapter.mjs fitsCap):
+     `lastRestartAt` is moved to where the rescue's allowance ends when it ran, and `capStoppedAt` says where
+     a cap stopped it when it did not. */
+  if (best && best.unassigned.length > 0 && RESCUE.enabled && opts.rescue !== false) {
+    const at = evaluationCount() - began;
+    /* Inside the solve's own budget, never on top of it: a day the restarts already spent is not rescued. */
+    const allowance = Math.min(rescueAllowance(input, budget), Number.isFinite(budget) ? Math.max(0, budget - at) : Infinity);
+    if (allowance < RESCUE_MIN_EVALS) {
+      /* nothing to spend: the plan is the search's */
+    } else if (opts.restartCap !== undefined && at + allowance > opts.restartCap) {
+      if (capStoppedAt === null) capStoppedAt = Math.max(at, at + allowance - 1);
+    } else {
+      const rescued = rescueUnassigned(best, input, allowance, seed);
+      if (rescued !== best) {
+        applyDriverPins(rescued, input);
+        applySequencePins(rescued, input);
+        repairFinalLoads(rescued, input);
+        applyReloadPins(rescued, input);
+        applyFirstPins(rescued, input);
+        const s = scoreSolution(rescued, input);
+        if (s < bestScore - 1e-9) { best = rescued; bestScore = s; }
+      }
+      lastRestartAt = Math.max(lastRestartAt, at + allowance - 1);
+    }
+  }
+
   let solution: Solution;
   if (best) {
     solution = best;
@@ -1462,6 +1495,124 @@ function* neighbours(
       yield next;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Rescue: take a few customers off, put everybody back (planner-fit-1)
+// ---------------------------------------------------------------------------
+
+/* A DAY THAT LEAVES SOMEBODY OUT GETS A SECOND KIND OF SEARCH (planner-fit-1, production Sun 2026-10-25).
+ *
+ * The walk above moves one customer at a time, and the one compound step it has (eject one, refill)
+ * cannot reach a day that needs three or four customers to change trucks at once to open a slot. On
+ * production's Sunday (15 deliveries, 4 drivers) five seeds of the same search left 1, 2 or 3 customers
+ * out, and a 25x larger budget changed nothing: every restart stopped in the same kind of valley, so
+ * more of the same search was not the answer. Different inputs gave very different plans, which is the
+ * signature of a search that cannot cross the gap between two good days.
+ *
+ * So, only on a day where somebody is left out, the best day is taken apart a little and rebuilt:
+ *
+ *   1. TAKE A FEW OFF (2 to 5): the customers nearest a waiting one (they compete for the same driving),
+ *      a random few, or a whole trip (which frees a barn reload);
+ *   2. PUT EVERYBODY BACK, waiting customers included, by regret insertion over every driver, every
+ *      trip and every position (a new trip at the barn included, so a reload is placed where it fits),
+ *      most constrained first — the same construction the restarts use, on a day that is mostly built;
+ *   3. KEEP IT ONLY IF IT IS BETTER on the true score: fewer customers left out, then lower cost.
+ *
+ * Pinned stops are never taken off (a driver pin stays with its driver; a locked load is not touched),
+ * so every decision the owner made is still true of the day this returns. Deterministic: its own seeded
+ * random numbers and a count of days scored, never a clock, so the same day gives the same plan.
+ *
+ * A day that serves everybody never comes here, so its plan is exactly the plan it always was. */
+const RESCUE_SHARE = 0.25;
+const RESCUE_MIN_EVALS = 20_000;
+const RESCUE_MAX_REMOVE = 5;
+/* Rebuilds that may fail in a row before the rescue gives up early (it can never get worse). */
+const RESCUE_PATIENCE = 400;
+
+export function rescueAllowance(input: OptInput, budget: number): number {
+  if (!Number.isFinite(budget)) return Math.max(RESCUE_MIN_EVALS, Math.round(RESCUE_SHARE * searchBudget(input)));
+  return Math.max(RESCUE_MIN_EVALS, Math.round(RESCUE_SHARE * budget));
+}
+
+function removable(sol: Solution): PositionRef[] {
+  return allPositions(sol).filter((p) => {
+    const l = sol.driverLoads[p.d][p.li];
+    return !l.locked && !l.lockedStops.includes(p.stopIndex);
+  });
+}
+
+function recreate(sol: Solution, input: OptInput, rng: () => number): void {
+  const pending = new Set<number>(sol.unassigned);
+  sol.unassigned = [];
+  while (pending.size > 0) {
+    let chosen = -1;
+    let chosenPlacement: Placement | null = null;
+    let chosenRegret = -Infinity;
+    const base = softScore(sol, input, 0).score;
+    for (const stopIndex of pending) {
+      const options = rankInsertions(sol, input, stopIndex, 3, 0, base);
+      if (options.length === 0) continue;
+      const regret = options[1] ? options[1].delta - options[0].delta : LARGE_REGRET;
+      const jittered = regret * (1 + 0.3 * (rng() - 0.5));
+      if (jittered > chosenRegret) { chosenRegret = jittered; chosen = stopIndex; chosenPlacement = options[0]; }
+    }
+    if (chosen < 0 || !chosenPlacement) break;
+    applyPlacement(sol, chosenPlacement, chosen, input);
+    pending.delete(chosen);
+  }
+  sol.unassigned = [...pending];
+}
+
+export function rescueUnassigned(start: Solution, input: OptInput, allowance: number, seed: number): Solution {
+  const began = evaluationCount();
+  const rng = mulberry32((seed ^ 0x2545f491) >>> 0);
+  let best = start;
+  let bestScore = scoreSolution(best, input);
+  let misses = 0;
+  let iteration = 0;
+  while (best.unassigned.length > 0 && evaluationCount() - began < allowance && misses < RESCUE_PATIENCE) {
+    iteration++;
+    const trial = cloneSolution(best);
+    const can = removable(trial);
+    if (!can.length && !trial.unassigned.length) break;
+    const q = Math.min(can.length, 2 + Math.floor(rng() * (RESCUE_MAX_REMOVE - 1)));
+    const kind = iteration % 3;
+    let take: PositionRef[] = [];
+    if (kind === 0 && trial.unassigned.length) {
+      /* Nearest a waiting customer, both ways: they compete for the same driving. */
+      const u = input.stops[trial.unassigned[Math.floor(rng() * trial.unassigned.length)]];
+      const away = (p: PositionRef) => {
+        const s = input.stops[p.stopIndex];
+        return input.matrix.minutes(u.pointIndex, s.pointIndex, 12 * 60) + input.matrix.minutes(s.pointIndex, u.pointIndex, 12 * 60);
+      };
+      take = can.slice().sort((x, y) => (away(x) - away(y)) || (x.stopIndex - y.stopIndex)).slice(0, q);
+    } else if (kind === 1) {
+      const pool = can.slice();
+      for (let i = 0; i < q && pool.length; i++) take.push(pool.splice(Math.floor(rng() * pool.length), 1)[0]);
+    } else {
+      /* A whole trip: the barn reload it needed goes with it. */
+      const loads = allLoads(trial).filter((r) => {
+        const l = trial.driverLoads[r.d][r.li];
+        return !l.locked && l.stops.length && l.stops.every((s) => !l.lockedStops.includes(s));
+      });
+      if (loads.length) {
+        const r = loads[Math.floor(rng() * loads.length)];
+        take = trial.driverLoads[r.d][r.li].stops.map((stopIndex, pos) => ({ d: r.d, li: r.li, pos, stopIndex }));
+      }
+    }
+    if (!take.length) { misses++; continue; }
+    const out = new Set(take.map((t) => t.stopIndex));
+    for (const loads of trial.driverLoads) for (const l of loads) l.stops = l.stops.filter((s) => !out.has(s));
+    trial.unassigned.push(...out);
+    pruneEmptyLoads(trial);
+    recreate(trial, input, rng);
+    restoreCountFeasibility(trial, input);
+    pruneEmptyLoads(trial);
+    const s = scoreSolution(trial, input);
+    if (s < bestScore - 1e-9) { best = trial; bestScore = s; misses = 0; } else misses++;
+  }
+  return best;
 }
 
 // ---------------------------------------------------------------------------

@@ -735,6 +735,36 @@ export const onRequestGet = handler(async (context) => {
           }
         }
       }
+      /* NOTHING HAS STARTED: A FRESH SOLVE ANSWERS TOO, AND THE BETTER DAY WINS (planner-fit-1, production
+         Sun 2026-10-25). On an approved day nobody has driven yet, ROLLING inserts into the routes as sent and
+         the barn-start repair only runs for the driver-side reasons above. Saturday night that left the owner a
+         repair that served 13 of 15 and gave Warrick Chalmers two stops ending 3:14 PM while he could work to 6:45,
+         beside a fresh plan of the same day that served everybody. While no delivery is done, started or on
+         its way and no wood has left the barn (the whole-day repair's own classification says so: nothing
+         fixed), the whole-day solve is run as well and kept when it serves MORE customers, or the same number
+         for at least replanImprovementThresholdMinutes (15) less driver time than ROLLING's answer. A tie keeps
+         ROLLING's: it moves fewer customers who have already been told a window. */
+      if (repairKind !== 'BARN_START' && !((repaired && repaired.inventory) || []).some((i) => Number(i.load_index) > 0)) {
+        const whole = await repairPlan(db, context.env, date).catch(() => null);
+        if (whole && whole.assignments && whole.assignments.length && Number(whole.summary.fixed_count || 0) === 0) {
+          const served = (r) => (r && r.assignments ? r.assignments.reduce((n, a) => n + (a.stops || []).length, 0) : 0);
+          const paidOf = (r, kind) => {
+            if (!r) return null;
+            if (kind === 'BARN_START') return Number.isFinite(Number(r.objective && r.objective.paid_minutes)) ? Number(r.objective.paid_minutes) : null;
+            const sent = ((r.committed && r.committed.assignments) || []).map((a) => Number(a.paid_minutes));
+            if (!sent.length || sent.some((m) => !Number.isFinite(m))) return null;
+            return sent.reduce((n, m) => n + m, 0) + (Number(r.summary && r.summary.extra_paid_minutes) || 0);
+          };
+          const sw = served(whole), sr = served(repaired);
+          const pw = paidOf(whole, 'BARN_START'), pr = paidOf(repaired, 'ROLLING');
+          const threshold = defaultAssumptions().replanImprovementThresholdMinutes;
+          if (!repaired || !repaired.assignments.length || sw > sr ||
+              (sw === sr && pw !== null && pr !== null && pw <= pr - threshold)) {
+            repaired = whole;
+            repairKind = 'BARN_START';
+          }
+        }
+      }
       if (repaired && repaired.assignments.length) {
         /* WOOD STILL AT THE BARN GOES AFTER WOOD ON THE TRUCK (P2R). Applied here,
            where every repair is built, so what Lyle approves and what applies on
@@ -795,12 +825,13 @@ export const onRequestGet = handler(async (context) => {
           inputHash: repairHash,
           travelBasis: (repaired.committed && repaired.committed.travel_basis) || null
         });
+        const basisOf = repaired.solved_with || repaired.committed;
         const shaped = {
           source: 'REPAIR',
-          plan_kind: repaired.committed.plan_kind,
-          plan_kind_label: repaired.committed.plan_kind_label,
-          stop_order_is_road_aware: repaired.committed.stop_order_is_road_aware,
-          travel_basis: repaired.committed.travel_basis,
+          plan_kind: basisOf.plan_kind,
+          plan_kind_label: basisOf.plan_kind_label,
+          stop_order_is_road_aware: basisOf.stop_order_is_road_aware,
+          travel_basis: basisOf.travel_basis,
           objective: repaired.committed.objective || {},
           assignments: repaired.assignments,
           unassigned: repaired.summary.unplaced ||
@@ -1051,7 +1082,7 @@ export const onRequestGet = handler(async (context) => {
   const buildFor = (objective, extra, crewOverride = null) => buildOptInput({
     orders, drivers: planDrivers, trucks,
     availability: crewOverride ? crewOverride.availability : availability, standards: std,
-    loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
+    loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(inputsAll.assumptionOverrides),
     matrix, judgements, objective,
     reloadPoints: reloadShape.points, reloadPins: reloadShape.pins,
     ownerOutBy: crewOverride ? crewOverride.ownerOutBy : ((crewIntent && crewIntent.owner_out_by) || null),

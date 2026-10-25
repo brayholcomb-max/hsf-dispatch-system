@@ -58,7 +58,7 @@ import { committedPlan } from './committed-plan.mjs';
 import { loadInputs } from './day-inputs.mjs';
 import { computeTravelMatrix } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
-import { commitmentInterval } from './commitments.mjs';
+import { commitmentInterval, finishLimit } from './commitments.mjs';
 import { planningCapacityOf } from './trucks.mjs';
 import { packLoads } from './loads.mjs';
 import { piecesFor } from './physical-load.mjs';
@@ -110,7 +110,7 @@ export async function rollingRepair(db, env, date, {
   const inputs = await loadInputs(db, date);
   const { std, planDrivers, trucks, orders } = inputs;
 
-  const assumptions = defaultAssumptions();
+  const assumptions = defaultAssumptions(inputs.assumptionOverrides);
   /* THE BUSINESS CLOCK, NOT UTC (owner cycle, the rolling repair clock). `minutesOfDay` read UTC hours,
      so a live 10:00 AM Georgia Saturday was judged as 2:00 PM, and every promise window (local
      minutes) was measured against a clock four or five hours fast. */
@@ -303,7 +303,7 @@ export async function rollingRepair(db, env, date, {
     const o = orderById.get(orderId);
     const c = commitmentInterval(o && (o.time_commitment || o.time_window));
     if (!c || !Array.isArray(c.intervals) || !c.intervals.length) return null;
-    return { intervals: c.intervals.slice().sort((a, b) => a.start - b.start),
+    return { intervals: c.intervals.slice().sort((a, b) => a.start - b.start), measures: c.measures,
              text: (o && (o.time_commitment || o.time_window)) || c.text || '' };
   }
 
@@ -341,7 +341,7 @@ export async function rollingRepair(db, env, date, {
    * day-commit bands an approved route with, so what is timed here and what the
    * driver is handed are the same loads; every load after the first is a drive
    * back to the barn, the loading, a wait for the barn when another truck got
-   * there first (one truck loads at a time, the optimizer's reloadPositions), and
+   * there first (as many trucks load at once as the barn has positions: the optimizer's reloadPositions, the owner's barn setting, 2 since 10/24), and
    * the drive out. The first load is already inside the sent barn departure, and
    * a heavier first load leaves later by its extra loading, never earlier. */
   const loadWorkFor = (je) => assumptions.loadWorkBaseMinutes + assumptions.loadWorkPerJEMinutes * je;
@@ -395,7 +395,7 @@ export async function rollingRepair(db, env, date, {
     }
     return sentFirstLoadJe.get(r.driver_id);
   };
-  /* WAITING FOR THE BARN. One truck loads at a time (assumptions.reloadPositions, the same number the
+  /* WAITING FOR THE BARN. As many trucks load at once as the barn has positions (assumptions.reloadPositions: the owner's setting, 2 since 10/24 "two at a time"; the same number the
      optimizer plans with): a driver who gets back while somebody who got there first is still loading
      waits for them. `busy` is the other drivers' loading, from their own walks; first come, first
      loaded, so two drivers never both wait for each other. */
@@ -484,7 +484,8 @@ export async function rollingRepair(db, env, date, {
            opens, be finished by the close; CR1, from d933ec4). This compared only the arrival, so a
            mid-day repair could call a stop kept that would still be unloading after the promise ended. */
         const svc = serviceOf(orderById.get(st.order_id));
-        const usable = w.intervals.find((iv) => Math.max(t, iv.start) + svc <= iv.end + 1e-6);
+        /* planner-fit-1: a wide website window is kept by the arrival (commitments.mjs finishLimit). */
+        const usable = w.intervals.find((iv) => Math.max(t, iv.start) + svc <= finishLimit(iv, w.measures, svc) + 1e-6);
         if (!usable) {
           if (!late) {
             late = { order_id: st.order_id,

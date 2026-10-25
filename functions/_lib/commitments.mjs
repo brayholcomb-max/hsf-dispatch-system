@@ -378,7 +378,41 @@ export function commitmentInterval(text) {
     ? c.intervals.map((iv) => ({ start: iv.start, end: iv.end }))
     : [{ start, end }];
 
-  return { start, end, intervals, kind: c.kind, text: c.text };
+  return { start, end, intervals, kind: c.kind, text: c.text, measures: measuresOf(c, intervals) };
+}
+
+/* ARRIVE INSIDE IT, OR BE DONE BY IT? (planner-fit-1, owner 2026-10-24 night).
+ *
+ * Since 5.0H.43 every customer window has meant "there AND finished inside it", which is right for a real
+ * appointment ("8 to 10", "12 to 2") and wrong for the window every website order carries: the website's own
+ * 8:00am-6:00pm (or 10-6, 8-7) is the customer saying when somebody can be home, not a deadline for the last
+ * stick to be stacked. Read as a finish, an 8-6 customer could not be reached after 5:05 for a 55-minute Junior,
+ * and on Sunday 10/25 that hour at the end of the day was what kept two customers off the plan. The day-before
+ * text already says "arriving between ...", and promise-arrival-1 already judges that text by arrival.
+ *
+ * THE RULE, in one place, for every reader (planner, approval preflight, the route card's "keeps the promise",
+ * live risk, the day-before window, ROLLING's walk):
+ *
+ *   ARRIVAL   a single window at least WIDE_WINDOW_MINUTES long (the website's day-long availability): the
+ *             driver ARRIVES inside it; the visit may run past its end.
+ *   FINISH    everything else keeps the 5.0H.43 rule, arrive inside and be finished by the end: a narrow window
+ *             (a real appointment), a "before 11" / "by 11" / "not after 11" (an explicit done-by), several
+ *             windows or an exclusion (a gap the customer is away for has to be respected by the whole visit).
+ *
+ * The threshold is a judgement, written down so it can be argued with: six hours separates every website
+ * default HSF has seen (8-5, 8-6, 10-6, 8-7) from every appointment it has been given (8-10, 12-2, 10-12). */
+export const WIDE_WINDOW_MINUTES = 6 * 60;
+export const MEASURES = Object.freeze({ ARRIVAL: 'ARRIVAL', FINISH: 'FINISH' });
+function measuresOf(c, intervals) {
+  if (!c || c.kind !== 'WINDOW' || (c.excluded && c.excluded.length)) return MEASURES.FINISH;
+  if (!Array.isArray(intervals) || intervals.length !== 1) return MEASURES.FINISH;
+  return intervals[0].end - intervals[0].start >= WIDE_WINDOW_MINUTES ? MEASURES.ARRIVAL : MEASURES.FINISH;
+}
+
+/* The latest a visit taking `serviceMinutes` may FINISH inside `iv`, under the window's measure. Every reader that
+   used to compare a finish to `iv.end` compares it to this instead, so an arrival window lets the visit run on. */
+export function finishLimit(iv, measures, serviceMinutes = 0) {
+  return Number(iv.end) + (measures === MEASURES.ARRIVAL ? Math.max(0, Number(serviceMinutes) || 0) : 0);
 }
 
 /* stops: [{ id, customer_name, service_minutes, time_commitment }] in delivery
@@ -438,11 +472,13 @@ export function checkCommitments(stops, opts = {}) {
     let windowChosen = null;
     let windowTooShort = null;
 
+    /* planner-fit-1: a wide website window is kept by the ARRIVAL (finishLimit). */
+    const measures = c ? measuresOf(c, c.intervals) : MEASURES.FINISH;
     if (c && c.kind !== 'PREFERENCE' && Array.isArray(c.intervals) && c.intervals.length) {
       let bestNoFit = null;
       for (const iv of c.intervals) {
         const arriveAt = Math.max(clockNow, iv.start);
-        if (arriveAt + service <= iv.end) { windowChosen = { ...iv, arriveAt }; break; }
+        if (arriveAt + service <= finishLimit(iv, measures, service)) { windowChosen = { ...iv, arriveAt }; break; }
         /* Remember whether ANY window was long enough at all — "we cannot get
            there in time" and "you only gave us thirty minutes" are different
            problems with different repairs. */
@@ -450,7 +486,7 @@ export function checkCommitments(stops, opts = {}) {
           bestNoFit = iv;
         }
       }
-      if (!windowChosen && bestNoFit && (bestNoFit.end - bestNoFit.start) < service) {
+      if (!windowChosen && bestNoFit && measures !== MEASURES.ARRIVAL && (bestNoFit.end - bestNoFit.start) < service) {
         windowTooShort = bestNoFit;
       }
       if (windowChosen) clockNow = windowChosen.arriveAt;

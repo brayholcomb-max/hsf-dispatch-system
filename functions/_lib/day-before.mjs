@@ -32,7 +32,7 @@
    reads it, sends it from Messages, and taps I SENT THIS TEXT. */
 
 import { clockWords } from './delivery-window.mjs';
-import { parseCommitment, commitmentInterval } from './commitments.mjs';
+import { parseCommitment, commitmentInterval, finishLimit } from './commitments.mjs';
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
 import { customerSalutation, withoutEmDash } from './customer-name.mjs';
 import { PACKAGE_NAMES } from './ack-context.mjs';
@@ -210,7 +210,8 @@ export function promiseWindow({ plannedArrivalMin, plannedDepartureMin = null,
   const ranges = iv.intervals.slice().sort((a, b) => a.start - b.start);
   /* The customer window the approved plan delivers in: arriving at the planned time, or waiting
      for the window to open if early, and FINISHED before it closes. */
-  const window = ranges.find((r) => Math.max(planned, r.start) + service <= r.end && planned <= r.end) || null;
+  /* planner-fit-1: a wide website window is kept by the arrival (commitments.mjs finishLimit). */
+  const window = ranges.find((r) => Math.max(planned, r.start) + service <= finishLimit(r, iv.measures, service) && planned <= r.end) || null;
   if (!window) {
     return { start: null, end: null, basis: 'PLAN_BREAKS_COMMITMENT', needs_review: true,
       policy: 'WIDEST_HONEST',
@@ -236,8 +237,11 @@ export function promiseWindow({ plannedArrivalMin, plannedDepartureMin = null,
     basis = 'WIDEST_HONEST';
   }
 
-  /* It must contain the approved delivery, start to finish, or it is not honest. */
-  if (!(end > start) || effective < start || effective + service > end) {
+  /* It must contain the approved ARRIVAL, or it is not honest (planner-fit-1, owner 2026-10-24: the day-before
+     window is judged by arrival inside it). Every day-before text says "arriving between X and Y"
+     (day-before-style-1) and promise-arrival-1 already measures that text by the arrival; requiring the finish
+     inside too collapsed the range for a stop arriving near the end of a wide window. */
+  if (!(end > start) || effective < start || effective > end) {
     return { start: null, end: null, basis: 'RANGE_COLLAPSED', needs_review: true,
       policy: 'WIDEST_HONEST',
       why: 'The customer\u2019s window and the approved plan leave no usable range to give them.' };

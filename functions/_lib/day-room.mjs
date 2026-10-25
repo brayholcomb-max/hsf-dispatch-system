@@ -8,7 +8,7 @@
  *                gave and whether the end is hard, and the truck HSF plans them with (buildOptInput: capacityJuniors).
  *   THEIR HOURS  from their start to their end, never past the day's latest return (daylight: dayLatestReturnMin),
  *                less the barn's start-up and shut-down. Today, never earlier than now.
- *   ONE LOAD     the barn loads one truck at a time (reloadPositions = 1) at the planner's loading standard
+ *   ONE LOAD     the barn loads reloadPositions trucks at once (the owner's barn setting, 2 since 10/24) at the planner's loading standard
  *                (loadWorkBaseMinutes + loadWorkPerJEMinutes per JE, with the reload helpers the planner assumes),
  *                then the drive out and back and the stacking (serviceMinutesByPackage.JUNIOR per JE).
  *   TRIPS        as many full loads as a driver's hours hold, plus the part-load the time left holds.
@@ -131,7 +131,7 @@ export async function dayRoom(db, date, { nowMin = null, sentOrderIds = new Set(
       room_je: null, not_fit: [], drivers: [], error: String((err && err.message) || err).slice(0, 160) };
   }
   const { std, orders = [], planDrivers = [], trucks = [], availability = [] } = inp;
-  const assumptions = defaultAssumptions();
+  const assumptions = defaultAssumptions(inp.assumptionOverrides);
   let opt;
   try {
     opt = buildOptInput({ orders, drivers: planDrivers, trucks, availability, standards: std,

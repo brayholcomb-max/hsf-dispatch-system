@@ -11,7 +11,7 @@
  * So the times ARE computed now — for this arrangement, not borrowed from the plan it replaced (the
  * 5.0H.44 worry). The planner is handed every delivery pinned to its driver and every driver's
  * deliveries pinned in the hand order (the same driverPins / sequencePins Lyle's own pins use), so the
- * loads, where the reload falls, the barn queue (one truck at a time), the road matrix and the loading
+ * loads, where the reload falls, the barn queue (the owner's load positions, 2 since 10/24), the road matrix and the loading
  * minutes are the optimizer's own timing model on the Operator's order. Nothing is reordered: a route
  * whose planned order is not exactly the hand order (the solver could not keep a delivery there, a
  * driver it cannot plan, a split order) keeps NULL times, for that route only. Every timed route says
@@ -70,7 +70,7 @@ export async function timeHandArrangement(db, env, date, arranged, { syntheticRo
       sequencePins.push({ driverId: String(a.driver_id), orderIds: ids });
     }
     const input = buildOptInput({ orders, drivers, trucks: inputs.trucks, availability: inputs.availability,
-      standards: inputs.std, loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(),
+      standards: inputs.std, loadPoint: { id: 'barn', name: 'The barn' }, assumptions: defaultAssumptions(inputs.assumptionOverrides),
       matrix, judgements, ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
       driverPins, sequencePins });
     const plan = recommendPlan(input, { judgements });

@@ -95,7 +95,45 @@ export function simulateBarn(
   arrivals: Map<number, number>,
   a: Assumptions,
 ): BarnSchedule {
-  return simulateBarnWith(requests, arrivals, a, barnOrder(requests), "POOLED");
+  const order = barnOrder(requests);
+  if (!READY_ORDER.enabled) return simulateBarnWith(requests, arrivals, a, order, "POOLED");
+  return simulateBarnWith(requests, arrivals, a, readyOrder(requests, arrivals, a, order), "POOLED");
+}
+
+/* A TRUCK THAT IS HERE IS LOADED BEFORE ONE THAT IS NOT (planner-fit-1, production Sun 2026-10-25).
+ *
+ * barnOrder() sorts by urgency alone — the earliest promised end anywhere on the route — and never asks
+ * when each truck gets to the barn. Since every website order carries a window, "urgency" is now on every
+ * truck, so on Sunday Lowell (at the barn at 10:00, a 12-2 customer) was queued ahead of Reed (at the barn
+ * at 8:00, nothing before 5 PM): Reed stood in the barn from 8:08 to 10:44 waiting for a truck that had not
+ * arrived, paid, and the search learned that Reed could never deliver before noon. Every plan of that day
+ * left one to three customers out; with this rule the same search served all fifteen.
+ *
+ * The rule now is the one a crew follows: whenever the barn is free, load the most urgent truck that is
+ * THERE; if nobody is there yet, the next truck to arrive. When everybody arrives together (the ordinary
+ * morning) that is exactly barnOrder(), so those days plan as they always did. Hands are counted as before:
+ * everybody present and not yet gone is on the truck being loaded. The exhaustive order search on the
+ * displayed plan and the loading-order rescue still try every other order. */
+export const READY_ORDER = { enabled: true };
+
+function readyOrder(requests: BarnLoadRequest[], arrivals: Map<number, number>, a: Assumptions, priority: number[]): number[] {
+  const byDriver = new Map(requests.map((r) => [r.driverIndex, r]));
+  const readyAt = (d: number) => (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + a.barnStartupMinutes;
+  const left = priority.slice();
+  const out: number[] = [];
+  let free = -Infinity;
+  while (left.length) {
+    let soonest = Infinity;
+    for (const d of left) soonest = Math.min(soonest, readyAt(d));
+    const start = Math.max(free, soonest);
+    const k = left.findIndex((d) => readyAt(d) <= start + 1e-9);
+    const d = left.splice(k, 1)[0];
+    out.push(d);
+    let hands = a.loadingBaseHelpers + 1;
+    for (const j of left) if (readyAt(j) <= start + 1e-9) hands += 1;
+    free = start + loadElapsedMinutes(byDriver.get(d)!.workMinutes, Math.max(1, hands), a);
+  }
+  return out;
 }
 
 /**

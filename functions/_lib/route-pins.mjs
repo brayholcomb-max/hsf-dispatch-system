@@ -167,15 +167,35 @@ function servedIds(plan) {
    So the check is now the thing that actually matters: every customer the
    suggestion delivers to must still be delivered to. It does not depend on the
    solver reporting its own failure, which is exactly what it did not do. */
+/* NO WORSE THAN THE DAY ALREADY IS (planner-fit-1, production Sat 2026-10-24 night).
+ *
+ * The set rule above refused any pin that took ANY served customer off, even on a day that already left
+ * people out: Sunday's plan left 2 customers out, so every ASSIGN, MOVE, FIRST and RESTORE the owner tried
+ * was refused with "That would leave 2 customers off the route" — including pins that left the SAME number
+ * out (just different ones) or fewer. The owner's rule: a pin is accepted when it does not make the day
+ * worse — no more customers unserved than HSF's own plan leaves, and no promise newly broken.
+ *
+ * The vanished-customer lesson still holds, because the count is taken over THE DAY, not over either plan's
+ * own `unassigned` list: every customer either plan delivers or lists is on the day, and a customer is
+ * unserved in a plan when that plan does not deliver them — listed or silently gone. A pin that leaves the
+ * same number out but a different customer is accepted, and says who changed places. `unserved` always
+ * says who is still off the route after the pin. */
+function unassignedIds(plan) {
+  return new Set(((plan && plan.unassigned) || []).map((u) => u && u.order_id).filter(Boolean));
+}
 export function pinIsSafe(suggested, pinned) {
   const before = servedIds(suggested);
   const after = servedIds(pinned);
+  const day = new Set([...before, ...after, ...unassignedIds(suggested), ...unassignedIds(pinned)]);
+  const offBefore = [...day].filter((id) => !before.has(id));
+  const offAfter = [...day].filter((id) => !after.has(id));
   const lost = [...before].filter((id) => !after.has(id));
-  if (lost.length) {
-    return { safe: false, reason: 'UNSERVED', lost_order_ids: lost,
-      says: lost.length === 1
-        ? 'That would leave another customer off the route.'
-        : 'That would leave ' + lost.length + ' customers off the route.' };
+  const backOn = [...after].filter((id) => !before.has(id));
+  if (offAfter.length > offBefore.length) {
+    const more = offAfter.length - offBefore.length;
+    return { safe: false, reason: 'UNSERVED', lost_order_ids: lost, unserved_order_ids: offAfter,
+      says: (more === 1 ? 'That would leave another customer off the route' : 'That would leave ' + more + ' more customers off the route') +
+        (offBefore.length ? ' (' + offBefore.length + ' already ' + (offBefore.length === 1 ? 'is' : 'are') + ' off it).' : '.') };
   }
   const va = Number(((suggested && suggested.objective) || {}).violations || 0);
   const vb = Number(((pinned && pinned.objective) || {}).violations || 0);
@@ -188,7 +208,8 @@ export function pinIsSafe(suggested, pinned) {
     return { safe: false, reason: 'BREAKS_PROMISE', lost_order_ids: [],
       says: 'Cannot make this delivery first without breaking a customer’s promised time.' };
   }
-  return { safe: true, reason: null, says: null, lost_order_ids: [] };
+  return { safe: true, reason: null, says: null, lost_order_ids: lost, back_on_order_ids: backOn,
+    unserved_order_ids: offAfter };
 }
 
 /* THE PRICE OF THE OWNER'S CHOICE, in the numbers Lyle would compare: finish
@@ -616,5 +637,8 @@ export function planWithPins({ build, recommend, pins, suggested: given }) {
   }
   return { plan: pinnedPlan, suggested, pinned: true, applied: decided,
            refused: null, conflicts: extras.conflicts, unplaced: extras.unplaced,
-           cost: pinCost(suggested, pinnedPlan) };
+           cost: pinCost(suggested, pinnedPlan),
+           /* Who is still off the route with the pin, and who changed places with whom (planner-fit-1). */
+           unserved: check.unserved_order_ids || [],
+           swapped: (check.lost_order_ids || []).length ? { off: check.lost_order_ids, on: check.back_on_order_ids || [] } : null };
 }

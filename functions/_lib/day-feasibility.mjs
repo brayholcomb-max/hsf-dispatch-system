@@ -136,7 +136,7 @@ export async function dayFeasibility(db, date, { inputs = null } = {}) {
   const inp = inputs || await loadInputs(db, date);
   const { std, orders, planDrivers, trucks, availability, plannability = [] } = inp;
   if (!orders || !orders.length) return feasibilityOf({ date });
-  const assumptions = defaultAssumptions();
+  const assumptions = defaultAssumptions(inp.assumptionOverrides);
   const opt = buildOptInput({ orders, drivers: planDrivers, trucks, availability, standards: std,
     loadPoint: { id: 'barn', name: 'The barn' }, assumptions });
   const planned = new Set(opt.drivers.map((d) => d.driverId));

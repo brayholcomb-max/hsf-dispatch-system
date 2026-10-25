@@ -48,7 +48,7 @@ import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { dayWorld } from '../../_lib/day-inputs.mjs';
 import { committedPlan } from '../../_lib/committed-plan.mjs';
-import { recommendPlan } from '../../_lib/optimizer/adapter.mjs';
+import { recommendPlan, searchMeter } from '../../_lib/optimizer/adapter.mjs';
 import { loadRoutePins, planWithPins, changeBetween,
          PIN_FIRST, PIN_DRIVER, PIN_SEQUENCE, PIN_KINDS, PIN_REASONS } from '../../_lib/route-pins.mjs';
 
@@ -121,7 +121,11 @@ async function postPins(context) {
       { pinned: false });
   }
   const build = (extra) => world.buildFor(undefined, extra);
-  const recommend = (inp) => recommendPlan(inp, { judgements: world.judgements });
+  /* ONE SEARCH BUDGET FOR THE WHOLE REQUEST (planner-fit-1, as plan-cpu-1 gave the plan GET): a pin is checked by
+     planning the day three or four times (HSF's own plan, the plan as it stands, the plan with the change, a retry),
+     and on Saturday the first pin on Sunday died with Cloudflare 1102 doing exactly that unmetered. */
+  const meter = searchMeter();
+  const recommend = (inp) => recommendPlan(inp, { judgements: world.judgements, meter });
   const rows = world.pins;
   const suggested = recommend(build({}));
   const current = planWithPins({ build, recommend, pins: rows, suggested });
@@ -142,9 +146,14 @@ async function postPins(context) {
     const result = planWithPins({ build, recommend, pins: candidate, suggested });
     const conflict = (result.conflicts || []).find((c) => affected.includes(c.order_id));
     if (conflict) return fail(409, 'PIN_CONFLICT', conflict.why, { pinned: false });
+    /* WHO IS STILL OFF THE ROUTE, BY NAME (planner-fit-1): a pin on a day that already leaves somebody out is
+       accepted when it leaves nobody MORE out, and the answer says who remains unserved either way. */
+    const nameOf = new Map((world.inputs.orders || []).map((o) => [o.id, o.customer_name || null]));
+    const named = (ids) => (ids || []).map((id) => ({ order_id: id, customer_name: nameOf.get(id) || null }));
     if (result.refused) {
       return fail(409, 'PIN_REFUSED', result.refused.says,
-        { pinned: false, reason: result.refused.reason });
+        { pinned: false, reason: result.refused.reason,
+          unserved: named(result.refused.unserved_order_ids || (currentPlan.unassigned || []).map((u) => u.order_id)) });
     }
     const kept = new Set(candidate.filter((r) => r.id).map((r) => r.id));
     const removed = rows.filter((r) => !kept.has(r.id));
@@ -179,9 +188,18 @@ async function postPins(context) {
       after: { date, inserted: inserts.map(rowOut), removed: removed.map(rowOut),
                change: { paid_minutes_delta: change.paid_minutes_delta, reloads_delta: change.reloads_delta,
                          promises_at_risk: change.promises_at_risk } } });
+    const unserved = named(result.unserved || (result.plan.unassigned || []).map((u) => u.order_id));
+    const offWords = unserved.length
+      ? ' · Still off the route: ' + unserved.map((u) => u.customer_name || 'a customer').join(', ') : '';
+    const swapWords = result.swapped && result.swapped.off.length
+      ? ' · ' + named(result.swapped.off).map((u) => u.customer_name || 'a customer').join(', ') + ' now off the route' +
+        (result.swapped.on.length ? ', ' + named(result.swapped.on).map((u) => u.customer_name || 'a customer').join(', ') + ' back on' : '')
+      : '';
     return ok({ date, order_id: orderId || null, applied: true, pinned: true, action,
                 change, cost: result.cost, versus_hsf: result.cost,
-                says: change.says, undo, decisions: candidate.map(rowOut), ...extra });
+                says: change.says + swapWords + offWords, unserved, swapped: result.swapped ? {
+                  off: named(result.swapped.off), on: named(result.swapped.on) } : null,
+                undo, decisions: candidate.map(rowOut), ...extra });
   }
 
   /* ---- undo ---- */

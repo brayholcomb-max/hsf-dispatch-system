@@ -21,6 +21,7 @@
  * Nothing here reads the database, and nothing here decides anything. Give it a
  * plan and it hands back the same day in the words a person uses.
  */
+import { finishLimit } from './commitments.mjs';
 import { customerTotalView } from './price-truth.mjs';
 
 /* TWO CLOCKS, NAMED APART AND NEVER MIXED (Part 16).
@@ -93,7 +94,8 @@ export function keepsPromise(stop) {
   if (!Array.isArray(iv) || !iv.length) return null;
   const a = stop.planned_arrival_min, f = stop.planned_departure_min;
   if (a === null || a === undefined || f === null || f === undefined) return null;
-  return iv.some((w) => a >= w.start && f <= w.end);
+  /* planner-fit-1: a wide website window is kept by the arrival (commitments.mjs finishLimit). */
+  return iv.some((w) => a >= w.start && f <= finishLimit(w, stop.commitment_measures, f - a) + 1e-6);
 }
 
 /**

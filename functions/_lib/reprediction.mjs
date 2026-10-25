@@ -45,7 +45,7 @@
  * involved. Calling an extrapolation a traffic ETA would be inventing a source.
  */
 
-import { commitmentInterval } from './commitments.mjs';
+import { commitmentInterval, finishLimit } from './commitments.mjs';
 
 /* Every projected time carries this, so no screen can present a guess as an
    observation and no screen can present an extrapolation as a traffic feed. */
@@ -359,13 +359,15 @@ function promiseRisk(stop, arrival, plannedArr) {
      delivery has to FINISH inside the window, not merely start inside it. */
   const finish = arrival + serviceOf(stop, plannedArr, num(stop.planned_departure_min));
 
-  const fits = ranges.some((r) => arrival >= r.start && finish <= r.end);
+  /* planner-fit-1: a wide website window is kept by the arrival (commitments.mjs finishLimit). */
+  const fits = ranges.some((r) => arrival >= r.start && finish <= finishLimit(r, iv.measures, finish - arrival));
   if (fits) return { promise: text, promise_kept: true, promise_risk: null };
 
   /* By how much is it missed? The smallest overrun across the alternatives the
      customer offered, because they only need one of them to work. */
   const overrun = Math.min(...ranges.map((r) => {
-    if (finish > r.end) return finish - r.end;
+    const limit = finishLimit(r, iv.measures, finish - arrival);
+    if (finish > limit) return finish - limit;
     if (arrival < r.start) return r.start - arrival;   /* too early is a miss too */
     return 0;
   }));

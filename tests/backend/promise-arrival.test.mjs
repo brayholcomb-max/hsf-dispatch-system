@@ -64,7 +64,13 @@ console.log('\n== 2. the old FINISH path is gone for the texted window ==');
   eq('a texted window built from the customer’s own window is still an arrival window', [b.measures, b.slack], ['ARRIVAL', 31]);
   ok('  (the old rule gave 4:15 - 4:39 = -24, the URGENT "miss by 24 min")', b.slack !== -24, b.slack);
   const own = closeSlack({ ...brett, time_commitment: '12:00pm-6:00pm' }, M(15, 44));
-  eq('the customer’s own window is still judged on the finish', [own.measures, own.slack], ['FINISH', M(18) - M(16, 39)]);
+  /* planner-fit-1 (owner 2026-10-24 night): a customer's own WIDE window (the website's day-long availability,
+     6 hours or more) is kept by the arrival too; an appointment-sized window or a done-by keeps the finish. */
+  eq('the customer’s own wide window (12-6) is judged on the arrival (planner-fit-1)', [own.measures, own.slack], ['ARRIVAL', M(18) - M(15, 44)]);
+  const appt = closeSlack({ ...brett, time_commitment: '3:00pm-5:00pm' }, M(15, 44));
+  eq('  an appointment-sized window (3-5) is still judged on the finish', [appt.measures, appt.slack], ['FINISH', M(17) - M(16, 39)]);
+  const by = closeSlack({ ...brett, time_commitment: 'before 5:00pm' }, M(15, 44));
+  eq('  a done-by ("before 5") is still judged on the finish', [by.measures, by.slack], ['FINISH', M(17) - M(16, 39)]);
   eq('  and the closer of the two speaks for the stop: the texted window, 31', worseSlack(own, b).slack, 31);
   const ownTight = closeSlack({ ...brett, time_commitment: '1:00pm-4:30pm' }, M(15, 44));
   eq('a customer who said "done by 4:30" and a 4:39 finish is a finish miss (a real done-by)',

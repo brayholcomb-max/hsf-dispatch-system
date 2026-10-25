@@ -33,6 +33,7 @@
 
    No `fetch()` anywhere in this path. */
 
+import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
 import { toldClockFromPlan } from './told-barn-time.mjs';
 import { newId, nowIso, selectIn } from './db.mjs';
 import { firstRouteDriverIds, RIDE_ALONG_WORDS } from './first-routes.mjs';
@@ -408,12 +409,20 @@ export async function eligibleOrderIds(db, date) {
      plan for that day ("not a whole-day approval") with no way to put it on a route. Found on a Saturday gate
      (2026-10-24): the dev seed's demo day is today, the cutover cancelled its route, and every approval for
      today was refused over the two pre-cutover demo orders. */
+  /* AND EXCEPT AN ORDER DEFERRED OFF THIS DAY (planner-fit-1, production Sat 2026-10-24 night). POST /defer moves
+     planned_date and records the deferral (deferred_from_date = this day), and takes the stop off the route; but the
+     last commit still listed the order, so it stayed "promised" here and every APPROVE_ALL of the day was refused
+     ("2 order(s) for 2026-10-25 are not in it") for customers the owner had deliberately moved to Monday. A
+     deferral is the explicit, audited way an order leaves a day, so an order whose deferral FROM this day is
+     recorded and whose date is now another day leaves the whole-day check. An order merely edited to another
+     date with no deferral is still held, as before. */
   const list = [...ids];
-  const live = await selectIn(db, (q) =>
-    `SELECT id FROM orders
+  const live = (await selectIn(db, (q) =>
+    `SELECT id, deferred_from_date, COALESCE(planned_date, requested_date) AS on_date FROM orders
       WHERE id IN (${q})
         AND order_status NOT IN ('CANCELED', 'COMPLETED')
-        AND COALESCE(pre_cutover, 0) = 0`, list);
+        AND COALESCE(pre_cutover, 0) = 0`, list))
+    .filter((r) => !(r.deferred_from_date === date && r.on_date && r.on_date !== date));
   live.sort((a, b) => String(a.id).localeCompare(String(b.id)));
   return live.map((r) => r.id);
 }
@@ -622,7 +631,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
      system overruling the person on worse information. It is stated, by name,
      with the time, so nobody can say they were not told. */
   const pfStd = await getActiveStandards(db);
-  const pfAssumptions = defaultAssumptions();
+  /* The owner's barn (planner-fit-1): the same two numbers the planner used. */
+  const pfAssumptions = defaultAssumptions(assumptionOverrides(await readBarnSettings(db)));
   const pfTrucks = await trucksByDriver(db, { date });
   /* What each driver COULD bring, so a refusal can name the actual choice
      rather than telling somebody to go and look it up. */

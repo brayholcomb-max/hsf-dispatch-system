@@ -15,7 +15,9 @@
    THE RULE, in one place, for every path that writes or plans a window:
 
      Not before   = the EARLIEST the driver may arrive.
-     Not after    = the LATEST the delivery may be FINISHED.
+     Not after    = the LATEST the delivery may be FINISHED — except on a window six hours or wider (the website's
+                    day-long availability, 8-6), where it is the latest the driver may ARRIVE (planner-fit-1, owner
+                    2026-10-24; the one rule is commitments.mjs measuresOf / finishLimit).
      Both given   = latest must be strictly later than earliest, and far
                     enough later to fit the estimated service.
      Equal        = invalid. A delivery takes time.

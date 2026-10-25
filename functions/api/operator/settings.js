@@ -13,6 +13,7 @@ import { requireOperator } from '../../_lib/guard.mjs';
 import { nowIso, audit } from '../../_lib/db.mjs';
 import { PAY_START_BASES } from '../../_lib/shift-evidence.mjs';
 import { validBatchSize } from '../../_lib/repeat-revenue.mjs';
+import { BARN_DEFAULTS, validateBarnSetting } from '../../_lib/barn-settings.mjs';
 
 const DEFAULTS = {
   communications: {
@@ -55,7 +56,11 @@ const DEFAULTS = {
   owners: {
     bray_phone: null,
     lyle_phone: null
-  }
+  },
+  /* THE BARN (planner-fit-1, owner 2026-10-24: "The barn can handle two at a time to load up"). How many trucks load
+     at once (1-4, default 2) and the time every truck is back at the barn (15:00-22:00, default 19:00, the 7 PM rule).
+     Every planner reads these through loadInputs(); see _lib/barn-settings.mjs. */
+  barn: { ...BARN_DEFAULTS }
 };
 
 const NUMERIC = { ack_due_hours: [1, 72] };
@@ -142,6 +147,10 @@ export const onRequestPost = handler(async (context) => {
         return badRequest('start_basis must be TOLD_BARN_TIME, BARN_ARRIVAL or ROUTE_DEPARTURE (or empty: the told barn time)');
       }
       merged[k] = b;
+    } else if (k === 'load_positions' || k === 'latest_return') {
+      const v2 = validateBarnSetting(k, v);
+      if (!v2.ok) return badRequest(v2.says);
+      merged[k] = v2.value;
     } else if (k === 'day_before_send_by') {
       if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
       merged[k] = String(v);

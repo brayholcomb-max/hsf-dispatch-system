@@ -20,7 +20,7 @@ import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { forWood } from '../standards.mjs';
-import { commitmentInterval } from '../commitments.mjs';
+import { commitmentInterval, finishLimit, MEASURES } from '../commitments.mjs';
 import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
 import { solve, repairFinalLoads, searchBudget, searchUnitCost } from './vendor/optimizer/solve.ts';
@@ -65,10 +65,12 @@ export function defaultAssumptions(overrides = {}) {
     loadingMaxHelpers: 4,
     loadingBaseHelpers: 0,
     reloadHelpers: 1,
-    /* How many trucks the barn can load at once, midday. 1 is deliberately
-       conservative: nobody has measured HSF's real number yet, and a plan that
-       assumes an unlimited barn produces departure times that cannot happen. */
-    reloadPositions: 1,
+    /* How many trucks the barn can load at once after the pooled morning session. It was 1, "deliberately
+       conservative" while nobody had said; the owner said on 2026-10-24: "The barn can handle two at a time to
+       load up." So the default is 2, and the live number is the owner's setting (barn-settings.mjs,
+       operator_settings `barn.load_positions`), passed in by every planner through loadInputs(). A plan that
+       assumes an unlimited barn still produces departure times that cannot happen, so it is never unlimited. */
+    reloadPositions: 2,
     staggerSavingsThresholdMinutes: 25,
     arrivalRoundingMinutes: 15,
     mockRoadFactor: 1.32,
@@ -79,6 +81,9 @@ export function defaultAssumptions(overrides = {}) {
     trafficBucketCount: 4,
     trafficRefinementThresholdMinutes: 10,
     dayEarliestStartMin: 8 * 60,
+    /* THE BARN RETURN LIMIT: every truck back by this minute (the 7 PM rule). A setting since planner-fit-1
+       (`barn.latest_return`, default 19:00, so nothing changes until the owner sets a later one); it binds
+       every driver, and a driver's own hard end binds before it. */
     dayLatestReturnMin: 19 * 60,
     fairnessSpreadToleranceHours: 1.5,
     /* A DECISION THAT WAS RECORDED IN A FILE THAT DOES NOT RUN (found in LC1, 2026-09-23).
@@ -406,7 +411,14 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          last. Wrapping the envelope as a single interval here is what let the
          planner schedule "anytime except 11-1" at noon — see the note on
          commitmentInterval() in _lib/commitments.mjs. */
-      hardIntervals: commitment ? commitment.intervals.map((iv) => ({ ...iv })) : null,
+      /* ARRIVE INSIDE, OR BE DONE BY (planner-fit-1): the scheduler holds the WHOLE visit inside each interval,
+         so a wide website window, which is kept by the arrival (commitments.mjs measuresOf), is handed over with
+         its end moved out by this visit's own minutes: arriving at 5:59 for an 8-6 customer is inside it. An
+         appointment or a done-by keeps its end exactly. `promiseIntervals` are the customer's own, for display. */
+      hardIntervals: commitment ? commitment.intervals.map((iv) => ({ start: iv.start,
+        end: finishLimit(iv, commitment.measures, serviceMinutes) })) : null,
+      promiseIntervals: commitment ? commitment.intervals.map((iv) => ({ ...iv })) : null,
+      promiseMeasures: commitment ? commitment.measures : null,
       /* Policy in, one number. The optimizer never learns why. */
       deferPenalty: judgementByOrder.has(o.id)
         ? deferPenalty(judgementByOrder.get(o.id), objectiveMode) : null,
@@ -576,6 +588,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
           hardStart: keeps ? st.hardStart : null,
           hardEnd: keeps ? st.hardEnd : null,
           hardIntervals: keeps ? st.hardIntervals : null,
+          promiseIntervals: keeps ? st.promiseIntervals : null,
+          promiseMeasures: keeps ? st.promiseMeasures : null,
           isCommitted: keeps ? st.isCommitted : false,
           timeCommitmentText: keeps ? st.timeCommitmentText : '',
           /* The later trips keep the customer's hours as a PREFERENCE, so the planner brings the rest
@@ -1171,6 +1185,35 @@ export function recommendPlan(input, opts = {}) {
   });
   let solution = result.solution;
   let evaluation = result.evaluation || evaluate(solution, input, true);
+  /* NOBODY STAYS HOME WHILE A CUSTOMER IS LEFT OUT (planner-fit-1, production Sun 2026-10-25).
+   *
+   * "HSF decides the crew" (crew intent DEFAULT) is the cheapest plan, and the cheapest plan may leave a
+   * committed driver home. That is right when everybody is served and wrong when somebody is not: on Sunday
+   * DEFAULT used three of the four drivers who said YES while customers were left UNASSIGNED. So when this
+   * plan leaves a customer out and a committed driver has no work, the day is solved once more with every
+   * committed driver selected (the same pricing USE ALL COMMITTED uses), and that plan is kept when it leaves
+   * FEWER customers out — judged on this day's own objective, never the selection's price. So DEFAULT now
+   * means "the fewest drivers that serve everybody who can be served". A day that serves everybody never
+   * comes here. One more solve, on the request's own search budget (the meter). */
+  let crewRetry = null;
+  if ((solution.unassigned || []).length && !opts.noCrewRetry) {
+    const worked = (sol, d) => ((sol.driverLoads || [])[d] || []).some((l) => (l.stops || []).length > 0);
+    const idle = input.drivers.filter((d, i) => !d.partOf && !d.ownerRequired && !worked(solution, i));
+    if (idle.length) {
+      const allIn = { ...input, drivers: input.drivers.map((d) => (d.partOf ? d : { ...d, ownerRequired: true })) };
+      const alt = solveOnce(allIn, {
+        seed: opts.seed !== undefined ? opts.seed : input.assumptions.optimizerSeed,
+        restarts: opts.restarts, maxPasses: opts.maxPasses, meter: opts.meter });
+      const given = ensureOwnerCrew(alt.solution, allIn).solution;
+      const altEval = evaluate(given, input, true);
+      const before = (solution.unassigned || []).length, after = (given.unassigned || []).length;
+      crewRetry = { tried: true, idle_driver_ids: idle.map((d) => d.driverId), left_out_before: before,
+        left_out_after: after, kept: false };
+      if (altEval.feasible !== false && after < before) {
+        solution = given; evaluation = altEval; crewRetry.kept = true;
+      }
+    }
+  }
   /* SAT-CREW: a driver the owner selected is used when any feasible plan can use him, or named. */
   const crew = input.drivers.some((d) => d.ownerRequired)
     ? ensureOwnerCrew(solution, input) : { solution, idle: [], moved: [], changed: false };
@@ -1276,8 +1319,10 @@ export function recommendPlan(input, opts = {}) {
              that the plan KEEPS it — arrival inside, finish inside — without
              re-parsing the customer's words and possibly reading them
              differently from the planner. */
-          commitment_intervals: Array.isArray(s.hardIntervals)
-            ? s.hardIntervals.map((iv) => ({ start: iv.start, end: iv.end })) : null,
+          commitment_intervals: Array.isArray(s.promiseIntervals || s.hardIntervals)
+            ? (s.promiseIntervals || s.hardIntervals).map((iv) => ({ start: iv.start, end: iv.end })) : null,
+          /* planner-fit-1: whether that promise is kept by the arrival or by the finish (commitments.mjs). */
+          commitment_measures: s.promiseMeasures || (s.hardIntervals ? MEASURES.FINISH : null),
           amount_due_cents: s.amountDueCents === undefined ? null : s.amountDueCents,
           load_index: loadIndex + 1
         });
@@ -1564,6 +1609,8 @@ export function recommendPlan(input, opts = {}) {
           loading_ends_min: Math.round(l.loadEnd), minutes_late: Math.round(l.minutesLate) };
       }),
       required: input.drivers.filter((d) => d.ownerRequired && !d.partOf).map((d) => d.driverId),
+      /* planner-fit-1: every committed driver was tried because somebody was left out (see above). */
+      crew_retry: crewRetry,
       idle: crew.idle,
       moved_for_crew: crew.moved
     },
@@ -1571,7 +1618,10 @@ export function recommendPlan(input, opts = {}) {
       ? evaluation.violations.slice(0, 10).map((v) => ({
           kind: v.kind || v.type || 'VIOLATION',
           message: v.message || v.detail || '',
-          order_id: v.orderId || null
+          order_id: v.orderId || null,
+          /* Whose route it is on (planner-fit-1), so a caller never has to find a driver's name in the words. */
+          driver_id: Number.isInteger(v.driverIndex) && input.drivers[v.driverIndex]
+            ? (input.drivers[v.driverIndex].partOf || input.drivers[v.driverIndex].driverId) : null
         }))
       : [],
     assignments,

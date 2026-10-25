@@ -29,6 +29,7 @@ import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 import { isCanDrive } from './availability-state.mjs';
+import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
 
 export async function loadInputs(db, date) {
   /* THE DAY'S INDEPENDENT READS, STARTED TOGETHER (today-speed-2): the standards, the fleet, the day's trucks and the
@@ -39,6 +40,7 @@ export async function loadInputs(db, date) {
   const allTrucksP = qp(allTrucksByDriver(db, {}));
   const dayTruckP = qp(trucksByDriver(db, { date }));
   const intentP = qp(readCrewIntent(db, date));
+  const barnP = qp(readBarnSettings(db));
 
   /* Unassigned orders, plus orders already on a route for this date (so a
      re-plan sees the whole day, not just the leftovers).
@@ -247,8 +249,12 @@ export async function loadInputs(db, date) {
       conflict: det.basis === 'EVIDENCE_CONFLICT' ? (det.conflict || null) : null };
   });
 
+  /* THE OWNER'S BARN (planner-fit-1): how many trucks load at once and when every truck is back. Read once here
+     so every planner that loads the day plans the same barn. See barn-settings.mjs. */
+  const barn = await barnP.catch(() => null);
   const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
-           allTrucks, dayTruck, truckChoicesNeeded, plannability };
+           allTrucks, dayTruck, truckChoicesNeeded, plannability,
+           barn, assumptionOverrides: assumptionOverrides(barn) };
   /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
      plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
      availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
@@ -324,7 +330,7 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const build = (drivers, availability, obj, extra, dayTrucks, dayOrders) => buildOptInput({
     orders: dayOrders || orders, drivers, trucks: dayTrucks || trucks, availability,
     standards: std, loadPoint: { id: 'barn', name: 'The barn' },
-    assumptions: defaultAssumptions(), matrix, judgements, objective: obj,
+    assumptions: defaultAssumptions(inputs.assumptionOverrides), matrix, judgements, objective: obj,
     /* SAT-CREW: the owner's barn deadline, on every solve of this day. */
     ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
     ...(extra || {})

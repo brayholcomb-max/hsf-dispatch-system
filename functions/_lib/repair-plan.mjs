@@ -180,7 +180,7 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
       availability: inputs.availability.map((a) => (a.owner_required && busy.has(String(a.driver_id))
         ? { ...a, owner_required: 0 } : a)), standards: std,
       loadPoint: { id: 'barn', name: 'The barn' },
-      assumptions: defaultAssumptions(), matrix, judgements,
+      assumptions: defaultAssumptions(inputs.assumptionOverrides), matrix, judgements,
       ownerOutBy: (inputs.crew && inputs.crew.intent.owner_out_by) || null,
       ...(extra || {})
     });
@@ -306,6 +306,12 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
     available_drivers: [...availableIds],
     /* SAT-CREW: owner-out and any selected driver the future work could not use, with the reason. */
     owner: futurePlan ? (futurePlan.owner || null) : null,
+    /* What the future work costs (planner-fit-1), so plan.js can weigh this whole-day answer against ROLLING's. */
+    objective: futurePlan ? (futurePlan.objective || null) : null,
+    /* The roads THIS solve used (planner-fit-1): the sent day's own label could say ESTIMATED for a repair
+       solved on real road data, and the screen then told the owner to put the stops in order himself. */
+    solved_with: futurePlan ? { travel_basis: futurePlan.travel_basis, plan_kind: futurePlan.plan_kind,
+      plan_kind_label: futurePlan.plan_kind_label, stop_order_is_road_aware: futurePlan.stop_order_is_road_aware } : null,
     committed
   };
 }

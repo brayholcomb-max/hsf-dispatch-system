@@ -104,6 +104,13 @@ export function closeSlack(stop, arrival) {
   const target = planned || ranges.find((r) => a <= r.end) || ranges[ranges.length - 1];
   const effectiveArrival = Math.max(a, target.start);
   const finish = effectiveArrival + service;
+  /* A WIDE WEBSITE WINDOW IS KEPT BY THE ARRIVAL (planner-fit-1, commitments.mjs measuresOf): its slack is the end
+     less the forecast arrival, as for a texted window. An appointment or a done-by keeps the finish. */
+  if (iv.measures === MEASURES.ARRIVAL) {
+    return { promise: text, measures: MEASURES.ARRIVAL, promise_basis: 'CUSTOMER_WINDOW',
+      window_start: target.start, window_end: target.end, forecast_arrival: a, effective_arrival: effectiveArrival,
+      waits_minutes: Math.max(0, target.start - a), forecast_finish: finish, slack: target.end - effectiveArrival };
+  }
   return {
     promise: text,
     /* The customer's own "not after" is a done-by promise (see the header): finish, unchanged. */
