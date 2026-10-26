@@ -56,6 +56,7 @@ import { reviewStageFor, thankYouStateFor, inPersonContext, inPersonRead, deferr
 import { shareAskText, doorAskRead, doorAskWords, REFERRAL_ASK_SENT, REFERRAL_LEAD } from './referral-followup.mjs';
 import { phoneKey } from './review-lineage.mjs';
 import { seasonOf } from './repeat-revenue.mjs';
+import { moneyHolds } from './money-texts.mjs';
 
 export { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT };
 
@@ -547,7 +548,13 @@ export async function followUpQueue(db, { today, limit = 150, actor = null } = {
   const [states, consent] = await Promise.all([dayAfterStates(db, orders, { today, actor }), readConsent(db)]);
   const byId = new Map(orders.map((o) => [o.id, o]));
 
-  const owed = states.filter((s) => s.step);
+  const owed0 = states.filter((s) => s.step);
+  /* A CUSTOMER WHO OWES GETS ONE TEXT A DAY (money-texts-1, coordinator 2026-10-25): while a money text is due or was sent
+     today, the check-in waits; once the money is in it comes back on a later day. Counted (`money_held`), never dropped. */
+  const holds = await moneyHolds(db, owed0.filter((s) => s.step === STEPS.FOLLOW_UP).map((s) => s.order_id), today)
+    .catch(() => new Set());
+  const moneyHeld = owed0.filter((s) => s.step === STEPS.FOLLOW_UP && holds.has(s.order_id));
+  const owed = owed0.filter((s) => !(s.step === STEPS.FOLLOW_UP && holds.has(s.order_id)));
   const suppressedOf = (s) => suppressionFor(consent, s.phone, 'FOLLOW_UP');
   const due = owed.filter((s) => !suppressedOf(s));
   const suppressed = owed.filter((s) => suppressedOf(s)).map((s) => ({ ...s, suppressed_reason: suppressedOf(s) }));
@@ -571,6 +578,8 @@ export async function followUpQueue(db, { today, limit = 150, actor = null } = {
     awaiting_count: awaiting.length,
     /* Past the window and never asked: counted, never dropped silently. */
     expired_count: expiredCount,
+    /* Check-ins waiting on money (money-texts-1): the order ids, back once paid. */
+    money_held: moneyHeld.map((s) => s.order_id),
     window_days: WINDOW_DAYS,
     oldest_date: oldest ? oldest.delivered_date : null,
     oldest_days_ago: oldest ? oldest.days_ago : null,

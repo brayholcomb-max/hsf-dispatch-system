@@ -178,7 +178,7 @@
      The QR payload names exactly this token and business name. */
   var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
   var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
-  /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (404) 698-1463 is a VoIP line
+  /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (our phone number) is a VoIP line
      Chase refuses as a Zelle ID: a customer who sends Zelle to it sees "pending" and the bank cancels it after 14
      days. Every screen and text that says where to send Zelle says this email, whatever an older phone saved in
      Settings (that field used to invite a mobile number too, and is no longer editable). */

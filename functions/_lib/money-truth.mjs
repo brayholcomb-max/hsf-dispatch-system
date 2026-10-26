@@ -534,7 +534,7 @@ export function verifyBucket(p) {
         : method === 'CHECK' ? 'Check not deposited yet'
         : (method === 'VENMO' ? 'Venmo not confirmed' : 'Zelle not confirmed') };
   }
-  const why = status === 'UNPAID' ? 'Not paid'
+  const why = status === 'UNPAID' ? (method === 'UNPAID' ? 'Not paid' : 'Nobody said if they paid')
     : status === 'PARTIAL' ? 'Short'
     : status === 'PAYMENT_UNKNOWN' && !method ? 'Nobody said if they paid'
     : rc === null ? (method ? method.charAt(0) + method.slice(1).toLowerCase() + ' reported, amount unknown' : 'Amount unknown')

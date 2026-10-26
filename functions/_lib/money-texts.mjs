@@ -28,7 +28,7 @@
  * the delivery is NOT owed by the customer: it is the verify pile (money-truth.mjs verifyBucket).
  *
  * HSF SENDS NOTHING. These are drafts; a person sends from their own phone and taps I SENT IT. */
-import { businessToday, businessDate, addDays, daysBetween, dayOfWeek } from './business-date.mjs';
+import { businessToday, businessDate, businessDayRange, addDays, daysBetween, dayOfWeek } from './business-date.mjs';
 import { customerSalutation, withoutEmDash, NAME_REQUIRED_WORDS } from './customer-name.mjs';
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
 import { prefetchItems, PACKAGE_NAMES } from './ack-context.mjs';
@@ -209,17 +209,18 @@ export function owedState(e) {
   const reported = e.door_cents === null || e.door_cents === undefined ? null : Math.max(0, Number(e.door_cents) || 0);
   if (due <= 0) return { owed: false };
   if (status === 'RECEIVED') return { owed: false, settled: true, due, received };
-  if (status === 'UNPAID' || (status === 'PAYMENT_UNKNOWN' && (!door || door === 'UNPAID'))) {
-    if (status === 'PAYMENT_UNKNOWN' && !door) {
-      return { owed: true, state: 'UNKNOWN', words: 'nobody said if they paid', due, received, owed_cents: due - received };
-    }
-    return { owed: true, state: 'UNPAID', words: 'not paid', due, received, owed_cents: due - received };
+  if (status === 'UNPAID' || status === 'PAYMENT_UNKNOWN') {
+    /* NOT PAID IS SOMETHING SOMEBODY SAID: the driver's UNPAID at the door, or a person's. A delivery whose ledger line
+       reads UNPAID only because no payment was ever recorded is "nobody said" (no money text: a customer who paid is
+       never told they owe). */
+    if (door === 'UNPAID') return { owed: true, state: 'UNPAID', words: 'not paid', due, received, owed_cents: due - received };
+    if (!door) return { owed: true, state: 'UNKNOWN', words: 'nobody said if they paid', due, received, owed_cents: due - received };
   }
   if (status === 'PARTIAL') {
     return { owed: true, state: 'SHORT', words: 'paid ' + dollars(received) + ' of ' + dollars(due), due, received,
       owed_cents: due - received };
   }
-  if (status === 'AWAITING_CONFIRMATION' || status === 'PAYMENT_UNKNOWN') {
+  if (status === 'AWAITING_CONFIRMATION' || status === 'PAYMENT_UNKNOWN' || status === 'UNPAID') {
     /* A payment the driver reported. In full: the verify pile, not the customer's debt. No amount: unknown. */
     if (reported === null) {
       return { owed: true, state: 'AMOUNT_UNKNOWN', words: (door ? door.charAt(0) + door.slice(1).toLowerCase() : 'Payment') +
@@ -335,7 +336,25 @@ async function reviewLinkFacts(db, today) {
       `SELECT order_id FROM review_matches WHERE order_id IN (${inList(part.length)}) AND status IN ('MATCHED', 'CONFIRMED')`)
       .bind(...part).all().catch(() => ({ results: [] }))).results || [])
   ]);
-  const done = new Set([...comms.map((c) => c.order_id), ...matches.map((m) => m.order_id)]);
+  /* THE DRIVER ALREADY TEXTED THE LINK (coordinator 2026-10-25): his thank-you to a NEEDS_LINK customer carries the link,
+     so any recorded sign of that text on the delivery means nothing is queued. What a phone records today: REVIEW_STATUS
+     with link_sent / link_sent_at, and the thank-you's own note (NOTE via THANK_YOU, or a THANK_YOU_SENT / LINK_SENT note). */
+  const stops = [...new Set(rows.map((r) => r.route_stop_id))];
+  const driverSent = await chunked(stops, async (part) => (await db.prepare(
+    `SELECT s.order_id, c.event_type, c.event_payload_json AS payload FROM completion_events c
+       JOIN route_stops s ON s.id = c.route_stop_id
+      WHERE c.route_stop_id IN (${inList(part.length)}) AND c.event_type IN ('NOTE', 'REVIEW_STATUS')`)
+    .bind(...part).all().catch(() => ({ results: [] }))).results || []);
+  const linkTexted = new Set();
+  for (const ev of driverSent) {
+    const p = payloadOf(ev.payload);
+    const kind = String(p.kind || '').toUpperCase();
+    if (p.link_sent === true || String(p.link_sent).toLowerCase() === 'true' || p.link_sent_at ||
+        (ev.event_type === 'NOTE' && (String(p.via || '').toUpperCase() === 'THANK_YOU' || kind === 'THANK_YOU_SENT' || kind === 'LINK_SENT'))) {
+      linkTexted.add(ev.order_id);
+    }
+  }
+  const done = new Set([...comms.map((c) => c.order_id), ...matches.map((m) => m.order_id), ...linkTexted]);
   /* The NEWEST answer per delivery decides: a driver who changed NEEDS_LINK to SCANNED owes no link. */
   const latest = new Map();
   for (const r of rows) latest.set(r.order_id, r);
@@ -349,6 +368,38 @@ async function reviewLinkFacts(db, today) {
     out.push(r);
   }
   return out;
+}
+
+/* NEVER TWO TEXTS ON ONE DAY TO A CUSTOMER WHO OWES (coordinator 2026-10-25). The deliveries whose day-after check-in
+   waits: money still owed that a money text asks for (not paid, short), or a money text sent to them today. Once the
+   money is in, the check-in comes back on a later day. Returns a Set of order ids. */
+export async function moneyHolds(db, orderIds, today) {
+  const ids = [...new Set((orderIds || []).filter(Boolean))];
+  const held = new Set();
+  if (!ids.length) return held;
+  const day = today || businessToday();
+  const win = businessDayRange(day) || { startIso: day + 'T00:00:00.000Z', endIso: addDays(day, 1) + 'T00:00:00.000Z' };
+  const [entries, sent] = await Promise.all([
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT re.order_id, re.amount_cents, re.received_cents, re.status, re.payment_method,
+              p.method AS door_method, p.verified_amount_cents AS door_cents
+         FROM revenue_entries re LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
+        WHERE re.order_id IN (${inList(part.length)}) AND re.data_mode = 'PRODUCTION' AND re.route_stop_id IS NOT NULL
+          AND COALESCE(re.amount_cents, 0) > 0 AND COALESCE(re.charge_kind, '') <> 'COMPLIMENTARY'
+          AND re.status IN ('UNPAID', 'PARTIAL', 'PAYMENT_UNKNOWN', 'AWAITING_CONFIRMATION')`)
+      .bind(...part).all().catch(() => ({ results: [] }))).results || []),
+    chunked(ids, async (part) => (await db.prepare(
+      `SELECT order_id FROM communication_events
+        WHERE order_id IN (${inList(part.length)}) AND status = 'SENT' AND occurred_at >= ? AND occurred_at < ?
+          AND type IN (${inList(CHASE_SENT.length)})`)
+      .bind(...part, win.startIso, win.endIso, ...CHASE_SENT).all().catch(() => ({ results: [] }))).results || [])
+  ]);
+  for (const e of entries) {
+    const st = owedState(e);
+    if (st.owed && (st.state === 'UNPAID' || st.state === 'SHORT')) held.add(e.order_id);
+  }
+  for (const c of sent) held.add(c.order_id);
+  return held;
 }
 
 /* ---------------------------------------------------------------------------

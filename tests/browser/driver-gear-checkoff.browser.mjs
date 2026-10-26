@@ -112,7 +112,13 @@ const MEASURE_SRC = `function(){
     otherControls: b.querySelectorAll('button, a, select, textarea, input:not([type="checkbox"]), [data-act]:not(input)').length,
     rows: info, sentenceFs: p ? parseFloat(getComputedStyle(p).fontSize) : (info[0] ? info[0].fs : 0),
     boxInside: br.left >= -1 && br.right <= vw + 1,
-    hScroll: document.documentElement.scrollWidth > vw + 1, vw: vw
+    hScroll: document.documentElement.scrollWidth > vw + 1, vw: vw,
+    /* What sticks out, when something does: the deepest elements past the right edge. */
+    wide: document.documentElement.scrollWidth > vw + 1 ? Array.prototype.filter.call(document.querySelectorAll('body *'), function (e) {
+      var r = e.getBoundingClientRect();
+      return (r.width && r.right > vw + 1 && !Array.prototype.some.call(e.children, function (c) { return c.getBoundingClientRect().right > vw + 1; })) ||
+        (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && getComputedStyle(e).overflowX === 'visible' && !e.children.length);
+    }).slice(0, 5).map(function (e) { return e.tagName + '.' + String(e.className || '').slice(0, 40) + ':' + Math.round(e.getBoundingClientRect().right) + ':' + String(e.textContent || '').trim().slice(0, 40); }) : []
   });
 }`;
 const MEASURE = `(${MEASURE_SRC})()`;
@@ -141,7 +147,7 @@ async function layout(screen, shot, want) {
     ok(tag + ': each row is on screen and tappable', m.rows.every((r) => r.inside && r.tappable), m.rows.filter((r) => !(r.inside && r.tappable)).map((r) => ({ t: r.text.slice(0, 12), cover: r.cover, inside: r.inside })));
     ok(tag + ': readable', m.sentenceFs >= (big ? 28 : 14) && m.rows.every((r) => r.fs >= (big ? 28 : 14)), { s: m.sentenceFs, rows: m.rows.map((r) => r.fs) });
     ok(tag + ': nothing clipped', m.boxInside && m.rows.every((r) => !r.clipped), m);
-    ok(tag + ': no sideways scroll', !m.hScroll, { vw: m.vw });
+    ok(tag + ': no sideways scroll', !m.hScroll, { vw: m.vw, wide: m.wide });
     ok(tag + ': no em dash', !/—|–/.test(m.text), m.text);
     if (shot) await chrome.screenshot('gearcheck-' + shot + '-' + w + (big ? '-200' : ''));
     if (big) { await ev(`(function(){ Array.prototype.forEach.call(document.querySelectorAll('[data-fs0]'), function(e){ e.style.fontSize = e.getAttribute('data-fs0'); e.removeAttribute('data-fs0'); }); return 1; })()`); }

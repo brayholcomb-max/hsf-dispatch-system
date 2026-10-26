@@ -1229,3 +1229,8 @@ html:has(.paycode) { overflow: hidden; }
 .paycode .paycode-copy { display: inline-block; width: auto; min-height: 44px; margin: 4px auto 6px; padding: 8px 18px; }
 .paycode-handle:empty { display: none; }
 .rd-wood-btn .small { font-weight: 600; }
+/* money-texts-1 (gate fix for pay-wood-1): the Zelle email in Settings and on any strong line wraps instead of pushing
+   the screen sideways at 320 px / 200% text. Sizes unchanged. */
+[data-zelle-setting] .rd-strong, [data-zelle-setting] p, .rd-strong { overflow-wrap: anywhere; word-break: break-word; max-width: 100%; }
+/* The Practice scenario list names the Zelle email ("Zelle to highschool.firewood@gmail.com"): a row's words wrap too. */
+.rowlink-title, .rowlink-sub { overflow-wrap: anywhere; min-width: 0; }

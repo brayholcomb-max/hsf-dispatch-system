@@ -115,7 +115,8 @@ async function run(label, service, wood, seed) {
   await startDay(wood);
   eq('the day leads to load 1', (await hash()).indexOf('#/load/1'), 0);
   if (await chrome.eval(`!!document.querySelector('[data-act="load-wood"]')`)) { await tap('[data-act="load-wood"][data-v="' + wood + '"]'); await wait(700); }
-  ok('  ' + wood + ' wood is on the truck', new RegExp((wood === 'MEXICAN' ? 'Mexican' : 'Normal') + ' wood on the truck').test(await text()), (await text()).slice(0, 200));
+  ok('  ' + wood + ' wood is on the truck', /* pay-wood-1: the screen never says "Mexican"; the second wood is "Secondary wood". */
+    new RegExp((wood === 'MEXICAN' ? 'Secondary' : 'Normal') + ' wood on the truck').test(await text()), (await text()).slice(0, 200));
   eq('LOAD READY', await tap('[data-act="load-confirm"]'), 'OK'); await wait(900);
   eq('GO', await tap('[data-act="load-left-barn"]'), 'OK'); await wait(3500);
   const h = await hash();

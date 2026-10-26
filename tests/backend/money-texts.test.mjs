@@ -21,6 +21,7 @@ import { moneyNeeds, verifyBucket } from '../../functions/_lib/money-truth.mjs';
 import { backOfficeNeeds } from '../../functions/_lib/back-office.mjs';
 import { deriveObligations } from '../../functions/_lib/obligations.mjs';
 import { crewCoverage, staffingWords, staffingObligations } from '../../functions/_lib/staffing-decision.mjs';
+import { followUpQueue } from '../../functions/_lib/customer-follow-up.mjs';
 import { ownerOf } from '../../functions/_lib/task-ownership.mjs';
 import { onRequestGet as dueGet, onRequestPost as duePost } from '../../functions/api/operator/messages-due.js';
 import { onRequestGet as owedGet } from '../../functions/api/operator/still-owed.js';
@@ -80,8 +81,10 @@ console.log('\n== PART W: the words ==');
     owedState({ amount_cents: 43900, received_cents: 42900, status: 'PARTIAL' }).state,
     owedState({ amount_cents: 29500, status: 'AWAITING_CONFIRMATION', door_method: 'CASH', door_cents: null }).state,
     owedState({ amount_cents: 29500, status: 'AWAITING_CONFIRMATION', door_method: 'VENMO', door_cents: 29500 }).owed,
-    owedState({ amount_cents: 29500, status: 'AWAITING_CONFIRMATION', door_method: 'CASH', door_cents: 20000 }).owed_cents],
-    ['UNPAID', 'SHORT', 'AMOUNT_UNKNOWN', false, 9500]);
+    owedState({ amount_cents: 29500, status: 'AWAITING_CONFIRMATION', door_method: 'CASH', door_cents: 20000 }).owed_cents,
+    owedState({ amount_cents: 29500, status: 'UNPAID' }).state],
+    ['UNPAID', 'SHORT', 'AMOUNT_UNKNOWN', false, 9500, 'UNKNOWN']);
+  ok('  a line UNPAID only because nothing was recorded gets no money text', nextChase({ state: 'UNKNOWN', deliveryDate: '2026-10-24', sends: [], today: '2026-10-25' }) === null);
 }
 
 /* ===================================================================================== THE FIXTURE */
@@ -135,6 +138,14 @@ delivery({ key: 'hall', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name
   updated_at: TODAY + 'T15:00:00.000Z', verified_at: TODAY + 'T15:00:00.000Z' });
 delivery({ key: 'pike', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Gordon Pike', items: [['JUNIOR', 1]], due: 29500, method: 'VENMO', reported: 29500, received: 29500,
   status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+/* NEEDS_LINK, and the driver's phone recorded that it texted the link: never queued again (coordinator 2026-10-25). */
+delivery({ key: 'fields', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Rachel Fields', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
+  received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+ins(raw, 'completion_events', { event_id: 'cn_fields', route_stop_id: 'stp_fields', event_type: 'NOTE',
+  event_payload_json: JSON.stringify({ kind: 'REFERRAL_ASK', answer: 'YES', sent: true, via: 'THANK_YOU' }),
+  client_created_at: SAT + 'T18:05:00.000Z', server_received_at: SAT + 'T18:05:00.000Z' });
+delivery({ key: 'nash', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Owen Nash', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
+  received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK', link_sent_at: SAT + 'T18:02:00.000Z' } });
 delivery({ key: 'nopho', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Sandra Bell', items: [['FRESHMAN', 1]], due: 3900, method: 'UNPAID', status: 'UNPAID', phone: null });
 delivery({ key: 'old', date: OLD, route: 'rte_old', driver: 'drv_conrad', name: 'Mark Ellis', items: [['SOPHOMORE', 1]], due: 10900, method: 'UNPAID', status: 'UNPAID' });
 
@@ -162,6 +173,8 @@ console.log('\n== PART Q: the queue ==');
     byKey.get('PAYMENT_THANKS:Thomas Hall').draft === 'Got it, thank you Mr. Hall! You\'re all set.');
   ok('e. Gordon Pike (driver: they want the link texted) owes the review link', byKey.get('REVIEW_LINK:Gordon Pike') &&
     byKey.get('REVIEW_LINK:Gordon Pike').draft.includes(REVIEW_LINK_URL));
+  ok('  no review link where the driver\u2019s phone recorded texting it (the thank-you note, or link_sent_at)',
+    !byKey.get('REVIEW_LINK:Rachel Fields') && !byKey.get('REVIEW_LINK:Owen Nash'), [...byKey.keys()]);
   ok('  Gordon Pike paid at the door: no thank-you for him (nothing was chased)', !byKey.get('PAYMENT_THANKS:Gordon Pike'));
   ok('nothing for Richard Bollingham: a Venmo reported in full is the verify pile, not a debt', ![...byKey.keys()].some((k) => k.endsWith('Richard Bollingham')));
   ok('nothing for Luis Ortiz: a cash amount nobody recorded is looked at before anybody is asked', ![...byKey.keys()].some((k) => k.endsWith('Luis Ortiz')));
@@ -233,8 +246,9 @@ console.log('\n== PART V: the verify pile, split ==');
   eq('verifyBucket', [verifyBucket({ status: 'AWAITING_CONFIRMATION', reported_method: 'CASH', reported_cents: 29500, amount_cents: 29500 }).look_words,
     verifyBucket({ status: 'AWAITING_CONFIRMATION', reported_method: 'ZELLE', reported_cents: 29500, amount_cents: 29500 }).look_words,
     verifyBucket({ status: 'AWAITING_CONFIRMATION', reported_method: 'CASH', reported_cents: null, amount_cents: 29500 }).problem_words,
+    verifyBucket({ status: 'UNPAID', reported_method: 'UNPAID', amount_cents: 29500 }).problem_words,
     verifyBucket({ status: 'UNPAID', amount_cents: 29500 }).problem_words, verifyBucket({ status: 'PARTIAL', amount_cents: 43900, received_cents: 42900 }).problem_words],
-    ['Cash not handed in yet', 'Zelle not confirmed', 'Cash reported, amount unknown', 'Not paid', 'Short']);
+    ['Cash not handed in yet', 'Zelle not confirmed', 'Cash reported, amount unknown', 'Not paid', 'Nobody said if they paid', 'Short']);
   const n = await moneyNeeds(db, {});
   ok('moneyNeeds counts what only needs a look apart from the problems', n.counts.payments_to_look === 1 && n.counts.payment_problems === 5 &&
     n.counts.payments_to_verify === 6, n.counts);
@@ -304,6 +318,28 @@ console.log('\n== PART S: staffing counts hours, not heads ==');
   ok('  and the DAY_STAFFING card says it, HIGH', ob && ob.urgency === 'HIGH' && ob.summary.startsWith('COVERED UNTIL 12:00 PM'), ob);
   const enough = staffingWords({ state: 'ENOUGH', confirmed: 2 });
   eq('  a covered day still reads STAFFING READY', enough.headline, 'STAFFING READY');
+}
+
+/* ===================================================================================== PART H */
+console.log('\n== PART H: one text a day to a customer who owes ==');
+{
+  const q = await followUpQueue(db, { today: TODAY });
+  const checkIns = q.items.filter((i) => i.step === 'FOLLOW_UP').map((i) => i.customer_name);
+  ok('the check-in waits for David Jones (not paid, a money text sent today) and Karen Rick (short)',
+    !checkIns.includes('David Jones') && !checkIns.includes('Karen Rick') && q.money_held.includes('ord_jones') && q.money_held.includes('ord_rick'),
+    { checkIns, held: q.money_held });
+  ok('  a paid customer still gets the check-in (Thomas Hall, Richard Bollingham)', checkIns.includes('Thomas Hall') && checkIns.includes('Richard Bollingham'), checkIns);
+  /* David pays today. A money text went to him today, so still nothing more today; tomorrow the check-in comes back. */
+  raw.prepare(`UPDATE revenue_entries SET status = 'RECEIVED', received_cents = amount_cents WHERE id = 'rev_jones'`).run();
+  const q2 = await followUpQueue(db, { today: TODAY });
+  ok('  paid today, but texted today: still one text today', !q2.items.some((i) => i.step === 'FOLLOW_UP' && i.order_id === 'ord_jones'), q2.money_held);
+  const q3 = await followUpQueue(db, { today: addDays(TODAY, 1) });
+  ok('  the next day, with the money in, the check-in comes back', q3.items.some((i) => i.step === 'FOLLOW_UP' && i.order_id === 'ord_jones'),
+    q3.items.map((i) => i.order_id + ':' + i.step));
+  const mq = await call(queueGet, LYLE, '/api/operator/messages?as_of=' + TODAY);
+  ok('Customer messages never shows a check-in and a money text for the same customer the same day',
+    !(mq.body.items || []).some((i) => i.type === 'FOLLOW_UP' && (mq.body.items || []).some((m) => m.money && m.order_id === i.order_id &&
+      ['UNPAID_AFTER_DELIVERY', 'UNPAID_FOLLOW_UP', 'BALANCE_DUE'].includes(m.type))), (mq.body.items || []).map((i) => i.type + ':' + i.customer_name));
 }
 
 console.log('\n' + passes + ' passed, ' + failures + ' failed');
