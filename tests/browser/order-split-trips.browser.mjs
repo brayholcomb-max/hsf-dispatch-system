@@ -196,7 +196,7 @@ document.getElementById('secretInput').value=${JSON.stringify(OP)};
   ok('  and never asks how they paid', !/How did .* pay/i.test(card1));
   /* driver-parity-1: drive (with the arrival-time text), door, agenda, moisture, placement, count, photo match, after
      photo, show the result, "No payment this trip.", the thank-you page: eleven, and still no payment or review. */
-  eq('  eleven pages on trip 1: no payment choice and no review (the review is on the last trip)', await js(`(document.querySelector('[data-step-label]') || {}).getAttribute ? document.querySelector('[data-step-label]').getAttribute('data-step-label') : null`), '1/11');
+  eq('  twelve pages on trip 1: the wood page, no payment choice and no review (the review is on the last trip)', await js(`(document.querySelector('[data-step-label]') || {}).getAttribute ? document.querySelector('[data-step-label]').getAttribute('data-step-label') : null`), '1/12');
   await chrome.screenshot('split-2-driver-trip1-390');
   eq('trip 1: from the last delivery step (showing the result)', stops[0] ? await standAt(stops[0].id, 'final') : 'NO_STOP', 'OK');
   await sleep(600);
