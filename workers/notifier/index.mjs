@@ -38,6 +38,7 @@ import { dayAfterAggregate } from '../../functions/_lib/day-after-notify.mjs';
 import { runLocationRetention } from '../../functions/_lib/location-retention.mjs';
 import { driverAlertsTick } from '../../functions/_lib/driver-notify.mjs';
 import { syncGoogleReviews } from '../../functions/_lib/google-reviews-feed.mjs';
+import { closeStaleSessions } from '../../functions/_lib/tracking.mjs';
 
 export default {
   async scheduled(event, env, ctx) {
@@ -101,6 +102,9 @@ export async function run(env, { now = Date.now() } = {}) {
           days_deleted: r.driver_days_deleted, deleted: r.deleted, more: r.more, errors: r.errors }
       : { ran: false, reason: r.reason }))
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
+  /* LOCATION SESSIONS NOBODY CLOSED (ops-fixes-1): the NOW screen used to close them by reading them. */
+  const sessions = await closeStaleSessions(db, { now })
+    .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
   /* THE DRIVERS' OWN ALERTS (driver-push-1): 9 AM the day before his route day and 7 PM the night before (only if he
      has not prepared), raised here and nowhere else, and any route notice the approval could not send itself (held
      by quiet hours, or raised where no signing key was bound). Each to that driver only (driver-notify.mjs). */
@@ -116,5 +120,5 @@ export async function run(env, { now = Date.now() } = {}) {
           sure: r.sure, unsure: r.unsure, none: r.none, bonuses: r.bonuses, error: r.error || null }))
     .catch((e) => ({ error: String((e && e.message) || e).slice(0, 200) }));
   return { ok: true, configured: !!env.HSF_VAPID_PRIVATE_KEY, order_sync: orderSync, alerts, day_after: dayAfter,
-           location_retention: locationRetention, drivers, reviews, sent: 0 };
+           location_retention: locationRetention, location_sessions: sessions, drivers, reviews, sent: 0 };
 }

@@ -7,6 +7,7 @@
  *
  * Read-only. I SENT IT is recorded by POST /api/operator/messages-due with the text's *_SENT type. A payment is
  * recorded on MONEY (VERIFY_PAYMENT / MARK PAID), never here. */
+import { quietOptions } from '../../_lib/quiet-hours.mjs';
 import { handler, ok, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
@@ -19,7 +20,7 @@ export const onRequestGet = handler(async (context) => {
   const url = new URL(context.request.url);
   const a = url.searchParams.get('as_of');
   const asOf = a && testControlsEnabled(context.env) && /^\d{4}-\d{2}-\d{2}$/.test(a) ? a : null;
-  const q = await moneyQueue(db, actor, { today: asOf });
+  const q = await moneyQueue(db, actor, { today: asOf, ...quietOptions(context.env, context.request) });
   const byRevenue = new Map(q.items.filter((i) => i.revenue_id).map((i) => [i.revenue_id, i]));
   const owed = q.money.owed.map((o) => ({ ...o, next_item: byRevenue.get(o.revenue_id) || null }));
   const owedIds = new Set(owed.map((o) => o.revenue_id));

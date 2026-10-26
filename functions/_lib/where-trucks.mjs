@@ -13,7 +13,6 @@ import { nowIso } from './db.mjs';
 import { activityTimeline, activityAt, motionNow, seenNow, summarizeDay, thinTrail, clock,
          mph } from './location-activity.mjs';
 import { PROVIDER_WORDS, sessionShouldEnd } from './location.mjs';
-import { closeSession } from './tracking.mjs';
 import { businessToday } from './business-date.mjs';
 import { customerSalutation } from './customer-name.mjs';
 import { latestReports, reportFor, judgeLocation } from './location-permission.mjs';
@@ -264,14 +263,12 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
     const driverId = row.driver_id;
     const model = await loadActivityModel(db, driverId, date);
     const sessions = await daySessions(db, driverId, date);
-    /* A session nobody closed is closed by reading it, exactly as the driver's own endpoint does. */
+    /* A session nobody closed READS as closed here (ops-fixes-1: reading never writes). The close itself is written by the
+       driver's own next post, FINISH DAY, and the notifier's quarter-hour pass (tracking.mjs closeStaleSessions). */
     for (const s of sessions) {
       if (s.ended_at) continue;
       const end = sessionShouldEnd(s, { now, today });
-      if (end) {
-        const c = await closeSession(db, s.id, end.ended_by);
-        s.ended_at = c.ended_at; s.ended_by = c.ended_by;
-      }
+      if (end) { s.ended_at = new Date(now).toISOString(); s.ended_by = end.ended_by; }
     }
     const session = sessions.length ? sessions[sessions.length - 1] : null;
     const samples = await daySamples(db, driverId, date);
@@ -328,8 +325,10 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
     /* The one told barn time, frozen with his route (told-barn-time.mjs), for a driver who has not left yet. */
     const toldBarn = model.route ? toldClockOfSchedule(model.route.planned_schedule_json) : null;
 
+    /* READING NEVER WRITES (ops-fixes-1). The day's summary row is kept by the driver's own location posts (throttled,
+       functions/api/driver/location.js), FINISH DAY and the session's end; NOW only reads it. */
     const summary = await driverDayLocation(db, driverId, date,
-      { persist: true, samples, sessions });
+      { persist: false, samples, sessions });
     const provider = session ? session.provider : 'NONE';
     const showPosition = !!last && seen.state !== 'NOT_STARTED';
     /* NOT ON ALWAYS, OFF, APPROXIMATE, OR TURNED OFF (release-c location): the same judgement TODAY and the

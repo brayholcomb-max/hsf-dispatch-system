@@ -35,6 +35,7 @@ import { dayMoney } from './day-money.mjs';
 import { driverHourlyCents, owedFrom } from './back-office.mjs';
 import { factsStatement, payStartBasis, payStartFrom, payEndFrom, endOfDay, barnArrivalOf } from './shift-evidence.mjs';
 import { withToldBarnTimes } from './told-barn-time.mjs';
+import { dayEndJudgement, lastDoorByRoute, measuredDriveBackByRoute } from './late-end-tap.mjs';
 import { tipSplit, tipsHeldByHsf, tipsHeldByDelivery } from './tip-truth.mjs';
 import { deliveredReferrals, recordReferralBonuses, REFERRAL_BONUS_FROM, REFERRAL_LABEL } from './referral-bonus.mjs';
 import { cashFacts, liveHandovers } from './cash-handover.mjs';
@@ -197,8 +198,13 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
 
   /* ---- who is on the day: drivers with routes, drivers with typed hours, drivers whose referral was delivered today ---- */
   const { results: routeFactRows = [] } = await factsStatement(db,
-    `r.route_date = ? AND r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`, [date]).all().catch(() => ({ results: [] }));
+    `r.route_date = ? AND r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`, [date],
+    { select: 'r.planned_schedule_json' }).all().catch(() => ({ results: [] }));
   for (const f of routeFactRows) f.delivery_date = f.route_date;
+  /* The last door event and any drive back he drove earlier, for every route of the day at once (late-end-tap.mjs). */
+  const routeIdsAll = routeFactRows.map((f) => f.route_id);
+  const [doorsAll, measuredAll] = await Promise.all([
+    lastDoorByRoute(db, routeIdsAll).catch(() => new Map()), measuredDriveBackByRoute(db, routeIdsAll).catch(() => new Map())]);
   await withToldBarnTimes(db, routeFactRows);
   const referralsAll = (await deliveredReferrals(db).catch(() => [])).filter((r) => r.delivered_date === date);
   const driverIds = new Set(routeFactRows.map((f) => f.driver_id));
@@ -340,11 +346,13 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       if (row && row.told_start_at) { startAt = row.told_start_at; startSource = 'EDITED'; startWords = 'you set it'; }
     }
     /* end: the driver's finish tap proposes it; Bray's confirmed/changed end is the official one */
-    let proposedEnd = null, proposedWords = null;
+    /* A finish or return tap long after his last door (ops-fixes-1) is not proposed silently: lateEnd carries the tap and
+       the two ends worked out from the door, and the owner picks (or his earlier answer on MONEY is the proposal). */
+    let proposedEnd = null, proposedWords = null, lateEnd = null, endStated = false, pickRequired = false;
     if (hasRoute) {
-      const ends = facts.map((f) => { const e = payEndFrom(f); if (e) return { at: e, words: 'his finish tap' }; const eod = endOfDay(f); return eod && eod.at ? { at: eod.at, words: 'his return to the barn' } : null; }).filter(Boolean);
-      const best = ends.sort((a, b) => ms(b.at) - ms(a.at))[0] || null;
-      if (best) { proposedEnd = best.at; proposedWords = best.words; }
+      const judged = await dayEndJudgement(db, facts, { doors: doorsAll, measured: measuredAll });
+      if (judged.proposed_at) { proposedEnd = judged.proposed_at; proposedWords = judged.words; }
+      lateEnd = judged.late; endStated = !!judged.stated; pickRequired = judged.pick_required;
     }
     const officialEnd = row ? row.official_end_at : null;
     const endConfirmed = !!officialEnd;
@@ -429,6 +437,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       told_clock: startTold,
       proposed_end_at: proposedEnd, proposed_end_clock: clockOf(proposedEnd), proposed_words: proposedWords,
       official_end_at: officialEnd, official_end_clock: clockOf(officialEnd), end_confirmed: endConfirmed,
+      late_end: lateEnd, end_stated: endStated, end_pick_required: pickRequired && !endConfirmed && !locked,
       end_clock: clockOf(endUsed), minutes, hours_kind: hoursKind, hours_words: minutes === null ? null : hoursWords(minutes),
       times_minutes: timesMinutes, typed_minutes: typed ? Number(typed.work_minutes) : null,
       typed_differs: !!(typed && hasRoute && timesMinutes !== null && Math.abs(Number(typed.work_minutes) - timesMinutes) > 1),
@@ -514,7 +523,13 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
   const checks = [];
   const closeout = dm.closeout || {};
   for (const d of driverLines) {
-    if (d.has_route && !d.end_confirmed && !d.locked) {
+    if (d.end_pick_required) {
+      const L = d.late_end;
+      checks.push({ kind: 'END_NOT_CONFIRMED', late_end_tap: true, driver_id: d.driver_id, blocking: true, step: 'drivers',
+        text: d.first_name + '’s ' + L.tap_words.replace(/^his /, '') + ' (' + L.tap_clock + ') came ' + L.gap_words + ' after his last door (' +
+          L.last_door_clock + '). Pick his end: ' + (L.returned_clock ? L.returned_clock + ' if he drove back, ' : '') + L.home_clock +
+          ' if he went home, or ' + L.tap_clock + '.' });
+    } else if (d.has_route && !d.end_confirmed && !d.locked) {
       checks.push(d.proposed_end_at
         ? { kind: 'END_NOT_CONFIRMED', driver_id: d.driver_id, blocking: true, step: 'drivers', text: d.first_name + '’s end time needs your OK (' + d.proposed_end_clock + ').' }
         : { kind: 'MISSING_END', driver_id: d.driver_id, blocking: true, step: 'drivers', text: d.first_name + ' never finished the day, so there is no end time. Enter it.' });
@@ -628,15 +643,34 @@ export async function setToldStart(db, { date, driverId, clock = null, by = 'ope
 }
 
 /* The official end: CONFIRM takes the end the app proposed (the driver's finish tap); CHANGE takes the time Bray types. */
-export async function setOfficialEnd(db, { date, driverId, mode, clock = null, by = 'operator' }) {
+export async function setOfficialEnd(db, { date, driverId, mode, clock = null, pick = null, by = 'operator' }) {
   const ts = nowIso();
-  let at = null, proposed = null, basis = null;
+  let at = null, basis = null;
   const { results = [] } = await factsStatement(db,
-    `r.route_date = ? AND r.driver_id = ? AND r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`, [date, driverId]).all().catch(() => ({ results: [] }));
-  for (const f of results) { const e = payEndFrom(f) || (endOfDay(f) || {}).at || null; if (e && (!proposed || ms(e) > ms(proposed))) proposed = e; }
-  if (String(mode).toUpperCase() === 'CONFIRM') {
+    `r.route_date = ? AND r.driver_id = ? AND r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'`, [date, driverId],
+    { select: 'r.planned_schedule_json' }).all().catch(() => ({ results: [] }));
+  const judged = await dayEndJudgement(db, results);
+  const proposed = judged.proposed_at;
+  const M = String(mode).toUpperCase();
+  if (M === 'CONFIRM') {
     if (!proposed) return { ok: false, code: 'NO_PROPOSED_END', message: 'There is no end time to confirm. Type the time he finished.' };
+    /* A LATE TAP IS NEVER CONFIRMED BLIND (ops-fixes-1): the owner picks one of the times shown. */
+    if (judged.pick_required) {
+      const L = judged.late;
+      return { ok: false, code: 'END_PICK_REQUIRED', late_end: L,
+        message: L.says + ' Pick his end: ' + (L.returned_clock ? L.returned_clock + ' (drove back), ' : '') + L.home_clock + ' (went home) or ' + L.tap_clock + '.' };
+    }
     at = proposed; basis = 'CONFIRMED_PROPOSED';
+  } else if (M === 'PICK') {
+    const L = judged.late;
+    const P = String(pick || '').toUpperCase();
+    if (!L) return { ok: false, code: 'NOTHING_TO_PICK', message: 'His end time was not late. Confirm it or type it.' };
+    if (P === 'TAP') { at = L.tap_at; basis = 'CONFIRMED_PROPOSED'; }
+    else if (P === 'RETURNED') {
+      if (!L.returned_at) return { ok: false, code: 'NO_DRIVE_BACK', message: 'HSF does not know his drive back. Type the time he got back.' };
+      at = L.returned_at; basis = 'CHANGED';
+    } else if (P === 'HOME') { at = L.home_at; basis = 'CHANGED'; }
+    else return { ok: false, code: 'PICK_REQUIRED', message: 'Pick TAP, RETURNED or HOME.' };
   } else {
     at = instantOfClock(date, clock);
     if (!at) return { ok: false, code: 'BAD_TIME', message: 'Type the time like 2:44 PM.' };
@@ -649,7 +683,9 @@ export async function setOfficialEnd(db, { date, driverId, mode, clock = null, b
   if (comp) return { ok: false, code: 'ALREADY_PAID', message: 'He is already paid for this day, so his end time cannot change here.' };
   await upsertDriverRow(db, date, driverId, { official_end_at: at, end_basis: basis, end_proposed_at: proposed, end_confirmed_by: by, end_confirmed_at: ts }, ts);
   await audit(db, { actorType: 'OPERATOR', actorId: by, action: 'CLOSEOUT_END_CONFIRMED', entityType: 'driver', entityId: driverId,
-    before: live ? { official_end_at: live.official_end_at } : null, after: { date, official_end_at: at, basis, proposed } }).catch(() => null);
+    before: live ? { official_end_at: live.official_end_at } : null,
+    after: { date, official_end_at: at, basis, proposed, ...(judged.late ? { pick: M === 'PICK' ? String(pick).toUpperCase() : null,
+      late_end: { tap_at: judged.late.tap_at, last_door_at: judged.late.last_door_at, returned_at: judged.late.returned_at, home_at: judged.late.home_at } } : {}) } }).catch(() => null);
   return { ok: true, official_end_at: at, basis };
 }
 

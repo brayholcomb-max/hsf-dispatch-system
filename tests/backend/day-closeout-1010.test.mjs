@@ -158,8 +158,12 @@ console.log('\n== DRIVERS: told start, the end the app proposes and Bray confirm
   eq('  and the app proposes the end he finished: 2:44 PM, not yet confirmed', [s.proposed_end_clock, s.end_confirmed], ['2:44 PM', false]);
   ok('  an unconfirmed end holds the close', co.checks.some((c) => c.kind === 'END_NOT_CONFIRMED' && c.driver_id === 'drv_silas'), co.checks.map((c) => c.text));
   eq('  the labor already reads as proposed: 7h44m x $16', [s.minutes, s.labor_cents], [464, 12373]);
-  const e1 = await setOfficialEnd(db, { date: SAT, driverId: 'drv_silas', mode: 'CONFIRM', by: 'BRAY' });
-  ok('Bray CONFIRMS Silas’s end', e1.ok && e1.basis === 'CONFIRMED_PROPOSED', e1);
+  /* ops-fixes-1: his finish tap came 2 h 44 min after his last door (12:00 PM here), so it is never confirmed blind; Bray picks
+     the tap, as he really paid it. */
+  const blind = await setOfficialEnd(db, { date: SAT, driverId: 'drv_silas', mode: 'CONFIRM', by: 'BRAY' });
+  ok('a finish tap long after his last door is not confirmed blind', !blind.ok && blind.code === 'END_PICK_REQUIRED', blind);
+  const e1 = await setOfficialEnd(db, { date: SAT, driverId: 'drv_silas', mode: 'PICK', pick: 'TAP', by: 'BRAY' });
+  ok('Bray picks Silas’s finish tap', e1.ok && e1.basis === 'CONFIRMED_PROPOSED', e1);
   eq('Warrick was told 8:00 AM; his finish tap said 5:51 PM', [w.start_clock, w.proposed_end_clock], ['8:00 AM', '5:51 PM']);
   const bad = await setOfficialEnd(db, { date: SAT, driverId: 'drv_warrick', mode: 'CHANGE', clock: 'soon', by: 'BRAY' });
   ok('a time that is not a time is refused', !bad.ok && bad.code === 'BAD_TIME', bad);

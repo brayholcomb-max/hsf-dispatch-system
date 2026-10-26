@@ -80,6 +80,27 @@ export async function closeSession(db, sessionId, endedBy) {
   return { ended_at: at, ended_by: endedBy };
 }
 
+/** THE SESSIONS NOBODY CLOSED, closed by the notifier's quarter-hour pass (ops-fixes-1). The Operator's NOW screen used
+ *  to close them by reading them; reading never writes now, so this is where a forgotten session ends, with its day
+ *  summary written as FINISH DAY would. Bounded, idempotent, never throws. */
+export async function closeStaleSessions(db, { now = Date.now(), limit = 50 } = {}) {
+  const { results = [] } = await db.prepare(
+    `SELECT * FROM driver_tracking_sessions WHERE ended_at IS NULL ORDER BY started_at ASC LIMIT ?`).bind(limit).all()
+    .catch(() => ({ results: [] }));
+  const closed = [];
+  for (const row of results) {
+    const end = sessionShouldEnd(row, { now, today: businessToday(now) });
+    if (!end) continue;
+    try {
+      await closeSession(db, row.id, end.ended_by);
+      const { driverDayLocation } = await import('./where-trucks.mjs');
+      await driverDayLocation(db, row.driver_id, row.delivery_date, { persist: 'ALWAYS' }).catch(() => null);
+      closed.push(row.id);
+    } catch { /* the next pass tries again */ }
+  }
+  return { checked: results.length, closed: closed.length };
+}
+
 /** Close whatever is open for this driver. Idempotent: closing a closed day is
  *  not an error, it is a driver tapping the button twice. */
 export async function stopTracking(db, driverId, endedBy = 'DRIVER_STOPPED') {

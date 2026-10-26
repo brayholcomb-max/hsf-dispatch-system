@@ -133,13 +133,17 @@ ok('the driver completes the delivery', lost.status < 300 &&
   !!(lost.data && lost.data.results && lost.data.results[0] && lost.data.results[0].ok === true), lost.data);
 eq('  the delivery is recorded', sql(`SELECT s.status || '/' || o.order_status FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.order_id = ${lit(A)}`), 'COMPLETE/COMPLETED');
 eq('  and the ledger has no line for it', ledger(A).split('|')[0], '0');
+/* ops-fixes-1: the GET only reads; the Operator sends POST CONVERGE before it, and that is what books the line. */
+const g0 = await req('/api/operator/money-truth');
+eq('  reading it alone books nothing', ledger(A).split('|')[0], '0');
+await req('/api/operator/money-truth', { body: { action: 'CONVERGE' } });
 const g1 = await req('/api/operator/money-truth');
-eq('reconciliation runs', g1.status, 200);
+eq('reconciliation runs', [g0.status, g1.status], [200, 200]);
 eq('  and books exactly one charge, keyed to the order, $295 due, nothing received, nothing assumed paid',
   ledger(A), '1|29500|0|UNPAID|1|CHARGED');
-const g2 = await req('/api/operator/money-truth');
+const g2 = await req('/api/operator/money-truth', { body: { action: 'CONVERGE' } });
 eq('running it again books nothing', ledger(A), '1|29500|0|UNPAID|1|CHARGED');
-eq('  and says it created nothing', (g2.data && g2.data.converged && g2.data.converged.created || []).filter((c) => c.order_id === A).length, 0);
+eq('  and says it created nothing', (g2.data && g2.data.created || []).filter((c) => c.order_id === A).length, 0);
 const replay = await complete(stopOf.get(A), {}, lostEvent);
 eq('the phone replaying the same completion is ignored', (replay.data && replay.data.results || [])[0] && replay.data.results[0].status, 'DUPLICATE_IGNORED');
 eq('  one completion event, one charge', sql(`SELECT COUNT(*) FROM completion_events WHERE route_stop_id = ${lit(stopOf.get(A))} AND event_type = 'COMPLETE'`) + '/' + ledger(A).split('|')[0], '1/1');

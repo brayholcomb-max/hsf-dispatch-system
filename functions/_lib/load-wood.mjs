@@ -134,9 +134,26 @@ export function stackedUnit(snapshot, orderPackage, pieces) {
   return { package: pkg, quantity: qty, pieces: n, per_unit: Math.round((n / qty) * 10) / 10 };
 }
 
+/* WHAT COUNTS IN THE READOUT (ops-fixes-1, owner 2026-10-26: it said "Normal Junior 220.6"). Two things were in it that
+   are not a stack of that wood:
+     - a stop nobody said the wood for. The phone falls back to the wood the plan was stamped with, so an untagged
+       secondary-wood stop read as Normal. A stop's wood counts only when the driver SAID it: at the barn for his load
+       (a wood on WOOD_LOADED / LOAD_CONFIRMED) or at the door (route_stops.wood_source). The rest are their own row,
+       "Wood not recorded".
+     - a typo (2100, 840, 74, 60 for a Junior). A count outside OUTLIER_LOW..OUTLIER_HIGH of the standard for that wood is
+       left out of the average and counted as dropped. "Wood not recorded" is judged against the widest band of the
+       woods, since it could be either. */
+export const OUTLIER_LOW = 0.5;
+export const OUTLIER_HIGH = 1.5;
+export const UNRECORDED_WOOD = 'UNRECORDED';
+
 export async function woodPiecesSummary(db) {
   const { results = [] } = await db.prepare(
-    `SELECT e.route_stop_id, e.event_payload_json, s.wood_type, s.operational_snapshot_json, o.package, o.fill_mode
+    `SELECT e.route_stop_id, e.event_payload_json, s.wood_type, s.wood_source, s.operational_snapshot_json, o.package, o.fill_mode,
+            (SELECT le.wood_type FROM route_load_events le
+              WHERE le.route_id = s.route_id AND le.load_index = COALESCE(s.load_index, 1) AND le.wood_type IS NOT NULL
+                AND le.event IN ('WOOD_LOADED', 'LOAD_CONFIRMED')
+              ORDER BY COALESCE(le.client_created_at, le.created_at) DESC, le.rowid DESC LIMIT 1) AS load_wood
        FROM completion_events e
        JOIN route_stops s ON s.id = e.route_stop_id
        JOIN routes r ON r.id = s.route_id
@@ -152,28 +169,46 @@ export async function woodPiecesSummary(db) {
     const p = safeJson(r.event_payload_json, {}) || {};
     const u = stackedUnit(safeJson(r.operational_snapshot_json, {}) || {}, r.package, p.pieces);
     if (!u) continue;
-    byStop.set(r.route_stop_id, { ...u, wood_type: normalizeWoodType(p.wood_type) || normalizeWoodType(r.wood_type) || 'NORMAL' });
+    /* Said at the door wins (wood_source DOOR keeps the stop's wood); else his barn answer for the load; else not said. */
+    const said = r.wood_source ? (normalizeWoodType(r.wood_type) || normalizeWoodType(p.wood_type))
+      : normalizeWoodType(r.load_wood);
+    byStop.set(r.route_stop_id, { ...u, wood_type: said || UNRECORDED_WOOD });
   }
+  const std = await getActiveStandards(db).catch(() => null);
+  const countOf = (wood, pkg) => { const pk = std ? packagesFor(std, wood) : null; return pk && pk[pkg] ? Number(pk[pkg].count) : null; };
+  const band = (wood, pkg) => {
+    const counts = (wood === UNRECORDED_WOOD ? ['MEXICAN', 'NORMAL'] : [wood]).map((w) => countOf(w, pkg)).filter((c) => c > 0);
+    return counts.length ? { low: Math.min(...counts) * OUTLIER_LOW, high: Math.max(...counts) * OUTLIER_HIGH } : null;
+  };
   const groups = new Map();
   for (const u of byStop.values()) {
     const k = u.wood_type + '|' + u.package;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(u.per_unit);
   }
-  const std = await getActiveStandards(db).catch(() => null);
   const rows = [];
-  for (const wood of ['MEXICAN', 'NORMAL']) {
-    const pk = std ? packagesFor(std, wood) : null;
+  let dropped = 0, kept = 0, unrecorded = 0;
+  for (const wood of ['MEXICAN', 'NORMAL', UNRECORDED_WOOD]) {
     for (const pkg of READOUT_PACKAGES) {
-      const v = groups.get(wood + '|' + pkg) || [];
-      rows.push({ wood_type: wood, wood_label: WOOD_LABELS[wood], package: pkg, stops: v.length,
-        average: v.length ? Math.round((v.reduce((a, b) => a + b, 0) / v.length) * 10) / 10 : null,
+      const all = groups.get(wood + '|' + pkg) || [];
+      const b = band(wood, pkg);
+      const v = b ? all.filter((x) => x >= b.low && x <= b.high) : all;
+      const out = all.length - v.length;
+      dropped += out; kept += v.length;
+      if (wood === UNRECORDED_WOOD) unrecorded += all.length;
+      /* "Wood not recorded" rows appear only when there is something in them. */
+      if (wood === UNRECORDED_WOOD && !all.length) continue;
+      rows.push({ wood_type: wood, wood_label: wood === UNRECORDED_WOOD ? 'Wood not recorded' : WOOD_LABELS[wood], package: pkg, stops: v.length,
+        average: v.length ? Math.round((v.reduce((a, c) => a + c, 0) / v.length) * 10) / 10 : null,
         min: v.length ? Math.min(...v) : null, max: v.length ? Math.max(...v) : null,
-        standard: pk && pk[pkg] ? Number(pk[pkg].count) : null });
+        dropped: out, band: b ? { low: Math.round(b.low), high: Math.round(b.high) } : null,
+        standard: wood === UNRECORDED_WOOD ? null : countOf(wood, pkg) });
     }
   }
-  return { rows, recorded: byStop.size,
+  return { rows, recorded: kept, dropped, wood_not_recorded: unrecorded,
     basis: 'The stacking count on every delivered Junior, Sophomore and Freshman (the driver stops when it matches the ' +
-      'photo), per package, by the wood that stop was in. Custom, FILL MY SPACE, mixed and practice stops are left out. ' +
+      'photo), per package, by the wood the driver said for that stop (at the barn or the door). A stop nobody said the ' +
+      'wood for is on its own row. A count under half or over one and a half times the standard is left out as a typo' +
+      (dropped ? ' (' + dropped + ' left out)' : '') + '. Custom, FILL MY SPACE, mixed and practice stops are left out. ' +
       'The standard is what HSF plans and counts with today.' };
 }

@@ -20,6 +20,7 @@
  *
  * PERFORMANCE (spec 9). Every read is started at once and travels through `coalescingDb`, the way
  * TODAY does; `perf` reports the round trips so production can be measured from the response. */
+import { quietOptions } from '../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
@@ -48,13 +49,13 @@ export const onRequestGet = handler(async (context) => {
     return ok({ ...h, perf: perf() });
   }
   if (url.searchParams.get('view') === 'followups') {
-    const card = await followUpsCard(db, actor, { today: asOf });
+    const card = await followUpsCard(db, actor, { today: asOf, ...quietOptions(context.env, context.request) });
     return ok({ ...card, perf: perf() });
   }
   const type = String(url.searchParams.get('type') || '').toUpperCase();
   const dayAfterOnly = type === 'DAY_AFTER';
   const q = await messageQueue(db, actor, {
-    today: asOf, dayAfterOnly,
+    today: asOf, dayAfterOnly, ...quietOptions(context.env, context.request),
     reorders: (today) => reorderView(db, actor, today, { withMetrics: false })
   });
   const items = type === 'REORDER' ? q.items.filter((i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP')

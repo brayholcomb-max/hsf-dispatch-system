@@ -14,6 +14,7 @@
  *
  *   node tests/backend/followups-card.test.mjs
  */
+import { isQuietHours } from '../../functions/_lib/quiet-hours.mjs';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { freshDb, ins } from './_memory-db.mjs';
@@ -104,7 +105,8 @@ console.log('\n== Sunday after a Saturday: "Yesterday\'s deliveries", one row pe
   eq('  Cara\'s driver is Conrad', c.rows.find((r) => r.order_id === ids.cara).driver_first_name, 'Conrad');
   ok('  and carries the number', /555/.test(String(alice.phone || '')), alice.phone);
   eq('  the step is the existing next one, the check-in, with ONE action: TEXT', [alice.type, alice.key, alice.primary && alice.primary.act, alice.primary && alice.primary.label],
-    ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-text', 'TEXT']);
+    /* Quiet hours (ops-fixes-1) follow the real clock here: before 8:00 AM or after 8:30 PM it is SEND AFTER 8:00 AM. */
+    isQuietHours() ? ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-later', 'SEND AFTER 8:00 AM'] : ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-text', 'TEXT']);
   ok('  its words are the check-in\'s own, signed by Lyle, with no em dash',
     /^Hi Ms\. Ashby, this is Lyle with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(alice.draft || '') &&
     !/—/.test(alice.draft || ''), alice.draft);

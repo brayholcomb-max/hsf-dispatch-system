@@ -11,6 +11,7 @@
    order_changes and flagged for re-approval instead of silently mutating a
    route a phone already downloaded. */
 
+import { quietOptions, sendWindowFor } from '../../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, notFound, fail, readJson, testControlsEnabled } from '../../../_lib/http.mjs';
 import { requireOperator } from '../../../_lib/guard.mjs';
 import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, auditStatement,
@@ -195,7 +196,9 @@ export const onRequestGet = handler(async (context) => {
   const driverWood = saidRow && WOOD_LABELS[saidRow.wood_type] ? { wood_type: saidRow.wood_type,
     label: WOOD_LABELS[saidRow.wood_type], source: saidRow.wood_source, said_at: saidRow.wood_said_at || null,
     load_index: saidRow.load_index == null ? null : Number(saidRow.load_index), route_date: saidRow.route_date } : null;
+  /* QUIET HOURS (ops-fixes-1): the window the customer card re-judges its follow-up Text button with (null = off). */
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    send_window: sendWindowFor(quietOptions(context.env, context.request)),
     driver_wood: driverWood,
     customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,
     paid_how: paidHow, reviews_page: REVIEW_LINK.replace(/\/review$/, ''),

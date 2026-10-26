@@ -41,6 +41,8 @@ import { dayBeforeDeliveryDate } from './day-before.mjs';
 import { normalizePhone } from './canonical.mjs';
 import { newId, nowIso } from './db.mjs';
 import { moneyMessages, KIND_WORDS as MONEY_KIND_WORDS, MONEY_SENT_TYPES, dollars, ZELLE_EMAIL } from './money-texts.mjs';
+import { QUIET_TYPES, isQuietHours, sendWindow, SEND_AFTER_WORDS } from './quiet-hours.mjs';
+export { QUIET_TYPES, isQuietHours } from './quiet-hours.mjs';
 
 export const STATUS = Object.freeze({
   READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', SENT: 'SENT', SKIPPED: 'SKIPPED',
@@ -154,7 +156,7 @@ async function waitingOnPlan(db, today) {
 
 /* THE QUEUE. `actor` decides only the sender's name inside the words (Lyle signs as Lyle, Bray as
    Bray); what is owed, and to whom, is the same for both. */
-export async function messageQueue(db, actor, { today: asOf = null, reorders = null, dayAfterOnly = false } = {}) {
+export async function messageQueue(db, actor, { today: asOf = null, reorders = null, dayAfterOnly = false, now = Date.now(), quietHours = true } = {}) {
   const today = asOf || businessToday();
   /* `dayAfterOnly` is the one-at-a-time sheet (day-after-1): only the day after, so it does not pay for the
      acknowledgments, the day-before texts and the reorders it will not show. */
@@ -329,7 +331,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   }
   for (const r of rrItems) items.push(r);
 
-  await decorateItems(db, items, consent);
+  await decorateItems(db, items, consent, { now, quietHours });
 
   const notSuppressed = items.filter((i) => i.status !== STATUS.SUPPRESSED);
   const live = notSuppressed.filter((i) => i.reorder_batch !== 'REST');
@@ -412,7 +414,7 @@ export function moneyItem(m, today) {
 
 /* THE OWNER'S EDIT, RECORDED CONSENT AND THE ONE PRIMARY ACTION, for any list of queue rows (messageQueue, and
    Still owed's next texts). */
-export async function decorateItems(db, items, consent) {
+export async function decorateItems(db, items, consent, { now = Date.now(), quietHours = true } = {}) {
   /* ---- the owner's own words, and whether the facts moved under them (spec 7) ---- */
   const edits = await latestEdits(db, items.filter((i) => i.auto_draft || i.status === STATUS.STALE).map((i) => i.key));
   for (const it of items) {
@@ -437,6 +439,14 @@ export async function decorateItems(db, items, consent) {
     if (why) { it.status = STATUS.SUPPRESSED; it.suppressed_reason = why; }
   }
 
+  /* ---- quiet hours (ops-fixes-1): a follow-up, reorder or money text is never "send now" before 8:00 AM or after 8:30 PM ---- */
+  const quiet = quietHours && isQuietHours(now);
+  for (const it of items) {
+    if (!quietHours || !QUIET_TYPES.has(it.type)) continue;
+    it.send_window = sendWindow();
+    it.quiet_hours = quiet;
+  }
+
   /* ---- one primary action per row, and the name as the Operator reads it ---- */
   for (const it of items) {
     it.primary = primaryFor(it);
@@ -446,7 +456,7 @@ export async function decorateItems(db, items, consent) {
 }
 
 /* STILL OWED'S NEXT TEXTS AS QUEUE ROWS (money-texts-1), decorated exactly as Customer messages decorates them. */
-export async function moneyQueue(db, actor, { today: asOf = null } = {}) {
+export async function moneyQueue(db, actor, { today: asOf = null, now = Date.now(), quietHours = true } = {}) {
   const today = asOf || businessToday();
   const [money, consentRows] = await Promise.all([
     moneyMessages(db, actor, { today }),
@@ -454,7 +464,7 @@ export async function moneyQueue(db, actor, { today: asOf = null } = {}) {
                  WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => [])
   ]);
   const items = (money.texts || []).map((m) => moneyItem(m, today));
-  await decorateItems(db, items, consentByPhone(consentRows));
+  await decorateItems(db, items, consentByPhone(consentRows), { now, quietHours });
   return { today, money, items };
 }
 
@@ -482,6 +492,8 @@ export function primaryFor(it) {
      day-before text, the sheet that records the window). Sending a reorder ask is the owner's approval. */
   if (!it.draft || !it.phone) return it.draft ? { act: 'msgq-fix-name', label: 'ADD THE PHONE' } : null;
   if (it.stale_kind === 'PLAN_CHANGED') return { act: 'msgq-text', label: 'TEXT THE UPDATE' };
+  /* QUIET HOURS (ops-fixes-1): not offered as a send; the row copies the words and says when. */
+  if (it.quiet_hours) return { act: 'msgq-later', label: SEND_AFTER_WORDS.toUpperCase(), quiet: true };
   return { act: 'msgq-text', label: 'TEXT' };
 }
 

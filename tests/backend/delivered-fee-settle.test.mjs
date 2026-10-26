@@ -284,9 +284,15 @@ console.log('\n== 6. the sweep: an order COMPLETED some other way (production’
   const w2 = await world();
   const id2 = await w2.farWaiting('Dee ByFeeSheet');
   w2.raw.prepare(`UPDATE orders SET order_status = 'COMPLETED' WHERE id = ?`).run(id2);
+  /* ops-fixes-1: the GET only reads; the fee sheet sends POST {action: 'SETTLE'} first, and that is what settles it. */
+  const r0 = await distanceGet({ request: req('/api/operator/distance', 'GET'), env: w2.env, params: {}, waitUntil: () => {} });
+  eq('  the GET alone changes nothing (reading never writes)', w2.raw.prepare(`SELECT distance_state FROM orders WHERE id = ?`).get(id2).distance_state, 'AWAITING_DISTANCE_FEE_APPROVAL');
+  ok('  and keeps its shape', !!(await r0.json()).orders);
+  const st = await w2.call({ onRequestPost: distancePost }, 'POST', '/api/operator/distance', { action: 'SETTLE' });
+  ok('  POST SETTLE answers with what it settled', st.data && (st.data.settled || []).length === 1, st.data);
   const r = await distanceGet({ request: req('/api/operator/distance', 'GET'), env: w2.env, params: {}, waitUntil: () => {} });
   const j = await r.json();
-  ok('opening the fee sheet settles it too, and it is not listed as waiting', (j.orders || []).every((o) => o.order_id !== id2 || o.settled) && j.waiting === 0, j);
+  ok('opening the fee sheet (SETTLE, then the read) settles it too, and it is not listed as waiting', (j.orders || []).every((o) => o.order_id !== id2 || o.settled) && j.waiting === 0, j);
   eq('  FEE_WAIVED', w2.raw.prepare(`SELECT distance_state FROM orders WHERE id = ?`).get(id2).distance_state, 'FEE_WAIVED');
 }
 

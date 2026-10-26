@@ -21,6 +21,7 @@
  */
 import { createHash } from 'node:crypto';
 import { freshDb, ins } from './_memory-db.mjs';
+import { isQuietHours } from '../../functions/_lib/quiet-hours.mjs';
 import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
 import { dayBeforeDeliveryDate } from '../../functions/_lib/day-before.mjs';
 import { seasonOf } from '../../functions/_lib/repeat-revenue.mjs';
@@ -264,7 +265,10 @@ console.log('\n== 4. one shared queue: whoever sends it, it is gone for both =='
   ok('  signed by whoever reads it (Lyle signs as Lyle, Bray as Bray)', /this is Lyle with High School Firewood\./.test(rowJ.draft) && /this is Bray with High School Firewood\./.test(rowB.draft), [rowJ.draft, rowB.draft]);
   eq('  the same draft version for both', rowJ.draft_version, rowB.draft_version);
   eq('  greeted by the helper', rowJ.customer, 'Mr. Followup');
-  eq('  one primary action: TEXT', rowJ.primary, { act: 'msgq-text', label: 'TEXT' });
+  /* Quiet hours (ops-fixes-1): this suite runs with production's rules and the real clock, so before 8:00 AM or after
+     8:30 PM the one action is SEND AFTER 8:00 AM. */
+  eq('  one primary action: TEXT (SEND AFTER 8:00 AM in quiet hours)', rowJ.primary,
+    isQuietHours() ? { act: 'msgq-later', label: 'SEND AFTER 8:00 AM', quiet: true } : { act: 'msgq-text', label: 'TEXT' });
   eq('opening the queue sent nothing', raw.prepare(`SELECT COUNT(*) n FROM communication_events WHERE type = 'FOLLOW_UP_SENT'`).get().n, 0);
   const sent = await call(commsApi, 'Post', db, { path: '/comms', who: 'BRAY',
     body: { order_id: fu, type: 'FOLLOW_UP_SENT', body_text: rowB.draft, confirm_sent: true } });
@@ -348,7 +352,7 @@ console.log('\n== 6. reorders live in the shared queue ==');
   eq('  greeted by the helper', [a.customer, b.customer], ['Mr. Reorder', 'Nancy']);
   ok('  the words use it: "Hi Mr. Reorder" and "Hi Nancy" (capitalized at render)', /^Hi Mr\. Reorder,/.test(a.draft) && /^Hi Nancy,/.test(b.draft), [a.draft, b.draft]);
   /* owner 2026-10-06: TEXT is the one action; sending it is the approval (APPROVE FOR LATER sits behind MORE). */
-  eq('  TEXT is the one action', a.primary.label, 'TEXT');
+  eq('  TEXT is the one action', a.primary.label, a.send_window && isQuietHours() ? 'SEND AFTER 8:00 AM' : 'TEXT');
   /* OWNER CHANGE 9: reorder asks come in a daily batch; one in today's batch is due today, never "late". */
   eq('  a new ask in today\'s batch is due today, never late', [a.bucket, a.age_days, a.reorder_batch], ['TODAY', 0, 'TODAY']);
   const only = (await queue(db, 'OPERATOR', '?type=REORDER')).data;

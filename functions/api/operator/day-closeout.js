@@ -8,7 +8,8 @@
  *
  *   POST { action, date, ... }
  *     told_start   { driver_id, clock }                  the barn time Bray told him (clock null: read the sent text again)
- *     end          { driver_id, mode: CONFIRM | CHANGE, clock }   the official end
+ *     end          { driver_id, mode: CONFIRM | CHANGE | PICK, clock, pick: TAP | RETURNED | HOME }   the official end
+ *                  (PICK: a finish tap long after his last door is never confirmed blind; late-end-tap.mjs)
  *     handover     { driver_id, amount? , write_key? }   "Silas handed me $300" (no amount: the expected amount; Lyle's CONFIRM)
  *     referral     { order_id, on }                      "pay this referral" for one delivered before the rule
  *     paste_reviews { text }                             Google's review list
@@ -114,7 +115,7 @@ export const onRequestPost = handler(async (context) => {
   }
   if (action === 'end') {
     if (!driverId) return badRequest('driver_id is required');
-    const r = await setOfficialEnd(db, { date, driverId, mode: String(body.mode || 'CONFIRM'), clock: body.clock || null, by: identity });
+    const r = await setOfficialEnd(db, { date, driverId, mode: String(body.mode || 'CONFIRM'), clock: body.clock || null, pick: body.pick || null, by: identity });
     if (!r.ok) return refuse(r);
     return view();
   }

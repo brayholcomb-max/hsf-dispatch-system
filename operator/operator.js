@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.149.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.150.0';
 
   var state = {
     screen: 'today',
@@ -196,7 +196,7 @@
     var headers = { 'Authorization': 'Bearer ' + state.token };
     if (options.body) headers['Content-Type'] = 'application/json';
     warnIfDriverServiceWorker();
-    var isWrite = !!options.method && options.method !== 'GET' && !/^\/operator\/(enroll|device-request|push-subscription)/.test(path);
+    var isWrite = !!options.method && options.method !== 'GET' && !options.housekeeping && !/^\/operator\/(enroll|device-request|push-subscription)/.test(path);
     return fetch('/api' + path, {
       method: options.method || 'GET',
       headers: headers,
@@ -740,8 +740,25 @@
 
   /* The long-distance fee sheet for an order, whatever phase it is in. A fee already settled opens the
      order, with what happened. */
+  /* READING NEVER WRITES (ops-fixes-1). GET /operator/distance and GET /operator/money-truth only read; the
+     housekeeping they used to do on every read (settle delivered orders' fees, book a lost ledger line) is its own
+     POST, sent first. A housekeeping POST that fails still shows the read; the server also does it on the write
+     paths that cause it (a delivery, a past-delivery, a manual day, FINISH DAY) and on every TODAY load. */
+  var settleAt = 0;
+  function readDistance() {
+    var fresh = Date.now() - settleAt < 60000;
+    var first = fresh ? Promise.resolve(null)
+      : api('/operator/distance', { method: 'POST', body: { action: 'SETTLE' }, housekeeping: true })
+        .then(function (r) { settleAt = Date.now(); return r; }).catch(function () { return null; });
+    return first.then(function () { return api('/operator/distance'); });
+  }
+  function readMoneyTruth() {
+    return api('/operator/money-truth', { method: 'POST', body: { action: 'CONVERGE' }, housekeeping: true })
+      .catch(function () { return null; })
+      .then(function () { return api('/operator/money-truth'); });
+  }
   function openFeeForOrder(t) {
-    return api('/operator/distance').then(function (d) {
+    return readDistance().then(function (d) {
       var row = (d.orders || []).filter(function (o) { return o.order_id === t.order_id; })[0];
       if (!row || row.settled || row.phase === 'DONE') {
         var said = row && row.answered_as ? 'Already handled: ' + (row.first_name || 'the customer') + ' answered the fee' +
@@ -2633,7 +2650,7 @@
   }
   function msgqRowHtml(it) {
     var name = it.display_name || it.customer_name || 'Customer';
-    var p = it.primary;
+    var p = msgqPrimary(it);
     var draft = it.draft || '';
     var edited = it.owner_edit
       ? '<p class="rowcard-meta">Edited by ' + esc(msgqWho(it.owner_edit.by)) + ' ' + esc(niceStamp(it.owner_edit.at)) + '</p>' : '';
@@ -2868,6 +2885,23 @@
     var dt = new Date(String(iso || '') + 'T12:00:00');
     return isNaN(dt) ? String(iso || '') : dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
   }
+  /* QUIET HOURS (ops-fixes-1): a follow-up, reorder or money row is judged again with this phone's Georgia clock, so a
+     screen left open across 8:00 AM (or 8:30 PM) offers the right button. The words stay copyable either way. */
+  /* The customer card's window comes with the order it read (null when the server has quiet hours off). */
+  function ccWindow(orderId) { var d = ccDetails()[orderId]; return (d && d.send_window) || null; }
+  function msgqQuietNow(it) {
+    var w = it && it.send_window;
+    if (!w) return false;
+    var c = HSFBusinessDate.clock();
+    return c < w.from || c > w.until;
+  }
+  function msgqPrimary(it) {
+    var p = it && it.primary;
+    if (!p) return p || null;
+    if (p.act === 'msgq-later' && !msgqQuietNow(it)) return { act: 'msgq-text', label: 'TEXT' };
+    if (p.act === 'msgq-text' && msgqQuietNow(it) && it.stale_kind !== 'PLAN_CHANGED') return { act: 'msgq-later', label: 'SEND AFTER 8:00 AM', quiet: true };
+    return p;
+  }
   function owedRowHtml(o) {
     var it = o.next_item;
     var name = (it && it.display_name) || o.customer_name || 'Customer';
@@ -2894,7 +2928,7 @@
         (o.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(o.order_id) + '">OPEN THE ORDER</button>' : '') +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="truth-review">RECORD A PAYMENT</button>' +
       '</div>';
-    var p = it && it.primary;
+    var p = msgqPrimary(it);
     return '<div class="rowcard msgq-row owed-row" data-owed="' + esc(o.revenue_id) + '" data-owed-state="' + esc(o.state) + '"' +
         (key ? ' data-msgq="' + esc(key) + '" data-type="' + esc(it.type) + '"' : '') + '>' +
       '<div class="rowcard-top owed-top"><strong>' + esc(name) + '</strong>' +
@@ -3101,6 +3135,11 @@
       api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
         .then(function (r) { toast((r && r.already) ? 'Already approved' : 'Approved. Now TEXT it from your phone'); loadMessages(); })
         .catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'msgq-later' || (act === 'msgq-text' && msgqQuietNow(it))) {
+      /* QUIET HOURS (ops-fixes-1): copied, not opened in Messages, and nothing is asked about sending it. */
+      copyText(msgqTextOf(it), 'Copied. ' + ((it.send_window && it.send_window.words) || 'Send after 8:00 AM') + ': it is too early or too late to text a customer.');
       return true;
     }
     if (act === 'msgq-text') {
@@ -5361,7 +5400,9 @@
       if (!dd && it._ccFailed && cm.kind === 'loading') cm.kind = 'send';
       var p = it.primary;
       var skippable = ((state.fuCard && state.fuCard.older && state.fuCard.older.skippable) || []);
-      canText = cm.kind === 'send' && !!(phoneWords(cm.phone) && draft) && (dd ? true : !!(p && p.act === 'msgq-text'));
+      canText = cm.kind === 'send' && !!(phoneWords(cm.phone) && draft) && (dd ? true : !!(p && (p.act === 'msgq-text' || p.act === 'msgq-later')));
+      /* QUIET HOURS (ops-fixes-1): before 8:00 AM or after 8:30 PM the page says when, and Text is not offered. */
+      var quietRun = canText && msgqQuietNow(it);
       html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
         '<p class="run-line">' + esc(runDeliveredWords(it)) + '</p>' +
         ccFactsHtml(cm) + ccStatusHtml(cm) +
@@ -5382,6 +5423,10 @@
         mainHtml = '<button type="button" class="btn-main" data-act="run-next">Next customer</button>';
       } else if (cm.kind !== 'send') {
         mainHtml = '';
+      } else if (quietRun) {
+        mainHtml = '<p class="run-note" data-quiet="1">' + esc((it.send_window && it.send_window.words) || 'Send after 8:00 AM') +
+          '. It is too early or too late to text a customer; Copy text keeps the words.</p>' +
+          '<button type="button" class="btn-main" data-act="run-next">Next customer</button>';
       } else if (canText) {
         mainHtml = '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>';
       } else if (!phoneWords(cm.phone) && cm.loaded) {
@@ -5441,6 +5486,7 @@
   function runText() {
     var r = state.run, it = runItem();
     if (!r || !it) return;
+    if (r.kind === 'follow' && msgqQuietNow(it)) { toast(((it.send_window && it.send_window.words) || 'Send after 8:00 AM') + '. Copy text keeps the words.'); return; }
     var box = el('runText');
     if (box && box.tagName === 'TEXTAREA') r.text = box.value;
     var text = runDraft(it);
@@ -5926,7 +5972,9 @@
                    : '<p class="run-note run-note--bad">' + esc(lastNameNeededWords()) + '</p>') +
         '<div class="pg-actions">' +
           (text ? '<button type="button" class="btn-quiet2" data-act="cc-copy-text" data-order="' + esc(m.order_id) + '">Copy text</button>' : '') +
-          (text && phoneOk
+          (text && phoneOk && msgqQuietNow({ send_window: ccWindow(m.order_id) })
+            ? '<p class="run-note" data-quiet="1">Send after 8:00 AM. It is too early or too late to text a customer; Copy text keeps the words.</p>'
+          : text && phoneOk
             ? '<button type="button" class="btn-main" data-act="cc-text" data-order="' + esc(m.order_id) + '">Text ' + esc(m.first) + '</button>'
             : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(m.order_id) + '">' + (phoneOk ? 'Add the name' : 'Add the phone') + '</button>') +
         '</div>';
@@ -6015,6 +6063,7 @@
     var text = c.text !== null && c.text !== undefined ? c.text : (m.text || '');
     if (act === 'cc-text') {
       if (!text) return true;
+      if (msgqQuietNow({ send_window: ccWindow(orderId) })) { copyText(text, 'Copied. Send it after 8:00 AM: it is too early or too late to text a customer.'); return true; }
       textInGoogleVoice(text, m.phone, m.name).then(function (went) {
         if (!went || state.cc !== c) return;
         c.text = text; c.phase = 'ask'; c.via = 'text'; ccPaintSheet();
@@ -8127,7 +8176,7 @@
     var textBtn = blocked
       ? '<button type="button" class="btn btn--primary" data-act="da-fix" data-key="' + esc(key) + '">' +
           (blocked === 'PHONE NEEDED' ? 'ADD THE PHONE' : 'ADD THE NAME') + '</button>'
-      : primary('da-text', 'TEXT IT');
+      : (msgqQuietNow(it) ? primary('da-text', 'COPY · SEND AFTER 8:00 AM') : primary('da-text', 'TEXT IT'));
     var sentBtn = blocked ? '' : '<button type="button" class="btn ' + (went ? 'btn--primary' : 'btn--quiet') +
       '" data-act="da-sent" data-key="' + esc(key) + '">I SENT IT</button>';
     var actions;
@@ -8194,6 +8243,11 @@
     if (!it) { toast('That one is no longer on the list'); if (state.da) dayAfterLoad(null, false); return true; }
     var text = it.draft || '';
     if (act === 'da-fix') { closeSheet(); openOrderSheet(it.order_id); return true; }
+    if (act === 'da-text' && msgqQuietNow(it)) {
+      /* QUIET HOURS (ops-fixes-1): copied, never opened in Messages before 8:00 AM or after 8:30 PM. */
+      copyText(text, 'Copied. Send it after 8:00 AM: it is too early or too late to text a customer.');
+      return true;
+    }
     if (act === 'da-text') {
       /* Copies the words and opens Google Voice behind the two-step sheet. Nothing is recorded by this. */
       textInGoogleVoice(text, it.phone, it.display_name || it.customer_name || null).then(function (went) {
@@ -14137,7 +14191,7 @@
     if (act === 'truth-review') {
       /* From TODAY the pile may not be loaded yet (money-texts-1): read it, then open. */
       if (state.moneyTruth) return openMoneyTruthSheet();
-      return api('/operator/money-truth').then(function (d) { state.moneyTruth = d || null; openMoneyTruthSheet(); })
+      return readMoneyTruth().then(function (d) { state.moneyTruth = d || null; openMoneyTruthSheet(); })
         .catch(function (e) { toast('Could not load: ' + e.message); });
     }
     if (act === 'owed-open') { openOwed(t.getAttribute('data-from') || (state.screen === 'money' ? 'money' : 'today')); return; }
@@ -14155,7 +14209,7 @@
       /* From TODAY's RETURN TIME REQUIRED card: MONEY, then Needs attention open on the fresh answer. */
       if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
       state.screen = 'money'; render();
-      return api('/operator/money-truth').then(function (d) {
+      return readMoneyTruth().then(function (d) {
         state.moneyTruth = d || null;
         if (el('truthBody')) paintMoneyTruth();
         openMoneyTruthSheet();
@@ -14212,7 +14266,7 @@
       });
       return chain.then(function () {
         toast(done + (done === 1 ? ' payment confirmed' : ' payments confirmed') + (failed.length ? ', ' + failed.length + ' not saved' : ''));
-        return api('/operator/money-truth').then(function (d) {
+        return readMoneyTruth().then(function (d) {
           state.moneyTruth = d || null;
           if (el('truthBody')) paintMoneyTruth();
           openMoneyTruthSheet();
@@ -14240,6 +14294,14 @@
           loadMoneyTruth();
         })
         .catch(function (e) { if (tcSays) tcSays.textContent = e.message; });
+    }
+    if (act === 'truth-labor-fill') {
+      var tfRow = document.querySelector('[data-truth-labor="' + id + '"]');
+      if (!tfRow) return;
+      var tfSel = tfRow.querySelector('.tl-answer'), tfTime = tfRow.querySelector('.tl-time');
+      if (tfSel) tfSel.value = t.getAttribute('data-answer') || '';
+      if (tfTime) tfTime.value = t.getAttribute('data-time') || '';
+      return;
     }
     if (act === 'truth-labor') {
       var tlRow = document.querySelector('[data-truth-labor="' + id + '"]');
@@ -16220,7 +16282,7 @@
   function loadMoneyTruth() {
     var box = el('truthBody');
     if (!box) return;
-    return api('/operator/money-truth').then(function (d) {
+    return readMoneyTruth().then(function (d) {
       state.moneyTruth = d || null;
       paintMoneyTruth();
     }).catch(function () {
@@ -16383,6 +16445,11 @@
               '<p class="sub"><strong>Known:</strong> ' + esc(x.known) + '</p>' +
               '<p class="sub"><strong>Missing:</strong> ' + esc(x.missing) + '</p>' +
               '<p class="sub"><strong>What it costs:</strong> ' + esc(x.consequence) + '</p>' +
+              /* A finish tap long after his last door (ops-fixes-1): one tap fills the answer and the time. */
+              (x.late_end ? '<p class="sub">' +
+                (x.late_end.returned_hhmm ? '<button type="button" class="btn btn--sm" data-act="truth-labor-fill" data-id="' + rid + '" data-answer="RETURNED" data-time="' + esc(x.late_end.returned_hhmm) + '">' + esc(x.late_end.returned_clock) + ' drove back</button> ' : '') +
+                '<button type="button" class="btn btn--sm" data-act="truth-labor-fill" data-id="' + rid + '" data-answer="NO_RETURN" data-time="">' + esc(x.late_end.home_clock) + ' went home</button> ' +
+                '<button type="button" class="btn btn--sm" data-act="truth-labor-fill" data-id="' + rid + '" data-answer="RETURNED" data-time="' + esc(x.late_end.tap_hhmm || '') + '">' + esc(x.late_end.tap_clock) + ' keep his tap</button></p>' : '') +
               '<label class="field"><span>How did the day end?</span><select class="tl-answer">' +
                 '<option value="">Choose…</option>' +
                 '<option value="RETURNED">He drove back to the barn</option>' +
@@ -17705,7 +17772,7 @@
     renderToday();
   }
   function openDistanceSheet(orderId) {
-    api('/operator/distance').then(function (d) {
+    readDistance().then(function (d) {
       var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
       if (!row) { toast('That order is no longer waiting on a price.'); afterDistance(); return; }
 
@@ -17799,7 +17866,7 @@
     return (state.feeRows || []).filter(function (r) { return r.phase === kind && !(kind === 'TEXT' && r.confirmation_unsent); });
   }
   function loadFeeChips() {
-    return api('/operator/distance').then(function (d) {
+    return readDistance().then(function (d) {
       state.feeRows = d.orders || [];
       paintFeeChips();
       if (state.orderFeeView) paintOrders();
@@ -17971,7 +18038,7 @@
   }
 
   function openFeeTextSheet(orderId) {
-    return api('/operator/distance').then(function (d) {
+    return readDistance().then(function (d) {
       state.feeRows = d.orders || [];
       var row = (d.orders || []).filter(function (o) { return o.order_id === orderId; })[0];
       if (!row || row.settled) { toast('That order is no longer waiting on a fee.'); renderToday(); return; }
@@ -18418,7 +18485,21 @@
       ? '<div class="co-row"><span>Told</span><strong>' + esc(x.start_clock || 'unknown') + '</strong><span class="sub">' + esc(x.start_words || '') + '</span>' +
         '<details class="co-edit"><summary class="btn btn--quiet btn--sm">EDIT</summary>' + fieldHtml('co_told_' + x.driver_id, 'Barn time he was told', x.start_clock || '', { placeholder: '7:00 AM' }) +
         '<button type="button" class="btn" data-act="co-told" data-driver="' + esc(x.driver_id) + '">SAVE</button></details></div>' : '';
-    var endRow = x.has_route
+    /* A finish tap long after his last door (ops-fixes-1): both ends from the door beside the tap, and he picks. */
+    var L = x.late_end;
+    var pickBtn = function (pick, clock, words) {
+      return '<button type="button" class="btn btn--sm' + (pick !== 'TAP' && L.suggested_clock === clock ? ' btn--primary' : '') + '" data-act="co-end-pick" data-driver="' +
+        esc(x.driver_id) + '" data-pick="' + pick + '">' + esc(clock) + ' <span class="sub">' + esc(words) + '</span></button>';
+    };
+    var endRow = x.has_route && x.end_pick_required && L
+      ? '<div class="co-row err co-endpick"><span>Ended</span><strong>Pick his end</strong>' +
+          '<span class="sub">' + esc(L.says) + '</span>' +
+          (L.returned_clock ? pickBtn('RETURNED', L.returned_clock, 'drove back: ' + L.returned_words) : '') +
+          pickBtn('HOME', L.home_clock, 'went home: ' + L.home_words) +
+          pickBtn('TAP', L.tap_clock, L.tap_words) +
+          '<details class="co-edit"><summary class="btn btn--quiet btn--sm">OTHER TIME</summary>' + fieldHtml('co_end_' + x.driver_id, 'When he really finished', '', { placeholder: '2:44 PM' }) +
+          '<button type="button" class="btn" data-act="co-end-change" data-driver="' + esc(x.driver_id) + '">SAVE</button></details></div>'
+      : x.has_route
       ? '<div class="co-row"><span>Ended</span><strong>' + esc(x.end_confirmed ? x.official_end_clock : (x.proposed_end_clock || 'no end time')) + '</strong>' +
         (x.end_confirmed ? '<span class="co-ok">✓ confirmed</span>' : '<span class="sub">' + esc(x.proposed_words ? 'proposed from ' + x.proposed_words : 'nobody finished the day') + '</span>') +
         (x.locked ? '' : (x.end_confirmed ? '' : (x.proposed_end_at ? '<button type="button" class="btn btn--sm btn--primary" data-act="co-end-confirm" data-driver="' + esc(x.driver_id) + '">CONFIRM</button>' : '')) +
@@ -18580,6 +18661,7 @@
     }
     if (act === 'co-told') { coSay({ action: 'told_start', driver_id: driver, clock: val('co_told_' + driver) }, 'Start time saved.'); return true; }
     if (act === 'co-end-confirm') { coSay({ action: 'end', driver_id: driver, mode: 'CONFIRM' }, 'End time confirmed.'); return true; }
+    if (act === 'co-end-pick') { coSay({ action: 'end', driver_id: driver, mode: 'PICK', pick: t.getAttribute('data-pick') }, 'End time saved.'); return true; }
     if (act === 'co-end-change') {
       var clock = val('co_end_' + driver);
       if (!clock) { toast('Type the time he finished, like 2:44 PM.'); return true; }
@@ -18762,6 +18844,13 @@
       var miss = h.missing.length ? '<p class="err bk-ask"><strong>Ask him: ' + (h.missing.indexOf('start') >= 0 ? 'what time was he told to be at the barn?' : 'what time did he finish?') + '</strong></p>' : '';
       var src = h.start_words ? '<span class="sub">start from ' + esc(h.start_words) + '</span>' : '';
       var endSrc = h.end_confirmed ? '<span class="co-ok">✓ end confirmed</span>' : (h.proposed_words ? '<span class="sub">end from ' + esc(h.proposed_words) + '</span>' : '');
+      /* A finish tap long after his last door (ops-fixes-1): nothing is prefilled; a tap on a time fills the end. */
+      var Lh = h.end_pick_required ? h.late_end : null;
+      if (Lh) {
+        var fill = function (clock, words) { return '<button type="button" class="btn btn--sm" data-act="bk-end-fill" data-i="' + i + '" data-clock="' + esc(clock) + '">' + esc(clock) + ' <span class="sub">' + esc(words) + '</span></button>'; };
+        endSrc = '<span class="err">' + esc(Lh.says) + ' Pick his end:</span> ' + (Lh.returned_clock ? fill(Lh.returned_clock, 'drove back') : '') +
+          fill(Lh.home_clock, 'went home') + fill(Lh.tap_clock, Lh.tap_words);
+      }
       var money = h.minutes === null ? '<strong class="err">hours not known</strong>' : '<strong>' + esc(String(Math.round(h.minutes / 15) / 4)) + ' h = ' + coWhole(h.labor_cents) + '</strong>';
       return '<div class="bk-hrow" data-row="' + key + '" data-i="' + i + '">' +
         '<p class="bk-hwho"><strong>' + esc(h.driver_name) + '</strong> <span class="sub">' + esc(h.weekday) + ' ' + esc(h.short_date) + '</span> ' + money + '</p>' +
@@ -18910,6 +18999,11 @@
     if (act === 'bk-note') { var o = t.getAttribute('data-order'); bkSay({ action: 'order_note', order_id: o, note: val('bk_note_' + o) }, 'Saved.'); return true; }
     if (act === 'bk-cash') {
       bkVia('/operator/day-closeout', { action: 'handover', date: t.getAttribute('data-date'), driver_id: driver, write_key: 'hov-' + driver + '-' + Date.now().toString(36) }, 'Recorded. Lyle has the cash.');
+      return true;
+    }
+    if (act === 'bk-end-fill') {
+      var fEl = el('bk_e_' + t.getAttribute('data-i'));
+      if (fEl) { fEl.value = t.getAttribute('data-clock') || ''; fEl.focus(); }
       return true;
     }
     if (act === 'bk-hours') {
@@ -20344,10 +20438,14 @@
       return '<tr data-wood-pieces="' + esc(r.wood_type + ':' + r.package) + '"><td>' + esc(r.wood_label) + '</td><td>' + esc(NAMES[r.package] || r.package) +
         '</td><td>' + (r.average === null ? '—' : '<strong>' + esc(String(r.average)) + '</strong>' +
           (r.stops > 1 ? ' <span class="sub">(' + esc(String(r.min)) + '–' + esc(String(r.max)) + ')</span>' : '')) +
-        '</td><td>' + esc(String(r.stops)) + '</td><td>' + (r.standard === null ? '—' : esc(String(r.standard))) + '</td></tr>';
+        '</td><td>' + esc(String(r.stops)) + (r.dropped ? ' <span class="sub" data-dropped="' + esc(String(r.dropped)) + '">(' + esc(String(r.dropped)) + ' left out)</span>' : '') +
+        '</td><td>' + (r.standard === null ? '—' : esc(String(r.standard))) + '</td></tr>';
     }).join('');
+    /* ops-fixes-1: a stop nobody said the wood for is its own row, and typos are left out and counted (never averaged). */
     return '<section class="card" id="woodPieces"><h2>Pieces per package, by wood</h2>' +
-      '<p class="sub">What drivers actually stacked to match the photo. ' + esc(String(w.recorded || 0)) + ' deliveries so far.</p>' +
+      '<p class="sub">What drivers actually stacked to match the photo. ' + esc(String(w.recorded || 0)) + ' deliveries counted' +
+        (w.dropped ? ', ' + esc(String(w.dropped)) + ' left out as typos (under half or over 1.5 times the standard)' : '') +
+        (w.wood_not_recorded ? '; ' + esc(String(w.wood_not_recorded)) + ' had no wood said and are on their own row' : '') + '.</p>' +
       '<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Wood</th><th>Package</th><th>Average</th><th>Stops</th><th>HSF uses</th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>' +
       '<p class="sub">' + esc(w.basis || '') + '</p></section>';

@@ -21,6 +21,7 @@
           day-before kinds: the window stored is the one IN body_text, or, when the text states
           none, range_start_min/range_end_min with range_confirmed: true (see sent-window.mjs) */
 
+import { quietOptions } from '../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { nowIso } from '../../_lib/db.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
@@ -86,7 +87,7 @@ export const onRequestGet = handler(async (context) => {
   /* MONEY TEXTS (money-texts-1): unpaid after delivery, the reminder, a balance due, the thank-you once paid, and the
      review link. Their own list, so every screen that runs `due` (the day-before run, orders to answer) is unchanged;
      Customer messages and Still owed show them. I SENT IT for one is a POST here with its *_SENT type. */
-  const mq = await moneyQueue(db, actor, { today }).catch(() => ({ items: [], money: { totals: null } }));
+  const mq = await moneyQueue(db, actor, { today, ...quietOptions(context.env, context.request) }).catch(() => ({ items: [], money: { totals: null } }));
 
   return ok({
     generated_at: new Date().toISOString(),

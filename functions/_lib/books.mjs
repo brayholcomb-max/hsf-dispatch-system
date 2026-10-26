@@ -275,7 +275,9 @@ export async function booksRange(db, { from = null, to = null, today = businessT
         hours.push({
           date: d.date, short_date: d.short_date, weekday: d.weekday, driver_id: x.driver_id, driver_name: name, has_route: x.has_route,
           start_clock: x.start_clock, start_words: x.start_words, start_source: x.start_source, told_edited: x.told_edited,
-          end_clock: x.end_confirmed ? x.official_end_clock : x.proposed_end_clock, end_confirmed: x.end_confirmed, proposed_words: x.proposed_words,
+          end_clock: x.end_confirmed ? x.official_end_clock : (x.end_pick_required ? null : x.proposed_end_clock), end_confirmed: x.end_confirmed, proposed_words: x.proposed_words,
+          /* A late finish tap (ops-fixes-1): no end is prefilled; the owner picks one of the times shown. */
+          late_end: x.end_pick_required ? x.late_end : null, end_pick_required: !!x.end_pick_required,
           minutes: x.minutes, hours_kind: x.hours_kind, labor_cents: x.labor_cents, labor_known: x.labor_known, locked: x.locked,
           gas_cents: x.gas_cents || 0,
           missing: x.locked || x.hours_kind === 'TYPED' ? [] : [x.has_route && !x.start_at ? 'start' : null, x.has_route && !x.proposed_end_at && !x.end_confirmed ? 'end' : null].filter(Boolean),

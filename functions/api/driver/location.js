@@ -223,6 +223,18 @@ export const onRequestPost = handler(async (context) => {
   } catch { activityFor = null; }
 
   const result = await recordSamples(db, session, samples, { activityFor });
+  /* THE DAY'S SUMMARY IS KEPT HERE, WHERE THE POSITIONS ARRIVE (ops-fixes-1). It used to be written by the Operator's
+     NOW screen reading it, so a read changed data. driverDayLocation's own throttle (status changed, or new samples
+     and five minutes passed) keeps this to one write in a few minutes. Off the response, and never a reason to fail. */
+  if (result.accepted > 0) {
+    const keep = db.prepare(
+      `SELECT status, computed_at FROM driver_location_day_summary WHERE driver_id = ? AND delivery_date = ?`)
+      .bind(who.driverId, session.delivery_date).first()
+      .then((row) => (row && row.status === 'OPEN' && Date.now() - Date.parse(row.computed_at) < 5 * 60000
+        ? null : driverDayLocation(db, who.driverId, session.delivery_date, { persist: true })))
+      .catch(() => {});
+    if (context.waitUntil) context.waitUntil(keep); else await keep;
+  }
   /* The app said it is on screen (it is: it is sending). */
   if (body.app_state) {
     await recordAppState(db, session, body.app_state, String(body.app_state_at || '') || undefined)

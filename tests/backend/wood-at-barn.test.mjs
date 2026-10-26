@@ -199,7 +199,7 @@ console.log('\n== 7. the readout: stacked pieces per Junior, by wood ==');
   ok('learning has the Mexican Junior row with the standard beside it', !!row && row.standard === MJ, row);
   eq('  one more Mexican Junior counted', row && row.stops, Number(before.stops) + 1);
   ok('  191 is inside what was counted', row && row.min <= 191 && row.max >= 191, row);
-  ok('  every wood and package has a row', ((l.wood_pieces && l.wood_pieces.rows) || []).length === 6, l.wood_pieces);
+  ok('  every wood and package has a row', ((l.wood_pieces && l.wood_pieces.rows) || []).filter((r) => r.wood_type !== 'UNRECORDED').length === 6, l.wood_pieces);
 }
 
 console.log('\n---------------------------------------------');

@@ -1,10 +1,15 @@
 /* /api/operator/money-truth — the back office's money truth (5.0H.82). Bray's,
    not Lyle's: nothing here reaches the planning workflow.
 
-     GET  ?from=YYYY-MM-DD      converge the ledger (cheap, idempotent), then say
-                                what still needs a person: payments to verify,
+     GET  ?from=YYYY-MM-DD      say what still needs a person: payments to verify,
                                 historical deliveries to confirm, data questions.
-     POST { action: 'CONVERGE' }
+                                READS ONLY (ops-fixes-1): it used to converge the ledger
+                                first, which made a read write. `converged` keeps its
+                                shape and is always empty here.
+     POST { action: 'CONVERGE' } book the one charge a completed delivery is missing
+                                (cheap, idempotent). The Operator sends it before the
+                                read; FINISH DAY, past-delivery, manual-day and every
+                                TODAY load converge too.
      POST { action: 'VERIFY_PAYMENT', order_id, paid_cents, method, tip_cents,
             payment_date, source, reason }
      POST { action: 'LINK_ENTRY', entry_id, order_ids, reason }
@@ -68,7 +73,8 @@ export const onRequestGet = handler(async (context) => {
   if (denied) return denied;
   const url = new URL(context.request.url);
   const from = DATE.test(url.searchParams.get('from') || '') ? url.searchParams.get('from') : '2026-01-01';
-  const converged = await convergeLedger(db, { actor: 'SYSTEM:money-truth' });
+  /* Reading never writes. The shape stays: nothing was converged by this read. */
+  const converged = { created: [], keyed: [], questions: [] };
   const [needs, items] = await Promise.all([
     moneyNeeds(db, { today: businessToday(), trackerFrom: from }), openItems(db)]);
   return ok({ owner: 'BRAY', converged, ...needs, ...items,

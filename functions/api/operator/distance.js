@@ -1,7 +1,12 @@
 /* /api/operator/distance
  *
  *   GET               every order waiting on a long-distance decision, with the
- *                     working, the proposed fee and the message to send.
+ *                     working, the proposed fee and the message to send. READS ONLY
+ *                     (ops-fixes-1): the two sweeps it used to run first are POST SETTLE.
+ *   POST {action: 'SETTLE'}  the housekeeping: bring legacy proposals under the policy and
+ *                     waive the fee on orders already delivered (delivered-fee-settle.mjs).
+ *                     The Operator sends it before reading; every completion path and
+ *                     every TODAY load (raiseDistanceObligations) do it too.
  *   POST {order_id}   measure (or re-measure) one address and quote it.
  *   POST {order_id, answer}  record what the customer said.
  *
@@ -293,8 +298,7 @@ export const onRequestGet = handler(async (context) => {
   const { denied, actor } = await requireOperator(context);
   if (denied) return denied;
   const db = requireDb(context.env);
-  await refreshLegacyProposals(db).catch(() => 0);
-  await settleDeliveredFees(db).catch(() => null);
+  /* Reading never writes (ops-fixes-1): refreshLegacyProposals and settleDeliveredFees are POST SETTLE. */
   const livePolicy = await readPolicy(db);
 
   const { results: rows = [] } = await db.prepare(
@@ -439,6 +443,11 @@ export const onRequestPost = handler(async (context) => {
 
   const body = await readJson(context.request);
   if (body === null) return badRequest('Body is not valid JSON');
+  if (String(body.action || '').toUpperCase() === 'SETTLE') {
+    const refreshed = await refreshLegacyProposals(db).catch(() => 0);
+    const settled = await settleDeliveredFees(db).catch(() => null);
+    return ok({ refreshed, settled: (settled && settled.settled) || [] });
+  }
   const orderId = String(body.order_id || '').trim();
   if (!orderId) return badRequest('order_id is required');
 

@@ -124,24 +124,26 @@ function delivery(d) {
 const packet = (date, text) => ins(raw, 'day_packets', { id: 'pk_' + date, delivery_date: date, kind: 'DRIVER_GROUP', plan_version: 1, fingerprint: 'fp' + date, text: 'x', generated_at: TS,
   status: 'SENT', sent_at: TS, sent_by: 'bray', sent_text: text, data_mode: 'PRODUCTION' });
 
+/* ops-fixes-1: each day's last door is within 45 minutes of the finish tap, so the tap is the proposal (a later tap needs a
+   pick; tests/backend/ops-fixes-1.test.mjs). */
 /* Sat 10/17: Tobin, Raymond Willingham, 3 Juniors at $885; two were delivered, HSF refunded $100 by Zelle: $785 is recorded. */
 route('rte_tobin', SAT, 'drv_tobin', { depart: z(SAT, '13:30'), close: z(SAT, '18:00') });
 packet(SAT, 'Drivers, Sat Oct 17.\nTobin: at the barn 9:00 AM, out 9:45 AM.');
 delivery({ key: 'raymond', date: SAT, route: 'rte_tobin', driver: 'drv_tobin', name: 'Raymond Willingham', items: [['JUNIOR', 3]], due: 88500, method: 'ZELLE', reported: 78500, received: 78500,
-  status: 'PARTIAL', recon: 'RECONCILED', done: '15:00' });
+  status: 'PARTIAL', recon: 'RECONCILED', done: '17:30' });
 /* Sun 10/18: Alton, Shawn Bansworth, Junior + Sophomore + a two-trip $35 fee = $439; one trip was driven ($20 fee, $424); he paid $429. */
 route('rte_alton', SUN, 'drv_alton', { depart: z(SUN, '14:00'), close: z(SUN, '18:30') });
 packet(SUN, 'Drivers, Sun Oct 18.\nAlton: at the barn 10:00 AM, out 10:30 AM.');
 delivery({ key: 'shawn', date: SUN, route: 'rte_alton', driver: 'drv_alton', name: 'Shawn Bansworth', items: [['JUNIOR', 1], ['SOPHOMORE', 1]], product: 40400, fee: 3500, due: 43900,
-  method: 'ZELLE', reported: 42900, received: 42900, status: 'PARTIAL', recon: 'RECONCILED', done: '16:00' });
+  method: 'ZELLE', reported: 42900, received: 42900, status: 'PARTIAL', recon: 'RECONCILED', done: '18:00' });
 /* Tue 10/20: Conrad (told 4:00 PM, finished 7:12 PM by his tap) and Gunnar (told 9:00 AM, finish tap 2:52 PM). */
 route('rte_conrad', TUE, 'drv_conrad', { depart: z(TUE, '20:20'), close: z(TUE, '23:12') });
 route('rte_gunnar', TUE, 'drv_gunnar', { depart: z(TUE, '13:20'), close: z(TUE, '18:52') });
 packet(TUE, 'Drivers, Tue Oct 20.\nGunnar: at the barn 9:00 AM, out 9:20 AM.\nConrad: at the barn 4:00 PM, out 4:20 PM.');
 delivery({ key: 'bensworth', date: TUE, route: 'rte_conrad', driver: 'drv_conrad', name: 'Rick Bensworth', items: [['JUNIOR', 1]], due: 29500, method: 'VENMO', reported: 31600, tip: 2100,
-  status: 'AWAITING_CONFIRMATION', done: '21:30' });
+  status: 'AWAITING_CONFIRMATION', done: '22:40' });
 delivery({ key: 'bollingham', date: TUE, route: 'rte_gunnar', driver: 'drv_gunnar', name: 'Richard Bollingham', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500, received: 0,
-  status: 'AWAITING_CONFIRMATION', done: '15:00' });
+  status: 'AWAITING_CONFIRMATION', done: '18:20' });
 /* Wed 10/21: Warrick Frobisher delivered, and nothing says when he started or finished. */
 route('rte_warrickf', WED, 'drv_warrickf');
 delivery({ key: 'pruitt', date: WED, route: 'rte_warrickf', driver: 'drv_warrickf', name: 'Gale Pruitt', items: [['SOPHOMORE', 1]], due: 10900, method: 'ZELLE', reported: 10900, received: 10900,

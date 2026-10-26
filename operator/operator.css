@@ -4303,3 +4303,8 @@ a.btn-text { display: inline-flex; align-items: center; }
 .tv-pick-words { min-width: 0; overflow-wrap: anywhere; }
 .tv-group + .tv-group { margin-top: 0.5rem; }
 #tvConfirmSeen { width: 100%; margin-top: 0.75rem; }
+
+/* ops-fixes-1: a late finish tap's pick buttons carry their working ("3:05 PM drove back: last door 2:20 PM + 40 min ...");
+   they wrap inside the phone's width instead of running off it. rem, like every Operator size. */
+[data-act="co-end-pick"], [data-act="bk-end-fill"], [data-act="truth-labor-fill"] { white-space: normal; max-width: 100%; text-align: left; line-height: 1.3; }
+.co-endpick > .sub { flex: 1 1 100%; }

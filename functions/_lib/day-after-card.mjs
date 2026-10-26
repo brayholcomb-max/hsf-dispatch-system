@@ -104,8 +104,8 @@ export function dayAfterCard(items, { today } = {}) {
 }
 
 /* THE CARD FOR WHOEVER IS LOOKING. `actor` only signs the words (Lyle as Lyle, Bray as Bray). */
-export async function followUpsCard(db, actor, { today = null } = {}) {
+export async function followUpsCard(db, actor, { today = null, now = Date.now(), quietHours = true } = {}) {
   const day = today || businessToday();
-  const q = await messageQueue(db, actor, { today: day, dayAfterOnly: true });
+  const q = await messageQueue(db, actor, { today: day, dayAfterOnly: true, now, quietHours });
   return dayAfterCard(q.items, { today: day });
 }
