@@ -146,7 +146,7 @@ try {
   s = await screen();
   eq('  Go opens the stop', s.hash, '#/stop/' + sid);
   eq('  "Text <first name> your arrival time"', s.h1, 'Text Harold your arrival time');
-  ok('  Step 1 of 12 (drive, door, agenda, moisture, placement, count, photo match, photo, show, pay, review, thank-you)', /^Step 1 of 12$/.test(s.step), s.step);
+  ok('  Step 1 of 13 (drive, the wood, door, agenda, moisture, placement, count, photo match, photo, show, pay, review, thank-you)', /^Step 1 of 13$/.test(s.step), s.step);
   ok('  open the map first: Google Maps and Waze are here', /Google Maps/.test(s.text) && /Waze/.test(s.text));
   ok('  no "I\'m parked" before the text', !/I.m parked/.test(s.text));
   /* driver-walkthrough-fixes-1: a grey button names its action and says why in one line under it. */
@@ -194,6 +194,14 @@ try {
   await chrome.screenshot('parity-04-call-instead');
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.promiseOpenMin = null; s.promiseCloseMin = null; s.flow.etaTextSent = true; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   await click('#actionbar [data-act="rd-parked"]'); await wait(800);
+
+  console.log('\n== WOOD: which wood he is stacking (wood-early-1, owner 2026-10-26) ==');
+  s = await screen();
+  eq('  Which wood are you stacking?', s.h1, 'Which wood are you stacking?');
+  ok('  Step 2 of 13, the truck\'s wood lit, with the call hint', /^Step 2 of 13$/.test(s.step) && /Your truck has normal wood\./.test(s.text) &&
+    /Not sure which wood\? Call/.test(s.text), s.text.slice(0, 400));
+  noDash('WOOD', s);
+  await click('[data-act="rd-wood-door"].btn--primary'); await wait(600);
 
   console.log('\n== DOOR: knock and say who you are ==');
   s = await screen();
@@ -411,8 +419,9 @@ try {
   /* (driver-fixes-2: the referral answer given above is set aside, so this is a not-home customer with no review on file.) */
   const seqAbsent = await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); var ra = s.flow.referralAnswer; s.flow.referralAnswer = null; s.flow.present = false;
     var seq = HSFApp.stepSequenceForTest ? HSFApp.stepSequenceForTest(s) : null; s.flow.present = true; s.flow.referralAnswer = ra; return JSON.stringify(seq); })()`);
-  eq('  drive, not home, count, photo match, after photo, video, payment, review, thank-you', JSON.parse(seqAbsent),
-    ['navigate', 'absent', 'count', 'photomatch', 'photo', 'video', 'payment', 'review', 'complete']);
+  /* wood-early-1: the wood he is stacking is asked right after parking, home or not. */
+  eq('  drive, the wood, not home, count, photo match, after photo, video, payment, review, thank-you', JSON.parse(seqAbsent),
+    ['navigate', 'wood', 'absent', 'count', 'photomatch', 'photo', 'video', 'payment', 'review', 'complete']);
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.status = 'COMPLETE'; HSFApp.saveShift(); return 1; })()`);
 
   console.log('\n== PRACTICE: scored, and the result comes first ==');

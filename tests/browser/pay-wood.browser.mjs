@@ -1,4 +1,5 @@
-/* ZELLE TO THE EMAIL, AND THE WOOD BEFORE THE TOTAL (pay-wood-1, Operator 5.0H.148.0 / Driver 4.27.0 / hsf-driver-v99).
+/* ZELLE TO THE EMAIL, AND THE WOOD BEFORE THE TOTAL (pay-wood-1, Operator 5.0H.148.0 / Driver 4.27.0 / hsf-driver-v99;
+ * wood-early-1, Driver 4.27.1 / v100: the package's payment line says the wood, and the Call Bray hint).
  *
  * Owner, Sun 2026-10-25, two things, on the real app with a real synced route, at 390 px:
  *
@@ -169,6 +170,9 @@ try {
   eq('he taps Paid, continue', await click('[data-act="pay-code-paid"]'), 'OK');
   await sleep(600);
   ok('the payment page says Zelle goes to the email, never our phone number', /Zelle goes to highschool\.firewood@gmail\.com, never our phone number\./.test(await screenText()));
+  /* wood-early-1 (owner 2026-10-26): a package's payment page says the wood it was stacked in; the package price stays. */
+  eq('  wood-early-1: the payment page says the wood: "Secondary wood · 1 Junior, 210 pieces."',
+    String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)), 'Secondary wood · 1 Junior, 210 pieces.');
 
   console.log('\n== WOOD: the question after the final count, before the total ==');
   eq('Caroline Ashby is at the count', await atStep(WOOD_ORDER, 'count', `s.flow.loads[0] = []; s.flow.adj[0] = 0; s.flow.customFinal = false;
@@ -186,6 +190,12 @@ try {
     return b ? b.getAttribute('data-v') + (b.querySelector('[data-wood-preselected]') ? '+' : '') : ''; })()`), 'MEXICAN+');
   eq('  nothing final, nothing delivered yet', await js(`(function(){ var s = ${findStop(WOOD_ORDER)}; return [s.flow.step, !!s.flow.customFinal, !!s.flow.checks.delivered].join(); })()`),
     'count,false,false');
+  /* wood-early-1: "Not sure which wood? Call ..." under the secondary wood, a call he can tap (Bray's number from the
+     route when saved in the Operator, else the phone's owner number). */
+  const help = JSON.parse(String(await js(`JSON.stringify((function(){ var h = document.querySelector('[data-wood-help]'); var a = h && h.querySelector('a');
+    return h ? { who: h.getAttribute('data-wood-help'), text: h.innerText.trim(), href: a && a.getAttribute('href') } : null; })())`)));
+  ok('  wood-early-1: "Not sure which wood? Call ..." under the choice, a tel: link', !!help && /^Not sure which wood\? Call (Bray|the owner)\.$/.test(help.text) &&
+    /^tel:/.test(help.href || ''), help);
   await chrome.screenshot('payr-02-wood-question-390');
   eq('he taps Secondary wood', await click('[data-act="rd-wood"][data-v="MEXICAN"]'), 'OK');
   await sleep(700);

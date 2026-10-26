@@ -311,6 +311,20 @@ try {
   await chrome.screenshot('fill-space-offline-390');
 
   console.log('\n== 5 + 7. nobody home, offline: fill the rack, SPACE FULL, confirm 312, UNPAID ==');
+  /* wood-early-1 (owner 2026-10-26): parked, nobody home, offline: the wood is still asked before the stacking. */
+  await js(`(function(){ var a = window.HSFApp, sh = a.getShift();
+    var s = sh.stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });
+    s.flow.etaTextSent = true; s.flow.enoughWood = true; s.flow.present = false; s.flow.step = 'navigate';
+    a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 1; })()`);
+  await sleep(600);
+  eq('wood-early-1: he taps I\'m parked', await click('#actionbar [data-act="rd-parked"]'), 'OK');
+  await sleep(600);
+  const wq = await mainText();
+  ok('  "Which wood are you stacking?" before the fill, with what a Junior is in each wood and the call hint',
+    /Which wood are you stacking\?/.test(wq) && /A Junior is about \d+ pieces/.test(wq) && /Not sure which wood\? Call/.test(wq) && !/Mexican/i.test(wq), wq.slice(0, 500));
+  eq('  he confirms the lit wood; nobody is home, so the not-home page is next', await click('[data-act="rd-wood-door"].btn--primary'), 'OK');
+  await sleep(500);
+  eq('  on to the not-home page', (await stopOf(CASEY)).step, 'absent');
   await js(`(function(){ var a = window.HSFApp, sh = a.getShift();
     var s = sh.stops.find(function (x) { return x.sharedOrderId === ${JSON.stringify(CASEY)}; });
     s.flow.cardReviewed = true; s.flow.enoughWood = true; s.flow.present = false;

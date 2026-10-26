@@ -221,6 +221,13 @@ try {
        stacked" makes it final and moves straight on to payment, where the counted price is what he says. */
     eq('he taps CUSTOMER SAID STOP', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
     await sleep(600);
+    /* wood-early-1 (owner 2026-10-26): a change made at the door still gets the wood question before the total, with
+       "Not sure which wood? Call ..." under the secondary wood, and no dollar figure on it. */
+    const ask = JSON.parse(String(await chrome.eval(`JSON.stringify((function(){ var m = (document.getElementById('main') || document.body).innerText;
+      return { q: /Which wood did you stack\\?/.test(m), help: !!document.querySelector('[data-wood-help]'),
+        money: /\\$\\d/.test(m.slice(m.indexOf('Which wood'))), side: document.documentElement.scrollWidth > innerWidth + 1 }; })())`)));
+    ok('  wood-early-1: after the change, the wood question before the total, with the call hint, no money, nothing sideways',
+      ask.q && ask.help && !ask.money && !ask.side, ask);
     /* pay-wood-1: on a custom stop the wood is asked after the final count, before the total; the truck's wood is
        pre-selected and one tap confirms it. */
     eq('  "Which wood did you stack?" comes next; he confirms the pre-selected wood', await click('[data-act="rd-wood"].btn--primary'), 'OK');

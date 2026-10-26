@@ -127,8 +127,13 @@
    carry "Zelle: highschool.firewood@gmail.com (our phone number can't receive Zelle)"; the phone's Zelle recipient is
    always that email. WOOD: a custom stop asks "Which wood did you stack?" AFTER the final count and BEFORE the total
    (the truck's wood pre-selected, one tap required); never "Mexican" on screen, it is "Secondary wood".
+   v100: 4.27.1 - wood-early-1 (owner Mon 2026-10-26). "Which wood are you stacking?" right after I'm parked, before the
+   door and any count (the load's or order's wood pre-selected, one tap); every piece target follows it (Junior about
+   210 normal / about 180 secondary). A custom stop still asks after the final count, pre-selected from that answer; a
+   package changed to custom asks it before the total; a package's payment page says the wood. "Not sure which wood?
+   Call Bray." under every wood question (his number comes with the route from the Operator, never this file).
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v99';
+self.HSF_CACHE = 'hsf-driver-v100';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

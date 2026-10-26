@@ -440,6 +440,16 @@ export const onRequestPost = handler(async (context) => {
       }
     }
 
+    /* THE WOOD A PACKAGE WAS STACKED IN, SAID AT THE DOOR (wood-early-1, owner 2026-10-26). The phone asks "Which wood
+       are you stacking?" before the stacking and sends that answer as wood_type with wood_said DOOR. A package's price
+       never changes with the wood; the stop just remembers which wood it was, like a custom stop's count does, so the
+       books and a re-approval read what was really stacked. Nothing is written for an older phone (no wood_said). */
+    if ((type === 'DELIVERED' || type === 'COMPLETE') && p.wood_said === 'DOOR' && normalizeWoodType(p.wood_type) &&
+        stop && String(stop.package || '').toUpperCase() !== 'CUSTOM') {
+      fx.push(db.prepare(`UPDATE route_stops SET wood_type = ?, wood_source = 'DOOR', wood_said_at = ? WHERE id = ?`)
+        .bind(normalizeWoodType(p.wood_type), received, stopId));
+    }
+
     /* Explicit problem-worthy driver reports. */
     const PROBLEMATIC = {
       RELOAD: ['RELOAD', 'WARN', 'Driver needs a reload / ran short of wood'],

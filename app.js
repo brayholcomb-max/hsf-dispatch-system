@@ -75,6 +75,8 @@
   function stopWood(s) {
     if (!s) return '';
     if (s.pkg === 'CUSTOM' && s.flow && s.flow.woodChosen) return woodNorm(s.woodType);
+    /* wood-early-1 (owner 2026-10-26): the wood he said he is stacking, at the door, before any count. */
+    if (s.flow && woodNorm(s.flow.woodDoor)) return woodNorm(s.flow.woodDoor);
     return loadWoodOf(stopLoad(s)) || woodNorm(s.woodType);
   }
   /* The wood the approved plan (and its barn count target) was worked out in. */
@@ -100,6 +102,28 @@
      "Secondary wood"; the stored value stays MEXICAN so every record, event and revision reads as before. */
   var WOOD_WORDS = { MEXICAN: 'Secondary wood', NORMAL: 'Normal wood' };
   var WOOD_HINT = { MEXICAN: 'bigger pieces', NORMAL: '' };
+  /* NOT SURE WHICH WOOD? CALL BRAY (wood-early-1, owner 2026-10-26). Under the secondary wood choice on every wood
+     question (the barn, the door, the custom count). Bray's number is never in this file: it comes with the route
+     from the Operator's Help (operator_settings owners.bray_phone, route.owner_contact). Until it is saved there,
+     the phone's own owner number (Settings, the Help page's "Call the owner") is offered instead. */
+  function woodCallHtml() {
+    var c = routeShape().ownerContact || null;
+    var bray = c && telDigits(c.phone) ? String(c.phone) : '';
+    var phone = bray || settings.operatorPhone || '';
+    var words = bray ? 'Not sure which wood? Call Bray.' : 'Not sure which wood? Call the owner.';
+    var call = phone ? phoneAction(esc(words), phone, 'btn--quiet rd-text rd-wood-call') : '';
+    return '<div class="rd-wood-help" data-wood-help="' + (bray ? 'BRAY' : (phone ? 'OWNER' : 'NONE')) + '">' +
+      (call || '<p class="rd-sub">' + esc(words) + '</p>') + '</div>';
+  }
+  /* The wood's name on a choice button, its hint ("bigger pieces") under it; block spans, never <br> in a flex button. */
+  function woodBtnName(w) {
+    return '<span class="rd-wood-name">' + esc(WOOD_WORDS[w]) + '</span>' +
+      (WOOD_HINT[w] ? '<span class="small rd-wood-hint">(' + esc(WOOD_HINT[w]) + ')</span>' : '');
+  }
+  /* The packages of a stop in one wood (the same call stdPk makes). */
+  function pkForWood(s, w) {
+    return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, w);
+  }
   function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
   function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
 
@@ -188,7 +212,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.27.0';
+  var APP_BUILD = 'Driver build 4.27.1';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -799,6 +823,8 @@
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
       /* wood-type-1: the wood the count was priced with here; the server prices it with the same. */
       wood_type: stopWood(s) || null,
+      /* wood-early-1: DOOR when he said the wood at the door before stacking. */
+      wood_said: s.flow && woodNorm(s.flow.woodDoor) ? 'DOOR' : null,
       /* What ended the fill (0082): SPACE_FULL is the driver's judgement, never a customer's
          approval; CUSTOMER_SAID_STOP is the customer. */
       count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
@@ -943,6 +969,8 @@
             at_door_dump: !!s.atDoorDump,
             custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
             wood_type: stopWood(s) || null,
+            /* wood-early-1: DOOR when he said the wood at the door before stacking. */
+            wood_said: s.flow && woodNorm(s.flow.woodDoor) ? 'DOOR' : null,
             count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
             counted_loads: (s.flow.loads || []).length,
             at: new Date(s.flow.deliveredRecordedAt).toISOString()
@@ -3562,7 +3590,7 @@
      match, the cleanup and completion photo, showing the customer the result, and the thank-you text with the
      COMPLETE update are pages again, in the same style. */
   var RD_PAGE_STEPS = {
-    navigate: 1, door: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1,
+    navigate: 1, wood: 1, door: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1,
     video: 1, payment: 1, nopay: 1, review: 1, referral: 1, complete: 1
   };
   function rdPages(s) {
@@ -4016,12 +4044,13 @@
     var f = s.flow;
     var lit = woodNorm(f.woodPrev) || stopWood(s) || 'NORMAL';
     var pieces = rdCountTotal(s);
-    var known = loadWoodOf(stopLoad(s)) ? 'Your truck has ' + WOOD_WORDS[loadWoodOf(stopLoad(s))].toLowerCase() + '.'
+    var known = woodNorm(f.woodDoor) ? 'At the door you said ' + WOOD_WORDS[woodNorm(f.woodDoor)].toLowerCase() + '.'
+      : loadWoodOf(stopLoad(s)) ? 'Your truck has ' + WOOD_WORDS[loadWoodOf(stopLoad(s))].toLowerCase() + '.'
       : 'The order says ' + WOOD_WORDS[approvedWoodOf(s)].toLowerCase() + '.';
     var big = function (w) {
       var on = w === lit;
-      return btn(esc(WOOD_WORDS[w]) + (WOOD_HINT[w] ? '<br><span class="small">(' + esc(WOOD_HINT[w]) + ')</span>' : '') +
-        (on ? '<br><span class="small" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
+      return btn(woodBtnName(w) +
+        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
         'rd-wood', (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', { id: s.id, v: w });
     };
     return {
@@ -4030,7 +4059,8 @@
         '<h1 class="rd-h1" data-wood-ask="1">Which wood did you stack?</h1>',
         '<p class="rd-addr">You stacked <b data-wood-ask-count="' + pieces + '">' + pieces + ' pieces</b>.</p>',
         '<p class="rd-sub" data-wood-known="' + lit + '">' + esc(known) + ' Tap the wood you stacked to see the total.</p>',
-        '<div class="rd-wood-choice" data-wood-choice="1" data-wood-lit="' + lit + '">' + big('NORMAL') + big('MEXICAN') + '</div>'
+        '<div class="rd-wood-choice" data-wood-choice="1" data-wood-lit="' + lit + '">' + big('NORMAL') + big('MEXICAN') + '</div>',
+        woodCallHtml()
       ]),
       actionbar: rdTextBtn('Fix the count', 'rd-wood-back', { id: s.id })
     };
@@ -4043,6 +4073,13 @@
   }
   /* "Priced at the secondary wood rate": the line under a counted custom total, once the wood is said. */
   function rdWoodRateHtml(s) {
+    /* wood-early-1: a package stop says the wood it was stacked in (the door answer); the price is the package's. */
+    if (s.pkg !== 'CUSTOM' && stopWoodMatters(s)) {
+      var pw = stopWood(s) || 'NORMAL';
+      var n = stopTotalPieces(s);
+      return '<p class="rd-sub" data-pay-wood="' + pw + '"><b>' + esc(WOOD_WORDS[pw]) + '</b> \u00b7 ' +
+        esc(itemsLabel(s) || pkgLabel(s)) + (n ? ', ' + n + ' pieces' : '') + '.</p>';
+    }
     if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s) || !customCountFinal(s)) return '';
     var w = stopWood(s) || 'NORMAL';
     return '<p class="rd-sub" data-pay-wood="' + w + '">' + stopTotalPieces(s) + ' pieces. Priced at the ' +
@@ -4070,8 +4107,57 @@
     maybeRecordDelivered(s);
     rdAdvance(s);
   }
+  /* WHICH WOOD ARE YOU STACKING? ASKED AT THE DOOR, BEFORE THE STACKING (wood-early-1, owner 2026-10-26: "the piece
+     count for each one is going to change"). Right after "I'm parked", before he walks up: one question, the wood
+     his load went out as (else the order's) pre-selected, and he taps one to go on. From then on every piece target
+     he sees (the count page's "about N pieces", the photo match, the custom count's question after the final number)
+     is in that wood: stopWood reads flow.woodDoor. The answer rides every stop event as wood_type and is said once
+     as a NOTE (WOOD_AT_DOOR, stage BEFORE_STACKING). Package prices never change with the wood. */
+  function woodDoorApplies(s) {
+    return !!s && stopWoodMatters(s);
+  }
+  function woodDoorDue(s) {
+    var f = s.flow || {};
+    return woodDoorApplies(s) && !woodNorm(f.woodDoor) && !f.customFinal && !f.woodAsk &&
+      stopTotalPieces(s) === 0 && rdCountTotal(s) === 0;
+  }
+  function woodPiecesWords(s, w) {
+    var pk = pkForWood(s, w);
+    if (!pk || !pk.JUNIOR) return '';
+    if (s.pkg === 'CUSTOM') return 'A Junior is about ' + pk.JUNIOR.count + ' pieces';
+    var t = stopTargetCount(s, pk);
+    if (!t) return '';
+    var sections = sectionCount(s);
+    return (s.pkg === 'FRESHMAN' ? 'Exactly ' : 'About ') + (sections > 1 ? sections + ' \u00d7 ' : '') + t + ' pieces';
+  }
+  function rdWoodDoorPage(s) {
+    var f = s.flow;
+    var lit = woodNorm(f.woodDoor) || stopWood(s) || approvedWoodOf(s);
+    var loadW = loadWoodOf(stopLoad(s));
+    var known = loadW ? 'Your truck has ' + WOOD_WORDS[loadW].toLowerCase() + '.'
+      : 'The order says ' + WOOD_WORDS[approvedWoodOf(s)].toLowerCase() + '.';
+    var big = function (w) {
+      var on = w === lit;
+      var pcs = woodPiecesWords(s, w);
+      return btn(woodBtnName(w) +
+        (pcs ? '<span class="small" data-wood-pieces="' + w + '">' + esc(pcs) + '</span>' : '') +
+        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
+        'rd-wood-door', (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', { id: s.id, v: w });
+    };
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<h1 class="rd-h1" data-wood-door="1">Which wood are you stacking?</h1>',
+        '<p class="rd-sub" data-wood-known="' + lit + '">' + esc(known) + ' The piece count is different for each wood.</p>',
+        '<div class="rd-wood-choice" data-wood-choice="door" data-wood-lit="' + lit + '">' + big('NORMAL') + big('MEXICAN') + '</div>',
+        woodCallHtml()
+      ]),
+      actionbar: ''
+    };
+  }
   function rdCountPage(s) {
     if (woodAskDue(s)) return rdWoodPage(s);
+    if (woodDoorDue(s)) return rdWoodDoorPage(s);
     var f = s.flow;
     var sections = s.pkg === 'CUSTOM' ? 1 : sectionCount(s);
     var target = s.pkg === 'CUSTOM' ? rdTargetFor(s, 0) : stopTargetCount(s, stdPk(s));
@@ -6145,8 +6231,9 @@
         '<h1 class="rd-h1">Which wood is on the truck?</h1>',
         '<p class="rd-sub">Tap the wood you loaded. Every customer on this load gets it.</p>',
         '<div class="rd-wood-choice" data-load-wood-choice="' + n + '">' +
-          big('MEXICAN', 'SECONDARY WOOD') + big('NORMAL', 'NORMAL WOOD') +
-        '</div>'
+          big('NORMAL', 'NORMAL WOOD') + big('MEXICAN', 'SECONDARY WOOD') +
+        '</div>',
+        woodCallHtml()
       ]),
       actionbar: ''
     };
@@ -7069,6 +7156,8 @@
        away" (the first half of the last page). A stop that comes back from an older build lands on the page
        holding its step (rdNormalizeStep). */
     var seq = ['navigate'];
+    /* wood-early-1: "Which wood are you stacking?" right after parking, before the door and before any count. */
+    if (woodDoorApplies(s)) seq.push('wood');
     var match = photoMatchApplies(s) ? ['photomatch'] : [];
     if (s.flow.present === false) {
       seq = seq.concat(['absent', 'count'], match, ['photo', 'video']);
@@ -7288,6 +7377,7 @@
       case 'presentQ': return { ok: f.present !== null, why: 'Answer whether the customer is here' };
       /* At the door (driver-parity-1): knocked, said who he is, and the customer answered. */
       case 'door': return { ok: f.present === true, why: 'Knock and say who you are' };
+      case 'wood': return { ok: !!woodNorm(f.woodDoor), why: 'Tap the wood you are stacking' };
       case 'nopay': return { ok: true };
       case 'absent': return {
         ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
@@ -7602,6 +7692,7 @@
       case 'navigate': body = renderStepNavigate(s); break;
       case 'nopay': body = rdNoPayPage(s); break;
       case 'absent': body = renderAbsent(s); break;
+      case 'wood': body = rdWoodDoorPage(s); break;
       case 'door': body = rdDoorPage(s); break;
       case 'agenda': body = rdAgendaPage(s); break;
       case 'placement': body = rdPlacementPage(s); break;
@@ -8012,6 +8103,15 @@
     if (c.newPkg === 'CUSTOM') {
       s.customDesc = 'Custom order (changed at delivery)';
       s.amountDue = '';                                  // smooth formula prices the final count
+      /* wood-early-1 (owner 2026-10-26): a package changed to custom at the door is priced by the count, so the
+         count is final only with "Customer said stop", and that asks the wood (pre-selected from the door answer)
+         before any total. A stop already past its count goes back to the counter, the pieces kept. */
+      s.flow.customFinal = false;
+      s.flow.woodAsk = false;
+      s.flow.woodChosen = false;
+      var seqC = stepSequence(s);
+      var ci = seqC.indexOf('count');
+      if (ci !== -1 && seqC.indexOf(s.flow.step) > ci) s.flow.step = 'count';
     } else {
       s.customDesc = '';
       s.amountDue = c.newAmount ? money(parseMoney(c.newAmount)) : '';
@@ -12050,7 +12150,8 @@
         }
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
         s.flow.cardReviewed = true;
-        s.flow.step = s.flow.present === false ? 'absent' : (s.flow.present === true ? 'agenda' : 'door');
+        s.flow.step = woodDoorApplies(s) && !woodNorm(s.flow.woodDoor) ? 'wood'
+          : s.flow.present === false ? 'absent' : (s.flow.present === true ? 'agenda' : 'door');
       });
     },
 
@@ -12975,6 +13076,8 @@
         pieces: stopTotalPieces(s),
         custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
         wood_type: stopWood(s) || null,
+        /* wood-early-1: DOOR when he said the wood at the door before stacking. */
+        wood_said: s.flow && woodNorm(s.flow.woodDoor) ? 'DOOR' : null,
         count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
         issue: String(s.result.issue || '').trim() || 'NONE',
         service_started_at: s.flow.serviceStartedAt || null,
@@ -13134,6 +13237,26 @@
             { eventId: milestoneEventId(s, 'WOOD_' + v) });
         }
         if (f.woodAsk && s.pkg === 'CUSTOM' && rdCountTotal(s) > 0) rdFinishCount(s, f.woodAskFinalBy || 'CUSTOMER_SAID_STOP');
+      });
+    },
+    /* wood-early-1: "Which wood are you stacking?" answered at the door. Every piece target follows it from here. */
+    'rd-wood-door': function (d) {
+      var v = woodNorm(d.v);
+      if (!v) return;
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        var before = loadWoodOf(stopLoad(s)) || approvedWoodOf(s);
+        f.woodDoor = v;
+        f.woodDoorAt = new Date().toISOString();
+        s.bvDismissed = false;
+        if (s.sharedStopId) {
+          sharedMirror('NOTE', s, { kind: 'WOOD_AT_DOOR', stage: 'BEFORE_STACKING', wood_type: v, ordered_wood_type: before,
+            message: 'Driver is stacking ' + WOOD_WORDS[v].toLowerCase() + (v === before ? '.' : ' (' +
+              (loadWoodOf(stopLoad(s)) ? 'his truck had ' : 'order said ') + WOOD_WORDS[before].toLowerCase() + ').'),
+            at: f.woodDoorAt },
+            { eventId: milestoneEventId(s, 'WOOD_DOOR_' + v) });
+        }
+        if (f.step === 'wood') f.step = f.present === false ? 'absent' : (f.present === true ? 'agenda' : 'door');
       });
     },
     /* "Fix the count": back to the counter, nothing final. */

@@ -223,8 +223,18 @@ try {
     await sleep(600);
     /* driver-redesign-1 (owner-approved design D9): the counter shows what is stacked; "Customer said stop: N
        stacked" makes it final and moves straight on to payment, where the counted price is what he says. */
+    /* wood-early-1 (owner 2026-10-26): he said the wood at the door, before stacking (the stop's own wood here, so the
+       price under test is unchanged). The after-count question is pre-selected from that answer. */
+    const doorWood = String(await chrome.eval(`(function(){ var a = window.HSFApp; var s = (a.getShift().stops || []).find(function (x) { return x.sharedOrderId === ${JSON.stringify(run.order)}; });
+      s.flow.woodDoor = String(s.woodType || 'NORMAL').toUpperCase(); a.saveShift(); a.render(); return s.flow.woodDoor; })()`));
+    await sleep(300);
     eq('he taps CUSTOMER SAID STOP', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK');
     await sleep(600);
+    const ask = JSON.parse(String(await chrome.eval(`JSON.stringify({ lit: (document.querySelector('[data-act="rd-wood"].btn--primary') || {}).getAttribute ? document.querySelector('[data-act="rd-wood"].btn--primary').getAttribute('data-v') : '',
+      said: /At the door you said/.test((document.getElementById('main') || document.body).innerText), help: !!document.querySelector('[data-wood-help]'),
+      side: document.documentElement.scrollWidth > innerWidth + 1 })`)));
+    ok('  wood-early-1: the question names the door answer, pre-selects it, and has "Not sure which wood? Call ..."',
+      ask.lit === doorWood && ask.said && ask.help && !ask.side, { ask, doorWood });
     /* pay-wood-1: on a custom stop the wood is asked after the final count, before the total; the truck's wood is
        pre-selected and one tap confirms it. */
     eq('  "Which wood did you stack?" comes next; he confirms the pre-selected wood', await click('[data-act="rd-wood"].btn--primary'), 'OK');

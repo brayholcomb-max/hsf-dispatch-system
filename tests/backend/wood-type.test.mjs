@@ -385,6 +385,42 @@ let routeStops;
     `SELECT 1 FROM exceptions WHERE route_stop_id = ? AND type = 'PAYMENT_MISMATCH'`).get(st.stop_id));
 }
 
+console.log('\n== 7b. wood-early-1: the wood said at the door on a package, and who to call about it ==');
+{
+  const ev = async (events) => {
+    const request = new Request('https://hsf.test/api/driver/events', { method: 'POST',
+      headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ events }) });
+    const res = await eventsPost({ request, env, params: {}, waitUntil: () => {} });
+    return { status: res.status, data: await res.json() };
+  };
+  const route = async () => (await routeCurrent({ request: new Request('https://hsf.test/api/driver/route/current?date=' + DAY,
+    { headers: { Authorization: 'Bearer ' + TOKEN } }), env, params: {}, waitUntil: () => {} })).json();
+  eq('Bray has not saved his number: owner_contact { Bray, null }', (await route()).route.owner_contact, { name: 'Bray', phone: null });
+  raw.prepare(`INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES ('owners', ?, ?, 'BRAY')
+    ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`).run(JSON.stringify({ bray_phone: '555-010-0199', lyle_phone: null }), ts);
+  eq('  saved in the Operator: the route sends it (never a shipped file)', (await route()).route.owner_contact, { name: 'Bray', phone: '555-010-0199' });
+  raw.prepare(`UPDATE operator_settings SET value_json = 'not json' WHERE key = 'owners'`).run();
+  eq('  a corrupted setting: null, the route still served', (await route()).route.owner_contact, { name: 'Bray', phone: null });
+
+  const jr = routeStops[JR.id];
+  const now = new Date().toISOString();
+  eq('the Junior was stamped MEXICAN by approval', stopOf(JR.id).wood_type, 'MEXICAN');
+  const old = await ev([{ event_id: 'ev_we_0', route_stop_id: jr.stop_id, event_type: 'DELIVERED', client_created_at: now,
+    payload: { pieces: 205, pkg: 'Junior', service: 'STACKED', wood_type: 'NORMAL', counted_loads: 1, at: now } }]);
+  ok('an older phone (no wood_said) is accepted', old.status === 200 && old.data.results[0].ok, old.data);
+  eq('  and changes nothing on a package stop', [stopOf(JR.id).wood_type, stopOf(JR.id).wood_source || null], ['MEXICAN', null]);
+  const d = await ev([{ event_id: 'ev_we_1', route_stop_id: jr.stop_id, event_type: 'COMPLETE', client_created_at: now,
+    payload: { pkg: 'Junior', service: 'STACKED', pieces: 208, custom_pieces: null, wood_type: 'NORMAL', wood_said: 'DOOR',
+      issue: 'NONE', completed_at: now } }]);
+  ok('the door answer on COMPLETE is accepted', d.status === 200 && d.data.results[0].ok, d.data);
+  const after = stopOf(JR.id);
+  eq('  the package stop remembers the wood he stacked, said at the door', [after.wood_type, after.wood_source, !!after.wood_said_at], ['NORMAL', 'DOOR', true]);
+  eq('  the package price does not move with the wood', order(JR.id).amount_due_cents, 29500);
+  const bad = await ev([{ event_id: 'ev_we_2', route_stop_id: jr.stop_id, event_type: 'DELIVERED', client_created_at: now,
+    payload: { pieces: 208, pkg: 'Junior', service: 'STACKED', wood_type: 'OAK', wood_said: 'DOOR', counted_loads: 1, at: now } }]);
+  ok('  a wood that is not one of the two is accepted and ignored', bad.status === 200 && stopOf(JR.id).wood_type === 'NORMAL', bad.data);
+}
+
 console.log('\n== 8. nothing changes for orders with no wood, and for stops on a one-list revision ==');
 {
   const plain = freshDb();
@@ -440,10 +476,19 @@ console.log('\n== 9. the phone source ==');
   ok('  "Customer said stop" asks it instead of finishing; the answer finishes the count',
     /if \(s\.pkg === 'CUSTOM' && stopWoodMatters\(s\)\) \{[\s\S]{0,200}f\.woodAsk = true;/.test(app) &&
     /if \(f\.woodAsk && s\.pkg === 'CUSTOM' && rdCountTotal\(s\) > 0\) rdFinishCount\(s,/.test(app));
+  /* wood-early-1 (owner 2026-10-26): the wood is asked at the door, before the stacking, and every target follows it. */
+  ok('wood-early-1: "Which wood are you stacking?" is a page right after I\'m parked, before the door',
+    /Which wood are you stacking\?/.test(app) && /if \(woodDoorApplies\(s\)\) seq\.push\('wood'\);/.test(app) &&
+    /s\.flow\.step = woodDoorApplies\(s\) && !woodNorm\(s\.flow\.woodDoor\) \? 'wood'/.test(app));
+  ok('  stopWood follows the door answer (custom after-count answer first)', /if \(s\.flow && woodNorm\(s\.flow\.woodDoor\)\) return woodNorm\(s\.flow\.woodDoor\);/.test(app));
+  ok('  the count page asks it first if a stop reached the count without it', /if \(woodDoorDue\(s\)\) return rdWoodDoorPage\(s\);/.test(app));
+  ok('  "Not sure which wood? Call Bray." from the route\'s owner contact, no number in the file',
+    /Not sure which wood\? Call Bray\./.test(app) && /routeShape\(\)\.ownerContact/.test(app));
+  eq('  DELIVERED (x2) and COMPLETE say when the wood was said at the door', (app.match(/wood_said: s\.flow && woodNorm\(s\.flow\.woodDoor\) \? 'DOOR' : null/g) || []).length, 3);
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.27.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1 and pay-wood-1 follow)', /var APP_BUILD = 'Driver build 4\.27\.0'/.test(app));
-  ok('hsf-driver-v99', /self\.HSF_CACHE = 'hsf-driver-v99'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Driver 4.27.1 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1 and wood-early-1 follow)', /var APP_BUILD = 'Driver build 4\.27\.1'/.test(app));
+  ok('hsf-driver-v100', /self\.HSF_CACHE = 'hsf-driver-v100'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
   ok('Operator 5.0H.149.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.149\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));

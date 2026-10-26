@@ -152,7 +152,15 @@ try {
       s.flow.loads[0] = []; s.flow.adj[0] = 0; s.flow.customFinal = false; s.flow.step = 'count';
       a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 'OK'; })()`), 'OK');
     await sleep(700);
-    /* pay-wood-1 (owner 2026-10-25): the count comes FIRST now; the wood is asked after the final number, before the total. */
+    /* wood-early-1 (owner 2026-10-26): before any stacking, "Which wood are you stacking?" (the order's secondary wood
+       pre-selected, one tap). A stop that reaches the count without it gets it there first. */
+    const pageW = String(await js(`(document.getElementById('main') || document.body).innerText`));
+    ok('wood-early-1: before the stacking, "Which wood are you stacking?", the order\'s secondary wood pre-selected',
+      /Which wood are you stacking\?/.test(pageW) && !/Mexican/i.test(pageW) &&
+      String(await js(`(function(){ var b = document.querySelector('[data-act="rd-wood-door"].btn--primary'); return b ? b.getAttribute('data-v') : ''; })()`)) === 'MEXICAN', pageW.slice(0, 400));
+    eq('  he confirms it', await click('[data-act="rd-wood-door"].btn--primary'), 'OK');
+    await sleep(500);
+    /* pay-wood-1 (owner 2026-10-25): the count comes next; the wood is asked again after the final number, before the total. */
     const page0 = String(await js(`(document.getElementById('main') || document.body).innerText`));
     ok('the count page is the counter, no wood question before the count', !/Which wood/.test(page0) &&
       String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'true', page0.slice(0, 400));

@@ -2383,9 +2383,12 @@ function refreshRouteFacts(remote) {
   const held = shift && shift.sharedRoute;
   if (!held || (held.route_id || held.routeId) !== remote.route.route_id) return;
   const facts = routeShapeFromRemote(remote);
-  if (held.barnStartMin === facts.barnStartMin && held.barnStartClock === facts.barnStartClock) return;
+  const contactSame = JSON.stringify(held.ownerContact || null) === JSON.stringify(facts.ownerContact || null);
+  if (held.barnStartMin === facts.barnStartMin && held.barnStartClock === facts.barnStartClock && contactSame) return;
   held.barnStartMin = facts.barnStartMin;
   held.barnStartClock = facts.barnStartClock;
+  /* wood-early-1: Bray's number, saved in the Operator after this route reached the phone. */
+  held.ownerContact = facts.ownerContact || null;
   if (a.saveShift) a.saveShift();
   if (a.renderIfIdle) a.renderIfIdle();
 }

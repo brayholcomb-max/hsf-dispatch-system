@@ -297,6 +297,14 @@ export const onRequestGet = handler(async (context) => {
   const barnAddress = barnRow ? [barnRow.street, barnRow.city, [barnRow.state, barnRow.zip].filter(Boolean).join(' ')]
     .filter((x) => x && String(x).trim()).join(', ') : '';
 
+  /* WHO TO CALL ABOUT THE WOOD (wood-early-1, owner 2026-10-26: "Not sure which wood? Call Bray."). Bray's own number is
+     the one the Operator saves in Help (operator_settings `owners`.bray_phone); it reaches the phone with the route, at
+     runtime, never inside a shipped file. Null until somebody saves it: the phone then offers its owner number. */
+  const ownersRow = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'owners'`)
+    .first().catch(() => null);
+  let brayPhone = null;
+  try { brayPhone = ownersRow ? (JSON.parse(ownersRow.value_json) || {}).bray_phone || null : null; } catch { brayPhone = null; }
+
   return ok({
     route: {
       route_id: route.id,
@@ -326,6 +334,7 @@ export const onRequestGet = handler(async (context) => {
       })),
       barn: barnAddress ? { name: (barnRow && barnRow.label) || 'The barn', address: barnAddress } : null,
       later_dates: laterDates,
+      owner_contact: { name: 'Bray', phone: brayPhone ? String(brayPhone) : null },
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       /* When he is due at the barn, as approved (release-c-1). */
       ...barnStartOf(route.planned_schedule_json),

@@ -309,6 +309,13 @@ try {
   await minutesThenText('stop 2', N1s.name);
   const got2 = await flushUntil(N1s.shared, /ETA_SENT.*STARTED_DRIVING|STARTED_DRIVING.*ETA_SENT/);
   ok('  HSF has ETA_SENT and STARTED_DRIVING for stop 2', /ETA_SENT/.test(got2) && /STARTED_DRIVING/.test(got2), got2);
+  /* wood-early-1 (owner 2026-10-26): parked, the first question is the wood he is stacking, the barn's answer (secondary)
+     lit; one tap and the door is next. */
+  eq('stop 2: I\'m parked', await tap('#actionbar [data-act="rd-parked"]'), 'OK'); await wait(700);
+  ok('  "Which wood are you stacking?", the load\'s secondary wood lit, with the call hint', /Which wood are you stacking\?/.test(await text()) &&
+    await has('[data-act="rd-wood-door"][data-v="MEXICAN"].btn--primary') && await has('[data-wood-help]'), (await text()).slice(0, 300));
+  eq('  he confirms it', await tap('[data-act="rd-wood-door"][data-v="MEXICAN"]'), 'OK'); await wait(600);
+  ok('  then the door', /Walk to the door/.test(await text()), (await text()).slice(0, 200));
   /* Stop 2 is the last on load 1: finishing it says the reload (the Done page), not a customer. */
   await fastForward(N1s.id, 'complete');
   eq('stop 2: FINISH THE STOP', await tap('#actionbar [data-act="finish-stop"]'), 'OK'); await wait(1500);

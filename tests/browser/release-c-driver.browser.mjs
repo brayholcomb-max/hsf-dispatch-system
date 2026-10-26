@@ -170,9 +170,12 @@ try {
     s.flow.cardReviewed = true; s.flow.step = 'navigate'; s.flow.far = 'navigate'; s.flow.checks = {}; HSFApp.saveShift(); location.hash = '#/stop/' + ${J(sid)}; HSFApp.render(); return 1; })()`);
   await wait(400);
   await click('#actionbar [data-act="rd-parked"]'); await wait(500);
+  /* wood-early-1 (owner 2026-10-26): "Which wood are you stacking?" comes first, one tap on the lit wood. */
+  eq('"I\'m parked" asks the wood first', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'wood');
+  await click('[data-act="rd-wood-door"].btn--primary'); await wait(500);
   /* Owner walkthrough round 2 (2026-10-22): the door page shows the one agenda statement, big, before he walks up; the
      agenda page asks one question, "Did you say it?", Yes or No, recorded. */
-  eq('"I\'m parked" lands on the door', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'door');
+  eq('  then the door', await js(`HSFApp.stopById(${J(sid)}).flow.step`), 'door');
   const door = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-agenda-statement]');
     return b ? { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize) } : null; })())`));
   ok('  the door shows the owner\'s agenda statement, big (24px or more), before he walks up', !!door &&
@@ -203,10 +206,11 @@ try {
   await render('#/stop/' + sid); await wait(300);
   let pays = await stepsOf(false);
   /* driver-parity-1: the thank-you page is the last page of every stop, so the review is the page counted in or out. */
-  ok('the last trip (or an ordinary stop): the review follows payment (12 pages)', pays[0][0] === 'step-next' && /of 12$/.test(pays[1]) &&
+  /* wood-early-1: the wood he is stacking is a page of every stop whose revision knows both woods (13 / 12). */
+  ok('the last trip (or an ordinary stop): the review follows payment (13 pages)', pays[0][0] === 'step-next' && /of 13$/.test(pays[1]) &&
     (await js(`JSON.stringify(HSFApp.stepSequenceForTest(HSFApp.stopById(${J(sid)})))`)).indexOf('"review"') !== -1, pays);
   pays = await stepsOf(true);
-  ok('a trip after which another trip follows: no review step (11 pages)', pays[0][0] === 'step-next' && /of 11$/.test(pays[1]) &&
+  ok('a trip after which another trip follows: no review step (12 pages)', pays[0][0] === 'step-next' && /of 12$/.test(pays[1]) &&
     (await js(`JSON.stringify(HSFApp.stepSequenceForTest(HSFApp.stopById(${J(sid)})))`)).indexOf('"review"') === -1, pays);
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.laterTripFollows = false; s.flow.step = 'review'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(300);
   ok('  the review page asks in the SOP\'s words, with the review code one tap away', /Would you be willing to leave a review today\?/.test(await mainText()) &&

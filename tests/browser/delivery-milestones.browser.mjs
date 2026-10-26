@@ -157,6 +157,8 @@ async function open() {
     s.flow.etaTextSent = true; s.flow.startedDriving = true;
     s.flow.arrivedAt = Date.now() - 900000;
     s.flow.serviceStartedAt = Date.now() - 900000;
+    /* wood-early-1: he answered "Which wood are you stacking?" right after parking (its own suite: wood-early). */
+    s.flow.woodDoor = 'NORMAL';
     s.flow.step = 'agenda';
     a.saveShift();
     window.location.hash = '#/stop/' + s.id;

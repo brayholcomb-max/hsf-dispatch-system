@@ -205,7 +205,7 @@ try {
   await click('#actionbar [data-act="rd-go"]'); await wait(800);
   s = await screen();
   eq('  Go opens the stop', s.hash, '#/stop/' + sid);
-  ok('  "Step 1 of 12" (drive, door, agenda, moisture, placement, count, photo match, after photo, show, payment, review, thank-you)', /^Step 1 of 12$/.test(s.step), s.step);
+  ok('  "Step 1 of 13" (drive, the wood, door, agenda, moisture, placement, count, photo match, after photo, show, payment, review, thank-you)', /^Step 1 of 13$/.test(s.step), s.step);
   eq('  it starts with Text <name> your arrival time', s.h1, 'Text Harold your arrival time');
   ok('  Google Maps / Waze to read the arrival time', /Google Maps/.test(s.text) && /Waze/.test(s.text), s.text.slice(0, 300));
   let st = await stopNow(sid);
@@ -228,14 +228,21 @@ try {
   await chrome.screenshot('redesign-D5-arrive');
   await click('#actionbar [data-act="rd-parked"]'); await wait(700);
   st = await stopNow(sid);
-  ok('  I\'m parked: parked, the service clock started, on to the door', st.flow.parked === true && !!st.flow.serviceStartedAt && st.flow.step === 'door', st.flow);
+  /* wood-early-1 (owner 2026-10-26): parked, the first question is the wood he is stacking; one tap, then the door. */
+  ok('  I\'m parked: parked, the service clock started, on to the wood', st.flow.parked === true && !!st.flow.serviceStartedAt && st.flow.step === 'wood', st.flow);
   s = await screen();
-  eq('  Step 2 of 12, Walk to the door', [s.step, s.h1], ['Step 2 of 12', 'Walk to the door']);
+  eq('  Step 2 of 13, Which wood are you stacking?', [s.step, s.h1], ['Step 2 of 13', 'Which wood are you stacking?']);
+  await chrome.screenshot('redesign-D5b-wood');
+  await click('[data-act="rd-wood-door"].btn--primary'); await wait(600);
+  st = await stopNow(sid);
+  ok('  the lit wood confirmed, on to the door', !!st.flow.woodDoor && st.flow.step === 'door', st.flow);
+  s = await screen();
+  eq('  Step 3 of 13, Walk to the door', [s.step, s.h1], ['Step 3 of 13', 'Walk to the door']);
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
 
   console.log('\n== D6. the agenda: said at the door, then one question (owner round 2) ==');
   s = await screen();
-  eq('  Step 3 of 12', s.step, 'Step 3 of 12');
+  eq('  Step 4 of 13', s.step, 'Step 4 of 13');
   eq('  Did you say it?', s.h1, 'Did you say it?');
   ok('  Yes / No, no script, no ticks', mainLabel(s) === 'Yes' && /\bNo\b/.test(s.text) && (await js(`document.querySelectorAll('#main .rd-tick').length`)) === 0, s);
   noDash('D6', s);
@@ -247,7 +254,7 @@ try {
 
   console.log('\n== D7. moisture ==');
   s = await screen();
-  eq('  Step 4 of 12, Let them test the wood', [s.step, s.h1], ['Step 4 of 12', 'Let them test the wood']);
+  eq('  Step 5 of 13, Let them test the wood', [s.step, s.h1], ['Step 5 of 13', 'Let them test the wood']);
   ok('  the app\'s own moisture words, ending as they always did', /We try to differentiate ourselves/.test(s.text) && /so you can see the reading/.test(s.text));
   ok('  on a light card (reads in sun)', await js(`getComputedStyle(document.querySelector('.rd-say')).backgroundColor !== 'rgb(22, 24, 29)'`));
   ok('  "They didn\'t want to" and "They tested a piece"', /They didn.t want to/.test(s.text) && mainLabel(s) === 'They tested a piece', s.main);
@@ -256,7 +263,7 @@ try {
 
   console.log('\n== D8. placement ==');
   s = await screen();
-  eq('  Step 5 of 12', s.step, 'Step 5 of 12');
+  eq('  Step 6 of 13', s.step, 'Step 6 of 13');
   eq('  Put the wood where Harold showed you', s.h1, 'Put the wood where Harold showed you');
   ok('  Harold\'s note on the order', /Harold.s note on the order/.test(s.text) && /By the back porch, left of the steps\./.test(s.text), s.text.slice(0, 300));
   eq('  It\'s in the right spot', mainLabel(s), 'It’s in the right spot');
@@ -265,7 +272,7 @@ try {
 
   console.log('\n== D9. stack and count (from 0, owner 2026-10-20) ==');
   s = await screen();
-  eq('  Step 6 of 12, Stack and count', [s.step, s.h1], ['Step 6 of 12', 'Stack and count']);
+  eq('  Step 7 of 13, Stack and count', [s.step, s.h1], ['Step 7 of 13', 'Stack and count']);
   const target = Number(await js(`(document.querySelector('[data-of="0"]') || {}).textContent.split(' of ')[1]`));
   ok('  the counter starts at 0, "0 of ' + target + '"', target > 0 && /about \d+ pieces/.test(s.text) &&
     await js(`Number(document.querySelector('.rd-counter input').value) === 0`), s.text.slice(0, 200));
@@ -288,7 +295,7 @@ try {
      (a single trip's) is dropped, as for a new stop (driver-walkthrough-fixes-1 keeps a total from moving mid-stop). */
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 1, final: false, orderAmountDueCents: 88500 }; s.paymentObligation = 'NO_PAYMENT_DUE'; s.flow.step = 'nopay'; delete s.flow.stepTotal; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
-  eq('  Step 10 of 11 · Trip 1 of 2 (no review step on an earlier trip)', s.step, 'Step 10 of 11 · Trip 1 of 2');
+  eq('  Step 11 of 12 · Trip 1 of 2 (no review step on an earlier trip)', s.step, 'Step 11 of 12 · Trip 1 of 2');
   eq('  No payment this trip.', s.h1, 'No payment this trip.');
   ok('  Payment is on the last trip.', /Payment is on the last trip\./.test(s.text));
   ok('  no payment choices anywhere on it', !(await js(`!!document.querySelector('[data-act="pay-method"]')`)));
@@ -299,7 +306,7 @@ try {
   console.log('\n== D11. the last trip: payment ==');
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.visit = { count: 2, index: 2, final: true, orderAmountDueCents: 88500 }; s.paymentObligation = 'PAYMENT_DUE'; s.flow.step = 'payment'; s.result.payMethod = ''; delete s.flow.stepTotal; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   s = await screen();
-  eq('  Step 10 of 12 · Trip 2 of 2', s.step, 'Step 10 of 12 · Trip 2 of 2');
+  eq('  Step 11 of 13 · Trip 2 of 2', s.step, 'Step 11 of 13 · Trip 2 of 2');
   ok('  Harold owes $', /Harold owes/.test(s.text) && /\$\d+\.\d\d/.test(s.text), s.text.slice(0, 200));
   /* Owner round 2 (2026-10-22): Harold's order says Venmo, so the Venmo code is up at once, full screen, with the
      amount, one "Paid, continue" and the small "Paying another way?". */
@@ -331,7 +338,7 @@ try {
 
   console.log('\n== D12. review, last trip only ==');
   s = await screen();
-  eq('  Step 11 of 12, Ask for a review', [s.step, s.h1], ['Step 11 of 12', 'Ask for a review']);
+  eq('  Step 12 of 13, Ask for a review', [s.step, s.h1], ['Step 12 of 13', 'Ask for a review']);
   ok('  the SOP\'s own ask', /Would you be willing to leave a review today\?/.test(s.text), s.text.slice(0, 300));
   ok('  Show the review code, I didn\'t ask, I asked', /Show the review code/.test(s.text) && /I didn.t ask/.test(s.text) && mainLabel(s) === 'I asked', s.main);
   await chrome.screenshot('redesign-D12-review');

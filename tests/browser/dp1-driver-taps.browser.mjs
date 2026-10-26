@@ -204,6 +204,10 @@ try {
         await tap('#actionbar [data-act="rd-eta-text"]', 'Text the customer');
         await tap('#actionbar [data-act="start-driving"]', 'I sent it. Start driving');
       } else await tap('[data-act="rd-parked"]', 'I\'m parked');
+    } else if (st === 'wood') {
+      /* wood-early-1 (owner 2026-10-26): "Which wood are you stacking?" right after parking, one tap on the lit wood. */
+      seen.wood = !!(await q('[data-wood-help]'));
+      await tap('[data-act="rd-wood-door"].btn--primary', 'the wood he is stacking');
     } else if (st === 'door') await tap('#actionbar [data-act="flow-present"][data-v="yes"]', 'they answered');
     /* Owner round 2: the agenda is shown on the door page; here one question, "Did you say it?". */
     else if (st === 'agenda') await tap('#actionbar [data-act="agenda-said"][data-v="yes"]', 'I said it'); else if (st === 'moisture') await tap('#actionbar .btn--primary[data-act="rd-moisture"]', 'they tested a piece');
@@ -255,11 +259,13 @@ try {
   /* driver-parity-1 (owner 2026-10-20: the old app's concepts back on the path): open the stop; Text and I sent it;
      I'm parked; they answered; five agenda points and Done; moisture; placement; the count; the photo match; cleanup,
      the camera and Next; they are happy; cash and Paid in cash; I asked and what happened; pulled away; Finish: 25.
-     The old app measured 30 taps and 3 typed fields (fbdbb52). */
+     wood-early-1 adds one: the wood he is stacking, right after parking (26). The old app measured 30 taps and 3
+     typed fields (fbdbb52). */
   ok('a normal delivery is at most 26 taps (30 measured on the old app, fbdbb52)', taps <= 26, taps);
   ok('  and at most 3 typed fields (the map\'s arrival time, the count, the amount)', fields <= 3, fields);
   ok('the arrival-time text, the photo match and the after photo were on the way', !!seen.eta && !!seen.match && !!seen.photo, seen);
   ok('the count at the door was still asked (from 0)', !!seen.countAsked && s.counted > 0, s);
+  ok('wood-early-1: the wood was asked before the stacking, with "Not sure which wood? Call ..."', !!seen.wood, seen);
   ok('the payment method and the amount were still asked', !!seen.payment && s.pay === 'CASH' && String(s.amt) === String(due), s);
   ok('every fact the server reads is still recorded (parked, delivered with the count, payment, the review)', s.parked && s.card && s.wood &&
      s.delivered && s.paid && s.review === 'ASKED' && ['placement', 'agenda', 'moisture', 'delivered', 'neat', 'cleanup', 'photo', 'shown'].every((k) => s.checks[k]), s);

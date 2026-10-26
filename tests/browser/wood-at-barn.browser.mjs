@@ -131,9 +131,15 @@ try {
   let page = await text();
   ok('  "Which wood is on the truck?"', /Which wood is on the truck\?/.test(page), page.slice(0, 300));
   let b = await buttons();
-  eq('  two big buttons, MEXICAN then NORMAL, the approved NORMAL lit', b.map((x) => x.v + (x.primary ? '*' : '')).join(','), 'MEXICAN,NORMAL*');
-  ok('  each names its Junior count', b.length === 2 && b[0].text.indexOf('SECONDARY WOOD') === 0 && b[0].text.indexOf('Junior = ' + MJ + ' pieces') !== -1 &&
-    b[1].text.indexOf('NORMAL WOOD') === 0 && b[1].text.indexOf('Junior = ' + NJ + ' pieces') !== -1, b);
+  /* wood-early-1: Normal first, Secondary under it (the same order as the door), and the call hint under Secondary. */
+  eq('  two big buttons, NORMAL then SECONDARY, the approved NORMAL lit', b.map((x) => x.v + (x.primary ? '*' : '')).join(','), 'NORMAL*,MEXICAN');
+  ok('  each names its Junior count', b.length === 2 && b[1].text.indexOf('SECONDARY WOOD') === 0 && b[1].text.indexOf('Junior = ' + MJ + ' pieces') !== -1 &&
+    b[0].text.indexOf('NORMAL WOOD') === 0 && b[0].text.indexOf('Junior = ' + NJ + ' pieces') !== -1, b);
+  const help = JSON.parse(String(await js(`JSON.stringify((function(){ var h = document.querySelector('[data-wood-help]'); var a = h && h.querySelector('a');
+    var sec = document.querySelector('[data-act="load-wood"][data-v="MEXICAN"]');
+    return h ? { text: h.innerText.trim(), href: a && a.getAttribute('href'), under: !!sec && sec.getBoundingClientRect().bottom <= h.getBoundingClientRect().top + 1 } : null; })())`)));
+  ok('  wood-early-1: "Not sure which wood? Call ..." under the secondary wood, a call he can tap (works offline: tel:)',
+    !!help && /^Not sure which wood\? Call (Bray|the owner)\.$/.test(help.text) && /^tel:/.test(help.href || '') && help.under, help);
   ok('  each at least 44 px tall and on screen at 390 px', b.every((x) => x.h >= 44 && x.left >= 0 && x.right <= x.vw + 0.5), b);
   ok('  nothing else to do on it: no counter, no LOAD READY', String(await js(`String(!!document.querySelector('.rd-counter, [data-act="load-confirm"]'))`)) === 'false');
   await chrome.screenshot('woodbarn-01-question-390');
@@ -153,7 +159,7 @@ try {
   eq('he taps Change', await click('[data-act="load-wood-change"]'), 'OK');
   await sleep(600);
   b = await buttons();
-  eq('  the question again, his last answer lit', b.map((x) => x.v + (x.primary ? '*' : '')).join(','), 'MEXICAN,NORMAL*');
+  eq('  the question again, his last answer lit', b.map((x) => x.v + (x.primary ? '*' : '')).join(','), 'NORMAL*,MEXICAN');
   eq('he taps MEXICAN WOOD', await click('[data-act="load-wood"][data-v="MEXICAN"]'), 'OK');
   await sleep(700);
   page = await text();
@@ -196,6 +202,13 @@ try {
     s.flow.loads[0] = []; s.flow.adj[0] = 0; s.flow.step = 'count';
     a.saveShift(); window.location.hash = '#/stop/' + s.id; a.render(); return 'OK'; })()`), 'OK');
   await sleep(700);
+  /* wood-early-1: a stop that reaches the count without the door's wood question gets it first, the load's wood
+     (secondary, said at the barn) pre-selected; one tap and the count is in that wood. */
+  ok('  wood-early-1: "Which wood are you stacking?" first, the barn\'s secondary wood pre-selected',
+    /Which wood are you stacking\?/.test(await text()) &&
+    String(await js(`(document.querySelector('[data-act="rd-wood-door"].btn--primary') || {getAttribute: function(){return ''}}).getAttribute('data-v')`)) === 'MEXICAN');
+  eq('  he confirms it', await click('[data-act="rd-wood-door"].btn--primary'), 'OK');
+  await sleep(600);
   const door = String(await js(`((document.querySelector('.rd-addr') || {}).innerText || '').replace(/\\s+/g, ' ')`));
   ok('"This trip: Junior · Secondary wood · about ' + MJ + ' pieces."', door.indexOf('Junior · Secondary wood · about ' + MJ + ' pieces') !== -1 && !/Mexican/i.test(door), door);
   await chrome.screenshot('woodbarn-03-door-390');
