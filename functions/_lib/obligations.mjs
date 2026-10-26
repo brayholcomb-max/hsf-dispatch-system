@@ -20,7 +20,7 @@
 import { zelleCheck } from './zelle.mjs';
 import { newId, nowIso } from './db.mjs';
 import { suppressedKeys, suppressKey } from './task-actions.mjs';
-import { businessToday, businessDayRange, businessStamp } from './business-date.mjs';
+import { businessToday, businessDayRange, businessStamp, addDays } from './business-date.mjs';
 import { daysNeedingReview, dayReviewTitle } from './day-review.mjs';
 import { followUpQueue, followUpsSettled, queueTitle, queueDetail } from './customer-follow-up.mjs';
 import { HOLDING_TRIGGERS } from './route-repair-auto.mjs';
@@ -481,6 +481,13 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
                        AND NOT EXISTS (SELECT 1 FROM route_stops s9 JOIN routes r9 ON r9.id = s9.route_id
                                 WHERE r9.route_date = a.delivery_date AND r9.status = 'APPROVED'
                                   AND UPPER(COALESCE(s9.status, '')) NOT IN ('COMPLETE', 'CANCELED', 'SKIPPED', 'FAILED')))
+              /* A DAY EVERY DRIVER HAS CLOSED IS OVER (money-texts-1, owner 2026-10-25): FINISH DAY on every approved route,
+                 even with a stop left unfinished. A new order for it is "pick a new day" (finishedNew below), never a plan. */
+              AND NOT (EXISTS (SELECT 1 FROM routes r6 WHERE r6.route_date = a.delivery_date AND r6.status = 'APPROVED'
+                                 AND r6.practice_session_id IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM routes r7 WHERE r7.route_date = a.delivery_date AND r7.status = 'APPROVED'
+                                 AND r7.practice_session_id IS NULL
+                                 AND NOT EXISTS (SELECT 1 FROM route_day_close k WHERE k.route_id = r7.id)))
               AND a.delivery_date >= ?`).bind(repairFloor).all().catch(() => ({ results: [] }))),
     /* THE HELD REVIEW, by the same rule reviewHeldOpen blocks automatic applies with (route-repair-
        auto.mjs): the newest NEEDS_APPROVAL run for a trigger that always waits (hours, pin, truck, a new
@@ -504,11 +511,53 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
                        AND NOT EXISTS (SELECT 1 FROM route_stops s9 JOIN routes r9 ON r9.id = s9.route_id
                                 WHERE r9.route_date = a.delivery_date AND r9.status = 'APPROVED'
                                   AND UPPER(COALESCE(s9.status, '')) NOT IN ('COMPLETE', 'CANCELED', 'SKIPPED', 'FAILED')))
+              /* A DAY EVERY DRIVER HAS CLOSED IS OVER (money-texts-1, owner 2026-10-25): FINISH DAY on every approved route,
+                 even with a stop left unfinished. A new order for it is "pick a new day" (finishedNew below), never a plan. */
+              AND NOT (EXISTS (SELECT 1 FROM routes r6 WHERE r6.route_date = a.delivery_date AND r6.status = 'APPROVED'
+                                 AND r6.practice_session_id IS NULL)
+                       AND NOT EXISTS (SELECT 1 FROM routes r7 WHERE r7.route_date = a.delivery_date AND r7.status = 'APPROVED'
+                                 AND r7.practice_session_id IS NULL
+                                 AND NOT EXISTS (SELECT 1 FROM route_day_close k WHERE k.route_id = r7.id)))
               AND a.delivery_date >= ?
             ORDER BY a.delivery_date, a.started_at DESC`).bind(...HOLDING_TRIGGERS, repairFloor).all().catch(() => ({ results: [] }))),
     openRepairs: quiet(db.prepare(
           `SELECT entity_id FROM operator_obligations
             WHERE type = 'ROUTE_REPAIR_NEEDS_APPROVAL' AND completed_at IS NULL`).all().catch(() => ({ results: [] }))),
+    /* A NEW ORDER FOR A FINISHED DAY (money-texts-1, owner 2026-10-25). HSF worked out a plan that added a new order into a
+       day that was already over: every stop finished, every driver closed out, Lyle closed the day, or the date is past.
+       That is never a plan to approve; the order needs a new day. Still open, still dated that day, on no approved route. */
+    finishedNew: quiet(db.prepare(
+          `SELECT a.delivery_date, a.trigger_ref AS order_id, a.started_at, o.customer_name,
+                  CASE WHEN a.delivery_date < ? THEN 'PAST'
+                       WHEN EXISTS (SELECT 1 FROM operator_obligations z WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                                     AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL) THEN 'CLOSED_OUT'
+                       WHEN NOT EXISTS (SELECT 1 FROM routes r7 WHERE r7.route_date = a.delivery_date AND r7.status = 'APPROVED'
+                                         AND r7.practice_session_id IS NULL
+                                         AND NOT EXISTS (SELECT 1 FROM route_day_close k WHERE k.route_id = r7.id)) THEN 'DRIVERS_CLOSED'
+                       ELSE 'ALL_DELIVERED' END AS why
+             FROM repair_attempts a
+             JOIN orders o ON o.id = a.trigger_ref
+            WHERE a.trigger_kind = 'ORDER_ADDED' AND a.verdict = 'NEEDS_APPROVAL'
+              AND a.delivery_date >= ?
+              AND o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION'
+              AND UPPER(COALESCE(o.order_status, '')) NOT IN ('COMPLETED', 'CANCELED', 'CANCELLED')
+              AND COALESCE(o.planned_date, o.requested_date) = a.delivery_date
+              AND NOT EXISTS (SELECT 1 FROM route_stops s JOIN routes r ON r.id = s.route_id
+                               WHERE s.order_id = o.id AND r.status = 'APPROVED' AND r.practice_session_id IS NULL
+                                 AND UPPER(COALESCE(s.status, '')) <> 'CANCELED')
+              AND EXISTS (SELECT 1 FROM routes r5 WHERE r5.route_date = a.delivery_date AND r5.status = 'APPROVED'
+                           AND r5.practice_session_id IS NULL)
+              AND (a.delivery_date < ?
+                   OR EXISTS (SELECT 1 FROM operator_obligations z WHERE z.type = 'DAY_REVIEW' AND z.entity_type = 'delivery_date'
+                               AND z.entity_id = a.delivery_date AND z.completed_at IS NOT NULL)
+                   OR NOT EXISTS (SELECT 1 FROM routes r7 WHERE r7.route_date = a.delivery_date AND r7.status = 'APPROVED'
+                                   AND r7.practice_session_id IS NULL
+                                   AND NOT EXISTS (SELECT 1 FROM route_day_close k WHERE k.route_id = r7.id))
+                   OR NOT EXISTS (SELECT 1 FROM route_stops s9 JOIN routes r9 ON r9.id = s9.route_id
+                                   WHERE r9.route_date = a.delivery_date AND r9.status = 'APPROVED' AND r9.practice_session_id IS NULL
+                                     AND UPPER(COALESCE(s9.status, '')) NOT IN ('COMPLETE', 'CANCELED', 'SKIPPED', 'FAILED')))
+            ORDER BY a.delivery_date, a.started_at`).bind(realToday, addDays(realToday, -21), realToday)
+          .all().catch(() => ({ results: [] }))),
     trucks: quiet(db.prepare(
           `SELECT t.id, t.capacity_concern, d.display_name AS driver_name
              FROM trucks t LEFT JOIN drivers d ON d.id = t.driver_id`).all().catch(() => ({ results: [] })))
@@ -952,6 +1001,30 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
             : '') +
           ' Blocking: yes — drivers are still on the old plan. Action: open the day and approve the repair.'
       });
+    }
+    /* A NEW ORDER FOR A FINISHED DAY (money-texts-1): one card per day, naming the customers, and the button opens the
+       order (today.js), never the plan. */
+    {
+      const { results: fin = [] } = await pre.finishedNew;
+      const byDay = new Map();
+      for (const f of fin) {
+        if (waitingDates.has(f.delivery_date)) continue;
+        if (!byDay.has(f.delivery_date)) byDay.set(f.delivery_date, { why: f.why, names: [], ids: [] });
+        const d = byDay.get(f.delivery_date);
+        if (!d.ids.includes(f.order_id)) { d.ids.push(f.order_id); d.names.push(f.customer_name || 'A customer'); }
+      }
+      const WHY = { PAST: 'the date has passed', CLOSED_OUT: 'the day is closed out',
+        DRIVERS_CLOSED: 'every driver has finished for the day', ALL_DELIVERED: 'every delivery on it is done' };
+      for (const [date, d] of byDay) {
+        waitingDates.add(date);
+        const who = d.names.length <= 2 ? d.names.join(' and ') : d.names.slice(0, -1).join(', ') + ' and ' + d.names[d.names.length - 1];
+        pending.push({
+          type: 'ROUTE_REPAIR_NEEDS_APPROVAL', entityType: 'delivery_date', entityId: date, urgency: 'HIGH',
+          summary: 'New order for a finished day: pick a new day',
+          detail: who + (d.names.length === 1 ? ' ordered' : ' ordered') + ' for ' + date + ', but that day is finished (' +
+            (WHY[d.why] || 'it is over') + '). Nothing was added to the finished routes. Open the order and pick a new day.'
+        });
+      }
     }
     const { results: openRepairs = [] } = await pre.openRepairs;
     for (const r of openRepairs) {

@@ -158,6 +158,8 @@ const AREA_BY_TYPE = {
   /* 5.0H.82: money truth is Bray's. An unmapped type falls to operations, which is
      Lyle, so each of these is named here or it would land on his TODAY. */
   PAYMENT_NEEDS_VERIFICATION: AREAS.FINANCIAL_BACK_OFFICE,
+  /* money-texts-1: not paid, short, amount unknown (the verify pile's real problems). */
+  PAYMENT_PROBLEMS: AREAS.FINANCIAL_BACK_OFFICE,
   HISTORICAL_DELIVERY_NEEDS_CONFIRMATION: AREAS.FINANCIAL_BACK_OFFICE,
   TRACKER_SYNC_MISSING: AREAS.FINANCIAL_BACK_OFFICE,
   MONEY_DATA_QUESTION: AREAS.FINANCIAL_BACK_OFFICE,

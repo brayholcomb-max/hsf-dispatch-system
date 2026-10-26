@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.148.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.149.0';
 
   var state = {
     screen: 'today',
@@ -1041,6 +1041,7 @@
     if ((s === 'routes' || s === 'saturday') && state.dayView === 'review') return 'day';
     if (s && String(s).indexOf('more:') === 0) return 'more';
     if (s === 'paid') return 'money';
+    if (s === 'owed') return state.owedFrom === 'money' ? 'money' : 'today';
     return 'today';
   }
   function paintHeaderChrome() {
@@ -1049,7 +1050,7 @@
     if (b) {
       b.hidden = !t;
       /* Inside a TODAY path the way out is TODAY, said so (O2-O7). */
-      b.innerHTML = (t === 'lead' || (t === 'today' && state.screen === 'messages')) ? '&lsaquo; Today' : '&lsaquo; Back';
+      b.innerHTML = (t === 'lead' || (t === 'today' && (state.screen === 'messages' || state.screen === 'owed'))) ? '&lsaquo; Today' : '&lsaquo; Back';
     }
     var bar = el('bar');
     if (bar) bar.setAttribute('data-back', t ? '1' : '0');
@@ -1187,7 +1188,8 @@
     /* Help lights the tab it was opened from: it is a page over that tab, not a place of its own (O9). */
     var litOf = function (sc) {
       return (sc === 'routes' || sc === 'saturday' || sc === 'activity' || sc === 'messages')
-        ? 'today' : ((sc === 'paid' || sc === 'driverstats') ? 'money' : sc);
+        ? 'today' : ((sc === 'paid' || sc === 'driverstats') ? 'money'
+          : (sc === 'owed' ? (state.owedFrom === 'money' ? 'money' : 'today') : sc));
     };
     var lit = state.screen === 'help' ? litOf(state.helpFrom || 'today') : litOf(state.screen);
     Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (t) {
@@ -1215,6 +1217,7 @@
     if (state.screen === 'driverstats') return renderDriverStats();
     if (state.screen === 'paid') return renderPaid();
     if (state.screen === 'messages') return renderMessages();
+    if (state.screen === 'owed') return renderOwed();
     if (state.screen === 'help') return renderHelp();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
@@ -2590,7 +2593,12 @@
      ========================================================================= */
   var MSGQ_TYPE = { ACK: 'ORDER RECEIVED', DAY_BEFORE: 'DAY BEFORE', DAY_BEFORE_UPDATE: 'PLAN CHANGED',
     FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'ASK THEM TO SHARE',
-    REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP' };
+    REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP',
+    UNPAID_AFTER_DELIVERY: 'PAYMENT TEXT', UNPAID_FOLLOW_UP: 'PAYMENT REMINDER', BALANCE_DUE: 'BALANCE DUE',
+    PAYMENT_THANKS: 'PAYMENT THANKS', REVIEW_LINK: 'REVIEW LINK' };
+  /* THE MONEY TEXTS (money-texts-1): I SENT IT records the *_SENT type through messages-due. */
+  var MSGQ_MONEY = { UNPAID_AFTER_DELIVERY: 'UNPAID_AFTER_DELIVERY_SENT', UNPAID_FOLLOW_UP: 'UNPAID_FOLLOW_UP_SENT',
+    BALANCE_DUE: 'BALANCE_DUE_SENT', PAYMENT_THANKS: 'PAYMENT_THANKS_SENT', REVIEW_LINK: 'REVIEW_LINK_TEXT_SENT' };
   /* The three day-after steps: one row per delivery, always its single next step (day-after-1). */
   var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT',
     REFERRAL_ASK: 'REFERRAL_ASK_SENT' };
@@ -2650,7 +2658,7 @@
       '<div class="rowcard-actions">' +
         (draft && !it.blocked_reason && it.status !== 'WAITING_ON_PLAN'
           ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-copy" data-key="' + esc(it.key) + '">COPY</button>' +
-            (MSGQ_DAY_AFTER[it.type] || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
+            (MSGQ_DAY_AFTER[it.type] || MSGQ_MONEY[it.type] || it.type === 'REORDER_FOLLOW_UP' || it.type === 'REORDER'
               ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(it.key) + '">I SENT IT</button>' : '')
           : '') +
         (it.type === 'FOLLOW_UP' ? '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-skip" data-key="' + esc(it.key) + '">SKIP</button>' : '') +
@@ -2810,6 +2818,137 @@
       if (el('msgqList')) el('msgqList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) + '</p></section>';
     });
   }
+  /* ---------- STILL OWED (money-texts-1, owner 2026-10-25: "never forget who owes us") ----------
+
+     One list: every completed delivery where what HSF received is less than what was due (not paid, short, an amount
+     nobody recorded), oldest first, with the amount, how long ago, the last money text and the next one, ready to send.
+     The next text is a Customer messages row (same TEXT, COPY and I SENT IT); a payment is still recorded on MONEY. */
+  function owedDollars(c) {
+    var n = Math.max(0, Math.round(Number(c) || 0));
+    var w = String(Math.floor(n / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return '$' + w + (n % 100 ? '.' + String(n % 100).padStart(2, '0') : '');
+  }
+  function owedItems(d) {
+    var out = [];
+    ((d && d.owed) || []).forEach(function (o) { if (o.next_item) out.push(o.next_item); });
+    return out.concat((d && d.other_texts) || []);
+  }
+  /* Texts to send now: a debt's next text that is due, and the thank-you / review link rows. */
+  function owedDueCount(d) {
+    return owedItems(d).filter(function (i) { return i.status !== 'SUPPRESSED'; }).length;
+  }
+  function loadTodayOwed() {
+    return api('/operator/still-owed').then(function (d) {
+      state.owedToday = d;
+      if (state.screen === 'today') applyTodayPage();
+      return d;
+    }).catch(function () { return state.owedToday || null; });
+  }
+  function openOwed(from) {
+    state.owedFrom = from === 'money' ? 'money' : 'today';
+    state.screen = 'owed';
+    window.scrollTo(0, 0);
+    render();
+  }
+  function renderOwed() {
+    el('main').innerHTML =
+      /* The header's back button is the way out ("‹ Today", or "‹ Back" to MONEY): no second one in the card. */
+      '<section class="card owed-head">' +
+        '<h2>Still owed</h2>' +
+        '<p class="sub" id="owedSummary">Loading…</p>' +
+      '</section>' +
+      '<div id="owedList"></div>';
+    return loadOwed();
+  }
+  function owedWhenWords(days) {
+    var n = Number(days) || 0;
+    return n === 0 ? 'today' : (n === 1 ? '1 day ago' : n + ' days ago');
+  }
+  function owedShortDay(iso) {
+    var dt = new Date(String(iso || '') + 'T12:00:00');
+    return isNaN(dt) ? String(iso || '') : dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  }
+  function owedRowHtml(o) {
+    var it = o.next_item;
+    var name = (it && it.display_name) || o.customer_name || 'Customer';
+    var nx = o.next;
+    var last = o.last_text
+      ? 'Last text: ' + o.last_text.words + ', ' + owedShortDay(o.last_text.day) + (o.last_text.by ? ' (' + msgqWho(o.last_text.by) + ')' : '')
+      : 'No money text sent yet';
+    var nextLine = nx
+      ? (nx.due_now ? 'Next: ' + nx.words + ', due now' : 'Next: ' + nx.words + ' on ' + owedShortDay(nx.due_date))
+      : (o.next_words || '');
+    var draft = it ? (it.draft || '') : '';
+    var key = it ? it.key : '';
+    var more = (it && draft
+        ? '<label class="field"><span>The words (edit them if you like)</span>' +
+            '<textarea class="msgq-text" id="msgqText_' + esc(key) + '" rows="6">' + esc(draft) + '</textarea></label>' +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-copy" data-key="' + esc(key) + '">COPY</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(key) + '">I SENT IT</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-save" data-key="' + esc(key) + '">SAVE MY EDIT</button>' +
+          '</div>'
+        : (nx && !nx.due_now && nx.draft ? '<p class="rowcard-meta">The reminder is written when it is due.</p>' : '')) +
+      (it && it.blocked_reason ? '<p class="note-inline note-inline--warn">' + esc(it.blocked_reason) + '</p>' : '') +
+      '<div class="rowcard-actions">' +
+        (o.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(o.order_id) + '">OPEN THE ORDER</button>' : '') +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="truth-review">RECORD A PAYMENT</button>' +
+      '</div>';
+    var p = it && it.primary;
+    return '<div class="rowcard msgq-row owed-row" data-owed="' + esc(o.revenue_id) + '" data-owed-state="' + esc(o.state) + '"' +
+        (key ? ' data-msgq="' + esc(key) + '" data-type="' + esc(it.type) + '"' : '') + '>' +
+      '<div class="rowcard-top owed-top"><strong>' + esc(name) + '</strong>' +
+        '<span class="owed-amt">' + esc(owedDollars(o.owed_cents)) + '</span></div>' +
+      '<p class="rowcard-meta owed-what">' + esc(sentenceCase(o.state_words || '')) + ' · ' +
+        esc(owedShortDay(o.delivery_date)) + ' · ' + esc(owedWhenWords(o.days_since)) + '</p>' +
+      '<p class="rowcard-meta owed-last">' + esc(last) + '</p>' +
+      (nextLine ? '<p class="rowcard-meta owed-next">' + esc(nextLine) + '</p>' : '') +
+      '<div class="rowcard-actions msgq-act">' +
+        (p && p.act === 'msgq-text' && phoneWords(it.phone)
+          ? '<button type="button" class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(key) + '">' + esc(p.label) + '</button>'
+          : (p && p.act !== 'msgq-text' && key ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(key) + '">' + esc(p.label) + '</button>' : '')) +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="owed-more" aria-expanded="false">MORE</button>' +
+      '</div>' +
+      '<div class="msgq-more" hidden>' + more + '</div>' +
+    '</div>';
+  }
+  /* MONEY's one row for Still owed, and its "$X from N customers" hint. */
+  function owedLinkHtml() {
+    return '<div class="card lrows owed-link"><button type="button" class="lrow lrow--tap" data-act="owed-open" data-from="money" id="moneyOwed">' +
+      '<span class="lrow-l lrow-l--ink">Still owed</span><span class="sub bk-hint" id="moneyOwedHint"></span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>';
+  }
+  function loadOwedHint() {
+    return api('/operator/still-owed').then(function (r) {
+      var h = el('moneyOwedHint'), t = r && r.totals;
+      if (h && t) h.textContent = t.customers ? owedDollars(t.owed_cents) + ' from ' + t.customers + (t.customers === 1 ? ' customer' : ' customers') : 'nobody';
+    }).catch(function () { /* the link still opens the list */ });
+  }
+  function loadOwed() {
+    var keepY = window.scrollY || 0;
+    return api('/operator/still-owed').then(function (d) {
+      state.owed = d;
+      state.owedToday = d;
+      if (state.screen !== 'owed' || !el('owedList')) return;
+      var rows = d.owed || [];
+      var t = d.totals || {};
+      var sum = el('owedSummary');
+      if (sum) sum.textContent = rows.length
+        ? owedDollars(t.owed_cents) + ' from ' + rows.length + (rows.length === 1 ? ' customer' : ' customers') +
+          ', oldest first. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.'
+        : 'Nobody owes HSF for a delivery right now.';
+      var other = (d.other_texts || []).filter(function (i) { return i.status !== 'SUPPRESSED'; });
+      el('owedList').innerHTML =
+        (rows.length ? '<section class="card owed-group">' + rows.map(owedRowHtml).join('') + '</section>' : '') +
+        (other.length ? '<section class="card msgq-group" data-bucket="MONEY_OTHER"><h2>Also to send · ' + other.length + '</h2>' +
+          other.map(msgqRowHtml).join('') + '</section>' : '');
+      watchMsgqTexts();
+      if (keepY) { try { window.scrollTo(0, keepY); } catch (e) { /* cosmetic */ } }
+    }).catch(function (err) {
+      if (el('owedList')) el('owedList').innerHTML = '<section class="card"><p class="err">Could not load: ' + esc(err.message) +
+        '. It is not saying nobody owes HSF.</p></section>';
+    });
+  }
+
   /* TODAY'S REORDER BATCH (owner change 9). The owner's daily number, how many went today, and the
      rest of the reorder texts behind SHOW THE REST, in the server's priority order. */
   function msgqBatchHtml(d, filter) {
@@ -2876,10 +3015,13 @@
     var q = state.msgq || {};
     /* The follow-up card's rows (followups-card-1) are the same items: on TODAY and NOW they are the fresh ones. */
     var mine = state.screen === 'messages' ? [] : fuRows();
-    return mine.concat(q.items || [], q.reorders_rest || []).filter(function (i) { return i.key === key; })[0] || null;
+    /* Still owed's next texts (money-texts-1) are the same rows. */
+    var owed = state.owed ? owedItems(state.owed) : [];
+    return mine.concat(q.items || [], q.reorders_rest || [], owed).filter(function (i) { return i.key === key; })[0] || null;
   }
   /* After a send or a skip: the list the tap came from is asked again (Customer messages, or the follow-up card). */
   function msgqAfter() {
+    if (state.screen === 'owed') return loadOwed();
     return state.screen === 'messages' ? loadMessages() : fuReload();
   }
   function msgqTextOf(it) {
@@ -2904,7 +3046,10 @@
     var approveFirst = it.type === 'REORDER' && it.reorder_state === 'ELIGIBLE'
       ? api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id, action: 'APPROVE' } })
       : Promise.resolve();
-    var call = MSGQ_DAY_AFTER[it.type]
+    var call = MSGQ_MONEY[it.type]
+      ? api('/operator/messages-due', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_MONEY[it.type],
+          body_text: text, revenue_id: it.revenue_id || null, route_stop_id: it.route_stop_id || null, channel: 'SMS' } })
+      : MSGQ_DAY_AFTER[it.type]
       ? api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, type: MSGQ_DAY_AFTER[it.type],
           body_text: text, confirm_sent: true, channel: 'SMS' } })
       : approveFirst.then(function () { return api('/operator/repeat-revenue', { method: 'POST', body: { id: it.reorder_id,
@@ -2996,8 +3141,8 @@
     if (act === 'msgq-save' || act === 'msgq-keep' || act === 'msgq-rebuild') {
       var action = act === 'msgq-save' ? 'EDIT' : (act === 'msgq-keep' ? 'KEEP' : 'REBUILD');
       api('/operator/messages', { method: 'POST', body: { key: it.key, action: action, text: msgqTextOf(it) } })
-        .then(function () { toast(action === 'EDIT' ? 'Your words are saved for Lyle and Bray both' : (action === 'KEEP' ? 'Kept your edit' : 'Rebuilt from today’s facts')); loadMessages(); })
-        .catch(function (e) { toast(e.message); loadMessages(); });
+        .then(function () { toast(action === 'EDIT' ? 'Your words are saved for Lyle and Bray both' : (action === 'KEEP' ? 'Kept your edit' : 'Rebuilt from today’s facts')); if (state.screen === 'owed') loadOwed(); else loadMessages(); })
+        .catch(function (e) { toast(e.message); if (state.screen === 'owed') loadOwed(); else loadMessages(); });
       return true;
     }
     if (act === 'msgq-skip') {
@@ -4756,6 +4901,14 @@
       var lf = properFirst(leads[0].customer_name);
       out.push({ id: 'lead', title: 'Referral leads', hint: lf ? 'Start with ' + lf : '', count: leads.length, tone: 'ink' });
     }
+    /* STILL OWED (money-texts-1): only when a money text is due now, so TODAY stays what needs Lyle now. */
+    var ow = state.owedToday;
+    var owDue = ow ? owedDueCount(ow) : 0;
+    if (owDue) {
+      out.push({ id: 'owed', title: 'Still owed', count: owDue, tone: 'red',
+        hint: ow.totals && ow.totals.customers ? owedDollars(ow.totals.owed_cents) + ' from ' + ow.totals.customers +
+          (ow.totals.customers === 1 ? ' customer' : ' customers') : 'Money texts to send' });
+    }
     var cards = todayOtherCards();
     var wd = waitingDue();
     if (cards.length || wd) {
@@ -5363,6 +5516,7 @@
       if (path === 'plan') { setTodayPage('plan'); return true; }
       if (path === 'answer' || path === 'follow' || path === 'lead') { startRun(path); return true; }
       if (path === 'more') { setTodayPage('more'); return true; }
+      if (path === 'owed') { openOwed('today'); return true; }
       return true;
     }
     if (act === 'run-home') { state.run = null; setTodayPage('lead'); return true; }
@@ -5430,7 +5584,9 @@
     FOLLOW_UP_SENT: 'Follow-up text', REVIEW_REQUEST_SENT: 'Review request', THANK_YOU_SENT: 'Thank-you',
     REFERRAL_ASK_SENT: 'Share ask',
     REORDER_ASK_SENT: 'Reorder text', REORDER_FOLLOW_UP_SENT: 'Reorder follow-up', REORDER_REMINDER_SENT: 'Reorder reminder',
-    CUSTOMER_UPDATE_SENT: 'Update text', FOLLOW_UP_SKIPPED: 'Skipped'
+    CUSTOMER_UPDATE_SENT: 'Update text', FOLLOW_UP_SKIPPED: 'Skipped',
+    UNPAID_AFTER_DELIVERY_SENT: 'Payment text', UNPAID_FOLLOW_UP_SENT: 'Payment reminder', BALANCE_DUE_SENT: 'Balance due',
+    PAYMENT_THANKS_SENT: 'Payment thanks', REVIEW_LINK_TEXT_SENT: 'Review link'
   };
   /* ONE ROW PER PERSON PER DAY, newest day first, full names, no times, no "ADMIN" (O7). */
   function sentDays(h) {
@@ -6204,6 +6360,7 @@
       loadTodayFollowups();
       loadTodayAnswers();
       loadTodayLeads();
+      loadTodayOwed();
     }, 0); };
     todayP.then(afterToday, afterToday);
     todayP.then(function (d) {
@@ -6642,6 +6799,9 @@
     if (t === 'EMPLOYEE_OWED') {
       return deadRow(deadBtn('OPEN PEOPLE TO PAY', 'go-money', { focus: 'pay' }));
     }
+    /* THE VERIFY PILE, SPLIT (money-texts-1): look and confirm in one go; the real problems are on Still owed. */
+    if (t === 'PAYMENT_NEEDS_VERIFICATION') return deadRow(deadBtn('CONFIRM WHAT YOU HAVE SEEN', 'truth-review', {}));
+    if (t === 'PAYMENT_PROBLEMS') return deadRow(deadBtn('OPEN STILL OWED', 'owed-open', {}));
     if (t === 'SERVICE_RECOVERY_DUE') {
       return deadRow(nx.service_recovery_id
         ? deadBtn('OPEN THIS MAKE-UP DELIVERY', 'recovery-open', { id: nx.service_recovery_id }) : '');
@@ -6898,6 +7058,13 @@
             'data-id="' + esc(nx.entity_id) + '" data-decision="APPROVE">APPROVE</button>' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="correction-decide" ' +
             'data-id="' + esc(nx.entity_id) + '" data-decision="REJECT">REJECT</button>' +
+        '</div>';
+    } else if (nx.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && nx.finished_day) {
+      /* A NEW ORDER FOR A FINISHED DAY (money-texts-1): never a plan to approve. The order needs a new day. */
+      actions = '<div class="rowcard-actions">' +
+          (nx.order_id
+            ? '<button type="button" class="btn btn--primary" data-act="order-edit" data-id="' + esc(nx.order_id) + '">PICK A NEW DAY</button>'
+            : '<button type="button" class="btn btn--primary" data-act="go-routes" data-date="' + esc(nx.entity_id) + '">OPEN THAT DAY</button>') +
         '</div>';
     } else if (nx.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL') {
       /* THE REPAIR IS ALREADY WORKED OUT; it needs a person because it moves a
@@ -13141,6 +13308,8 @@
   var READ_ONLY_ACTS = {
     /* The task menu's own arming and cancelling only change what the menu shows (notify-deeplink-1). */
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
+    /* Still owed (money-texts-1): opening, folding and leaving the list are only looking. */
+    'owed-open': 1, 'owed-more': 1, 'owed-back': 1,
     /* SCHEDULE (schedule-tab-1): opening or closing a day is only looking. */
     'sch-toggle': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
@@ -13965,7 +14134,23 @@
       state.packetFrom = null;
       state.screen = back; render(); return;
     }
-    if (act === 'truth-review') { return openMoneyTruthSheet(); }
+    if (act === 'truth-review') {
+      /* From TODAY the pile may not be loaded yet (money-texts-1): read it, then open. */
+      if (state.moneyTruth) return openMoneyTruthSheet();
+      return api('/operator/money-truth').then(function (d) { state.moneyTruth = d || null; openMoneyTruthSheet(); })
+        .catch(function (e) { toast('Could not load: ' + e.message); });
+    }
+    if (act === 'owed-open') { openOwed(t.getAttribute('data-from') || (state.screen === 'money' ? 'money' : 'today')); return; }
+    if (act === 'owed-more') {
+      var orow = t.closest('.owed-row'), omore = orow && orow.querySelector('.msgq-more');
+      if (omore) {
+        omore.hidden = !omore.hidden; t.setAttribute('aria-expanded', omore.hidden ? 'false' : 'true'); t.textContent = omore.hidden ? 'MORE' : 'LESS';
+        var obox = omore.querySelector('.msgq-text');
+        if (obox && !omore.hidden) { obox.style.height = 'auto'; obox.style.height = (obox.scrollHeight + 2) + 'px'; }
+      }
+      return;
+    }
+    if (act === 'owed-back') { state.screen = state.owedFrom === 'money' ? 'money' : 'today'; render(); return; }
     if (act === 'go-labor-end') {
       /* From TODAY's RETURN TIME REQUIRED card: MONEY, then Needs attention open on the fresh answer. */
       if (state.screen !== 'money') state.moneyDate = state.screen === 'today' ? closingDayFromToday() : null;
@@ -13998,6 +14183,43 @@
           loadMoneyTruth();
         })
         .catch(function (e) { if (tvSays) tvSays.textContent = e.message; });
+    }
+    if (act === 'truth-tick-all') {
+      var tm = t.getAttribute('data-method');
+      var boxes = document.querySelectorAll('.tv-group[data-tv-method="' + tm + '"] .tv-check');
+      var allOn = Array.prototype.every.call(boxes, function (b) { return b.checked; });
+      Array.prototype.forEach.call(boxes, function (b) { b.checked = !allOn; });
+      return;
+    }
+    if (act === 'truth-confirm-seen') {
+      /* ONE TAP FOR THE PILE (money-texts-1): each ticked payment is confirmed through the same VERIFY_PAYMENT as SAVE,
+         at the amount the driver reported, one after another, and the sheet says how many went. */
+      var picked = Array.prototype.filter.call(document.querySelectorAll('.tv-check'), function (b) { return b.checked; });
+      var seenSays = el('tvSeenSays');
+      if (!picked.length) { if (seenSays) seenSays.textContent = 'Tick the payments you have seen first.'; return; }
+      var SRC = { CASH: 'CASH_COUNTED', CHECK: 'CHECK_DEPOSITED', VENMO: 'VENMO_ACCOUNT', ZELLE: 'ZELLE_ACCOUNT' };
+      var done = 0, failed = [];
+      if (seenSays) seenSays.textContent = 'Saving ' + picked.length + '…';
+      var chain = Promise.resolve();
+      picked.forEach(function (b) {
+        chain = chain.then(function () {
+          return api('/operator/money-truth', { method: 'POST', body: {
+            action: 'VERIFY_PAYMENT', order_id: b.getAttribute('data-order'), paid_cents: Number(b.getAttribute('data-cents')),
+            method: b.getAttribute('data-method'), source: SRC[b.getAttribute('data-method')] || 'CASH_COUNTED',
+            reason: 'Seen and confirmed with the pile on MONEY → Needs attention' } })
+            .then(function () { done++; }, function (e) { failed.push(e.message); });
+        });
+      });
+      return chain.then(function () {
+        toast(done + (done === 1 ? ' payment confirmed' : ' payments confirmed') + (failed.length ? ', ' + failed.length + ' not saved' : ''));
+        return api('/operator/money-truth').then(function (d) {
+          state.moneyTruth = d || null;
+          if (el('truthBody')) paintMoneyTruth();
+          openMoneyTruthSheet();
+          var again = el('tvSeenSays');
+          if (again && failed.length) again.textContent = 'Not saved: ' + failed[0];
+        });
+      }).catch(function (e) { if (seenSays) seenSays.textContent = e.message; });
     }
     if (act === 'truth-cash') {
       var tcRow = document.querySelector('[data-truth-cash="' + id + '"]');
@@ -15888,6 +16110,7 @@
       /* CLOSE THE BOOKS (books-rhythm-1): the owner's every-few-days rhythm, one tap from MONEY. */
       '<div class="card lrows bk-link"><button type="button" class="lrow lrow--tap" data-act="books-open" id="moneyBooks">' +
         '<span class="lrow-l lrow-l--ink">Close the books</span><span class="sub bk-hint" id="moneyBooksHint"></span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
+      owedLinkHtml() +   /* STILL OWED (money-texts-1) */
       '<div class="card lrows dst-link"><button type="button" class="lrow lrow--tap" data-act="dstats-open" id="moneyDriverStats">' +
         '<span class="lrow-l lrow-l--ink">Drivers and profit by day</span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
       '<details class="money-details" id="moneyDetails"><summary>Details: drivers, pay, expenses and the season</summary>' +
@@ -15929,6 +16152,7 @@
       var h = el('moneyBooksHint'), sm = r && r.summary;
       if (h && sm) h.textContent = sm.days ? sm.title.replace(/^Books to close: /, '') : 'nothing open';
     }).catch(function () { /* the link still opens the books */ });
+    loadOwedHint();
     loadDayMoney(moneyDate());
     loadDayEconomics();
     loadMoney(moneyDate());
@@ -16046,9 +16270,40 @@
     var c = d.counts || {};
     var words = { AWAITING_CONFIRMATION: 'driver reported it, not checked', PAYMENT_UNKNOWN: 'nobody said',
       UNPAID: 'not paid', PARTIAL: 'part paid' };
-    var body =
-      (pays.length
-        ? '<h3 class="h">Payments to verify</h3>' + pays.map(function (p) {
+    /* THE PILE, SPLIT (money-texts-1). LOOK: reported in full, only needs the owner's eyes, grouped by method with one
+       CONFIRM ALL I'VE SEEN. PROBLEMS: not paid, short, amount unknown, each with its own form as before. */
+    var look = pays.filter(function (p) { return p.verify_bucket === 'LOOK'; });
+    var probs = pays.filter(function (p) { return p.verify_bucket !== 'LOOK'; });
+    var lookMethods = [['CASH', 'Cash'], ['VENMO', 'Venmo'], ['ZELLE', 'Zelle'], ['CHECK', 'Checks']];
+    var lookHtml = look.length
+      ? '<h3 class="h" id="tvLookH">Look and confirm · ' + look.length + '</h3>' +
+        '<p class="sub">The driver reported these in full. Tick what you have seen in the cash, Venmo or Chase, then confirm them all at once.</p>' +
+        lookMethods.map(function (m) {
+          var rows = look.filter(function (p) { return p.look_method === m[0]; });
+          if (!rows.length) return '';
+          var cents = rows.reduce(function (n, p) { return n + (Number(p.reported_cents) || 0); }, 0);
+          return '<div class="rowcard tv-group" data-tv-method="' + m[0] + '">' +
+            '<p class="rowcard-title">' + esc(m[1]) + ' · ' + rows.length + ' · ' + esc(truthDollars(cents)) + '</p>' +
+            rows.map(function (p) {
+              return '<label class="tv-pick"><input type="checkbox" class="tv-check" data-order="' + esc(p.order_id) +
+                  '" data-cents="' + esc(String(Number(p.reported_cents) || 0)) + '" data-method="' + esc(m[0]) + '">' +
+                '<span class="tv-pick-words"><strong>' + esc(p.customer_name || 'Customer') + '</strong> · ' +
+                  esc(truthDollars(p.reported_cents)) + ' · ' + esc(p.occurred_date) +
+                  '<span class="sub"> ' + esc(p.look_words || '') + '</span></span></label>';
+            }).join('') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="truth-tick-all" data-method="' + m[0] + '">TICK ALL ' +
+              esc(m[1].toUpperCase()) + '</button>' +
+          '</div>';
+        }).join('') +
+        '<button type="button" class="btn btn--primary" data-act="truth-confirm-seen" id="tvConfirmSeen">CONFIRM ALL I\u2019VE SEEN</button>' +
+        '<p class="sub tv-seen-says" id="tvSeenSays" aria-live="polite"></p>'
+      : '';
+    var body = lookHtml +
+      (probs.length
+        ? '<h3 class="h" id="tvProbH">Problems · ' + probs.length + '</h3>' +
+          '<p class="sub">Not paid, short, or nobody recorded how much. Each one is on Still owed with the text to send.</p>' +
+          '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="owed-open" data-from="money">OPEN STILL OWED</button></div>' +
+          probs.map(function (p) {
             var oid = esc(p.order_id);
             /* STARTS FROM WHAT THE DRIVER REPORTED (DP1): the amount and the method he said, so a
                payment that arrived as reported is one SAVE. A different amount is typed over it. */
@@ -16059,7 +16314,7 @@
             return '<div class="rowcard" data-truth-pay="' + oid + '">' +
               '<p class="rowcard-title">' + esc(p.customer_name || 'Customer') + ' · ' + esc(p.occurred_date) + '</p>' +
               '<p class="sub">Charged ' + esc(truthDollars(p.amount_cents)) + ' · received ' +
-                esc(truthDollars(p.received_cents)) + ' · ' + esc(words[p.status] || p.status) + '</p>' +
+                esc(truthDollars(p.received_cents)) + ' · ' + esc(p.problem_words || words[p.status] || p.status) + '</p>' +
               '<label class="field"><span>Amount actually received ($)' +
                 (rc !== null && rc > 0 ? ' · the driver said ' + esc(truthDollars(rc)) : '') + '</span>' +
                 '<input type="text" inputmode="decimal" class="tv-paid" autocomplete="off" value="' +

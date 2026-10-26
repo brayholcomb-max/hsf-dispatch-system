@@ -610,14 +610,32 @@ export async function backOfficeNeeds(db, { dataMode = 'PRODUCTION', now = Date.
     try {
       const truth = await truthP;
       const c = truth.counts;
-      if (c.payments_to_verify) {
-        const due = truth.payments.reduce((s, p) => s + Math.max(0, Number(p.amount_cents || 0) - Number(p.received_cents || 0)), 0);
+      /* THE PILE, SPLIT (money-texts-1, owner 2026-10-25: "25 PAYMENTS TO VERIFY" mixed everything). One card for what
+         only needs the owner to LOOK (cash not handed in, Venmo / Zelle / a check not confirmed), by method, confirmed in
+         one go on MONEY → REVIEW; one for the REAL PROBLEMS (not paid, short, an amount nobody recorded), which are on
+         Still owed with the text to send. The confirm endpoint is the same (money-truth VERIFY_PAYMENT). */
+      const look = truth.payments.filter((p) => p.verify_bucket === 'LOOK');
+      const problems = truth.payments.filter((p) => p.verify_bucket !== 'LOOK');
+      if (look.length) {
+        const groups = truth.look_groups || [];
+        const cents = look.reduce((s, p) => s + Math.max(0, Number(p.reported_cents || 0)), 0);
         out.push({ severity: 'WARN', type: 'PAYMENT_NEEDS_VERIFICATION',
-          title: c.payments_to_verify + (c.payments_to_verify === 1 ? ' PAYMENT TO VERIFY' : ' PAYMENTS TO VERIFY'),
-          detail: money(due) + ' is charged on completed deliveries with no verified payment. ' +
-            'Delivered is not paid, and expected is not received.',
-          recommended_action: 'Open MONEY → REVIEW and record what actually arrived.',
-          amount_cents: due, items: c.payments_to_verify });
+          title: look.length + (look.length === 1 ? ' PAYMENT TO CONFIRM' : ' PAYMENTS TO CONFIRM'),
+          detail: groups.map((g) => g.words + ' ' + g.count + ' (' + money(g.cents) + ')').join(' \u00b7 ') + '. ' +
+            'The driver reported them in full. Look in the cash, Venmo and Chase, then confirm all you have seen at once.',
+          recommended_action: 'Open MONEY → REVIEW, tick what you have seen, and CONFIRM ALL I\u2019VE SEEN.',
+          amount_cents: cents, items: look.length, groups });
+      }
+      if (problems.length) {
+        const due = problems.reduce((s, p) => s + Math.max(0, Number(p.amount_cents || 0) - Number(p.received_cents || 0)), 0);
+        const tally = new Map();
+        for (const p of problems) tally.set(p.problem_words, (tally.get(p.problem_words) || 0) + 1);
+        out.push({ severity: 'WARN', type: 'PAYMENT_PROBLEMS',
+          title: problems.length + (problems.length === 1 ? ' PAYMENT PROBLEM' : ' PAYMENT PROBLEMS'),
+          detail: [...tally.entries()].map(([w, n]) => n + ' ' + String(w).toLowerCase()).join(' \u00b7 ') + '. ' +
+            money(due) + ' HSF has not received. Each one is on Still owed with the text to send.',
+          recommended_action: 'Open Still owed.', card_action: 'owed-open',
+          amount_cents: due, items: problems.length });
       }
       /* Revenue Track is the owner's informal sheet, never a back-office task (5.0H.84). */
       for (const q of truth.data_questions) {

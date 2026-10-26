@@ -124,12 +124,12 @@ async function openAs(identity) {
     if (window.__tfShim) return 1; window.__tfShim = true; var f = window.fetch;
     window.fetch = function (u, o) {
       var p = f.call(this, u, o);
-      if (!window.__tfEmpty || !/\\/api\\/operator\\/(today\\?|messages\\?view=followups|messages-due|referral-leads|fallback-packet\\?summary|waiting)/.test(String(u))) return p;
+      if (!window.__tfEmpty || !/\\/api\\/operator\\/(today\\?|messages\\?view=followups|messages-due|referral-leads|still-owed|fallback-packet\\?summary|waiting)/.test(String(u))) return p;
       return p.then(function (r) { return r.clone().json().then(function (j) {
         var d = j && j.data ? j.data : j;
         d.needs_you = []; d.action_count = 0;
         /* operator-redesign-1: the paths read their own lists; the empty state empties them too. */
-        d.owed = 0; d.rows = []; if (d.older) { d.older.count = 0; d.older.rows = []; d.older.skippable = []; } d.due = []; d.days = []; if (Array.isArray(d.leads)) { d.leads = []; d.count = 0; }
+        d.owed = 0; d.rows = []; if (d.older) { d.older.count = 0; d.older.rows = []; d.older.skippable = []; } d.due = []; d.days = []; d.other_texts = []; /* still-owed (money-texts-1): owed 0 reads as none */ if (Array.isArray(d.leads)) { d.leads = []; d.count = 0; }
         if (d.saturday && d.saturday.cycle) { d.saturday.cycle.action = null; d.saturday.cycle.waiting_on = null; }
         /* 'ALL': no open day either (operator-walkthrough-fixes-1: an open day is never "Nothing to do"). */
         if (window.__tfEmpty === 'ALL' && d.saturday) { d.saturday.cycle = null; }
@@ -203,7 +203,8 @@ async function checkIdentity(identity) {
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return { id: p.getAttribute('data-path'), count: Number(p.getAttribute('data-count') || 0), tag: p.tagName }; })`);
   const at = (id) => paths.findIndex((p) => p.id === id);
   /* orders to answer first (owner 2026-10-20); referral leads after the follow-up texts (referral-followup-1) */
-  const ORDER = ['answer', 'plan', 'follow', 'lead', 'more'];
+  /* Still owed (money-texts-1), when a money text is due, after the referral leads and before Other things. */
+  const ORDER = ['answer', 'plan', 'follow', 'lead', 'owed', 'more'];
   ok(identity + ': 6. the paths are in the owner’s order (orders to answer, plan, follow-up texts, other things)',
     paths.every((p, i) => i === 0 || ORDER.indexOf(paths[i - 1].id) < ORDER.indexOf(p.id)), paths);
   ok(identity + ': 6. each path is one whole button', paths.every((p) => p.tag === 'BUTTON'), paths);

@@ -352,6 +352,20 @@ export const onRequestGet = handler(async (context) => {
       for (const tr of trows) if (tr.driver_id) truckDriverOf.set(tr.id, tr.driver_id);
     } catch { /* a card with no driver keeps the list of drivers and trucks */ }
   }
+  /* A NEW ORDER FOR A FINISHED DAY (money-texts-1): the card's button opens the order to pick a new day, never the plan. */
+  const finishedOrderOf = new Map();
+  const finishedDays = [...new Set(obligations.filter((o) => o.type === 'ROUTE_REPAIR_NEEDS_APPROVAL' &&
+    /^New order for a finished day/.test(String(o.summary || ''))).map((o) => o.entity_id).filter(Boolean))];
+  if (finishedDays.length) {
+    try {
+      const { results: fr = [] } = await db.prepare(
+        `SELECT delivery_date, trigger_ref FROM repair_attempts
+          WHERE trigger_kind = 'ORDER_ADDED' AND verdict = 'NEEDS_APPROVAL'
+            AND delivery_date IN (${finishedDays.map(() => '?').join(',')}) ORDER BY started_at DESC`
+      ).bind(...finishedDays).all();
+      for (const r of fr) if (r.trigger_ref && !finishedOrderOf.has(r.delivery_date)) finishedOrderOf.set(r.delivery_date, r.trigger_ref);
+    } catch { /* the card still says what to do; the button falls back to the day */ }
+  }
   for (const o of obligations) {
     if (RENDERED_ELSEWHERE.has(o.type)) continue;
     if (spentDays.size && spentDays.has(preRunDay(o))) continue;
@@ -370,7 +384,10 @@ export const onRequestGet = handler(async (context) => {
            truck obligation's entity is the truck, and the sheet the button opens is the driver's. */
         ...((o.type === 'APPROVE_ROUTE' || o.type === 'REAPPROVE')
           ? { route_date: ((/\b(\d{4}-\d{2}-\d{2})\b/.exec(String(o.summary || '')) || [])[1]) || null } : {}),
-        ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}) });
+        ...(o.type === 'TRUCK_CAPACITY_CONCERN' ? { truck_driver_id: truckDriverOf.get(o.entity_id) || null } : {}),
+        ...(finishedDays.includes(o.entity_id) && o.type === 'ROUTE_REPAIR_NEEDS_APPROVAL' &&
+            /^New order for a finished day/.test(String(o.summary || ''))
+          ? { finished_day: true, order_id: finishedOrderOf.get(o.entity_id) || null } : {}) });
   }
   /* A ZELLE TO CHECK IS ITS OWN CARD (pay-wood-1, owner 2026-10-25): "Confirm Zelle from <full name> $X — check Chase
      (highschool.firewood@gmail.com)", and after a day unconfirmed "it may have gone to the phone number", with the resend

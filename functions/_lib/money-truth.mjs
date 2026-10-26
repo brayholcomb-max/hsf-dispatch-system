@@ -440,7 +440,10 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
             (SELECT p.verified_amount_cents FROM payment_status p
               WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_cents,
             (SELECT p.method FROM payment_status p
-              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_method
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_method,
+            /* Where reported cash is (money-texts-1: "cash not handed in" is its own group). */
+            (SELECT p.custody_state FROM payment_status p
+              WHERE p.route_stop_id = revenue_entries.route_stop_id) AS reported_custody
        FROM revenue_entries
       WHERE data_mode = 'PRODUCTION' AND status IN ${PAY_OPEN}
         AND COALESCE(charge_kind, 'CHARGED') <> 'COMPLIMENTARY' AND order_id IS NOT NULL
@@ -455,6 +458,9 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   ).first());
   const { results: payments = [] } = await paymentsP;
   const payCount = await payCountP;
+  /* THE PILE, SPLIT (money-texts-1). What only needs the owner to look, by method, apart from the real problems. */
+  for (const p of payments) Object.assign(p, verifyBucket(p));
+  const look = payments.filter((p) => p.verify_bucket === 'LOOK');
 
   const findings = await findingsP;
   const historical = historicalQuestions(findings);
@@ -498,11 +504,53 @@ export async function moneyNeeds(db, { today, trackerFrom = '2026-01-01' } = {})
   return {
     counts: {
       payments_to_verify: Number((payCount && payCount.n) || 0),
+      payments_to_look: look.length,
+      payment_problems: payments.length - look.length,
       historical_deliveries_to_confirm: historical.reduce((n, h) => n + h.count, 0),
       data_questions: questions.length
     },
-    payments, historical, data_questions: questions
+    payments, historical, data_questions: questions,
+    look_groups: lookGroups(look)
   };
+}
+
+/* ONE PAYMENT IN THE VERIFY PILE: does it only need the owner to look, or is it a real problem? (money-texts-1)
+ *
+ *   LOOK      the driver reported Cash, Venmo, Zelle or a check FOR THE FULL AMOUNT and nobody has confirmed it yet:
+ *             cash not handed in, Venmo or Zelle not seen in the account. The owner looks and confirms.
+ *   PROBLEM   not paid, short, an amount nobody recorded, or nobody said: money HSF may never get without a text.
+ *             These are on Still owed with the text to send.
+ * Pure. `reported_cents` / `reported_method` / `reported_custody` are what the driver said at the door. */
+export function verifyBucket(p) {
+  const status = String((p && p.status) || '').toUpperCase();
+  const method = String((p && (p.reported_method || p.payment_method)) || '').toUpperCase();
+  const due = Math.max(0, Number(p && p.amount_cents) || 0) - Math.max(0, Number(p && p.received_cents) || 0);
+  const rc = p && p.reported_cents !== null && p.reported_cents !== undefined ? Number(p.reported_cents) : null;
+  const paidMethod = ['CASH', 'VENMO', 'ZELLE', 'CHECK'].includes(method);
+  if (status === 'AWAITING_CONFIRMATION' && paidMethod && rc !== null && rc >= due && due > 0) {
+    const custody = String((p && p.reported_custody) || '').toUpperCase();
+    return { verify_bucket: 'LOOK', look_method: method,
+      look_words: method === 'CASH' ? (custody === 'RECEIVED' ? 'Cash handed in, not counted' : 'Cash not handed in yet')
+        : method === 'CHECK' ? 'Check not deposited yet'
+        : (method === 'VENMO' ? 'Venmo not confirmed' : 'Zelle not confirmed') };
+  }
+  const why = status === 'UNPAID' ? 'Not paid'
+    : status === 'PARTIAL' ? 'Short'
+    : status === 'PAYMENT_UNKNOWN' && !method ? 'Nobody said if they paid'
+    : rc === null ? (method ? method.charAt(0) + method.slice(1).toLowerCase() + ' reported, amount unknown' : 'Amount unknown')
+    : rc < due ? 'Short at the door' : 'Needs a look';
+  return { verify_bucket: 'PROBLEM', problem_words: why };
+}
+
+/* The LOOK pile by method, in the order the owner checks: cash, Venmo, Zelle, checks. */
+export function lookGroups(look) {
+  const order = ['CASH', 'VENMO', 'ZELLE', 'CHECK'];
+  const words = { CASH: 'Cash', VENMO: 'Venmo', ZELLE: 'Zelle', CHECK: 'Checks' };
+  return order.map((m) => {
+    const rows = (look || []).filter((p) => p.look_method === m);
+    return { method: m, words: words[m], count: rows.length,
+      cents: rows.reduce((n, p) => n + (Number(p.reported_cents) || 0), 0), order_ids: rows.map((p) => p.order_id) };
+  }).filter((g) => g.count);
 }
 
 /* ---------------------------------------------------------------- TRACKER BRIDGE */

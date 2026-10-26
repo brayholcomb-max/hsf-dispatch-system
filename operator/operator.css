@@ -4292,3 +4292,14 @@ a.btn-text { display: inline-flex; align-items: center; }
 /* pay-wood-1: the Zelle resend text, ready to copy (rem: large text must not break it). */
 .exc--zelle .zelle-text { display: block; width: 100%; box-sizing: border-box; margin: 0.625rem 0 0; padding: 0.625rem 0.75rem;
   font: inherit; font-size: 0.9375rem; line-height: 1.45; border: 0.0625rem solid var(--line); border-radius: 0.625rem; background: var(--card, #fff); color: inherit; resize: vertical; }
+
+/* money-texts-1: Still owed rows and the verify pile's tick list (rem: large text must not break them). */
+.owed-group .owed-row + .owed-row { border-top: 0.0625rem solid var(--line); }
+.owed-top { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
+.owed-amt { font-weight: 700; font-size: 1.0625rem; white-space: nowrap; }
+.owed-row .owed-next { font-weight: 600; }
+.tv-pick { display: flex; align-items: flex-start; gap: 0.625rem; padding: 0.5rem 0; min-height: 2.75rem; }
+.tv-pick .tv-check { width: 1.375rem; height: 1.375rem; flex: 0 0 auto; margin-top: 0.125rem; }
+.tv-pick-words { min-width: 0; overflow-wrap: anywhere; }
+.tv-group + .tv-group { margin-top: 0.5rem; }
+#tvConfirmSeen { width: 100%; margin-top: 0.75rem; }

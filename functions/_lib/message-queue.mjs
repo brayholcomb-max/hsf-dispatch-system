@@ -40,6 +40,7 @@ import { businessToday, businessDayRange, addDays, businessDate } from './busine
 import { dayBeforeDeliveryDate } from './day-before.mjs';
 import { normalizePhone } from './canonical.mjs';
 import { newId, nowIso } from './db.mjs';
+import { moneyMessages, KIND_WORDS as MONEY_KIND_WORDS, MONEY_SENT_TYPES, dollars, ZELLE_EMAIL } from './money-texts.mjs';
 
 export const STATUS = Object.freeze({
   READY: 'READY', WAITING_ON_PLAN: 'WAITING_ON_PLAN', SENT: 'SENT', SKIPPED: 'SKIPPED',
@@ -76,8 +77,12 @@ import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.m
 export const TYPE_WORDS = {
   ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
   FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Referral ask',
-  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up'
+  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up',
+  /* money-texts-1: what HSF texts about money (money-texts.mjs). */
+  ...MONEY_KIND_WORDS
 };
+/* The money texts (money-texts-1). I SENT IT for these goes to messages-due. */
+export const MONEY_TYPES = new Set(Object.keys(MONEY_KIND_WORDS));
 /* The three steps of the day after. One item per delivery, never two for the same one. */
 export const DAY_AFTER_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU', 'REFERRAL_ASK']);
 
@@ -153,16 +158,19 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   const today = asOf || businessToday();
   /* `dayAfterOnly` is the one-at-a-time sheet (day-after-1): only the day after, so it does not pay for the
      acknowledgments, the day-before texts and the reorders it will not show. */
-  const [due, follow, rr, waiting, consentRows] = await Promise.all([
+  const [due, follow, rr, waiting, consentRows, money] = await Promise.all([
     dayAfterOnly ? Promise.resolve([]) : customerMessagesDue(db, actor, { today: asOf }),
     followUpQueue(db, { today, actor }),
     !dayAfterOnly && reorders ? reorders(today).catch((e) => ({ error: String(e && e.message || e) })) : Promise.resolve(null),
     dayAfterOnly ? Promise.resolve({ tomorrow: null, rows: [] }) : waitingOnPlan(db, today),
     db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
-                 WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => [])
+                 WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => []),
+    /* MONEY (money-texts-1): unpaid, short, paid-at-last and review-link texts. Not on the day-after sheet. */
+    dayAfterOnly ? Promise.resolve({ texts: [] }) : moneyMessages(db, actor, { today }).catch(() => ({ texts: [] }))
   ]);
   const consent = consentByPhone(consentRows);
   const items = [];
+  for (const m of money.texts || []) items.push(moneyItem(m, today));
 
   /* ---- what messages-due already owes: acknowledgments, day-before texts, plan changes ---- */
   for (const m of due) {
@@ -321,35 +329,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   }
   for (const r of rrItems) items.push(r);
 
-  /* ---- the owner's own words, and whether the facts moved under them (spec 7) ---- */
-  const edits = await latestEdits(db, items.filter((i) => i.auto_draft || i.status === STATUS.STALE).map((i) => i.key));
-  for (const it of items) {
-    const e = edits.get(it.key);
-    it.owner_edit = null;
-    it.draft = it.auto_draft;
-    if (e && e.action !== 'REBUILD' && e.edited_text) {
-      const moved = !!it.draft_version && e.basis_version !== it.draft_version;
-      it.owner_edit = { text: e.edited_text, by: e.edited_by, at: e.edited_at, basis_version: e.basis_version, stale: moved };
-      it.draft = e.edited_text;
-      if (moved && it.status === STATUS.READY) {
-        it.status = STATUS.STALE;
-        it.stale_kind = 'DRAFT_MAY_BE_STALE';
-        it.stale_reason = 'DRAFT MAY BE STALE: the facts changed after this was edited by ' + (e.edited_by || 'an owner') + '.';
-      }
-    }
-  }
-
-  /* ---- suppression (spec 8): recorded consent only ---- */
-  for (const it of items) {
-    const why = suppressionFor(consent, it.phone || it.phone_key, it.type);
-    if (why) { it.status = STATUS.SUPPRESSED; it.suppressed_reason = why; }
-  }
-
-  /* ---- one primary action per row, and the name as the Operator reads it ---- */
-  for (const it of items) {
-    it.primary = primaryFor(it);
-    it.display_name = displayName(it.customer_name);
-  }
+  await decorateItems(db, items, consent);
 
   const notSuppressed = items.filter((i) => i.status !== STATUS.SUPPRESSED);
   const live = notSuppressed.filter((i) => i.reorder_batch !== 'REST');
@@ -391,6 +371,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       reorders: live.filter((i) => PROMOTIONAL.has(i.type)).length,
       follow_ups: live.filter((i) => DAY_AFTER_TYPES.has(i.type) && i.bucket !== 'WAITING_ANSWER').length,
       waiting_answer: live.filter((i) => i.bucket === 'WAITING_ANSWER').length,
+      money: live.filter((i) => MONEY_TYPES.has(i.type)).length,
       suppressed: items.length - notSuppressed.length
     },
     /* Behind an expand on the screen. */
@@ -406,6 +387,75 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     reorders_not_asked: rr && !rr.error ? (rr.not_asked || {}) : {},
     reorder_error: rr && rr.error ? rr.error : null
   };
+}
+
+/* ONE MONEY TEXT AS A QUEUE ROW (money-texts-1). Shaped like every other row, so Customer messages, Still owed
+   and the edit / suppression / one-primary-action rules treat it the same way. */
+export function moneyItem(m, today) {
+  const late = Math.max(0, Number(m.age_days) || 0);
+  return {
+    key: m.key, type: m.kind, order_id: m.order_id || null, route_stop_id: m.route_stop_id || null, reorder_id: null,
+    revenue_id: m.revenue_id || null,
+    customer: m.greeting || null, customer_name: m.customer_name || null, phone: m.phone || null,
+    delivery_date: m.delivery_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+    bucket: m.due_date && m.due_date < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
+    due_date: m.due_date || today, age_days: m.due_date && m.due_date < today ? late : 0,
+    why_due: m.why || null,
+    detail: m.owed_cents ? dollars(m.owed_cents) + ' still owed. Zelle goes to ' + ZELLE_EMAIL + ', never the phone number.' : null,
+    auto_draft: m.draft || null,
+    /* The facts the words say, never the sender: Lyle and Bray read the same version. */
+    draft_version: draftVersion([m.kind, m.greeting || null, m.owed_cents || 0, m.delivery_date || null]),
+    plan_version: null, prepared_at: m.due_date || null,
+    blocked_reason: m.blocked_reason || null, owed_cents: m.owed_cents || 0, money: true, source: m
+  };
+}
+
+/* THE OWNER'S EDIT, RECORDED CONSENT AND THE ONE PRIMARY ACTION, for any list of queue rows (messageQueue, and
+   Still owed's next texts). */
+export async function decorateItems(db, items, consent) {
+  /* ---- the owner's own words, and whether the facts moved under them (spec 7) ---- */
+  const edits = await latestEdits(db, items.filter((i) => i.auto_draft || i.status === STATUS.STALE).map((i) => i.key));
+  for (const it of items) {
+    const e = edits.get(it.key);
+    it.owner_edit = null;
+    it.draft = it.auto_draft;
+    if (e && e.action !== 'REBUILD' && e.edited_text) {
+      const moved = !!it.draft_version && e.basis_version !== it.draft_version;
+      it.owner_edit = { text: e.edited_text, by: e.edited_by, at: e.edited_at, basis_version: e.basis_version, stale: moved };
+      it.draft = e.edited_text;
+      if (moved && it.status === STATUS.READY) {
+        it.status = STATUS.STALE;
+        it.stale_kind = 'DRAFT_MAY_BE_STALE';
+        it.stale_reason = 'DRAFT MAY BE STALE: the facts changed after this was edited by ' + (e.edited_by || 'an owner') + '.';
+      }
+    }
+  }
+
+  /* ---- suppression (spec 8): recorded consent only ---- */
+  for (const it of items) {
+    const why = suppressionFor(consent, it.phone || it.phone_key, it.type);
+    if (why) { it.status = STATUS.SUPPRESSED; it.suppressed_reason = why; }
+  }
+
+  /* ---- one primary action per row, and the name as the Operator reads it ---- */
+  for (const it of items) {
+    it.primary = primaryFor(it);
+    it.display_name = displayName(it.customer_name);
+  }
+
+}
+
+/* STILL OWED'S NEXT TEXTS AS QUEUE ROWS (money-texts-1), decorated exactly as Customer messages decorates them. */
+export async function moneyQueue(db, actor, { today: asOf = null } = {}) {
+  const today = asOf || businessToday();
+  const [money, consentRows] = await Promise.all([
+    moneyMessages(db, actor, { today }),
+    db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
+                 WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => [])
+  ]);
+  const items = (money.texts || []).map((m) => moneyItem(m, today));
+  await decorateItems(db, items, consentByPhone(consentRows));
+  return { today, money, items };
 }
 
 /* THE NAME ON THE ROW, through the same helper as the greeting so it is capitalized the same way
@@ -447,7 +497,8 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
           AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
                          'REVIEW_REQUEST_SENT','THANK_YOU_SENT','REFERRAL_ASK_SENT',
-                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT')
+                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT',
+                         ${MONEY_SENT_TYPES.map((t) => "'" + t + "'").join(',')})
           AND NOT (c.type = 'REFERRAL_ASK_SENT' AND c.channel = 'NONE')
         ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),
     db.prepare(

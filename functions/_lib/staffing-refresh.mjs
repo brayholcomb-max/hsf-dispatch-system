@@ -253,7 +253,9 @@ export function storedDecision(d) {
       recommended: d.resilience.recommended } : null,
     base: d.base || null,
     /* The cheap floor under the solve (day-feasibility.mjs): what is short, or READY TO PLAN. */
-    feasibility: d.feasibility || null
+    feasibility: d.feasibility || null,
+    /* Hours, not heads (money-texts-1): the words read it, so it is stored with them. */
+    coverage: d.coverage || null
   };
 }
 

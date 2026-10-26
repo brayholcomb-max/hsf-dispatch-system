@@ -328,7 +328,7 @@ console.log('\n== 8. migration and labels ==');
   eq('0110, then only wood-type-1\'s 0111 and wood-at-barn-1\'s 0112 (0109 is access-notes-1, not on this base)', files.slice(-3), ['0110_address_truth.sql', '0111_wood_type.sql', '0112_wood_at_barn.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0110_address_truth.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig));
-  ok('Operator 5.0H.148.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.148\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Operator 5.0H.149.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.149\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   ok('Driver 4.27.0 / hsf-driver-v99 (wood-type-1, wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1 and driver-flow-next-1 follow)', /Driver build 4\.27\.0 \/ hsf-driver-v99/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 

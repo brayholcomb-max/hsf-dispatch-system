@@ -201,7 +201,10 @@ try {
   ok('TODAY: titled Today', await waitFor(`(document.querySelector('#todayLead .pg-title')||{}).textContent === 'Today'`));
   ok('  the paths arrive', await waitFor(`/answer/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'') && /follow/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'')`, 30000));
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); })`);
-  const order3 = paths.filter((p) => p !== 'more' && p !== 'lead');   /* Referral leads, when any, follow these (referral-followup-1) */
+  /* Referral leads (referral-followup-1) and Still owed (money-texts-1), when any, follow these. */
+  const order3 = paths.filter((p) => p !== 'more' && p !== 'lead' && p !== 'owed');
+  ok('  Still owed, when a money text is due, comes after the follow-up texts and before Other things',
+    paths.indexOf('owed') === -1 || (paths.indexOf('owed') > paths.indexOf('follow') && (paths.indexOf('more') === -1 || paths.indexOf('owed') < paths.indexOf('more'))), paths);
   eq('  in the owner\u2019s order: orders to answer first, then the plan, then follow-up texts (owner 2026-10-20)', order3, ['answer', 'plan', 'follow']);
   ok('  Other things, when there is any, comes last', paths.indexOf('more') === -1 || paths.indexOf('more') === paths.length - 1, paths);
   eq('  Orders to answer counts the three', await text('#todayBlocks [data-path="answer"] .path-count'), '3');

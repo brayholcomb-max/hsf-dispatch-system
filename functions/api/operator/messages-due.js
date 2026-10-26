@@ -34,6 +34,9 @@ import { sentWindowToStore } from '../../_lib/sent-window.mjs';
 import { properFirstName } from '../../_lib/customer-name.mjs';
 import { splitPartner } from '../../_lib/split-trips.mjs';
 import { orderOrigins } from '../../_lib/order-origin.mjs';
+import { moneyQueue } from '../../_lib/message-queue.mjs';
+import { MONEY_SENT_TYPES, kindOfSentType, isDailyKind } from '../../_lib/money-texts.mjs';
+import { withoutEmDash } from '../../_lib/customer-name.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -80,12 +83,19 @@ export const onRequestGet = handler(async (context) => {
   const rank = { OVERDUE: 0, 'DUE NOW': 1, 'DUE TODAY': 2 };
   due.sort((a, b) => (rank[a.due_status] ?? 9) - (rank[b.due_status] ?? 9));
 
+  /* MONEY TEXTS (money-texts-1): unpaid after delivery, the reminder, a balance due, the thank-you once paid, and the
+     review link. Their own list, so every screen that runs `due` (the day-before run, orders to answer) is unchanged;
+     Customer messages and Still owed show them. I SENT IT for one is a POST here with its *_SENT type. */
+  const mq = await moneyQueue(db, actor, { today }).catch(() => ({ items: [], money: { totals: null } }));
+
   return ok({
     generated_at: new Date().toISOString(),
     settings: cfg,
     due,
     due_count: due.length,
     overdue_count: due.filter((d) => d.due_status === 'OVERDUE').length,
+    money_due: mq.items.filter((i) => i.status !== 'SUPPRESSED'),
+    money_totals: (mq.money && mq.money.totals) || null,
     sent_today: sentToday.map((c) => ({
       order_id: c.order_id, customer_first_name: properFirstName(c.customer_name) || 'there',
       type: c.type, at: c.occurred_at, by: c.actor_id, due_status: 'SENT'
@@ -120,6 +130,38 @@ export const onRequestPost = handler(async (context) => {
   const orderId = String(body.order_id || '').trim();
   const type = String(body.type || '').toUpperCase().trim();
   if (!orderId) return badRequest('order_id is required');
+
+  /* A MONEY TEXT WAS SENT (money-texts-1). Once per delivery for the first text, the balance, the thank-you and the
+     review link; a reminder once per business day. A second tap, or the other owner's, reads as already recorded. */
+  if (MONEY_SENT_TYPES.includes(type)) {
+    const order = await db.prepare(`SELECT id FROM orders WHERE id = ?`).bind(orderId).first();
+    if (!order) return notFound('No such order');
+    const text = withoutEmDash(String(body.body_text || '').trim());
+    const kind = kindOfSentType(type);
+    const revenueId = String(body.revenue_id || '').trim();
+    const key = 'money:' + type + ':' + (revenueId || orderId) +
+      (isDailyKind(kind) ? ':' + businessToday() : '');
+    let rec;
+    try {
+      rec = await recordCommunication(db, {
+        orderId, routeStopId: body.route_stop_id || null, type, channel: body.channel || 'SMS',
+        bodyText: text || null, actorType: 'OPERATOR', actorId: actor.identity, idempotencyKey: key
+      });
+    } catch (e) {
+      /* Two taps at once: the unique key let one in; the other is the same send. */
+      const seen = await db.prepare(`SELECT id, occurred_at FROM communication_events WHERE idempotency_key = ?`)
+        .bind(key).first().catch(() => null);
+      if (!seen) throw e;
+      rec = { id: seen.id, occurred_at: seen.occurred_at, already: true };
+    }
+    if (rec.already) {
+      const prior = await db.prepare(`SELECT actor_id, occurred_at FROM communication_events WHERE id = ?`)
+        .bind(rec.id).first().catch(() => null);
+      return ok({ recorded: false, already: true, communication_id: rec.id, type,
+        occurred_at: rec.occurred_at, by: prior ? prior.actor_id : null });
+    }
+    return ok({ recorded: true, communication_id: rec.id, type, occurred_at: rec.occurred_at, by: actor.identity });
+  }
   if (type !== ACK_SENT && type !== DAY_BEFORE_SENT && type !== DAY_BEFORE_UPDATE_SENT) {
     return badRequest('type must be ' + ACK_SENT + ', ' + DAY_BEFORE_SENT + ' or ' +
       DAY_BEFORE_UPDATE_SENT);

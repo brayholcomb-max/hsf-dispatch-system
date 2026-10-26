@@ -290,6 +290,62 @@ export function keepOrReleaseWords(dn) {
   return 'Keeping ' + who + ' ' + why + '. Keep or release? ' + him + ' unless you decide.';
 }
 
+/* HOURS, NOT HEADS (money-texts-1, owner 2026-10-25: "two drivers who both stop at noon are not '2 confirmed' for an
+ * all-day 7-Junior day"). The crew's own plan is read against the hours each driver gave (availability estimated_end,
+ * or the must-be-done-by bound, through effectiveWindow): a soft end is an estimate the planner may run past, so a plan
+ * that "keeps every promise" can still have both drivers working until 3 PM after both said noon. Pure.
+ *
+ *   crew      [{ driver_id, name, end_min }]   end_min null = no end given (as long as needed)
+ *   work      work_by_driver of the crew's plan ({ ends_at: 'HH:MM' })
+ *   deferred  deliveries the crew's plan could not take
+ * Returns { gap, cover_end_min, cover_end, work_end, overflow_minutes, needs, words, headline, why } or { gap: false }. */
+const clockMin = (t) => { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+export const twelveClock = (min) => {
+  if (min === null || min === undefined || !Number.isFinite(Number(min))) return null;
+  const h = Math.floor(min / 60) % 24, m = Math.round(min % 60);
+  return (h % 12 === 0 ? 12 : h % 12) + ':' + String(m).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM');
+};
+export const COVERAGE_GRACE_MIN = 30;
+export const COVERAGE_EARLY_END_MIN = 15 * 60;
+export function crewCoverage({ crew = [], work = {}, deferred = 0, requiredMore = null } = {}) {
+  if (!crew.length) return { gap: false };
+  if (crew.some((c) => c.end_min === null || c.end_min === undefined)) return { gap: false };
+  const coverEnd = Math.max(...crew.map((c) => Number(c.end_min)));
+  let overflow = 0, workEnd = null;
+  const over = [];
+  for (const c of crew) {
+    const w = work && work[c.driver_id];
+    const e = w ? clockMin(w.ends_at) : null;
+    if (e === null) continue;
+    if (workEnd === null || e > workEnd) workEnd = e;
+    const o = Math.max(0, e - Number(c.end_min));
+    if (o > 0) { overflow += o; over.push(c); }
+  }
+  const left = Math.max(0, Number(deferred) || 0);
+  /* A GAP IN HOURS: the plan runs past the ends they gave, or deliveries are left over and the crew stops early (before
+     3 PM). Deliveries left over by a crew that works until evening are a truck or promise problem, said as before. */
+  const hoursShort = overflow >= COVERAGE_GRACE_MIN || (left > 0 && coverEnd < COVERAGE_EARLY_END_MIN);
+  if (!hoursShort) return { gap: false, cover_end_min: coverEnd, cover_end: twelveClock(coverEnd) };
+  const dayEnd = Math.max(workEnd || 0, 18 * 60);   /* late slots run to about 6 PM (owner 10/17) */
+  const span = Math.max(120, dayEnd - coverEnd);
+  const needs = Number(requiredMore) > 0 ? Number(requiredMore) : Math.max(1, Math.ceil(overflow / span));
+  const part = coverEnd >= 11 * 60 && coverEnd < 17 * 60 ? 'afternoon' : 'the rest of the day';
+  const n = needs === 1 ? '1 driver' : needs + ' drivers';
+  const words = 'Covered until ' + twelveClock(coverEnd) + ' · ' + part + ' needs ' + n;
+  const first = (x) => String(x || '').replace(/^ZZ\s+/i, '').split(' ')[0];
+  const names = crew.map((c) => first(c.name)).filter(Boolean);
+  const sameEnd = crew.every((c) => Number(c.end_min) === coverEnd);
+  const said = names.length
+    ? (names.length === 1 ? names[0] + ' stops by ' + twelveClock(coverEnd)
+      : (sameEnd ? (names.length === 2 ? names.join(' and ') + ' both' : names.join(', ') + ' all') + ' stop by ' + twelveClock(coverEnd)
+        : names.join(', ') + ' are done by ' + twelveClock(coverEnd) + ' at the latest'))
+    : 'The crew stops by ' + twelveClock(coverEnd);
+  const why = said + (left ? '; ' + left + (left === 1 ? ' delivery does' : ' deliveries do') + ' not fit before then'
+    : (workEnd !== null ? '; the day’s work runs to about ' + twelveClock(workEnd) : '')) + '.';
+  return { gap: true, cover_end_min: coverEnd, cover_end: twelveClock(coverEnd), work_end: twelveClock(workEnd),
+    overflow_minutes: Math.round(overflow), deferred: left, needs, words, headline: words.toUpperCase(), why };
+}
+
 /* WHAT LYLE READS. The conclusion and the action; the comparison stays behind Details. A pure function of
    the (stored) decision. It never says FIND 0: a REQUIRED answer always names at least one driver to find.
    It never says a confirmed driver is replaced: a swap is only ever a keep-or-release question. */
@@ -305,6 +361,13 @@ export function staffingWords(d) {
     return { headline: 'TRUCK NEEDED FOR ' + who.toUpperCase(),
       detail: drivers(d.confirmed) + ' confirmed · the plan needs ' + who + ', and HSF has no truck it can plan ' +
         (noTruck.length === 1 ? 'him' : 'them') + ' with. Add the truck, or ask a driver who has one.' };
+  }
+  /* HOURS, NOT HEADS (money-texts-1): a crew that stops before the day's work does is not "N confirmed". */
+  if (d.state === 'REQUIRED' && d.coverage && d.coverage.gap && d.mode !== 'KEEP_OR_RELEASE') {
+    const keptC = (d.kept || []).filter(Boolean).map(firstName);
+    return { headline: d.coverage.headline,
+      detail: d.coverage.words + '. ' + d.coverage.why +
+        (keptC.length ? ' ' + joinNames(keptC) + (keptC.length === 1 ? ' keeps a confirmed shift.' : ' keep their confirmed shifts.') : '') + then };
   }
   if (d.state === 'ENOUGH') {
     return { headline: 'STAFFING READY', detail: drivers(d.confirmed) + ' confirmed · no one else needed.' + then };
@@ -609,6 +672,25 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     accepted_ids: yes.filter((a) => a.commit_offer_id).map((a) => a.driver_id), names, base, options,
     estimated_ids: [...new Set([...pool.map((d) => d.id), ...options.flatMap((o) => o.added)])].filter((id) => truckFor(id).estimated) });
 
+  /* HOURS, NOT HEADS (money-texts-1). The crew's plan against the hours each confirmed driver gave. A day the crew
+     "covers" only by working past the ends they gave is not covered: it needs somebody for the rest of the day. */
+  const coverage = crewCoverage({
+    crew: confirmedDrivers.map((d) => {
+      const row = yes.find((a) => a.driver_id === d.id) || {};
+      const w = effectiveWindow(row);
+      return { driver_id: d.id, name: d.display_name, end_min: w && w.end_min !== undefined ? w.end_min : null };
+    }),
+    work: (base && base.work_by_driver) || {}, deferred: base ? base.deferred : 0,
+    requiredMore: decision.state === 'REQUIRED' ? decision.required_more : null
+  });
+  decision.coverage = coverage;
+  if (coverage.gap && decision.state === 'ENOUGH' && !decision.decision_needed) {
+    decision.state = 'REQUIRED';
+    decision.required_more = coverage.needs;
+    decision.optimal_more = coverage.needs;
+    decision.coverage_gap = true;
+  }
+
   /* The drivers each plan actually USES (ST1): an offered driver the planner left home is not asked for. */
   const usedAdded = (o) => (o && o.shape ? o.shape.added_used : (o && o.added)) || [];
   /* WHO TO ASK, best first — only when somebody is needed. A person whose call would not help is not on the list. */
@@ -649,6 +731,17 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
         phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes,
         says: 'Ask ' + String(d.display_name || '').split(' ')[0] }));
     }
+  }
+
+  /* NOBODY'S PLAN "HELPS" A DAY THE CREW ONLY COVERS BY OVERRUNNING (money-texts-1): the people to ask are the ones whose
+     hours reach past the crew's, in the usual order. */
+  if (decision.coverage_gap && !ask.length) {
+    const reach = (d) => { const c = asCandidate(d); const e = clockMin(c.estimated_end); return e === null || e > coverage.cover_end_min + 60; };
+    ask = pre.filter(reach).slice(0, 3).map((d) => ({
+      driver_id: d.id, name: d.display_name, answer: answered.get(d.id) || 'NOT_ASKED',
+      truck_estimated: truckFor(d.id).estimated, truck_basis: truckFor(d.id).basis, capacity_je: truckFor(d.id).je,
+      phone_ready: facts.get(d.id).phone, past_routes: facts.get(d.id).past_routes, hours_stated: hoursStated(d),
+      says: 'Ask ' + String(d.display_name || '').split(' ')[0] }));
   }
 
   /* TRUCK DETAILS BRAY SHOULD GET: every confirmed driver on an estimate, and the people Lyle is told to ask. */
@@ -774,6 +867,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   const feasibility = await dayFeasibility(db, date, { inputs }).catch(() => null);
   return {
     date, state: decision.state, confirmed: decision.confirmed, feasibility,
+    /* Hours, not heads (money-texts-1): until when the crew's stated hours cover the day, and what the rest needs. */
+    coverage: decision.coverage || null,
     bench,
     best_added: bestAdded, fewest_added: fewestAdded,
     best_work: decision.best_option ? workOf(decision.best_option.summary, bestAdded) : {},
