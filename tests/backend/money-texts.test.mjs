@@ -46,7 +46,7 @@ console.log('\n== PART W: the words ==');
     where: placementPhrase('On the wood rack in the backyard. Gate is unlocked.'), when: 'today', missed: true, owedCents: 29500 });
   eq('a. unpaid after delivery, the owner’s shape', t,
     'Hi Mr. Jones, this is Lyle with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard today. Sorry we missed you!\n\n' +
-    'Your total is $295. You can pay by Venmo, cash, or Zelle to highschool.firewood@gmail.com, whenever is easy.\n\nThank you!');
+    'Your total is $295. We prefer cash. If cash won\'t work, you can Zelle highschool.firewood@gmail.com.\n\nThank you!');
   ok('  a blank line between every line, no em dash, no "barn"', blankLines(t) && clean(t), t.split('\n'));
   ok('  Bray reads it signed by Bray', unpaidAfterDeliveryText({ greeting: 'Mr. Jones', actor: BRAY_ACTOR, owedCents: 100 }).includes('this is Bray with High School Firewood.'));
   ok('  nobody signed in (ADMIN) is the company, never a guessed person',
@@ -166,7 +166,7 @@ console.log('\n== PART Q: the queue ==');
   ok('a. David Jones (UNPAID at the door) owes the after-delivery text, due at once', j && j.due_date === SAT, m.texts.map((t) => t.kind + ':' + t.customer_name));
   eq('  in the owner’s words: Warrick, the Junior, where it was put, yesterday, sorry we missed you, the total', j && j.draft,
     'Hi Mr. Jones, this is Lyle with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard yesterday. Sorry we missed you!\n\n' +
-    'Your total is $295. You can pay by Venmo, cash, or Zelle to highschool.firewood@gmail.com, whenever is easy.\n\nThank you!');
+    'Your total is $295. We prefer cash. If cash won\'t work, you can Zelle highschool.firewood@gmail.com.\n\nThank you!');
   const r = byKey.get('BALANCE_DUE:Karen Rick');
   ok('c. Karen Rick ($429 of $439) owes the balance-due text, naming the day and $10', r && /We received \$429 of the \$439 total, so \$10 is still open/.test(r.draft), r);
   ok('d. Thomas Hall (unpaid at the door, now paid in full) owes the thank-you', byKey.get('PAYMENT_THANKS:Thomas Hall') &&

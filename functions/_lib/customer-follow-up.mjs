@@ -24,7 +24,10 @@
  *                    brings the review ask (review-request.mjs); Problem opens a service recovery; Already
  *                    left a review records REVIEW_ALREADY_REVIEWED and sends nothing (Lyle thanks them in
  *                    his Google reply). The review ask goes ONLY to a happy reply: the owner's decision, which
- *                    reverses day-after-1's neutral, un-gated request (see review-request.mjs).
+ *                    reverses day-after-1's neutral, un-gated request (see review-request.mjs). Did not respond
+ *                    (no-reply-1, Lyle 2026-10-27) records FOLLOW_UP_NO_REPLY: its own honest answer, never Happy, and it
+ *                    ENDS the day-after for that delivery for good (hold NO_REPLY): no review ask, no week-later share
+ *                    ask, never on TODAY or Follow-up texts again. Lyle had been tapping Happy only to clear the name.
  *   REFERRAL_ASK     step 3, ONE WEEK LATER: seven days after the check-in (eight after the delivery), the
  *                    share ask (referral-followup.mjs), only for a happy customer or one who already
  *                    reviewed; never after a problem, never twice a season, not after a door NO.
@@ -73,7 +76,7 @@ export const FOLLOW_UP_SNOOZED = 'FOLLOW_UP_SNOOZED';
 export const OUTCOMES = {
   ALL_GOOD: 'FOLLOW_UP_ALL_GOOD',     // they answered and it was fine
   PROBLEM: 'FOLLOW_UP_PROBLEM',       // they answered and something is wrong -> a service recovery
-  NO_REPLY: 'FOLLOW_UP_NO_REPLY'      // they never answered, which is normal and not a failure
+  NO_REPLY: 'FOLLOW_UP_NO_REPLY'      // they never answered: normal, not a failure, and the end of the day-after (no-reply-1)
 };
 const OUTCOME_TYPES = Object.values(OUTCOMES);
 
@@ -332,6 +335,9 @@ function stateFor(order, f, { today, actor }) {
   /* ---- the answer to the check-in (followup-seq-2, Lyle 2026-10-21) ---- */
   /* The LATEST answer decides: Happy after a fixed problem counts. Any problem, ever, rules out step 3. */
   const happy = !!outcomeRow && outcomeRow.type === OUTCOMES.ALL_GOOD;
+  /* DID NOT RESPOND (no-reply-1, Lyle 2026-10-27): the latest answer is "they never answered". Not Happy, not a problem:
+     the day-after is over for this delivery. Nothing more is asked of them, not the review and not the share ask. */
+  const noReply = !!outcomeRow && outcomeRow.type === OUTCOMES.NO_REPLY;
   const problemEver = hadIssue || comms.some((c) => c.type === OUTCOMES.PROBLEM);
   /* "Known to have left a review": marked ("Already left a review"), matched on or after the delivery and not a poor
      one (a 1-3 star review gets a real reply), or told to the driver at the door. */
@@ -353,7 +359,7 @@ function stateFor(order, f, { today, actor }) {
   const checkInDay = sent ? businessDayOf(sent.occurred_at) : null;
   const shareDue = checkInDay ? addDays(checkInDay, SHARE_AFTER_CHECK_IN_DAYS)
     : (deliveredDate ? addDays(deliveredDate, SHARE_AFTER_CHECK_IN_DAYS + 1) : null);
-  const shareEligible = (happy || reviewedAny) && !problemEver && !doorNo && !askedSeason && !skippedAll;
+  const shareEligible = (happy || reviewedAny) && !problemEver && !doorNo && !askedSeason && !skippedAll && !noReply;
   const leads = comms.filter((c) => c.type === REFERRAL_LEAD).map((c) => {
     let b = {}; try { b = JSON.parse(c.body_text || '{}') || {}; } catch { b = {}; }
     return { name: b.name || '', phone: b.phone || '', status: c.status || 'OPEN', at: c.occurred_at };
@@ -377,6 +383,9 @@ function stateFor(order, f, { today, actor }) {
   else if (issueOpen) hold = 'OPEN_SERVICE_ISSUE';
   else if (notDelivered) hold = 'NOT_DELIVERED_YET';
   else if (skippedAll) hold = 'SKIPPED';
+  /* DID NOT RESPOND: out of the day-after for good (no-reply-1). Checked before a review found later, so the card never
+     comes back by itself. */
+  else if (noReply) hold = 'NO_REPLY';
   /* ALREADY LEFT A REVIEW: no text at all (Lyle thanks them in his Google reply), straight on to the week-later ask. */
   else if (review.reviewed_by) afterReview('ALREADY_REVIEWED');
   else if (!checkInDone) pending = STEPS.FOLLOW_UP;
@@ -659,6 +668,6 @@ export async function followUpsSettled(db, { dueOrderIds = [] } = {}) {
 export function outcomeWords(type) {
   if (type === OUTCOMES.ALL_GOOD) return 'They said it was fine.';
   if (type === OUTCOMES.PROBLEM) return 'They reported a problem.';
-  if (type === OUTCOMES.NO_REPLY) return 'No reply, which is normal.';
+  if (type === OUTCOMES.NO_REPLY) return 'They did not respond. Nothing more is asked of them.';
   return null;
 }

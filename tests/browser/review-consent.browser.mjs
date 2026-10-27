@@ -75,12 +75,11 @@ sql(`UPDATE completion_events SET client_created_at = strftime('%Y-%m-%dT%H:%M:%
 /* ------------------------------------------------------------ the server */
 const state = async (id) => (await call('/api/operator/orders/' + id)).data.follow_up;
 await call('/api/operator/comms', { body: { order_id: WILLING, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
-const answered = await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'NO_REPLY' } });
 const w1 = await state(WILLING);
 /* followup-seq-2 (Lyle 2026-10-21, the owner's decision): the review ask follows a HAPPY answer to the check-in. A customer
    who has not answered stays on Follow-up texts, waiting, with no review words. */
-ok('a customer who never replied waits for their answer: listed, no review words yet',
-  answered.status === 200 && w1.step === 'REVIEW_REQUEST' && w1.awaiting_answer === true && !w1.text, w1);
+ok('a customer who has not answered waits for their answer: listed, no review words yet',
+  w1.step === 'REVIEW_REQUEST' && w1.awaiting_answer === true && !w1.text, w1);
 await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'ALL_GOOD' } });
 const w2 = await state(WILLING);
 ok('  Happy: the review ask, Lyle\'s words, with the one link, in one message',

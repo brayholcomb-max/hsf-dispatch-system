@@ -453,11 +453,17 @@ HSF.greetSuffix = function (d) {
 /* HSF's public number, as the website gives it (highschoolfirewood.com: 404-698-1463). Customer-facing only. */
 HSF.PUBLIC_PHONE = '(404) 698-1463';
 
-/* ZELLE GOES TO THE EMAIL, NEVER THE PHONE (pay-wood-1, owner 2026-10-25). The public number above is a VoIP line that
-   Chase refuses as a Zelle ID: Zelle sent to it sits pending and is cancelled after 14 days. Every customer text that
-   carries payment or contact information carries this line too, on its own line. */
+/* WE PREFER CASH (cash-first-1, owner 2026-10-27: "Cash, cash, cash... It's the most important thing."). A customer text
+   that says anything about paying leads with cash, on its own line (the server's functions/_lib/zelle.mjs cashLine, the
+   same words). Zelle only where cash cannot work (they were not home and did not pay): ZELLE_FALLBACK.
+   ZELLE GOES TO THE EMAIL, NEVER THE PHONE (pay-wood-1, owner 2026-10-25). The public number above is a VoIP line that
+   Chase refuses as a Zelle ID: Zelle sent to it sits pending and is cancelled after 14 days. */
 HSF.ZELLE_EMAIL = 'highschool.firewood@gmail.com';
-HSF.ZELLE_LINE = 'Zelle: ' + HSF.ZELLE_EMAIL + ' (our phone number can\u2019t receive Zelle)';
+HSF.cashLine = function (who) {
+  return 'We prefer cash, paid to ' + (who || 'your driver') + ' once it\'s delivered.';
+};
+HSF.CASH_LINE = HSF.cashLine();
+HSF.ZELLE_FALLBACK = 'We prefer cash. If cash won\'t work, you can Zelle ' + HSF.ZELLE_EMAIL + '.';
 
 HSF.MESSAGES = {
   /* v4.6: sent only as a remote-start exception — the ETA segment appears
@@ -500,7 +506,8 @@ HSF.MESSAGES = {
     return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) + '. This is ' + d.driver +
            ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
            '. I am looking forward to completing your delivery!' +
-           (d.zelle ? '\n\n' + HSF.ZELLE_LINE : '');
+           /* cash-first-1: a stop that pays hears that we prefer cash, paid to the driver himself. */
+           (d.pays ? '\n\n' + HSF.cashLine('me') : '');
   },
 
   /* Driver SOP, UNEXPECTED ABSENCE, ENOUGH INFORMATION */
@@ -530,7 +537,7 @@ HSF.MESSAGES = {
   /* Owner 2026-10-15 (livefix-3-store-4): the five key points, one example. Not a script to memorize. */
   agendaExample: 'In order to make the best use of your time, I\'d love to show you to the truck and talk a little bit about the wood. ' +
     'Then I\'d love for you to show me where you want the wood. ' +
-    'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment. ' +
+    'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment. We prefer cash. ' +
     'Does that work for you? Let me know if you have any questions.',
 
   /* Driver SOP, moisture demonstration: the SOP's own example wording, shown on the moisture step to say out
@@ -543,7 +550,8 @@ HSF.MESSAGES = {
   thankYouDraft: function (d) {
     return 'Thank you' + HSF.greetSuffix(d) +
            '. Your High School Firewood delivery is complete. We appreciate your business and your support of our students.' +
-           (d.zelle ? '\n\n' + HSF.ZELLE_LINE : '');
+           /* cash-first-1: Zelle only where cash did not happen (they did not pay at the door). */
+           (d.unpaid ? '\n\n' + HSF.ZELLE_FALLBACK : '');
   },
 
   /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
@@ -574,7 +582,6 @@ HSF.MESSAGES = {
     lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
     lines.push('highschoolfirewood.com');
     lines.push(HSF.PUBLIC_PHONE);
-    lines.push(HSF.ZELLE_LINE);
     lines.push('Thanks for supporting our students!');
     return lines.join('\n\n');
   },
@@ -860,8 +867,8 @@ HSF.REFERENCE = [
         'Before getting the customer, compare Sophomore/Junior work to the correct package photo and adjust it.',
         'Take one attractive completion photo in the normal Camera app and text it to the Operator at (404) 555-0188. No signal? Mark it PHOTO PENDING and send when you have bars.',
         'Show the finished result, describe a real above-and-beyond step, ask if the customer is satisfied, and make reasonable changes.',
-        'Standard driver payment methods are cash, check payable to High School Firewood, Venmo, and Zelle. Cash is preferred. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
-        'ZELLE GOES TO highschool.firewood@gmail.com, NEVER OUR PHONE NUMBER. Our phone number can\u2019t receive Zelle: a payment sent to it sits pending and the bank cancels it after 14 days. Show the customer the Zelle code (it is that email) or have them type the email. If they already sent it to the phone number, tell the owner.',
+        'We prefer cash: ask for cash first. Check payable to High School Firewood, Venmo, and Zelle only if they have no cash. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
+        'ZELLE GOES TO highschool.firewood@gmail.com, NEVER OUR PHONE NUMBER. A Zelle sent to our phone number sits pending and the bank cancels it after 14 days. Show the customer the Zelle code (it is that email) or have them type the email. If they already sent it to the phone number, tell the owner.',
         'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources (Zelle: highschool.firewood@gmail.com, never the phone number). If payment is not clearly completed, report UNPAID rather than guessing.',
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
         /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how

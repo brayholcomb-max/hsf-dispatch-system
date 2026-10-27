@@ -124,7 +124,7 @@
    REVIEWED, always asks for referrals, and the thank-you carries our info to share.
    v99: 4.27.0 - pay-wood-1 (owner Sun 2026-10-25). ZELLE: the Zelle code screen says, under the QR, "Send to
    highschool.firewood@gmail.com, NOT our phone number" with the email big and a copy button; the ETA and thank-you texts
-   carry "Zelle: highschool.firewood@gmail.com (our phone number can't receive Zelle)"; the phone's Zelle recipient is
+   carried pay-wood-1's Zelle line (replaced by cash-first-1 in v101); the phone's Zelle recipient is
    always that email. WOOD: a custom stop asks "Which wood did you stack?" AFTER the final count and BEFORE the total
    (the truck's wood pre-selected, one tap required); never "Mexican" on screen, it is "Secondary wood".
    v100: 4.27.1 - wood-early-1 (owner Mon 2026-10-26). "Which wood are you stacking?" right after I'm parked, before the
@@ -132,8 +132,12 @@
    210 normal / about 180 secondary). A custom stop still asks after the final count, pre-selected from that answer; a
    package changed to custom asks it before the total; a package's payment page says the wood. "Not sure which wood?
    Call Bray." under every wood question (his number comes with the route from the Operator, never this file).
+   v101: 4.28.0 - cash-first-1 (owner Tue 2026-10-27: "We prefer cash. Cash, cash, cash"). The payment page says "Ask
+   for cash first. Venmo or Zelle only if they have no cash."; the door agenda adds "We prefer cash."; the ETA text says
+   "We prefer cash, paid to me once it's delivered." (no Zelle line); the thank-you names Zelle only when they did not
+   pay; the reviewed thank-you no longer carries Zelle; the Zelle code screen no longer says "NOT our phone number".
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v100';
+self.HSF_CACHE = 'hsf-driver-v101';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

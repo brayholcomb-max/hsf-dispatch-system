@@ -31,7 +31,7 @@
    NOTHING HERE IS EVER SENT AUTOMATICALLY. It prepares a draft. Lyle or Bray
    reads it, sends it from Messages, and taps I SENT THIS TEXT. */
 
-import { withZelleLine } from './zelle.mjs';
+import { withCashLine } from './zelle.mjs';
 import { clockWords } from './delivery-window.mjs';
 import { parseCommitment, commitmentInterval, finishLimit } from './commitments.mjs';
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
@@ -433,13 +433,13 @@ export function dayBeforeRouteText({
     driving = 'Your driver will arrive ' + between + ', and he\'ll ' + tell;
   }
 
-  /* WHERE ZELLE GOES (pay-wood-1, owner 2026-10-25): any text that says what they will pay says where Zelle goes, on
-     its own line. Our phone number can't receive Zelle. */
+  /* WE PREFER CASH (cash-first-1, owner 2026-10-27): any text that says what they will pay says "We prefer cash, paid
+     to your driver once it's delivered." on its own line, before the thanks. No Zelle: it is only a fallback. */
   const text = withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
     'We\'re looking forward to ' + getting + owed + '. ' + driving + ' ' +
     (changeLine && changeLine.enabled ? changeLine.text + ' ' : '') +
     'Thank you!');
-  return saysTotal || fillMySpace ? withZelleLine(text, 'Thank you!') : text;
+  return saysTotal || fillMySpace ? withCashLine(text, 'Thank you!') : text;
 }
 
 /* WHICH KIND OF UPDATE the changes call for: the customer's delivery is off (CANCEL), on another day

@@ -8,12 +8,16 @@
  *      (highschool.firewood@gmail.com)" (VERIFY_PAYMENT, extended, not a second card); a day unconfirmed it says it may
  *      have gone to the phone number, goes HIGH, and TODAY carries the resend text; cash keeps its old words;
  *   2. TODAY draws each Zelle check as its own card (never folded into the books card or the one money card);
- *   3. every customer text with payment information says "Zelle: highschool.firewood@gmail.com (our phone number can't
- *      receive Zelle)" on its own line (before the final thanks where the owner's shape ends with one): the confirmation, the day-before text, the driver's ETA and thank-you texts;
- *      no em dash in any of them, and the resend text is blank-line style;
- *   4. the Driver app: the Zelle code screen says "Send to highschool.firewood@gmail.com — NOT our phone number" with a
- *      copy button, the phone's Zelle recipient is always the email (an older phone's saved value is replaced), and
- *      Settings no longer says a mobile number may receive Zelle.
+ *   3. WE PREFER CASH (cash-first-1, owner Tue 2026-10-27, Operator 5.0H.151.0 / Driver 4.28.0 / v101): every customer
+ *      text with payment information leads with cash, "We prefer cash, paid to your driver once it's delivered.", on
+ *      its own line (before the final thanks where the owner's shape ends with one): the confirmation, the day-before
+ *      text and the driver's ETA text ("paid to me"). Zelle is offered only where cash did not happen: "We prefer cash.
+ *      If cash won't work, you can Zelle highschool.firewood@gmail.com." (the money follow-ups, a thank-you to a stop
+ *      that did not pay). Nothing says "our phone number can't receive Zelle"; no em dash, no curly quote, blank-line
+ *      style;
+ *   4. the Driver app: the payment page says to ask for cash first; the Zelle code screen says "Send to
+ *      highschool.firewood@gmail.com" with a copy button, the phone's Zelle recipient is always the email (an older
+ *      phone's saved value is replaced), and Settings says email only, never our phone number.
  *
  *   node tests/backend/zelle-check.test.mjs     (pure: no server)
  */
@@ -23,7 +27,7 @@ import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 import { freshDb, ins } from './_memory-db.mjs';
 import { deriveObligations } from '../../functions/_lib/obligations.mjs';
-import { zelleCheck, ZELLE_EMAIL, ZELLE_LINE, withZelleLine } from '../../functions/_lib/zelle.mjs';
+import { zelleCheck, ZELLE_EMAIL, CASH_LINE, ZELLE_FALLBACK, withCashLine, cashLine } from '../../functions/_lib/zelle.mjs';
 import { presentToday } from '../../functions/_lib/today-present.mjs';
 import { acknowledgmentText } from '../../functions/_lib/acknowledgment.mjs';
 import { dayBeforeRouteText } from '../../functions/_lib/day-before.mjs';
@@ -33,10 +37,14 @@ let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 500) : '')); } else { passes++; console.log('PASS ' + l); } };
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) === JSON.stringify(b), { expected: b });
 const EM = /—/;
+const CURLY = /[\u2018\u2019\u201C\u201D]/;
+const CANT = /can.t receive Zelle/i;
 
 console.log('\n== 1. the words ==');
 eq('the one Zelle ID', ZELLE_EMAIL, 'highschool.firewood@gmail.com');
-eq('the customer line, the owner\'s words', ZELLE_LINE, 'Zelle: highschool.firewood@gmail.com (our phone number can’t receive Zelle)');
+eq('the cash line, the owner\'s words', CASH_LINE, "We prefer cash, paid to your driver once it's delivered.");
+eq('  said by the driver himself', cashLine({ who: 'me' }), "We prefer cash, paid to me once it's delivered.");
+eq('the Zelle fallback leads with cash too', ZELLE_FALLBACK, "We prefer cash. If cash won't work, you can Zelle highschool.firewood@gmail.com.");
 {
   const z = zelleCheck({ name: 'Megan Whitfield', cents: 29500, hours: 2 });
   eq('fresh: Confirm Zelle from <full name> $X, check Chase', z.summary, 'Confirm Zelle from Megan Whitfield $295.00 — check Chase (highschool.firewood@gmail.com)');
@@ -44,12 +52,12 @@ eq('the customer line, the owner\'s words', ZELLE_LINE, 'Zelle: highschool.firew
   const l = zelleCheck({ name: 'Megan Whitfield', cents: 29500, hours: 25, greeting: 'Ms. Whitfield', sender: 'this is Lyle with High School Firewood.' });
   eq('a day unconfirmed: it may have gone to the phone number', l.summary,
     'Zelle from Megan Whitfield not confirmed for a day — it may have gone to the phone number. Ask them to resend to highschool.firewood@gmail.com');
-  ok('  the resend text greets, signs, says the email and the phone cannot receive Zelle', /^Hi Ms\. Whitfield, this is Lyle with High School Firewood\. /.test(l.text) &&
-    l.text.includes('resend it to highschool.firewood@gmail.com') && /phone number can’t receive Zelle/.test(l.text), l.text);
+  ok('  the resend text greets, signs, says the email, and never says "can\'t receive Zelle" (cash-first-1)', /^Hi Ms\. Whitfield, this is Lyle with High School Firewood\. /.test(l.text) &&
+    l.text.includes('resend it to highschool.firewood@gmail.com') && /Zelle sent to a phone number does not reach us/.test(l.text) && !CANT.test(l.text) && !CURLY.test(l.text), l.text);
   ok('  blank line between lines, no em dash (a customer text)', /\n\n/.test(l.text) && !/\n[^\n]/.test(l.text.replace(/\n\n/g, '')) && !EM.test(l.text), l.text);
   eq('no amount seen: the delivery\'s amount', zelleCheck({ name: 'A B', cents: null, amountCents: 18000, hours: 1 }).amount_text, '$180.00');
-  eq('withZelleLine adds it once, on its own line', withZelleLine(withZelleLine('Hi.')), 'Hi.\n\n' + ZELLE_LINE);
-  eq('  before the final thanks, so the thanks stays the last line', withZelleLine('Hi. See you then. Thank you!', 'Thank you!'), 'Hi. See you then.\n\n' + ZELLE_LINE + '\n\nThank you!');
+  eq('withCashLine adds it once, on its own line', withCashLine(withCashLine('Hi.')), 'Hi.\n\n' + CASH_LINE);
+  eq('  before the final thanks, so the thanks stays the last line', withCashLine('Hi. See you then. Thank you!', 'Thank you!'), 'Hi. See you then.\n\n' + CASH_LINE + '\n\nThank you!');
 }
 
 console.log('\n== 2. the Operator money check (VERIFY_PAYMENT, extended) ==');
@@ -120,29 +128,38 @@ console.log('\n== 3. TODAY draws each Zelle check on its own ==');
   ok('TODAY reads the Zelle entries and signs the resend text by whoever looks', /UPPER\(COALESCE\(re\.payment_method, ''\)\) = 'ZELLE'/.test(today) && /sender: senderPhrase\(actor\)/.test(today));
 }
 
-console.log('\n== 4. every customer text with payment information says where Zelle goes ==');
+console.log('\n== 4. every customer text with payment information leads with cash (cash-first-1) ==');
 {
   const conf = acknowledgmentText({ customer_name: 'Megan Whitfield', title: 'Ms.', planned_date: '2031-05-17', time_window: '8-12' }, { actor: 'OPERATOR' });
-  ok('the confirmation carries the Zelle line on its own line, and still ends with the thanks', conf.endsWith('\n\n' + ZELLE_LINE + '\n\nThanks again for choosing High School Firewood!') && !EM.test(conf), conf);
+  ok('the confirmation carries the cash line on its own line, and still ends with the thanks', conf.endsWith('\n\n' + CASH_LINE + '\n\nThanks again for choosing High School Firewood!') && !EM.test(conf), conf);
+  ok('  and no Zelle at all, no curly quote, under 600 characters', !/Zelle/.test(conf) && !CURLY.test(conf) && conf.length < 600, conf.length);
   const dbt = dayBeforeRouteText({ customerName: 'Megan Whitfield', customerTitle: 'Ms.', driverFirstName: 'Rhett', rangeStart: 540, rangeEnd: 690,
     actor: 'OPERATOR', when: 'tomorrow', what: 'Junior', totalCents: 29500 });
-  ok('the day-before text carries it before its final thanks', dbt.endsWith('\n\n' + ZELLE_LINE + '\n\nThank you!') && !EM.test(dbt), dbt);
+  ok('the day-before text carries it before its final thanks', dbt.endsWith('\n\n' + CASH_LINE + '\n\nThank you!') && !EM.test(dbt), dbt);
+  ok('  and no Zelle, under 600 characters', !/Zelle/.test(dbt) && dbt.length < 600, dbt.length);
   const free = dayBeforeRouteText({ customerName: 'Megan Whitfield', customerTitle: 'Ms.', driverFirstName: 'Rhett', rangeStart: 540, rangeEnd: 690,
     actor: 'OPERATOR', when: 'tomorrow', what: 'Junior', totalCents: 0 });
-  ok('  a delivery with nothing to pay does not', !free.includes('Zelle'), free);
+  ok('  a delivery with nothing to pay says nothing about paying', !free.includes('Zelle') && !free.includes('cash'), free);
+  const mt = await import('../../functions/_lib/money-texts.mjs');
+  const unpaid = mt.unpaidAfterDeliveryText({ greeting: 'Ms. Whitfield', actor: 'OPERATOR', driverFirst: 'Rhett', owedCents: 29500 });
+  ok('the unpaid text (they were not home): cash first, then Zelle as the fallback', unpaid.includes('\n\nYour total is $295. ' + ZELLE_FALLBACK + '\n\n') && !CANT.test(unpaid), unpaid);
 
   const ctx = { console };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx, { filename: 'sop-data.js' });
   const H = ctx.HSF, M = H.MESSAGES;
-  eq('the Driver app\'s copy of the line is the same', H.ZELLE_LINE, ZELLE_LINE);
-  const eta = M.preArrival({ partOfDay: 'morning', title: 'Ms.', name: 'Megan Whitfield', driver: 'Rhett', eta: '10:05 AM', zelle: true });
-  ok('the ETA text ends with it when they pay', eta.endsWith('\n\n' + ZELLE_LINE) && !EM.test(eta), eta);
-  ok('  and not on a stop with nothing to pay', !M.preArrival({ partOfDay: 'morning', name: 'Megan Whitfield', driver: 'Rhett', eta: '10:05 AM' }).includes('Zelle'));
-  ok('the thank-you draft carries it when they paid', M.thankYouDraft({ name: 'Megan Whitfield', zelle: true }).endsWith('\n\n' + ZELLE_LINE));
+  eq('the Driver app\'s copy of the line is the same', H.CASH_LINE, CASH_LINE);
+  eq('  and of the fallback', H.ZELLE_FALLBACK, ZELLE_FALLBACK);
+  ok('  no ZELLE_LINE any more', H.ZELLE_LINE === undefined);
+  const eta = M.preArrival({ partOfDay: 'morning', title: 'Ms.', name: 'Megan Whitfield', driver: 'Rhett', eta: '10:05 AM', pays: true });
+  ok('the ETA text ends with the cash line when they pay, said by the driver', eta.endsWith("\n\nWe prefer cash, paid to me once it's delivered.") && !EM.test(eta) && !/Zelle/.test(eta), eta);
+  ok('  and nothing about paying on a stop with nothing to pay', !/Zelle|cash/.test(M.preArrival({ partOfDay: 'morning', name: 'Megan Whitfield', driver: 'Rhett', eta: '10:05 AM' })));
+  ok('the thank-you draft names Zelle only when they did not pay', M.thankYouDraft({ name: 'Megan Whitfield', unpaid: true }).endsWith('\n\n' + ZELLE_FALLBACK) &&
+    !/Zelle/.test(M.thankYouDraft({ name: 'Megan Whitfield' })));
   const rev = M.reviewedThankYou({ name: 'Megan Whitfield' });
-  ok('the reviewed thank-you (it gives our phone number) carries it on its own line', rev.split('\n\n').indexOf(ZELLE_LINE) !== -1 && !EM.test(rev), rev);
+  ok('the reviewed thank-you no longer carries Zelle', !/Zelle/.test(rev) && rev.includes('(404) 698-1463') && !EM.test(rev), rev);
+  ok('the door agenda says we prefer cash', /we'll collect payment\. We prefer cash\./.test(M.agendaExample), M.agendaExample);
   const ref = (H.REFERENCE || []).map((r) => JSON.stringify(r.body)).join(' ');
   ok('the payment help says Zelle goes to the email, never our phone number', /ZELLE GOES TO highschool\.firewood@gmail\.com, NEVER OUR PHONE NUMBER/.test(ref));
 }
@@ -150,14 +167,17 @@ console.log('\n== 4. every customer text with payment information says where Zel
 console.log('\n== 5. the Driver app ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('the Zelle code screen: the email big, "NOT our phone number", a copy button', /class="paycode-email">' \+ esc\(zelleTo\)/.test(app) &&
-    /NOT our phone number\.<\/span><\/p>/.test(app) && /data-act="copy-zelle">Copy the email</.test(app));
+  ok('the Zelle code screen: the email big and a copy button, no "NOT our phone number" for the customer', /class="paycode-email">' \+ esc\(zelleTo\)/.test(app) &&
+    !/paycode-not/.test(app) && /data-act="copy-zelle">Copy the email</.test(app));
+  ok('the payment page: ask for cash first', /data-cash-first="1">Ask for cash first\. Venmo or Zelle only if they have no cash\.</.test(app));
+  ok('nothing in the Driver app says "can\'t receive Zelle"', !/can\\u2019t receive Zelle|can.t receive Zelle/.test(app) && !/can\\u2019t receive Zelle|can.t receive Zelle/.test(readFileSync(join(ROOT, 'sop-data.js'), 'utf8')));
   ok('the QR is the bank\'s own code for the email', /var img = zelle \? '\.\/assets\/img\/qr-zelle\.png'/.test(app));
   ok('the recipient is always the official email', /function zelleRecipient\(\) \{ return OFFICIAL_ZELLE_EMAIL; \}/.test(app) &&
     /if \(s\.zelleRecipient !== OFFICIAL_ZELLE_EMAIL\) \{ s\.zelleRecipient = OFFICIAL_ZELLE_EMAIL;/.test(app));
   ok('  no screen reads a saved recipient any more', !/settings\.zelleRecipient\)/.test(app) && !/esc\(settings\.zelleRecipient/.test(app));
-  ok('Settings never says a mobile number can receive Zelle', !/Email or U\.S\. mobile number/.test(app) && /Email only\. Our phone number can\\u2019t receive Zelle/.test(app));
-  ok('the ETA and thank-you texts are told when the stop pays', (app.match(/zelle: paymentDue\(s\)/g) || []).length === 2 && /SOP\.ZELLE_LINE \? '\\n\\n' \+ SOP\.ZELLE_LINE/.test(app));
+  ok('Settings never says a mobile number can receive Zelle', !/Email or U\.S\. mobile number/.test(app) && /Email only, never our phone number\./.test(app));
+  ok('the ETA text is told when the stop pays; the thank-you names Zelle only when unpaid', (app.match(/pays: paymentDue\(s\)/g) || []).length === 2 &&
+    /paymentDue\(s\) && r\.payMethod === 'UNPAID' && SOP\.ZELLE_FALLBACK/.test(app));
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

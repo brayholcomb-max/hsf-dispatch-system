@@ -212,7 +212,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.27.1';
+  var APP_BUILD = 'Driver build 4.28.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2289,7 +2289,7 @@
     { k: 'time', q: 'Did you open with: In order to make the best use of your time?' },
     { k: 'truck', q: 'Did you say you\u2019ll show them to the truck and talk a little about the wood?' },
     { k: 'where', q: 'Did you say they\u2019ll show you where they want the wood?' },
-    { k: 'payment', q: 'Did you say you\u2019ll do the stacking, and once they\u2019re 100% satisfied, you\u2019ll collect payment?', important: true },
+    { k: 'payment', q: 'Did you say you\u2019ll do the stacking, and once they\u2019re 100% satisfied, you\u2019ll collect payment, and we prefer cash?', important: true },
     { k: 'works', q: 'Did you ask: Does that work for you? Let me know if you have any questions.' }
   ];
   /* A stop that had the agenda ticked before the five points existed counts all five as said. */
@@ -2299,7 +2299,7 @@
   function agendaPointOn(f, k) { return agendaPointsLegacy(f) || !!f.checks['agenda_' + k]; }
   /* A TRIP AFTER WHICH ANOTHER TRIP OF THE ORDER COMES (release-c-1): nothing is collected on it, so point 4 and the
      example say payment is on the last trip. The last (paying) trip keeps the ordinary words. */
-  var AGENDA_PAY_LATER = 'Did you say payment is collected on the last trip, once everything is stacked and they\u2019re 100% satisfied?';
+  var AGENDA_PAY_LATER = 'Did you say payment is collected on the last trip, once everything is stacked and they\u2019re 100% satisfied, and we prefer cash?';
   var AGENDA_EXAMPLE_PAY = 'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment.';
   var AGENDA_EXAMPLE_PAY_LATER = 'I\'ll do the stacking, and we\'ll collect payment on the last trip, once everything is here and you\'re 100% satisfied.';
   function agendaPointsFor(s) {
@@ -3204,7 +3204,7 @@
           field('Operator phone number', textInput('settings.operatorPhone', s.operatorPhone, { type: 'tel', inputmode: 'tel' })) +
           '<div class="field" data-zelle-setting="1"><span class="field-label">HSF Zelle recipient</span>' +
             '<p class="rd-strong">' + esc(zelleRecipient()) + '</p>' +
-            '<p class="small muted">Email only. Our phone number can\u2019t receive Zelle. Shows as HIGH SCHOOL FIREWOOD LLC.</p></div>' +
+            '<p class="small muted">Email only, never our phone number. Shows as HIGH SCHOOL FIREWOOD LLC.</p></div>' +
           field('Venmo recipient name', textInput('settings.venmoHandle', s.venmoHandle, {})) +
           field('Google review link', textInput('settings.reviewLink', s.reviewLink, {})) +
           field('Load / return location', textInput('settings.loadLocation', s.loadLocation, {})) +
@@ -3755,7 +3755,7 @@
   function rdEtaTold(s) { return s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : ''; }
   function rdEtaDefault(s, told) {
     return SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
-      driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', zelle: paymentDue(s) });
+      driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', pays: paymentDue(s) });
   }
   function rdPromiseCall(s, told) {
     var breach = told ? promiseBreach(s, told) : null;
@@ -4411,7 +4411,7 @@
         (rdBreakdownWords(s) ? '<p class="paycode-sub">' + esc(rdBreakdownWords(s)) + '</p>' : '') +
         (zelle
           ? '<p class="paycode-zelle" data-zelle-to="' + esc(zelleTo) + '">Send to <b class="paycode-email">' + esc(zelleTo) +
-              '</b> <span class="paycode-not">\u2014 NOT our phone number.</span></p>' +
+              '</b></p>' +
             '<button type="button" class="btn btn--ghost paycode-copy" data-act="copy-zelle">Copy the email</button>'
           : '') +
         '<p class="paycode-handle" data-pay-code-handle="1">' + handle + '</p>' +
@@ -4483,6 +4483,8 @@
           ? '<div class="rd-list" data-pay-chosen="' + esc(chosen[0]) + '">' +
               rdRow('Paid: <b>' + esc(chosen[1]) + '</b>', 'pay-method-change', { id: s.id }, 'Change') + '</div>'
           : '<p class="rd-strong" style="margin-top:14px">How did ' + esc(first) + ' pay?</p>' +
+            /* WE PREFER CASH (cash-first-1, owner 2026-10-27): he asks for cash first; Venmo or Zelle only without it. */
+            '<p class="rd-sub" data-cash-first="1">Ask for cash first. Venmo or Zelle only if they have no cash.</p>' +
             '<div class="rd-choices">' + RD_PAY.map(function (p) {
               return rdChoice(p[1], 'pay-method', r.payMethod === p[0], { id: s.id, v: p[0] });
             }).join('') + '</div>',
@@ -5382,7 +5384,7 @@
     var text = '';
     if (told) {
       var def = SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
-        driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', zelle: paymentDue(s) });
+        driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', pays: paymentDue(s) });
       text = f.prearrivalText === null || f.prearrivalText.indexOf(fmtTime12(told)) === -1 ? def : f.prearrivalText;
     }
     return {
@@ -8710,8 +8712,10 @@
     }
     /* One enthusiastic closer — the only exclamation point we add. */
     parts.push('We appreciate your business and your support of our students!');
-    /* pay-wood-1: where Zelle goes, on its own line, whenever this stop had money to pay. */
-    return parts.join(' ') + (paymentDue(s) && SOP.ZELLE_LINE ? '\n\n' + SOP.ZELLE_LINE : '');
+    /* cash-first-1 (owner 2026-10-27): Zelle is said only where cash did not happen, a stop that pays and was not paid
+       at the door ("We prefer cash. If cash won't work, you can Zelle <email>."). A paid stop's thanks says nothing
+       about money. */
+    return parts.join(' ') + (paymentDue(s) && r.payMethod === 'UNPAID' && SOP.ZELLE_FALLBACK ? '\n\n' + SOP.ZELLE_FALLBACK : '');
   }
 
   function renderStepComplete(s) {
@@ -9067,7 +9071,7 @@
         '<h2 class="rd-sec">Zelle recipient</h2>',
         zelleRecipient()
           ? '<div class="rd-res-list"><div class="rd-res-row rd-res-row--text" data-res-zelle="1"><span class="rd-res-txt"><b>' +
-              esc(ZELLE_BUSINESS_NAME) + '</b><span class="rd-res-break">' + esc(zelleRecipient()) + '</span><span class="rd-res-break">NOT our phone number. Our phone number can\u2019t receive Zelle.</span></span></div></div>' +
+              esc(ZELLE_BUSINESS_NAME) + '</b><span class="rd-res-break">' + esc(zelleRecipient()) + '</span><span class="rd-res-break">Email only, never our phone number.</span></span></div></div>' +
             rdQuiet('Copy the Zelle recipient', 'copy-zelle')
           : '<p class="rd-sub">No Zelle recipient is set up on this phone. Never guess one.</p>',
         settings.reviewLink ? rdQuiet('Copy the review link', 'copy-reviewlink') : '',
@@ -9503,7 +9507,7 @@
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
           expectedHome: 'YES', payMethodKnown: 'ZELLE',
           placement: 'Beside the front porch steps.',
-          notes: 'PRACTICE: the customer wants to pay by Zelle. It goes to highschool.firewood@gmail.com, never our phone number (it can\u2019t receive Zelle). Confirm the recipient shows as HIGH SCHOOL FIREWOOD LLC, or, if you cannot confirm the payment completed, mark it UNPAID.'
+          notes: 'PRACTICE: the customer wants to pay by Zelle. It goes to highschool.firewood@gmail.com, never our phone number. Confirm the recipient shows as HIGH SCHOOL FIREWOOD LLC, or, if you cannot confirm the payment completed, mark it UNPAID.'
         });
       },
       checks: [

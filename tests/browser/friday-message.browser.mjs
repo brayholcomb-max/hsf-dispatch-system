@@ -242,7 +242,7 @@ try {
       ok('  gives a clock range', /between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)/.test(sheet.body),
          sheet.body);
       ok('  says the driver texts from the barn, and that it could change, in the owner\'s words',
-         /he'll text you an updated arrival time when he leaves with your order\. This could change, and we'll let you know if it does\.\n\nZelle: highschool\.firewood@gmail\.com \(our phone number can\u2019t receive Zelle\)\n\nThank you!$/.test(sheet.body), sheet.body);  /* pay-wood-1: where Zelle goes, before the thanks */
+         /he'll text you an updated arrival time when he leaves with your order\. This could change, and we'll let you know if it does\.\n\nWe prefer cash, paid to your driver once it's delivered\.\n\nThank you!$/.test(sheet.body), sheet.body);  /* pay-wood-1: where Zelle goes, before the thanks */
       /* THE WINDOW IN THE WORDS IS SHOWN BACK (FIELD RELIABILITY SPRINT 1), because it is the one
          I SENT IT records. */
       ok('  and the sheet shows the window it will record, read from the words',

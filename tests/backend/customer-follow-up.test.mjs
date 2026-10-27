@@ -177,7 +177,7 @@ console.log('\n== what came back is recorded, and read back ==');
   const f = await stateOf(db, raw, o);
   eq('the outcome is on the order', f.outcome, OUTCOMES.ALL_GOOD);
   eq('  in words a person reads', outcomeWords(f.outcome), 'They said it was fine.');
-  eq('  and no reply is not a failure', outcomeWords(OUTCOMES.NO_REPLY), 'No reply, which is normal.');
+  eq('  and no reply is not a failure, and ends it (no-reply-1)', outcomeWords(OUTCOMES.NO_REPLY), 'They did not respond. Nothing more is asked of them.');
   eq('  a problem is stated plainly', outcomeWords(OUTCOMES.PROBLEM), 'They reported a problem.');
 }
 
@@ -369,6 +369,39 @@ console.log('\n== the sequence (followup-seq-2, Lyle 2026-10-21): check in, wait
   comm(raw, skipped, 'REVIEW_ALREADY_REVIEWED', TODAY + 'T08:00:00.000Z', 'RECORDED');
   comm(raw, skipped, FOLLOW_UP_SKIPPED, TODAY + 'T08:10:00.000Z', 'SKIPPED_ALL', 'Skipped from Follow-up texts by Bray');
   eq('Skip (the whole delivery) passes step 3 over too', (await stateOf(db, raw, skipped, DAY7)).step, null);
+}
+
+console.log('\n== Did not respond (no-reply-1, Lyle 2026-10-27): its own answer, never Happy, and the end of the day-after ==');
+{
+  const { raw, db } = world();
+  const b = driver(raw, 'Bowman Jolliffe');
+  const CHECK_IN_AT = TODAY + 'T14:00:00.000Z';
+  const quiet = order(raw, { name: 'Nora Quiet' });
+  delivered(raw, quiet, b);
+  comm(raw, quiet, FOLLOW_UP_SENT, CHECK_IN_AT);
+  let f = await stateOf(db, raw, quiet, addDays(TODAY, 2));
+  eq('waiting for their answer first (step 2, no words)', [f.step, f.awaiting_answer, f.text], [STEPS.REVIEW_REQUEST, true, null]);
+  comm(raw, quiet, OUTCOMES.NO_REPLY, addDays(TODAY, 2) + 'T15:00:00.000Z', 'SENT');
+  f = await stateOf(db, raw, quiet, addDays(TODAY, 2));
+  eq('Did not respond: recorded as no reply, not Happy', [f.outcome, f.happy], [OUTCOMES.NO_REPLY, false]);
+  eq('  nothing is owed: no step, no words, held as NO_REPLY', [f.step, f.text, f.hold, f.awaiting_answer], [null, null, 'NO_REPLY', false]);
+  for (const d of [addDays(TODAY, 3), addDays(TODAY, 7), addDays(TODAY, 8), addDays(TODAY, 20)]) {
+    const g = await stateOf(db, raw, quiet, d);
+    ok('  never asked again, not the review and not the share ask (' + d + ')', g.step === null && g.hold === 'NO_REPLY' && !g.referral.share_due && g.referral.stage === null, [g.step, g.hold, g.referral.stage]);
+  }
+  const q = await followUpQueue(db, { today: addDays(TODAY, 3), actor: 'BRAY' });
+  ok('  off the queue (TODAY and Follow-up texts read it)', !q.items.some((i) => i.order_id === quiet), q.items.map((i) => i.order_id));
+  ok('  and not on the waiting-for-an-answer list either', !(q.awaiting_reply || []).some((a) => a.order_id === quiet), q.awaiting_reply);
+  /* A review that shows up later does not bring the card back by itself. */
+  ins(raw, 'review_events', { id: 'rev_nq', source: 'GOOGLE', rating: 5, review_date: addDays(TODAY, 4), imported_at: ts });
+  ins(raw, 'review_matches', { id: 'rm_nq', review_event_id: 'rev_nq', order_id: quiet, status: 'MATCHED', confidence: 'OPERATOR_CONFIRMED', created_at: ts });
+  eq('  a review matched later does not bring the card back', [(await stateOf(db, raw, quiet, addDays(TODAY, 9))).step, (await stateOf(db, raw, quiet, addDays(TODAY, 9))).hold], [null, 'NO_REPLY']);
+  /* Happy is still Happy: the review ask is unchanged for a customer who answered. */
+  const glad = order(raw, { name: 'Gina Glad' });
+  delivered(raw, glad, b);
+  comm(raw, glad, FOLLOW_UP_SENT, CHECK_IN_AT);
+  comm(raw, glad, OUTCOMES.ALL_GOOD, addDays(TODAY, 1) + 'T15:00:00.000Z', 'SENT');
+  eq('Happy still brings the review ask', (await stateOf(db, raw, glad, addDays(TODAY, 1))).step, STEPS.REVIEW_REQUEST);
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

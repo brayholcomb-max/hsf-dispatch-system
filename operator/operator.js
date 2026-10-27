@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.150.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.151.0';
 
   var state = {
     screen: 'today',
@@ -5732,7 +5732,10 @@
        Step 2 of 3: ask for a review   WAITING FOR THEIR ANSWER until they reply, however late: How did they answer?
                                        Happy -> ALL_GOOD, then the review ask (Text / Copy text / I sent it,
                                        REVIEW_REQUEST_SENT). Problem -> PROBLEM (service recovery). Already left a review ->
-                                       ALREADY_REVIEWED, and no text at all (Lyle thanks them in his Google reply).
+                                       ALREADY_REVIEWED, and no text at all (Lyle thanks them in his Google reply). Did not
+                                       respond -> NO_REPLY (no-reply-1, Lyle 2026-10-27): its own answer, never Happy, and
+                                       the customer is off the day-after for good (no review ask, no share ask, never back
+                                       on TODAY or Follow-up texts).
        Step 3 of 3: one week later     seven days after the check-in, after Happy or a review (never after a problem, once
                                        a season): the share ask; then "Who did you share it with?" -> Referral leads.
      A REVIEW ON FILE for this delivery (matched to it, marked, or told to the driver) shows "Left a review ✓" and no ask.
@@ -5754,7 +5757,8 @@
     DECLINED_IN_PERSON: 'They told the driver they would rather not leave a review.',
     SKIPPED: 'The follow-up was skipped.',
     ASKED_TO_SHARE: 'Asked them to share.',
-    PROBLEM: 'They reported a problem, so they are not asked to share.'
+    PROBLEM: 'They reported a problem, so they are not asked to share.',
+    NO_REPLY: 'They did not respond. Nothing more is asked of them.'
   };
   /* THREE STEPS (followup-seq-2, Lyle 2026-10-21): check in; when they answer happily, ask for a review; one week later,
      ask them to share. */
@@ -5897,13 +5901,15 @@
       return { name: n ? String(n.value || '').trim() : '', phone: ph ? String(ph.value || '').trim() : '' };
     });
   }
-  /* Step 2's question: three ordinary answers, none of them the main button. */
+  /* Step 2's question: four ordinary answers, none of them the main button. DID NOT RESPOND (no-reply-1, Lyle
+     2026-10-27) is the honest answer for silence: it records that, never Happy, and takes them off the list for good. */
   function ccAnswerHtml(m) {
     return '<p class="cc-q" id="ccQuestion">How did they answer?</p>' +
       '<div class="cc-answers">' +
         '<button type="button" class="btn-quiet2" data-act="cc-happy" data-order="' + esc(m.order_id) + '">Happy</button>' +
         '<button type="button" class="btn-quiet2" data-act="cc-problem" data-order="' + esc(m.order_id) + '">Problem</button>' +
         '<button type="button" class="btn-quiet2" data-act="cc-reviewed" data-order="' + esc(m.order_id) + '">Already left a review</button>' +
+        '<button type="button" class="btn-quiet2" data-act="cc-noreply" data-order="' + esc(m.order_id) + '">Did not respond</button>' +
       '</div>';
   }
   /* "They left a review" and the quiet link to look, wherever a review could still be asked for. */
@@ -6020,6 +6026,14 @@
     }
     if (act === 'cc-problem') {
       ccPost(orderId, { outcome: 'PROBLEM' }).then(function () { return ccAfter(orderId, 'Recorded. It is on TODAY as something to fix', inRun, true); }).catch(fail);
+      return true;
+    }
+    if (act === 'cc-noreply') {
+      /* DID NOT RESPOND (no-reply-1): recorded as no reply, and the day-after for this delivery is over. */
+      ccPost(orderId, { outcome: 'NO_REPLY' }).then(function () {
+        if (state.screen === 'messages') loadMessages();
+        return ccAfter(orderId, 'Recorded. They are off the follow-up list', inRun, true);
+      }).catch(fail);
       return true;
     }
     if (act === 'cc-noanswer') {
@@ -8194,8 +8208,9 @@
       /* WAITING FOR THEIR ANSWER (followup-seq-2): the review ask goes only after a happy answer. */
       actions = '<p class="da-q" id="daQuestion"><strong>How did they answer?</strong></p>' +
         '<div class="rowcard-actions da-actions" data-da-waiting="1">' +
-        quiet('da-happy', 'HAPPY') + quiet('da-issue', 'PROBLEM') + quiet('da-reviewed', 'ALREADY LEFT A REVIEW') + '</div>' +
-        '<p class="sub">Waiting for their answer to the check-in. They stay here until they answer.</p>';
+        quiet('da-happy', 'HAPPY') + quiet('da-issue', 'PROBLEM') + quiet('da-reviewed', 'ALREADY LEFT A REVIEW') +
+        quiet('da-noreply', 'DID NOT RESPOND') + '</div>' +
+        '<p class="sub">Waiting for their answer to the check-in. DID NOT RESPOND takes them off this list for good.</p>';
     } else if (step === 'REVIEW_REQUEST' && it.link_already_sent) {
       /* THE DRIVER ALREADY TEXTED THE LINK: nothing to send, so no TEXT IT and no I SENT IT. The context line above says
          who sent it and when; the only two things left to record are whether they reviewed, or to hold it. */
@@ -8292,6 +8307,13 @@
         .catch(function (e) { toast('Not recorded: ' + e.message); });
       return true;
     }
+    if (act === 'da-noreply') {
+      /* DID NOT RESPOND (no-reply-1): no reply, recorded honestly; the day-after for this delivery is over. */
+      api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, outcome: 'NO_REPLY' } })
+        .then(function () { return daAfter(it, 'Recorded. They are off the follow-up list', false); })
+        .catch(function (e) { toast('Not recorded: ' + e.message); });
+      return true;
+    }
     if (act === 'da-reviewed') {
       /* They have already reviewed us: no text (Lyle thanks them in his Google reply); a week after the check-in, step 3. */
       api('/operator/comms', { method: 'POST', body: { order_id: it.order_id, review: 'ALREADY_REVIEWED' } })
@@ -8323,7 +8345,7 @@
           '<div class="rowcard-actions">' +
             outcomeBtn(a.order_id, 'ALL_GOOD', 'ALL GOOD') +
             outcomeBtn(a.order_id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
-            outcomeBtn(a.order_id, 'NO_REPLY', 'NO REPLY') +
+            outcomeBtn(a.order_id, 'NO_REPLY', 'DID NOT RESPOND') +
           '</div>' +
         '</div>';
       }).join('');
@@ -8338,7 +8360,7 @@
   function outcomeWords(type) {
     if (type === 'FOLLOW_UP_ALL_GOOD') return 'They said it was fine.';
     if (type === 'FOLLOW_UP_PROBLEM') return 'They reported a problem.';
-    if (type === 'FOLLOW_UP_NO_REPLY') return 'No reply — which is normal.';
+    if (type === 'FOLLOW_UP_NO_REPLY') return 'They did not respond. Nothing more is asked of them.';
     return 'Recorded.';
   }
 
@@ -8432,7 +8454,7 @@
                   '<div class="rowcard-actions" style="margin-top:8px">' +
                     outcomeBtn(o.id, 'ALL_GOOD', 'ALL GOOD') +
                     outcomeBtn(o.id, 'PROBLEM', 'CUSTOMER HAS AN ISSUE') +
-                    outcomeBtn(o.id, 'NO_REPLY', 'NO REPLY') +
+                    outcomeBtn(o.id, 'NO_REPLY', 'DID NOT RESPOND') +
                   '</div>')
             : '<strong>' + (fu.step === 'THANK_YOU' ? 'A thank-you is owed'
               : fu.step === 'REFERRAL_ASK' ? 'One week later: ask them to share' : (fu.step === 'REVIEW_REQUEST' && fu.awaiting_answer ? 'Waiting for their answer'
@@ -13549,7 +13571,8 @@
       return api('/operator/comms', { method: 'POST',
         body: { order_id: id, outcome: outcome } })
         .then(function () {
-          toast(outcome === 'PROBLEM' ? 'Recorded. It is on TODAY as something to fix' : 'Recorded');
+          toast(outcome === 'PROBLEM' ? 'Recorded. It is on TODAY as something to fix'
+            : (outcome === 'NO_REPLY' ? 'Recorded. They are off the follow-up list' : 'Recorded'));
           if (document.getElementById('opSheet')) closeSheet();
           if (state.screen === 'today') renderToday();
           if (state.screen === 'messages') loadMessages();
@@ -21404,7 +21427,7 @@
       /* TALL ENOUGH TO READ THE WHOLE THING (5.0H.67). At six rows the Friday
          message clipped its own last line, and the screen directly above it
          says "Read it before you send it." A person cannot check a sentence
-         they have to scroll a textarea to see. pay-wood-1: the Zelle line adds two lines of its own, so 13. */
+         they have to scroll a textarea to see. cash-first-1: the cash line adds two lines of its own, so 13. */
       '<textarea id="msgText" rows="13" style="width:100%;font:inherit;padding:10px">' +
         esc(variants.length ? variants[0].text : (row.suggested_text || '')) + '</textarea>' +
 

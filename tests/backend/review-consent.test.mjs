@@ -96,11 +96,14 @@ console.log('\n== 13-16. what opens the request is the work, never the words =='
   /* A customer who said nothing at all. */
   const { db } = world();
   await say(db, FOLLOW_UP_SENT);
-  await say(db, OUTCOMES.NO_REPLY);
   /* followup-seq-2 (Lyle 2026-10-21): the review ask goes only after a happy answer; until then they WAIT on the list. */
-  const quiet = await stateOf(db);
-  eq('13. a customer who never replied waits for their answer: still listed, no review words', [quiet.step, quiet.awaiting_answer, quiet.text],
+  const waiting = await stateOf(db);
+  eq('13. a customer who has not answered yet waits for their answer: still listed, no review words', [waiting.step, waiting.awaiting_answer, waiting.text],
     [STEPS.REVIEW_REQUEST, true, null]);
+  /* no-reply-1 (Lyle 2026-10-27): "Did not respond" ends it: no review ask, off the list for good. */
+  await say(db, OUTCOMES.NO_REPLY);
+  const quiet = await stateOf(db);
+  eq('    Did not respond: off the list for good, no review words', [quiet.step, quiet.hold, quiet.text], [null, 'NO_REPLY', null]);
 
   /* A customer who reported a problem: the request waits on the work, not on the mood. */
   const { raw: raw2, db: db2 } = world();

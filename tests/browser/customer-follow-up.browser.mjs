@@ -264,7 +264,7 @@ ok('the order sheet offers the three answers',
 {
   const labels = await js(`Array.prototype.map.call(
     document.querySelectorAll('#sheetBody [data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
-  ok('  including no reply, which is not a failure, and the problem named for what it does', /NO REPLY/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels), labels);
+  ok('  including Did not respond, which is not a failure, and the problem named for what it does', /DID NOT RESPOND/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels), labels);
   await chrome.screenshot('follow-up-outcome-390');
   await js(`document.querySelector('#sheetBody [data-act="followup-outcome"][data-outcome="PROBLEM"]').click()`);
   await wait(2500);

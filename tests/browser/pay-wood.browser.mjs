@@ -5,9 +5,10 @@
  *
  *   ZELLE  customers sent Zelle to our texting number, which Chase refuses (a VoIP line): pending, then cancelled after
  *          14 days. The Zelle code screen is the bank's QR for highschool.firewood@gmail.com, the amount, and under it
- *          "Send to highschool.firewood@gmail.com — NOT our phone number" with the email big and a copy button. No phone
- *          number anywhere on it. The ETA text he sends carries "Zelle: highschool.firewood@gmail.com (our phone number
- *          can't receive Zelle)" on its own line.
+ *          "Send to highschool.firewood@gmail.com" with the email big and a copy button. No phone number anywhere on it.
+ *          cash-first-1 (owner Tue 2026-10-27, Driver 4.28.0 / v101): the payment page says "Ask for cash first. Venmo or
+ *          Zelle only if they have no cash." and the ETA text he sends carries "We prefer cash, paid to me once it's
+ *          delivered." on its own line, no Zelle.
  *   WOOD   on a custom order, after he enters the final count and BEFORE the total, one required question: "Which wood
  *          did you stack?" Normal wood / Secondary wood (bigger pieces), the truck's wood pre-selected, no dollar amount,
  *          nothing final until he taps. The payment screen then shows the total in that wood's curve and "Priced at the
@@ -126,11 +127,12 @@ try {
 
   console.log('\n== ZELLE: the code screen ==');
   const eta = String(await js(`(function(){ var s = ${findStop(ZELLE_ORDER)}; return HSF.MESSAGES.preArrival({ partOfDay: 'morning', title: s.title, name: s.name,
-    driver: 'Tyler', eta: '10:05 AM', zelle: true }); })()`));
-  ok('the ETA text says where Zelle goes, on its own line', /\n\nZelle: highschool\.firewood@gmail\.com \(our phone number can’t receive Zelle\)$/.test(eta), eta);
+    driver: 'Tyler', eta: '10:05 AM', pays: true }); })()`));
+  ok('cash-first-1: the ETA text says we prefer cash, on its own line, and nothing about Zelle', /\n\nWe prefer cash, paid to me once it's delivered\.$/.test(eta) && !/Zelle/.test(eta), eta);
   eq('Daniel Prescott is at payment', await atStep(ZELLE_ORDER, 'payment', `['delivered','neat','cleanup','photo','shown'].forEach(function (k) { s.flow.checks[k] = true; });
     s.flow.loads[0] = [210]; s.flow.visual = { 0: 'MATCHES' }; s.flow.photoSent = true;`), 'OK');
   await sleep(700);
+  ok('cash-first-1: the payment page tells him to ask for cash first', /Ask for cash first\. Venmo or Zelle only if they have no cash\./.test(await screenText()));
   eq('he taps Zelle', await click('[data-act="pay-method"][data-v="ZELLE"]'), 'OK');
   await sleep(900);
   const code = JSON.parse(String(await js(`JSON.stringify((function(){ var c = document.querySelector('[data-pay-code="ZELLE"]'); if (!c) return null;
@@ -142,7 +144,7 @@ try {
       copyH: br ? Math.round(br.height) : 0, copyText: b && b.textContent, text: c.innerText,
       buttons: Array.prototype.map.call(c.querySelectorAll('button'), function (x) { return x.textContent.trim(); }), sideways: document.documentElement.scrollWidth > innerWidth + 1 }; })())`)));
   ok('the Zelle code is up, full screen, the QR loaded', !!code && code.full && code.qrOk && code.qrSrc === './assets/img/qr-zelle.png', code);
-  eq('  under it: Send to highschool.firewood@gmail.com — NOT our phone number.', code && code.line, 'Send to highschool.firewood@gmail.com — NOT our phone number.');
+  eq('  under it: Send to highschool.firewood@gmail.com (cash-first-1: no "NOT our phone number" for the customer)', code && code.line, 'Send to highschool.firewood@gmail.com');
   ok('  the email itself big (20 px or more at 390) and on one line', !!code && code.email === 'highschool.firewood@gmail.com' && code.emailPx >= 20 && code.emailLines === 1, code);
   ok('  a copy button, a full tap target', !!code && code.copyText === 'Copy the email' && code.copyH >= 44, code);
   ok('  no phone number anywhere on it', !!code && !/\(?404\)?[ -.]?698|698-1463|\d{3}[ -.]\d{4}/.test(code.text), code && code.text);

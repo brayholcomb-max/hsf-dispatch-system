@@ -83,8 +83,9 @@ console.log('\n== 3-5. what the answer does ==');
   await recordCommunication(db2, { orderId: 'ord_1', type: 'FOLLOW_UP_SENT', channel: 'SMS', actorId: 'BRAY' });
   await recordCommunication(db2, { orderId: 'ord_1', type: OUTCOMES.NO_REPLY, channel: 'SMS', actorId: 'BRAY' });
   const r2 = await followUpFor(db2, await order(db2), { today: TODAY, actor: 'OPERATOR' });
-  ok('5. a customer who said nothing is exactly as eligible as one who was pleased (A)',
-    r2.step === STEPS.REVIEW_REQUEST, r2.hold);
+  /* no-reply-1 (Lyle 2026-10-27): "Did not respond" is its own answer and ends the day-after; no review ask. */
+  ok('5. a customer recorded as Did not respond is not asked for a review, and opens nothing',
+    r2.step === null && r2.hold === 'NO_REPLY', r2.hold);
 }
 
 console.log('\n== 6-8. a reported problem becomes a case that can be finished ==');

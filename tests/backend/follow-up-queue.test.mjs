@@ -213,10 +213,13 @@ console.log('\n== sentiment never decides who may be asked for a review ==');
   comm(raw, quiet, FOLLOW_UP_SENT); comm(raw, quiet, OUTCOMES.NO_REPLY);
   comm(raw, cross, FOLLOW_UP_SENT); comm(raw, cross, OUTCOMES.PROBLEM);
   recovery(raw, cross, 'FULFILLED');   // the cross customer's issue was raised and then RESOLVED
-  for (const [label, id] of [['a happy one', happy], ['a silent one', quiet], ['an unhappy one whose issue was fixed', cross]]) {
+  for (const [label, id] of [['a happy one', happy], ['an unhappy one whose issue was fixed', cross]]) {
     const r = await stateOf(db, raw, id);
     ok(label + ' may be asked, on the same terms', r.step === STEPS.REVIEW_REQUEST, { label, hold: r.hold });
   }
+  /* no-reply-1 (Lyle 2026-10-27): Did not respond is not a mood, it is silence, and it ends the day-after. */
+  const rq = await stateOf(db, raw, quiet);
+  ok('a silent one (Did not respond) is off the list for good', rq.step === null && rq.hold === 'NO_REPLY', { hold: rq.hold });
 }
 
 console.log('\n== no reply is normal and is never a service failure ==');

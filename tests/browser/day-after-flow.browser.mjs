@@ -398,7 +398,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   {
     const mm = JSON.parse(await js(MEASURE));
     /* followup-seq-2: still waiting for her answer; the driver's link means there is never a second ask to send. */
-    eq('  the only buttons are the three answers (no TEXT IT, no I SENT IT)', mm.buttons.filter((b) => b.act !== 'da-viewall').map((b) => b.text), ['HAPPY', 'PROBLEM', 'ALREADY LEFT A REVIEW']);
+    eq('  the only buttons are the four answers (no TEXT IT, no I SENT IT; no-reply-1 adds DID NOT RESPOND)', mm.buttons.filter((b) => b.act !== 'da-viewall').map((b) => b.text), ['HAPPY', 'PROBLEM', 'ALREADY LEFT A REVIEW', 'DID NOT RESPOND']);
     eq('  the context line is on the screen', await js(`(document.getElementById('daCtx')||{}).innerText||''`), 'Review link already sent by Maximilian on ' + WEEKDAY2 + '.');
     ok('  and no words to send are shown', (await js(`!document.getElementById('daText')`)) === true);
     GEOMETRY(mm, '390px review link already sent');

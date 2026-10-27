@@ -108,11 +108,11 @@ ok('"everything was fine" settles the check-in and nothing else (the review requ
 ok('  the same delivery\'s next step is the neutral review request, with the one link',
   (await followUp(HAPPY)).step === 'REVIEW_REQUEST' && /g\.page\/r\/CfjM3MezTkQxEBM\/review/.test((await followUp(HAPPY)).text || ''));
 
-/* A customer who never replied is offered it just the same. */
+/* no-reply-1 (Lyle 2026-10-27): Did not respond is its own answer and ends the day-after: no review ask. */
 await call('/api/operator/comms', { body: { order_id: UNHAPPY, type: 'FOLLOW_UP_SENT', confirm_sent: true } });
 const noReply = await call('/api/operator/comms', { body: { order_id: UNHAPPY, outcome: 'NO_REPLY' } });
-ok('a customer who said nothing is offered the same request (no review gating)',
-  noReply.status === 200 && (await followUp(UNHAPPY)).step === 'REVIEW_REQUEST', noReply.data);
+ok('a customer recorded as Did not respond is not asked for a review',
+  noReply.status === 200 && noReply.data.ends_day_after === true && (await followUp(UNHAPPY)).step === null, noReply.data);
 
 /* One customer has been texted and nobody has recorded what they said: that is the state the
    queue offers the three answers for. */
@@ -193,7 +193,7 @@ if (queueOpen) {
   await fitsAll(lyle, 'customer-messages');
   /* The three answers a person can record. */
   const labels = await lyle.eval(`Array.prototype.map.call(document.querySelectorAll('[data-act="followup-outcome"]'), function(b){return b.textContent;}).join('|')`);
-  ok('  the three answers are offered together, the middle one named for what it does', /ALL GOOD/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels) && /NO REPLY/.test(labels), labels);
+  ok('  the three answers are offered together, the middle one named for what it does', /ALL GOOD/.test(labels) && /CUSTOMER HAS AN ISSUE/.test(labels) && /DID NOT RESPOND/.test(labels), labels);
   await lyle.screenshot('cl1-outcome-buttons-390');
   await lyle.eval(`(function(){var b=Array.prototype.find.call(
     document.querySelectorAll('[data-act="followup-outcome"][data-id="${ANSWERING}"]'),

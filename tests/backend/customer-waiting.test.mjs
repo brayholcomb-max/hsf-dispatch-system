@@ -32,9 +32,10 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 600) : '')); } else { passes++; console.log('PASS ' + l); } };
-/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says we prefer cash (cash-first-1, 2026-10-27), on its own line before the final
    thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
-const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+/* cash-first-1 (owner 2026-10-27): the payment line every confirmation and day-before text carries is cash first. */
+const ZELLE_LINE_T = 'We prefer cash, paid to your driver once it\'s delivered.';
 const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
 const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(noZ(a)) === JSON.stringify(noZ(b)), { expected: b });
 

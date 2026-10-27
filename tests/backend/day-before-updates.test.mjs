@@ -123,9 +123,9 @@ eq('all four are due a Friday text', cards.length, 4);
     ok('  "appointment", because their notes say so, and the hole is named',
        /We know you have an appointment from 10:00 AM to 11:00 AM, so we will (make sure to get there after it|be there before it), between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM)\./.test(c.suggested_text), c.suggested_text);
     ok('  and no bare "arriving between"', !/arriving between/.test(c.suggested_text), c.suggested_text);
-    /* pay-wood-1: where Zelle goes sits on its own line between the change line and the thanks. */
-    ok('  the change line is on (owner 2026-10-16), then where Zelle goes, and the text ends with the thanks',
-      /This could change, and we'll let you know if it does\.\n\nZelle: highschool\.firewood@gmail\.com \(our phone number can\u2019t receive Zelle\)\n\nThank you!$/.test(c.suggested_text), c.suggested_text);
+    /* cash-first-1 (owner 2026-10-27): the cash line sits on its own line between the change line and the thanks. */
+    ok('  the change line is on (owner 2026-10-16), then we prefer cash, and the text ends with the thanks',
+      /This could change, and we'll let you know if it does\.\n\nWe prefer cash, paid to your driver once it's delivered\.\n\nThank you!$/.test(c.suggested_text), c.suggested_text);
     ok('  the card\'s own range is the one promised (11:00 on the far side of the hole)',
        (/after it/.test(c.suggested_text) ? c.range_start_min >= 660 : c.range_end_min <= 600), [c.range_start_min, c.range_end_min]);
   }

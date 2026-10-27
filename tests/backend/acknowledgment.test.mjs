@@ -22,9 +22,10 @@ function ok(label, cond, extra) {
   if (!cond) { failures++; console.log('FAIL ' + label + (extra !== undefined ? '  ' + JSON.stringify(extra) : '')); }
   else { passes++; console.log('PASS ' + label); }
 }
-/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says where Zelle goes, on its own line before the final
+/* pay-wood-1 (owner 2026-10-25): a text that says what they pay says we prefer cash (cash-first-1, 2026-10-27), on its own line before the final
    thanks. The owner's wording checks below compare the words around it (noZ); zelle-check.test.mjs holds the line itself. */
-const ZELLE_LINE_T = 'Zelle: highschool.firewood@gmail.com (our phone number can\u2019t receive Zelle)';
+/* cash-first-1 (owner 2026-10-27): the payment line every confirmation and day-before text carries is cash first. */
+const ZELLE_LINE_T = 'We prefer cash, paid to your driver once it\'s delivered.';
 const noZ = (t) => typeof t === 'string' ? t.split('\n\n' + ZELLE_LINE_T + '\n\n').join(' ').split('\n\n' + ZELLE_LINE_T).join('') : t;
 function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), noZ(a) === noZ(b), { expected: b }); }
 

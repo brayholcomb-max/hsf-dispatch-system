@@ -177,8 +177,8 @@ try {
       /^Waiting for their answer \\(check-in sent /.test((document.getElementById('ccWaiting')||{}).textContent||'') && !!document.getElementById('ccQuestion'); })()`, 20000),
     JSON.parse(await js(PAGE)));
   let pg = JSON.parse(await js(PAGE));
-  eq('  the three answers, and Next customer as the one main button', [await js(`[].map.call(document.querySelectorAll('#todayRunPg .cc-answers button'), function (b) { return b.textContent; })`), pg.mains, pg.buttons[pg.buttons.length - 1]],
-    [['Happy', 'Problem', 'Already left a review'], 1, 'Next customer']);
+  eq('  the four answers (no-reply-1 adds Did not respond), and Next customer as the one main button', [await js(`[].map.call(document.querySelectorAll('#todayRunPg .cc-answers button'), function (b) { return b.textContent; })`), pg.mains, pg.buttons[pg.buttons.length - 1]],
+    [['Happy', 'Problem', 'Already left a review', 'Did not respond'], 1, 'Next customer']);
   eq('  no review words yet', pg.words, '');
   await measureBoth('the waiting page');
   await js(`(function(){ ${quietToast} window.scrollTo(0,0); return 1; })()`);

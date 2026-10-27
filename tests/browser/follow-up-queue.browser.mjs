@@ -337,31 +337,45 @@ ok('SKIP asks for a reason', await waitFor(`document.getElementById('fuSkipWhy')
 }
 await chrome.screenshot('fq-queue-after-390');
 
-/* ------------------------------------------- no reply is normal, and creates nothing */
+/* ------------------------------------------- no reply is normal, creates nothing, and ends the day-after (no-reply-1) */
 {
   const quiet = orderIds[1];
   const before = await call('/api/operator/back-office');
   const openBefore = (before.data && before.data.service_recovery_open) || 0;
   await call('/api/operator/comms', { body: { order_id: quiet, type: 'FOLLOW_UP_SENT',
     body_text: 'x', confirm_sent: true, channel: 'SMS' } });
-  const said = await call('/api/operator/comms', { body: { order_id: quiet, outcome: 'NO_REPLY' } });
-  ok('NO REPLY is recorded', said.status === 200, said.data);
-  const after = await call('/api/operator/back-office');
-  ok('  and creates nothing to fix — silence is not a service failure',
-     ((after.data && after.data.service_recovery_open) || 0) === openBefore,
-     { before: openBefore, after: after.data && after.data.service_recovery_open });
-  const d = await call('/api/operator/orders/' + quiet);
-  ok('  it is simply what happened', d.data.follow_up.outcome === 'FOLLOW_UP_NO_REPLY',
-     d.data.follow_up);
-  /* followup-seq-2 (Lyle 2026-10-21): no reply yet is still waiting; the review ask goes only after a happy answer. */
-  ok('  and the customer stays on the list, waiting for their answer, with no review words',
-     d.data.follow_up.step === 'REVIEW_REQUEST' && d.data.follow_up.awaiting_answer === true && !d.data.follow_up.text, d.data.follow_up);
+  const d0 = await call('/api/operator/orders/' + quiet);
+  /* followup-seq-2 (Lyle 2026-10-21): not answered yet is still waiting; the review ask goes only after a happy answer. */
+  ok('the customer waits on the list for their answer, with no review words',
+     d0.data.follow_up.step === 'REVIEW_REQUEST' && d0.data.follow_up.awaiting_answer === true && !d0.data.follow_up.text, d0.data.follow_up);
   await js(`window.__hsfOpenPath('follow', ${JSON.stringify(quiet)}); 1`);
   ok('  on the Follow-up texts page: Step 2 of 3, Waiting for their answer, How did they answer?',
     await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run[data-run="follow"]'); return p && p.getAttribute('data-order') === ${JSON.stringify(quiet)} &&
       p.getAttribute('data-kind') === 'answer' && (document.getElementById('ccStep')||{}).textContent === 'Step 2 of 3: ask for a review' &&
       !!document.getElementById('ccQuestion') && !!document.getElementById('ccWaiting') && !document.getElementById('runText'); })()`, 20000),
     await js(`(document.querySelector('#todayRunPg .run')||{}).innerText||''`));
+  /* no-reply-1 (Lyle 2026-10-27): DID NOT RESPOND is one of the answers, an ordinary button, not the main one. */
+  {
+    const answers = await js(`[].map.call(document.querySelectorAll('#todayRunPg .cc-answers button'), function (b) { return b.textContent; })`);
+    ok('  the four answers: Happy, Problem, Already left a review, Did not respond',
+      JSON.stringify(answers) === JSON.stringify(['Happy', 'Problem', 'Already left a review', 'Did not respond']), answers);
+  }
+  await chrome.screenshot('fq-did-not-respond-390');
+  await js(`document.querySelector('#todayRunPg [data-act="cc-noreply"][data-order=${JSON.stringify(quiet)}]').click(); 1`);
+  let d = null;
+  for (let i = 0; i < 60; i++) { d = await call('/api/operator/orders/' + quiet); if (d.data && d.data.follow_up && d.data.follow_up.outcome) break; await wait(300); }
+  ok('Did not respond is recorded as no reply, never Happy', d.data.follow_up.outcome === 'FOLLOW_UP_NO_REPLY' && d.data.follow_up.happy === false, d.data.follow_up);
+  const after = await call('/api/operator/back-office');
+  ok('  and creates nothing to fix: silence is not a service failure',
+     ((after.data && after.data.service_recovery_open) || 0) === openBefore,
+     { before: openBefore, after: after.data && after.data.service_recovery_open });
+  ok('  and the day-after is over: no step, no words, held as NO_REPLY',
+     d.data.follow_up.step === null && d.data.follow_up.hold === 'NO_REPLY' && !d.data.follow_up.text, d.data.follow_up);
+  ok('  the page moves on: this customer is no longer on it',
+    await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run'); return !p || p.getAttribute('data-order') !== ${JSON.stringify(quiet)}; })()`, 20000));
+  const mq = await call('/api/operator/messages');
+  ok('  and off every follow-up list (due and waiting for an answer)', !((mq.data && mq.data.items) || []).some((i) => i.order_id === quiet),
+    ((mq.data && mq.data.items) || []).filter((i) => i.order_id === quiet).map((i) => [i.type, i.bucket]));
   await js(`(function(){ var b=document.createElement('button'); b.setAttribute('data-act','messages-open'); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
   await waitFor(`!!document.querySelector('.msgq-head')`, 20000);
 }

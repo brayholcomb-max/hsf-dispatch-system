@@ -19,8 +19,8 @@
  *
  * STYLE (owner rules): a blank line between lines (texts paste clean), no em dashes, never "barn", the sender
  * is whoever is reading (senderPhrase: Lyle signs as Lyle, Bray as Bray), the greeting is customerSalutation
- * (Mr./Ms. + last name when obvious, else the first name; no draft when no usable name). Zelle is always
- * highschool.firewood@gmail.com.
+ * (Mr./Ms. + last name when obvious, else the first name; no draft when no usable name). Cash comes first
+ * (cash-first-1, owner 2026-10-27: "we prefer cash"); Zelle is the fallback and is always highschool.firewood@gmail.com.
  *
  * STILL OWED (stillOwed below) is the owner's list: every completed delivery where what was received is less
  * than what was due (not paid, short, an amount nobody recorded), oldest first, with the amount, the days since
@@ -33,7 +33,7 @@ import { customerSalutation, withoutEmDash, NAME_REQUIRED_WORDS } from './custom
 import { senderPhrase, senderIsAPerson } from './sender-identity.mjs';
 import { prefetchItems, PACKAGE_NAMES } from './ack-context.mjs';
 /* The one Zelle ID (pay-wood-1's zelle.mjs): the email, never the phone. */
-import { ZELLE_EMAIL } from './zelle.mjs';
+import { ZELLE_EMAIL, ZELLE_FALLBACK } from './zelle.mjs';
 export { ZELLE_EMAIL };
 /* The owner's Google review link: the one canonical constant (review-request.mjs). */
 import { REVIEW_LINK } from './review-request.mjs';
@@ -149,12 +149,13 @@ const firstWord = (n) => {
   return w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : null;
 };
 const hi = (greeting, actor) => 'Hi ' + greeting + ', ' + senderPhrase(actor);
-const payLine = () => 'You can pay by Venmo, cash, or Zelle to ' + ZELLE_EMAIL + ', whenever is easy.';
+/* Cash first, then the one Zelle ID (cash-first-1): these texts go where cash at the door did not happen. */
+const payLine = () => ZELLE_FALLBACK;
 const tidy = (t) => withoutEmDash(String(t).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim());
 
 /* a. "Hi Mr. Smith, this is <sender> with High School Firewood. Warrick stacked your Junior on the wood rack in your
-   backyard today. Sorry we missed you!\n\nYour total is $295. You can pay by Venmo, cash, or Zelle to
-   highschool.firewood@gmail.com, whenever is easy.\n\nThank you!" */
+   backyard today. Sorry we missed you!\n\nYour total is $295. We prefer cash. If cash won't work, you can Zelle
+   highschool.firewood@gmail.com.\n\nThank you!" */
 export function unpaidAfterDeliveryText({ greeting, actor = null, driverFirst = null, verb = 'stacked',
                                           packageText = 'firewood', where = null, when = 'today', missed = true,
                                           owedCents }) {

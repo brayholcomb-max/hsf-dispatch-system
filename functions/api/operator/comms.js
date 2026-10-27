@@ -166,9 +166,11 @@ export const onRequestPost = handler(async (context) => {
       }
       return ok({ recorded: rec, outcome: type, service_recovery_id: open.id, created: false });
     }
-    /* ALL_GOOD and NO_REPLY settle the check-in (that is what the queue reads). They open nothing and gate
-       nothing: the review request is offered on the delivery's state, never on which answer this was. */
-    return ok({ recorded: rec, outcome: type, settles_follow_up: true });
+    /* ALL_GOOD and NO_REPLY settle the check-in (that is what the queue reads) and open nothing. ALL_GOOD brings the
+       review ask (followup-seq-2). NO_REPLY, "Did not respond" (no-reply-1, Lyle 2026-10-27), ends the day-after for this
+       delivery: no review ask, no share ask, off TODAY and Follow-up texts for good. */
+    return ok({ recorded: rec, outcome: type, settles_follow_up: true,
+      ...(type === OUTCOMES.NO_REPLY ? { ends_day_after: true } : {}) });
   }
 
   /* THE REVIEW REQUEST'S TWO NON-SENDS (day-after-1). Neither is a send, so neither is behind `confirm_sent`.
