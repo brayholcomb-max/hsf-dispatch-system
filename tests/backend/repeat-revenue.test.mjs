@@ -207,6 +207,50 @@ console.log('\n== timing (owner 2026-10-05): due 14 days before the anniversary 
   eq('  the one follow-up still opens 10 days after the ask', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-18').kind, 'FOLLOW_UP');
 }
 
+console.log('\n== delivered this season (reorder-season-1, owner 2026-10-27): never "it has been a little while" (pure) ==');
+{
+  const P = (over = {}) => ({ orders: [], linked: [], open: [], recovery: [], owed: [], consent: [], seasonRows: [], ...over });
+  const o = (id, phone, delivered, { pkg = 'JUNIOR', name = 'ZZ Chas Seasonbangs', address = '12 Zseason Rd, Cumming', status = 'COMPLETED', ordered = null } = {}) =>
+    ({ id, order_status: status, phone, customer_name: name, package: pkg, address,
+       ordered_at: (ordered || delivered) + 'T15:00:00Z', stop_date: status === 'COMPLETED' ? delivered : null, entry_id: 'rev_' + id, revenue_cents: 29500 });
+  /* The Chas Ballingham case: a Junior delivered Oct 3 of this season, a reorder text on Oct 27 (24 days later). */
+  const chas = P({ orders: [o('s1', '(970) 555-0301', '2026-10-03')] });
+  const c27 = judge(chas, '2026-10-27')[0];
+  eq('a Junior delivered 10/3 is NOT asked on 10/27: SUPPRESSED, DELIVERED_THIS_SEASON', [c27.state, c27.suppress_reason], ['SUPPRESSED', 'DELIVERED_THIS_SEASON']);
+  eq('  still not on 12/1 (59 days)', judge(chas, '2026-12-01')[0].suppress_reason, 'DELIVERED_THIS_SEASON');
+  const c60 = judge(chas, '2026-12-02')[0];
+  eq('  60 days later (12/2) the Junior is burned through: ELAPSED, never PAST_CUSTOMER', [c60.state, c60.trigger_model, c60.eligible_on, c60.window_closes_on],
+    ['ELIGIBLE', 'ELAPSED', '2026-12-02', '2027-06-30']);
+  const words = draftFor({ ...c60, customer_name: 'Chas Ballingham', title: 'Mr.' }, 'OPERATOR').text;
+  eq('  the words are true: the month of the delivery, no "a little while"', words,
+    "Hi Mr. Ballingham, this is Lyle with High School Firewood. Hope the wood from October has kept you warm. Running low? We'd be glad to bring more whenever you're ready.\n\nOrder anytime at highschoolfirewood.com");
+  ok('  plain quotes, no em dash, under 600 characters', !/[\u2018\u2019\u201C\u201D\u2014]/.test(words) && words.length < 600 && !/little while/.test(words), words);
+  const soph = P({ orders: [o('s2', '(970) 555-0302', '2026-10-03', { pkg: 'SOPHOMORE' })] });
+  eq('a Sophomore waits its own 45 days', [judge(soph, '2026-11-16')[0].suppress_reason, judge(soph, '2026-11-17')[0].trigger_model], ['DELIVERED_THIS_SEASON', 'ELAPSED']);
+  /* The same person on a second phone, or under the same address, or the same name. */
+  const second = P({ orders: [o('s3a', '(970) 555-0303', '2025-10-05', { ordered: '2025-10-01' }), o('s3b', '(970) 555-0304', '2026-10-03')] });
+  const s3 = judge(second, '2026-10-27').find((x) => x.phone_key === '9705550303');
+  eq('a second phone (same address and name) delivered this season: the old phone is suppressed too, not ANNIVERSARY', [s3.state, s3.suppress_reason], ['SUPPRESSED', 'DELIVERED_THIS_SEASON']);
+  const byAddr = P({ orders: [o('s4a', '(970) 555-0305', '2025-10-05', { name: 'ZZ Pat Oldsheet' }), o('s4b', '(970) 555-0306', '2026-10-03', { name: 'ZZ Kim Newname' })] });
+  eq('  matched by the address alone', judge(byAddr, '2026-10-27').find((x) => x.phone_key === '9705550305').suppress_reason, 'DELIVERED_THIS_SEASON');
+  const byName = P({ orders: [o('s5a', '(970) 555-0307', '2025-10-05', { address: '9 Zother Ln, Cumming' }), o('s5b', '(970) 555-0308', '2026-10-03', { address: '44 Zthird Dr, Cumming' })] });
+  eq('  matched by the name alone', judge(byName, '2026-10-27').find((x) => x.phone_key === '9705550307').suppress_reason, 'DELIVERED_THIS_SEASON');
+  const coming = P({ orders: [o('s6a', '(970) 555-0309', '2025-10-05')], open: [{ phone: '(970) 555-0310', address: '12 Zseason Road, Cumming GA', customer_name: 'Someone Else' }] });
+  eq('  an order coming on another phone at the same address ("Road" = "Rd"): HAS_OPEN_ORDER', judge(coming, '2026-10-27')[0].suppress_reason, 'HAS_OPEN_ORDER');
+  /* A last-season-only customer is unchanged: askable, as before. */
+  const last = P({ orders: [o('s7', '(970) 555-0311', '2025-12-10', { address: '7 Zlast Ct, Cumming', name: 'ZZ Lou Lastseason' })] });
+  const l7 = judge(last, '2026-10-27')[0];
+  eq('a last-season-only customer is unchanged: ELIGIBLE as a past customer', [l7.state, l7.trigger_model, l7.suppress_reason || null], ['ELIGIBLE', 'PAST_CUSTOMER', null]);
+  ok('  and keeps the past-customer words', /It has been a little while since your last delivery/.test(draftFor({ ...l7, title: 'Mr.' }, 'OPERATOR').text));
+  const canceled = P({ orders: [o('s8a', '(970) 555-0312', '2025-10-05', { address: '8 Zcancel Way', name: 'ZZ Cy Cancelone' }),
+    o('s8b', '(970) 555-0312', '2026-10-03', { status: 'CANCELED', address: '8 Zcancel Way', name: 'ZZ Cy Cancelone' })] });
+  /* 2026-08-29 was the history import's stamp AND a real delivery Saturday: an app order's 8/29 is real. */
+  const aug29 = P({ orders: [o('s9', '(970) 555-0313', '2026-08-29', { address: '29 Zaug Way', name: 'ZZ Al Augtwentynine' })] });
+  eq('an app delivery on 8/29 counts (Junior: suppressed on 10/27, ELAPSED from 10/28)',
+    [judge(aug29, '2026-10-27')[0].suppress_reason, judge(aug29, '2026-10-28')[0].trigger_model], ['DELIVERED_THIS_SEASON', 'ELAPSED']);
+  ok('  a canceled order this season is not a delivery', judge(canceled, '2026-10-27')[0].suppress_reason !== 'DELIVERED_THIS_SEASON', judge(canceled, '2026-10-27')[0]);
+}
+
 if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 200 || !DB) {
   console.log('NOT RUN (server part) — no dev server'); console.log('\nPASSED ' + passes + '   FAILED ' + failures); process.exit(1);
 }
@@ -330,7 +374,7 @@ eq('  it waits for the owner: ELIGIBLE, not approved', a && a.state, 'ELIGIBLE')
 ok('a customer with no usable name (no first name, no surname) is offered with no draft: CUSTOMER NAME REQUIRED',
   !!b && b.draft === null && /CUSTOMER NAME REQUIRED/.test(b.blocker || '') && b.customer === null, b);
 ok('a customer who has burned through a Junior since August is offered by time since last order',
-  !!f && f.trigger_model === 'ELAPSED' && /It has been a little while/.test(f.draft || ''), f);
+  !!f && f.trigger_model === 'ELAPSED' && /Hope the wood from August has kept you warm\. Running low\?/.test(f.draft || '') && !/little while/.test(f.draft || ''), f);
 ok('a customer with an order already coming is not asked', !find(q1, C));
 ok('a customer with an open service issue is not asked', !find(q1, D));
 ok('a customer delivered 10 days ago is not asked yet', !find(q1, G));
@@ -433,6 +477,15 @@ ok('  into ON HOLD, still ELIGIBLE and still with its words', !find(qh, LN('held
   qh.on_hold);
 eq('  suggested package is the last one', (qh.on_hold || []).find((o) => o.id === held.id).suggested_package, 'Senior');
 eq('RELEASE puts it back', [(await act(held.id, 'RELEASE')).data.on_hold, !!find(await queue(), LN('held'))], [false, true]);
+/* reorder-season-1: a held row the rules now suppress can still have its hold released; the suppression still decides. */
+await act(held.id, 'HOLD');
+sql(`UPDATE reorder_opportunities SET state = 'SUPPRESSED', suppress_reason = 'DELIVERED_THIS_SEASON' WHERE id = ${lit(held.id)}`);
+const relSup = await act(held.id, 'RELEASE');
+eq('RELEASE clears the hold on a SUPPRESSED row, which stays suppressed until the rules say otherwise',
+  [relSup.status, sql(`SELECT state || '|' || COALESCE(blocker, '') FROM reorder_opportunities WHERE id = ${lit(held.id)}`)], [200, 'SUPPRESSED|']);
+eq('  HOLD on a suppressed row is still refused', (await act(held.id, 'HOLD')).status, 400);
+await queue();
+eq('  the next read brings it back ELIGIBLE (nothing suppresses it really)', sql(`SELECT state FROM reorder_opportunities WHERE id = ${lit(held.id)}`), 'ELIGIBLE');
 const sk = await act(find(q1, LN('skip')).id, 'SKIP', { reason: 'moved away' });
 eq('SKIP removes it for the season, sending nothing', [sk.data.skipped, !!find(await queue(), LN('skip')), sentCount()], [true, false, s0]);
 eq('  stored as SKIPPED with no customer response invented', sql(`SELECT state || '|' || COALESCE(response, 'none') FROM reorder_opportunities WHERE phone_key = '${pk(22)}'`), 'SKIPPED|none');

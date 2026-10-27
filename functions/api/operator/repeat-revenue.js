@@ -218,7 +218,10 @@ export const onRequestPost = handler(async (context) => {
     return ok({ id: row.id, approved: true, note: 'Approved. Copy the text, send it from your phone, then tap I SENT IT.' });
   }
   if (action === 'HOLD' || action === 'RELEASE') {
-    if (!unsent) return badRequest('This one is ' + words(row.state) + ', not waiting for approval.');
+    /* RELEASE also clears an owner hold on a row the rules now suppress (reorder-season-1): releasing it never makes it
+       askable, the suppression still decides, and when it clears the row is not stuck behind an old hold. */
+    const releasable = action === 'RELEASE' && !row.sent_at && row.state === 'SUPPRESSED' && row.blocker === HOLD;
+    if (!unsent && !releasable) return badRequest('This one is ' + words(row.state) + ', not waiting for approval.');
     const hold = action === 'HOLD';
     await db.prepare(`UPDATE reorder_opportunities SET blocker = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`)
       .bind(hold ? HOLD : null, ts, row.id).run();

@@ -35,14 +35,26 @@
  * ledger says no contact (a CONFIRMED link, and also a PARKED one: when in doubt HSF does not text
  * someone who asked not to be contacted; a REJECTED link's flag is someone else's), open service
  * issue, money still owed (the app, or a confirmed ledger row with nothing paid), an order already
- * open or coming, delivered in the last 21 days, already asked or skipped this season. And, for today
+ * open or coming, delivered in the last 21 days, DELIVERED THIS SEASON and the package not burned
+ * through yet, already asked or skipped this season. And, for today
  * only, nobody is offered a reorder text on a day their phone already got one or got any other HSF
  * customer text recorded as sent (TEXTED_TODAY, in the view). An EXPIRED row from the old timing
  * windows is not a reason: it was never asked, so it comes back.
  *
+ * DELIVERED THIS SEASON (reorder-season-1, owner 2026-10-27, after Chas Ballingham, delivered 10/3, was sent
+ * "It has been a little while since your last delivery" on 10/27): a customer with ANY delivered, open
+ * or coming order in the current season (seasonOf, 1 July to 30 June) is never asked as PAST_CUSTOMER
+ * or ANNIVERSARY. They may be asked only once their package's interval (POLICY.elapsed_days: Junior 60,
+ * Sophomore 45, ...) has fully passed since that delivery, as ELAPSED; until then SUPPRESSED,
+ * DELIVERED_THIS_SEASON (an open or coming order stays HAS_OPEN_ORDER). The person is matched by phone
+ * AND by the delivery address and the full name on any of their orders (or their confirmed identity),
+ * so a second phone or an old-sheet row cannot slip through. Their words say something true: "Hope the
+ * wood from October has kept you warm. Running low?", never "It has been a little while".
+ *
  * TIMING is words and priority now, not eligibility. ANNIVERSARY (owner 2026-10-05): 14 days before
  * to 21 days after the anniversary of the last order. ELAPSED: last delivery + a per-package interval,
- * for 30 days, inside the burn season. Anyone else is PAST_CUSTOMER, askable all season.
+ * for 30 days, inside the burn season (for a this-season customer: from the interval to the season's
+ * end). Anyone else is PAST_CUSTOMER, askable all season.
  *
  * PRIORITY (rank): best prospects first, by these keys in order, deterministic:
  *   1. a row HSF can send (has words) before one blocked on a name
@@ -167,7 +179,7 @@ export async function gather(db, season) {
   /* Every production order with a phone, all seasons, archived history included. */
   const { results: orders = [] } = await db.prepare(
     `SELECT o.id, o.phone, o.customer_name, o.title, o.package, o.order_status, o.archived_at, o.created_at,
-            o.requested_date, o.planned_date,
+            o.requested_date, o.planned_date, o.address,
             (SELECT MIN(r.source_timestamp) FROM raw_order_sources r WHERE r.canonical_order_id = o.id) AS ordered_at,
             (SELECT MAX(rr.route_date) FROM route_stops s JOIN routes rr ON rr.id = s.route_id
               WHERE s.order_id = o.id AND s.status = 'COMPLETE') AS stop_date,
@@ -179,7 +191,7 @@ export async function gather(db, season) {
       WHERE COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
         AND o.order_status != 'VOID' AND o.phone IS NOT NULL AND TRIM(o.phone) != ''`).all();
   const { results: open = [] } = await db.prepare(
-    `SELECT id, phone, created_at FROM orders
+    `SELECT id, phone, created_at, address, customer_name FROM orders
       WHERE order_status IN ${OPEN_ORDER} AND archived_at IS NULL
         AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION' AND practice_session_id IS NULL`).all();
   const { results: recovery = [] } = await db.prepare(
@@ -226,13 +238,18 @@ export function orderTouch(r) {
   const archived = !!r.archived_at;
   const completed = r.order_status === 'COMPLETED';
   const revenue = Number(r.revenue_cents || 0);
-  const delivered = realDay(r.stop_date) || realDay(r.pd_date) ||
-    (completed ? realDay(r.planned_date) || realDay(r.requested_date) || realDay(r.occurred_date) : null);
+  /* Only a HISTORY row carries the import's stamps. An app order's dates are real, 2026-08-29 included: that was a
+     real delivery Saturday, and reading it as "no date" made two 8/29 customers look like past customers
+     (reorder-season-1). */
+  const real = archived ? realDay : (d) => { if (!d) return null; const x = day(d); return isDate(x) ? x : null; };
+  const delivered = real(r.stop_date) || real(r.pd_date) ||
+    (completed ? real(r.planned_date) || real(r.requested_date) || real(r.occurred_date) : null);
   /* A history row's own stamps are the import; only an app order's creation is its order date. */
   const ordered = realDay(r.ordered_at) || (archived ? null : realDay(r.created_at));
   const when = delivered || ordered || realDay(r.requested_date) || realDay(r.planned_date);
   return { order_id: r.id, archived, evidence: archived ? 'HISTORY_ORDER' : revenue > 0 ? 'APP_PAID' : 'APP_ORDER',
-    entry_id: r.id, name: r.customer_name, title: r.title, package: packageOf(r.package || (archived ? '' : 'JUNIOR')),
+    entry_id: r.id, name: r.customer_name, title: r.title, address: r.address || null,
+    canceled: r.order_status === 'CANCELED', package: packageOf(r.package || (archived ? '' : 'JUNIOR')),
     ordered, delivered, when, revenue,
     counts: r.order_status !== 'CANCELED' && (completed || archived), from_order: true,
     no_contact: false, owed: false };
@@ -265,6 +282,25 @@ export function linkedPurchase(r, policy = POLICY) {
 }
 
 const maxDate = (xs) => xs.filter(Boolean).sort().pop() || null;
+
+/* THE SAME PERSON ON ANOTHER PHONE OR ROW (reorder-season-1). An address key: the street part (before the
+   first comma), lower case, punctuation gone, the common street words shortened, starting with a house
+   number ("1100 Laurel Oak Dr, Cumming" -> "1100 laurel oak dr"). A name key: the first and last word of
+   the full name, titles dropped, two words at least. Either one matching is the same customer here: the
+   cost of a wrong match is a text not sent, the cost of a miss is the Chas Ballingham text. */
+const STREET = { street: 'st', drive: 'dr', road: 'rd', lane: 'ln', court: 'ct', circle: 'cir', avenue: 'ave', trail: 'trl',
+  place: 'pl', boulevard: 'blvd', parkway: 'pkwy', terrace: 'ter', highway: 'hwy', point: 'pt', cove: 'cv', crossing: 'xing' };
+export function addressKey(a) {
+  const s = String(a || '').split(',')[0].toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!/^\d+ [a-z0-9]/.test(s)) return null;
+  const words = s.replace(/\b(apt|unit|suite|ste|lot)\b.*$/, '').trim().split(' ').map((w) => STREET[w] || w);
+  return words.length >= 2 ? words.join(' ') : null;
+}
+export function nameKey(n) {
+  const w = String(n || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/)
+    .filter((x) => x && !/^(mr|mrs|ms|miss|dr|jr|sr|ii|iii)$/.test(x));
+  return w.length >= 2 ? w[0] + ' ' + w[w.length - 1] : null;
+}
 
 /* Judge every contact for `today`. Pure given the gathered rows. */
 export function judge(rows, today, policy = POLICY) {
@@ -302,6 +338,18 @@ export function judge(rows, today, policy = POLICY) {
   }
   const has = (list) => new Set(list.map((x) => key(x.phone)).filter(Boolean));
   const openPhones = has(rows.open), recoveryPhones = has(rows.recovery), owedPhones = has(rows.owed);
+  /* THIS SEASON'S DELIVERIES AND OPEN ORDERS, by address and by name (reorder-season-1). */
+  const season0 = seasonOf(today);
+  const seasonByAddr = new Map(), seasonByName = new Map();
+  const remember = (m, k, x) => { if (!k) return; const l = m.get(k) || []; l.push(x); m.set(k, l); };
+  for (const [, l] of byPhone) {
+    for (const x of l) {
+      if (!x.from_order || x.canceled || !x.delivered || seasonOf(x.delivered) !== season0) continue;
+      remember(seasonByAddr, addressKey(x.address), x); remember(seasonByName, nameKey(x.name), x);
+    }
+  }
+  const openByAddr = new Set((rows.open || []).map((o) => addressKey(o.address)).filter(Boolean));
+  const openByName = new Set((rows.open || []).map((o) => nameKey(o.customer_name)).filter(Boolean));
   const consentState = new Map();
   for (const c of rows.consent) consentState.set(c.phone_key, c.action);
   const acted = new Map();
@@ -327,8 +375,19 @@ export function judge(rows, today, policy = POLICY) {
     const counted = list.filter((x) => x.counts);
     const seasons = new Set(counted.map((x) => x.when && seasonOf(x.when)).filter(Boolean));
     const lastOrderDate = maxDate(list.map((x) => x.when));
-    const lastDelivered = maxDate(list.map((x) => x.delivered));
+    /* WHO THIS PERSON IS, beyond the phone: every address and full name on their orders and identity. */
+    const addrKeys = new Set(list.map((x) => addressKey(x.address)).filter(Boolean));
+    const nameKeys = new Set(list.map((x) => nameKey(x.name)).filter(Boolean));
+    /* DELIVERED THIS SEASON (reorder-season-1): on this phone, or at this address, or under this name. */
+    const seasonHits = list.filter((x) => !x.canceled && x.delivered && seasonOf(x.delivered) === season0);
+    for (const k of addrKeys) seasonHits.push(...(seasonByAddr.get(k) || []));
+    for (const k of nameKeys) seasonHits.push(...(seasonByName.get(k) || []));
+    const seasonLast = seasonHits.slice().sort((a, b) => String(a.delivered).localeCompare(String(b.delivered))).pop() || null;
+    const openElsewhere = [...addrKeys].some((k) => openByAddr.has(k)) || [...nameKeys].some((k) => openByName.has(k));
+    const lastDelivered = maxDate(list.map((x) => x.delivered).concat(seasonLast ? [seasonLast.delivered] : []));
     const since = lastDelivered ? daysBetween(lastDelivered, today) : null;
+    const seasonInterval = seasonLast ? (policy.elapsed_days[seasonLast.package] || policy.elapsed_days.JUNIOR) : null;
+    const seasonDue = seasonLast ? addDays(seasonLast.delivered, seasonInterval) : null;
     const lastOrdered = list.filter((x) => x.ordered || x.when)
       .sort((a, b) => String(a.ordered || a.when).localeCompare(String(b.ordered || b.when))).pop() || null;
     const lastOrderedDate = lastOrdered ? (lastOrdered.ordered || lastOrdered.when) : null;
@@ -354,15 +413,17 @@ export function judge(rows, today, policy = POLICY) {
     else if (list.some((x) => x.no_contact)) reason = 'NO_CONTACT';
     else if (recoveryPhones.has(phone)) reason = 'OPEN_SERVICE_ISSUE';
     else if (owedPhones.has(phone) || list.some((x) => x.owed)) reason = 'BALANCE_OWED';
-    /* An order already open or coming is the customer answering before HSF asks. A delivery
-       earlier this season does NOT stop the ask; one ask per season still holds (below). */
-    else if (openPhones.has(phone)) reason = 'HAS_OPEN_ORDER';
+    /* An order already open or coming is the customer answering before HSF asks: on this phone, or at
+       this address or under this name on another (reorder-season-1). */
+    else if (openPhones.has(phone) || openElsewhere) reason = 'HAS_OPEN_ORDER';
     else if (since !== null && since < policy.min_days_since_delivery) reason = 'TOO_SOON';
+    /* DELIVERED THIS SEASON (reorder-season-1, owner 2026-10-27): not until the package is burned through. */
+    else if (seasonDue && today < seasonDue) reason = 'DELIVERED_THIS_SEASON';
     else if (acted.has(phone)) reason = acted.get(phone);
 
     /* THE ANNIVERSARY OF THE LAST ORDER (owner 2026-10-05), only for a customer who has not ordered
        again this season, and the time since the last delivery: words and priority, not a gate. */
-    const orderedThisSeason = list.some((x) => (x.ordered || x.when) && seasonOf(x.ordered || x.when) === season);
+    const orderedThisSeason = !!seasonLast || list.some((x) => (x.ordered || x.when) && seasonOf(x.ordered || x.when) === season);
     const annCandidate = !orderedThisSeason && lastOrderedDate ? inSeason(lastOrderedDate.slice(5, 10), today) : null;
     const ann = annCandidate && daysBetween(annCandidate, today) <= policy.anniversary_trail_days ? annCandidate : null;
     const annOpen = ann ? addDays(ann, -policy.anniversary_lead_days) : null;
@@ -372,9 +433,16 @@ export function judge(rows, today, policy = POLICY) {
     const dueClose = due ? addDays(due, policy.elapsed_window_days) : null;
     const annNow = !!ann && today >= annOpen && today <= annClose;
     const elapsedNow = !!due && today >= due && today <= dueClose && inBurnSeason(today, policy.burn_season);
-    const row = { ...base, anniversary_date: ann, elapsed_due_date: due, ordered_this_season: orderedThisSeason };
+    const row = { ...base, last_delivered_date: lastDelivered, anniversary_date: ann,
+      elapsed_due_date: seasonDue || due, ordered_this_season: orderedThisSeason,
+      season_delivered_date: seasonLast ? seasonLast.delivered : null };
 
     if (reason) { out.push({ ...row, state: 'SUPPRESSED', suppress_reason: reason }); continue; }
+    /* A this-season customer whose package is burned through: ELAPSED, never PAST_CUSTOMER or ANNIVERSARY. */
+    if (seasonLast) {
+      out.push({ ...row, state: 'ELIGIBLE', trigger_model: 'ELAPSED', eligible_on: seasonDue, window_closes_on: seasonEnd });
+      continue;
+    }
     const model = annNow ? 'ANNIVERSARY' : elapsedNow ? 'ELAPSED' : 'PAST_CUSTOMER';
     out.push({ ...row, state: 'ELIGIBLE', trigger_model: model,
       eligible_on: model === 'ANNIVERSARY' ? annOpen : model === 'ELAPSED' ? due : today,
@@ -548,7 +616,13 @@ export function draftFor(o, actor) {
   if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
   const delivered = o.trigger_model === 'ELAPSED' || !!o.last_delivered_date ||
     (o.last_delivered_date === undefined && !!o.last_paid_date);
-  const middle = o.trigger_model === 'ANNIVERSARY'
+  /* ELAPSED is a recent delivery burned through (reorder-season-1): "It has been a little while" is not true of a
+     customer HSF delivered to this season, so the words name the month when it is known. */
+  const fromDate = o.season_delivered_date || o.last_delivered_date || null;
+  const month = fromDate ? new Date(t(fromDate)).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' }) : null;
+  const middle = o.trigger_model === 'ELAPSED'
+    ? 'Hope the wood ' + (month ? 'from ' + month : 'we brought you') + ' has kept you warm. Running low? We\'d be glad to bring more whenever you\'re ready.'
+    : o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'
     : delivered
       ? 'It has been a little while since your last delivery, so I wanted to check whether you need more firewood this season.'
