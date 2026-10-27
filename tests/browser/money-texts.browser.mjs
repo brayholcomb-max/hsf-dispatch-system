@@ -158,8 +158,8 @@ try {
   const words = await js(`(document.querySelector(${JSON.stringify(jsel + ' textarea.msgq-text')}) || {}).value || ''`);
   await js(`(function(){ var r = document.querySelector(${JSON.stringify(jsel)}); if (r) r.scrollIntoView({ block: 'start' }); window.scrollBy(0, -90); return 1; })()`);
   await wait(300);
-  ok('  MORE shows the words: signed by Lyle, the Junior, where it went, Zelle to the email', /^Hi Mr\. Jones, this is Lyle with High School Firewood\. Evan stacked your Junior on your wood rack in your backyard yesterday\. Sorry we missed you!/.test(words) &&
-    /Zelle to highschool\.firewood@gmail\.com/.test(words) && !/[—–]/.test(words) && !/\bbarn\b/i.test(words), words);
+  ok('  MORE shows the words: signed by Lyle, the Junior, where it went, cash first, then Zelle to the email (cash-first-1)', /^Hi Mr\. Jones, this is Lyle with High School Firewood\. Evan stacked your Junior on your wood rack in your backyard yesterday\. Sorry we missed you!/.test(words) &&
+    /We prefer cash\. If cash won't work, you can Zelle highschool\.firewood@gmail\.com\./.test(words) && !/[—–]/.test(words) && !/\bbarn\b/i.test(words), words);
   await shot('mt-03-owed-open-390');
   await clickSel(jsel + ' [data-act="msgq-sent"]');
   ok('  I SENT IT asks first', await waitFor(`!!document.querySelector('[data-yes]')`, 5000));
