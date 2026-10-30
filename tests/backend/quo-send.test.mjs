@@ -109,6 +109,7 @@ unpaid('hall', 'Thomas Hall', '4045550103');
 unpaid('pike', 'Gordon Pike', '4045550104');
 unpaid('nash', 'Owen Nash', '4045550105');
 unpaid('bell', 'Sandra Bell', '4045550106');
+unpaid('lowe', 'Dana Lowe', '4045550120');
 const KEY = (k) => 'UNPAID_AFTER_DELIVERY:rev_' + k;
 
 let headerNow = null;
@@ -173,6 +174,24 @@ console.log('\n== PART S: one send ==');
   const won = [a, b].filter((x) => x.status === 200 && x.body.sent);
   ok('e. a double tap sends once: one goes, the other is refused', won.length === 1 && [a, b].some((x) => x.status === 409) &&
     outbox().filter((o) => o.to[0] === '+14045550102').length === 1, [a.body, b.body]);
+
+  /* The gate caught this one (d6b5bb2): the second tap arrived after Quo took the first and before it was recorded,
+     found SENT_UNRECORDED and finished the record itself, so both taps said "sent". The text went once; the answer was
+     wrong. Planted here so it never depends on timing. */
+  const l0 = await itemOf(KEY('lowe'));
+  const plant = (id, extra) => ins(raw, 'quo_sends', { id, client_send_id: 'cid_plant_' + id, guard_key: l0.key + '|' + l0.draft_version + '|' + businessToday(),
+    message_key: l0.key, type: l0.type, order_id: 'ord_lowe', part_index: 0, parts_total: 1, to_json: '["+14045550120"]', from_number: '+14045550100',
+    body_text: l0.draft, state: 'SENT_UNRECORDED', quo_message_id: 'AC_plant_' + id, actor_id: 'OPERATOR', created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(), ...extra });
+  plant('qs_lowe1', {});
+  const mid = await send(BRAY, l0);
+  ok('  a tap while the first is still recording: refused IN_PROGRESS, nothing sent, nothing recorded', mid.status === 409 && mid.err.code === 'IN_PROGRESS' &&
+    !outbox().some((o) => o.to[0] === '+14045550120') &&
+    raw.prepare(`SELECT COUNT(*) AS n FROM communication_events WHERE order_id = 'ord_lowe' AND type LIKE '%_SENT'`).get().n === 0, mid.body);
+  raw.prepare(`UPDATE quo_sends SET error_code = 'NOT_RECORDED' WHERE id = 'qs_lowe1'`).run();
+  const rec2 = await send(BRAY, l0);
+  ok('  once that request gave up (record failed): the next tap only records, never sends', rec2.status === 200 && rec2.body.recorded &&
+    rec2.body.quo_ids[0] === 'AC_plant_qs_lowe1' && !outbox().some((o) => o.to[0] === '+14045550120') && sendsFor(l0.key)[0].state === 'SENT', [rec2.body, sendsFor(l0.key)]);
 
   const h0 = await itemOf(KEY('hall'));
   const curly = await send(LYLE, h0, { text: h0.draft.replace("won't", 'won’t') });

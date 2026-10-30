@@ -205,7 +205,7 @@ export async function quoSendMessage(context, db, actor, body) {
     if (body.resolve_unknown === 'NOT_SENT') {
       for (const r of unknown) await setState(db, r.id, 'FAILED', { error_code: 'OWNER_SAID_NOT_SENT', error_text: 'Looked in Quo: it did not go' });
     } else if (body.resolve_unknown === 'SENT') {
-      for (const r of unknown) await setState(db, r.id, 'SENT_UNRECORDED');
+      for (const r of unknown) await setState(db, r.id, 'SENT_UNRECORDED', { error_code: 'OWNER_SAID_SENT' });
     } else {
       return refuse('SEND_UNKNOWN', 'HSF could not tell whether Quo sent this. Look in Quo for the text to ' + (it && (it.display_name || it.customer_name) || 'them') +
         '. If it is there, say it went; if not, send it again.', { quo_ids: unknown.map((r) => r.quo_message_id).filter(Boolean) });
@@ -213,6 +213,10 @@ export async function quoSendMessage(context, db, actor, body) {
     live = await liveRows(db, guardKey);
   }
   if (live.some((r) => r.state === 'PENDING')) return refuse('IN_PROGRESS', 'This text is being sent right now. Wait a moment.');
+  /* Quo took it and the request that sent it is still recording it: that request answers, not this one. A row whose
+     request gave up (record failed, a later part refused) carries an error_code, and an old one nobody owns any more. */
+  const owned = (r) => r.state === 'SENT_UNRECORDED' && !r.error_code && Date.now() - Date.parse(r.updated_at) <= PENDING_STALE_MS;
+  if (live.some(owned)) return refuse('IN_PROGRESS', 'This text is being sent right now. Wait a moment.');
 
   const sentAlready = live.filter((r) => r.state === 'SENT_UNRECORDED');
   /* WENT OUT, NOT RECORDED YET: never send again, only record. */
@@ -270,6 +274,7 @@ export async function quoSendMessage(context, db, actor, body) {
       continue;
     }
     await setState(db, row.id, r.unknown ? 'UNKNOWN' : 'FAILED', { error_code: r.code || null, error_text: r.error || null });
+    for (const done of rows) await setState(db, done.id, 'SENT_UNRECORDED', { error_code: 'LATER_PART_STOPPED' });
     return refuse(r.unknown ? 'SEND_UNKNOWN' : 'QUO_REFUSED',
       (r.unknown ? r.error + '. It may or may not have gone: look in Quo before sending again.' : 'Quo did not send it: ' + r.error),
       { sent_parts: rows.length, part: i });
@@ -284,6 +289,7 @@ async function finishRecord(context, db, it, rows) {
   let rec;
   try { rec = await recordAsSent(context, db, it, text); } catch (e) { rec = { ok: false, words: String(e && e.message || e) }; }
   if (!rec.ok) {
+    for (const r of ordered) await setState(db, r.id, 'SENT_UNRECORDED', { error_code: 'NOT_RECORDED', error_text: String(rec.words || '').slice(0, 300) });
     return { sent: true, recorded: false, quo_ids: quoIds, code: 'NOT_RECORDED',
       words: 'Sent with Quo, but HSF could not record it: ' + rec.words + '. It will not be sent again; tap SEND WITH QUO to retry the record, or I SENT IT.' };
   }

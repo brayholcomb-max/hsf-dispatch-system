@@ -241,7 +241,11 @@ const ENTITIES = {
   books_payouts: 'SELECT * FROM books_payouts ORDER BY to_date, created_at, id',
   /* schedule-calendar-1 (0107): the last plan offered for a day, kept for the SCHEDULE calendar after the plan artifact is
      pruned. A picture of an offer, never an input to approval or planning; exported so "what was offered" can be read. */
-  calendar_plan_snapshots: 'SELECT * FROM calendar_plan_snapshots ORDER BY delivery_date, data_mode'
+  calendar_plan_snapshots: 'SELECT * FROM calendar_plan_snapshots ORDER BY delivery_date, data_mode',
+  /* quo-send-1 (0113): every Quo send attempt (the write key, its Quo id, what Quo said about delivery), and each webhook
+     delivery id answered. Customer words, exported like communication_events.body_text; no key or secret is stored. */
+  quo_sends: 'SELECT * FROM quo_sends ORDER BY created_at, part_index',
+  quo_webhook_events: 'SELECT * FROM quo_webhook_events ORDER BY received_at'
 };
 
 function toCsv(rows) {
