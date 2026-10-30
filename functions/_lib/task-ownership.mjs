@@ -165,6 +165,9 @@ const AREA_BY_TYPE = {
   MONEY_DATA_QUESTION: AREAS.FINANCIAL_BACK_OFFICE,
   SERVICE_RECOVERY_DUE: AREAS.OPERATIONS,
   CHECK_TEXTS: AREAS.OPERATIONS,
+  /* quo-send-1: replies and undelivered texts through Quo, on Lyle's and Bray's TODAY (SHARED_TYPES). */
+  QUO_REPLIES: AREAS.OPERATIONS,
+  QUO_UNDELIVERED: AREAS.OPERATIONS,
 
   /* A PHONE THAT WILL NOT WORK TOMORROW IS LYLE'S, AND THIS IS DELIBERATE.
      It looks technical, and 5.0H.72's brief puts phone-readiness
@@ -363,7 +366,7 @@ export function assignOwnership(needs) {
    so the case is on both of their TODAYs and ranks above the routine texts on each. */
 /* A driver who has not confirmed his wheelbarrow and strap (release-c gear): "a TODAY card for both". */
 export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
-  'DRIVER_GEAR_NOT_CONFIRMED']);
+  'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

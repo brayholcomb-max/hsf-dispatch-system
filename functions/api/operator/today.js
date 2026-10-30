@@ -53,6 +53,8 @@ import { RIDE_ALONG_WORDS } from '../../_lib/first-routes.mjs';
 import { readBooksSummary, storeBooksSummary, openBookDays } from '../../_lib/books.mjs';
 import { presentToday, presentReads } from '../../_lib/today-present.mjs';
 import { feedConfig } from '../../_lib/google-reviews-feed.mjs';
+import { quoStatus } from '../../_lib/quo.mjs';
+import { countUnread, undeliveredSends } from '../../_lib/quo-inbox.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -295,6 +297,10 @@ export const onRequestGet = handler(async (context) => {
     `SELECT value_json FROM operator_settings WHERE key = 'texts_checked'`
   ).first().catch(() => null);
   const openStopsP = quiet(unfinishedStops(db, { date }));
+  /* QUO (quo-send-1): connected? new replies? texts Quo could not deliver? */
+  const quoP = quoStatus(context.env, db).then(async (st) => (st.connected
+    ? { st, unread: st.replies ? await countUnread(db) : 0, undelivered: (await undeliveredSends(db)).length }
+    : { st, unread: 0, undelivered: 0 })).catch(() => ({ st: { connected: false }, unread: 0, undelivered: 0 }));
 
   const obligations = await obligationsP;
   const obligationTotal = await obligationTotalP;
@@ -978,6 +984,18 @@ export const onRequestGet = handler(async (context) => {
      falls on, the same way `date` was derived. */
   const checkedToday = !!(lastChecked && businessDate(lastChecked.at) === date);
 
+  /* REPLIES COME IN THROUGH QUO (quo-send-1). Once Quo sends and its replies arrive here, the hand-check reminder is
+     replaced by the replies themselves: "N new replies", or a quiet line that there are none. Until then, as before. */
+  const quo = await quoP;
+  if (quo.undelivered) {
+    add('WARN', 'QUO_UNDELIVERED', quo.undelivered === 1 ? '1 TEXT DID NOT ARRIVE' : quo.undelivered + ' TEXTS DID NOT ARRIVE',
+      'Quo could not deliver ' + (quo.undelivered === 1 ? 'it' : 'them') + '. Send again, or call.', { undelivered: quo.undelivered });
+  }
+  if (quo.st.connected && quo.st.replies) {
+    add(quo.unread ? 'WARN' : 'INFO', 'QUO_REPLIES', quo.unread ? (quo.unread === 1 ? '1 NEW REPLY' : quo.unread + ' NEW REPLIES') : 'NO NEW REPLIES',
+      quo.unread ? 'Texts to ' + (quo.st.from_words || 'the HSF number') + ' that nobody has read yet.'
+        : 'Replies to ' + (quo.st.from_words || 'the HSF number') + ' show up here as they arrive.', { unread: quo.unread });
+  } else
   add(checkedToday ? 'INFO' : 'INFO', 'CHECK_TEXTS', 'CHECK CUSTOMER TEXTS',
     checkedToday
       /* Georgia's clock: toLocaleTimeString() on a Worker is UTC ("1:30:00 AM" for 9:30 PM; ops-integrity-1). */
@@ -1488,7 +1506,7 @@ export const onRequestGet = handler(async (context) => {
          cut, because there are never enough of them to be a problem.
        * DERIVED: one per review, per order, per whatever. Unbounded by nature,
          so this is the band that has to have a ceiling. */
-  const STANDING = new Set(['CHECK_TEXTS']);
+  const STANDING = new Set(['CHECK_TEXTS', 'QUO_REPLIES']);
   const isStanding = (n) => STANDING.has(n.type);
 
   /* A WAITING PHONE OUTRANKS A ROUTINE MESSAGE (5.0H.13).

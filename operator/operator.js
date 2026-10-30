@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.151.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.152.0';
 
   var state = {
     screen: 'today',
@@ -2378,10 +2378,16 @@
     if (g.sent) {
       acts = '<p class="sub" data-group-sent="' + scope + '">You said you sent this' + (g.sent_at ? ' at ' + esc(prettyClock(g.sent_at)) : '') + '. Waiting on the answers.</p>';
     } else if (who.length) {
-      acts = '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="outreach-group-text" data-scope="' + scope + '" data-date="' + esc(date) + '">TEXT THE ' +
+      /* QUO (quo-send-1): one Quo group text when Quo is connected and the list fits (Quo takes at most 10 numbers);
+         TEXT THE TEAM stays beside it, quiet, and is the way for a longer list. */
+      var quoFits = quoOn() && who.length <= 10 && who.every(function (r) { return !!phoneWords(r.phone); });
+      acts = '<div class="rowcard-actions">' +
+        (quoFits ? '<button type="button" class="btn btn--primary" data-act="quo-group" data-scope="' + scope + '" data-date="' + esc(date) + '">SEND WITH QUO</button>' : '') +
+        '<button type="button" class="btn ' + (quoFits ? 'btn--quiet' : 'btn--primary') + '" data-act="outreach-group-text" data-scope="' + scope + '" data-date="' + esc(date) + '">TEXT THE ' +
         (scope === 'TEAM' ? 'TEAM' : 'REST') + '</button>' +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="outreach-group-sent" data-scope="' + scope + '" data-date="' + esc(date) + '">I SENT IT</button></div>';
     } else acts = '';
+    if (!g.sent && quoOn() && who.length > 10) acts += '<p class="sub" data-quo-note="TOO_BIG">Quo sends a group text to at most 10 numbers, and this list has ' + who.length + '. Use TEXT and send it from your phone.</p>';
     return '<section class="dro dro-round" data-round="' + scope + '">' + head + body + acts + '</section>';
   }
   function groupRoundHtml(gr, date) {
@@ -2448,7 +2454,8 @@
       (v.lyle ? '<p class="dro-lyle">' + esc(v.lyle) + '</p>' : '') +
       (v.updating ? '<p class="note-inline">STAFFING UPDATING — something changed; the answer below is being worked out again.</p>' : '') +
       choice + (groups || '<p class="empty">Nobody to contact for this day.</p>') +
-      '<p class="sub"><strong>HSF does not send these.</strong> TEXT opens Google Voice with the group text; you send it, then tap I SENT IT.</p>';
+      (quoOn() ? '<p class="sub">SEND WITH QUO sends the group text from ' + esc(quoFrom()) + ' and records it. TEXT opens your texting app instead; then tap I SENT IT.</p>'
+        : '<p class="sub"><strong>HSF does not send these.</strong> TEXT opens Google Voice with the group text; you send it, then tap I SENT IT.</p>');
   }
   function openOutreachSheet(date) {
     state.outreachDate = date;
@@ -2713,7 +2720,7 @@
 
       '<div class="rowcard-actions msgq-act">' +
         (p && p.act === 'msgq-text' && phoneWords(it.phone)
-          ? '<button type="button" class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>'
+          ? msgqSendBtns(it.key, p.label)
           : (p && p.act !== 'msgq-text' ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(it.key) + '">' + esc(p.label) + '</button>' : '')) +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-expand" data-key="' + esc(it.key) + '" aria-expanded="false">MORE</button>' +
       '</div>' +
@@ -2736,6 +2743,7 @@
             (waitBox ? ' \u00b7 ' + waitBox.rows.length : '') + '</button>' +
         '</div>' +
         '<p class="sub" id="msgqSummary">Loading…</p>' +
+        '<p id="msgqQuoAll" class="rowcard-actions" hidden></p>' +
         '<p id="msgqDayAfter" hidden></p>' +
         (filter === 'REORDER'
           ? '<p class="sub">Showing reorder texts. <button type="button" class="btn btn--quiet btn--sm" data-act="msgq-all">SHOW EVERY MESSAGE</button></p>'
@@ -2754,7 +2762,7 @@
     /* Back from the day it opened: the list comes back where it was (spec 10). */
     var keepY = state.msgqKeepY !== null && state.msgqKeepY !== undefined ? state.msgqKeepY : (window.scrollY || 0);
     state.msgqKeepY = null;
-    return api('/operator/messages' + (filter ? '?type=' + encodeURIComponent(filter) : '')).then(function (d) {
+    return quoReady().then(function () { return api('/operator/messages' + (filter ? '?type=' + encodeURIComponent(filter) : '')); }).then(function (d) {
       if (state.screen !== 'messages' || !el('msgqList')) return;
       state.msgq = d;
       var items = d.items || [];
@@ -2774,8 +2782,18 @@
       }
       if (sum) sum.textContent = items.length
         ? (items.length + ' to handle' + (c.overdue ? ' · ' + c.overdue + ' overdue' : '') +
-           '. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.')
+           (quoOn() ? '. SEND WITH QUO sends it from ' + quoFrom() + ' and records it. TEXT and I SENT IT still work.'
+             : '. HSF sends nothing: TEXT, send it from your phone, then I SENT IT.'))
         : 'Nobody is owed a message right now.';
+      /* SEND ALL (quo-send-1): the day-before texts and the confirmations, every one shown in full before anything goes. */
+      var allBar = el('msgqQuoAll');
+      if (allBar) {
+        var readyOf = function (type) { return items.filter(function (i) { return i.type === type && i.status === 'READY' && !i.blocked_reason && i.draft && phoneWords(i.phone); }); };
+        var dbN = readyOf('DAY_BEFORE').length, ackN = readyOf('ACK').length;
+        allBar.hidden = !(quoOn() && (dbN > 1 || ackN > 1));
+        allBar.innerHTML = quoOn() ? (dbN > 1 ? '<button type="button" class="btn btn--primary btn--sm" data-act="quo-all" data-kind="DAY_BEFORE">SEND ALL DAY-BEFORE TEXTS (' + dbN + ')</button> ' : '') +
+          (ackN > 1 ? '<button type="button" class="btn btn--primary btn--sm" data-act="quo-all" data-kind="ACK">SEND ALL CONFIRMATIONS (' + ackN + ')</button>' : '') : '';
+      }
       /* Blocking today's deliveries first, then the rest by when it was due (owner 2026-10-06). */
       var blocking = items.filter(function (i) { return i.blocks_today; });
       /* "BLOCKING TODAY'S DELIVERIES" sat over tomorrow's day-before texts (finding small). The heading names the day the
@@ -2939,7 +2957,7 @@
       (nextLine ? '<p class="rowcard-meta owed-next">' + esc(nextLine) + '</p>' : '') +
       '<div class="rowcard-actions msgq-act">' +
         (p && p.act === 'msgq-text' && phoneWords(it.phone)
-          ? '<button type="button" class="btn btn--primary btn--sm msgq-sms" data-act="msgq-text" data-key="' + esc(key) + '">' + esc(p.label) + '</button>'
+          ? msgqSendBtns(key, p.label)
           : (p && p.act !== 'msgq-text' && key ? '<button type="button" class="btn btn--primary btn--sm" data-act="' + esc(p.act) + '" data-key="' + esc(key) + '">' + esc(p.label) + '</button>' : '')) +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="owed-more" aria-expanded="false">MORE</button>' +
       '</div>' +
@@ -3217,6 +3235,368 @@
     }
     return false;
   }
+
+  /* =========================================================================
+     SEND WITH QUO (quo-send-1, owner 2026-10-29: "perfect for sending messages through Quo")
+
+     Once the owner has connected Quo (the API key and the HSF number set on the server), the main button on every text
+     card is SEND WITH QUO: a sheet shows exactly the words, to whom, and from which number, and SEND sends them through
+     Quo and records them as sent (the same record I SENT IT makes, for Lyle and Bray both). TEXT, COPY and I SENT IT stay,
+     quiet, for when Quo is not the way (one primary action is styling, never removal). SEND ALL shows every text in full
+     first; one confirm sends them one at a time, each with its own result; one that fails stays owed with its reason.
+     Until Quo is connected nothing here is drawn and every screen is as it was ("Quo not connected yet" on Help).
+     Nothing is ever sent without a tap on SEND after the words were on the screen.
+     ========================================================================= */
+  var quoStatusP = null;
+  function quoReady(force) {
+    if (!quoStatusP || force) {
+      quoStatusP = api('/operator/quo').then(function (d) { state.quo = (d && d.status) || null; return state.quo; },
+        function () { quoStatusP = null; return state.quo || null; });
+    }
+    return quoStatusP;
+  }
+  function quoOn() { return !!(state.quo && state.quo.connected); }
+  function quoFrom() { return (state.quo && state.quo.from_words) || 'the HSF number'; }
+  function quoNewId() { return 'qs_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10); }
+  function quoErr(e) {
+    var p = e && e.payload && e.payload.error;
+    return p || { code: 'ERROR', message: (e && e.message) || 'Not sent' };
+  }
+  /* THE TEXT BUTTONS ON A ROW: SEND WITH QUO first when Quo is connected, TEXT (Messages / Google Voice) beside it. */
+  function msgqSendBtns(key, label) {
+    var text = '<button type="button" class="btn ' + (quoOn() ? 'btn--quiet' : 'btn--primary') + ' btn--sm msgq-sms" data-act="msgq-text" data-key="' +
+      esc(key) + '">' + esc(label) + '</button>';
+    return quoOn()
+      ? '<button type="button" class="btn btn--primary btn--sm msgq-quo" data-act="quo-send" data-key="' + esc(key) + '">SEND WITH QUO</button>' + text
+      : text;
+  }
+  /* The queue key of a TODAY path item (the confirmations come from messages-due, which has no key of its own). */
+  function quoKeyOf(it, kind) {
+    if (kind === 'follow') return (runFollowStep(it) || it.type) + ':' + it.order_id;
+    if (it.key) return it.key;
+    if (it.kind === 'ACKNOWLEDGMENT' || it.type === 'ACK_SENT') return 'ACK:' + it.order_id;
+    return (it.kind === 'DAY_BEFORE_UPDATE' ? 'DAY_BEFORE_UPDATE:' : 'DAY_BEFORE:') + (it.route_stop_id || it.order_id);
+  }
+  function quoPartsHtml(parts) {
+    return parts.map(function (p, i) {
+      return (parts.length > 1 ? '<p class="run-label">Text ' + (i + 1) + ' of ' + parts.length + '</p>' : '') +
+        '<div class="msgcard quo-words">' + esc(p) + '</div>';
+    }).join('');
+  }
+  function quoLint(text) {
+    /* If the check cannot be reached the server still refuses bad words at SEND; the sheet then shows its reason. */
+    return api('/operator/quo', { method: 'POST', body: { action: 'lint', text: text } })
+      .then(function (l) { return { ok: !!l.clean, problems: l.problems || [], plain: l.plain || null, split: l.split || null }; },
+        function () { return { ok: true, problems: [] }; });
+  }
+  /* The words as they can go: unchanged, with plain characters, or split. Null when they cannot be fixed here. */
+  function quoFixOf(parts, ls) {
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var l = ls[i];
+      if (l.ok) out.push(parts[i]);
+      else if (l.split && parts.length === 1) out = out.concat(l.split);
+      else if (l.plain && l.plain.length <= 600) out.push(l.plain);
+      else return null;
+    }
+    return out.length <= 3 ? out : null;
+  }
+
+  /* ONE TEXT. job = { key, name, phone, parts, draft_version, after(result|null), override, outsideWords }. */
+  function quoSendSheet(job) {
+    if (!job.cid) job.cid = quoNewId();
+    Promise.all(job.parts.map(quoLint)).then(function (ls) {
+      var bad = ls.filter(function (l) { return !l.ok; });
+      var who = 'To ' + job.name + (phoneWords(job.phone) ? ' · ' + phoneWords(job.phone) : '') + '. From ' + quoFrom() + '.';
+      if (bad.length) {
+        var fix = quoFixOf(job.parts, ls);
+        var why = [];
+        bad.forEach(function (l) { (l.problems || []).forEach(function (p) { if (why.indexOf(p.words) < 0) why.push(p.words); }); });
+        openSheet({
+          title: 'Fix the words first', subtitle: who, cancelLabel: 'Cancel',
+          okLabel: fix ? (fix.length > 1 ? 'USE THESE ' + fix.length + ' TEXTS' : 'USE THESE WORDS') : null,
+          body: '<div class="quo-sheet" data-quo="fix">' + why.map(function (w) { return '<p class="note-inline note-inline--warn">' + esc(w) + '</p>'; }).join('') +
+            (fix ? '<p class="run-label">It would go like this</p>' + quoPartsHtml(fix)
+              : '<p class="sub">Change the words in the box, or use TEXT and send it from your phone.</p>' + quoPartsHtml(job.parts)) + '</div>',
+          onSave: function () { setTimeout(function () { quoSendSheet(Object.assign({}, job, { parts: fix })); }, 0); return Promise.resolve(); }
+        });
+        return;
+      }
+      openSheet({
+        title: job.override ? 'Send it anyway?' : 'Send with Quo', subtitle: who, cancelLabel: 'Cancel',
+        okLabel: job.override ? 'SEND ANYWAY' : (job.parts.length > 1 ? 'SEND ' + job.parts.length + ' TEXTS' : 'SEND'),
+        body: '<div class="quo-sheet" data-quo="send" data-key="' + esc(job.key) + '">' +
+          (job.override ? '<p class="note-inline note-inline--warn">' + esc(job.outsideWords || 'It is too early or too late to text a customer.') + '</p>' : '') +
+          quoPartsHtml(job.parts) +
+          '<p class="sub">This is exactly what Quo sends. It is recorded as sent for Lyle and Bray both.</p></div>',
+        onSave: function () { return quoPostSend(job); }
+      });
+    });
+  }
+  function quoPostSend(job) {
+    var body = { action: 'send', key: job.key, parts: job.parts, draft_version: job.draft_version || null, client_send_id: job.cid };
+    if (job.override) body.override_hours = true;
+    if (job.resolve) body.resolve_unknown = job.resolve;
+    return api('/operator/quo', { method: 'POST', body: body }).then(function (r) {
+      toast(r && r.recorded === false ? r.words : (r && r.already ? 'Already sent with Quo' : 'Sent with Quo to ' + job.name));
+      if (job.after) job.after(r);
+    }, function (e) {
+      var er = quoErr(e);
+      /* The server answered: nothing was written for this attempt's key, or it failed; a new tap is a new attempt. A
+         network failure keeps the key, so trying again replays the same send rather than making a second one. */
+      if (e && e.status) job.cid = quoNewId();
+      if (er.code === 'OUTSIDE_HOURS') { setTimeout(function () { quoSendSheet(Object.assign({}, job, { override: true, outsideWords: er.message })); }, 0); return; }
+      if (er.code === 'SEND_UNKNOWN') { setTimeout(function () { quoUnknownSheet(job, er.message); }, 0); return; }
+      if (er.code === 'FACTS_CHANGED' || er.code === 'GONE' || er.code === 'SUPPRESSED' || er.code === 'STALE' || er.code === 'NOT_CONNECTED') {
+        toast(er.message);
+        if (er.code === 'NOT_CONNECTED') quoReady(true);
+        if (job.after) job.after(null);
+        return;
+      }
+      throw new Error(er.message);
+    });
+  }
+  /* Quo's answer never came back: a person looks in Quo, then says which. */
+  function quoUnknownSheet(job, words) {
+    state.quoUnknownJob = job;
+    openSheet({
+      title: 'Did it go?', subtitle: words, okLabel: 'IT WENT: RECORD IT', cancelLabel: 'Not now',
+      body: '<div class="quo-sheet" data-quo="unknown">' + quoPartsHtml(job.parts) +
+        '<p class="sub">Look in Quo for this text to ' + esc(job.name) + '.</p>' +
+        '<div class="rowcard-actions"><button type="button" class="btn btn--quiet" data-act="quo-unknown-resend">IT DID NOT GO: SEND IT NOW</button></div></div>',
+      onSave: function () { return quoPostSend(Object.assign({}, job, { resolve: 'SENT' })); }
+    });
+  }
+
+  /* SEND ALL. Every ready text in full (with any fix it needs shown), then one confirm. */
+  function quoSendAll(title, rows, after) {
+    rows = (rows || []).filter(function (i) { return i.status === 'READY' && !i.blocked_reason && i.draft && phoneWords(i.phone); });
+    if (!rows.length) { toast('Nothing ready to send'); return; }
+    Promise.all(rows.map(function (i) { return quoLint(i.draft); })).then(function (ls) {
+      var jobs = rows.map(function (i, n) {
+        var l = ls[n], parts = [i.draft], note = '', skip = '';
+        if (!l.ok) {
+          var fix = quoFixOf([i.draft], [l]);
+          if (fix) {
+            parts = fix;
+            note = fix.length > 1 ? 'Too long for one text: it goes as ' + fix.length + ' texts.' : 'Changed to plain characters' +
+              ((l.problems || []).some(function (p) { return p.code === 'WRONG_SENDER'; }) ? ' and signed with your name.' : '.');
+          } else skip = (l.problems || []).map(function (p) { return p.words; }).join(' ');
+        }
+        return { key: i.key, name: i.display_name || i.customer_name || 'Customer', phone: i.phone, parts: parts,
+          draft_version: i.draft_version || null, note: note, skip: skip, cid: quoNewId(), result: null };
+      });
+      state.quoAll = { title: title, jobs: jobs, after: after, running: false, done: false, hoursBlocked: false };
+      openSheet({ title: title, subtitle: 'Every text, exactly as it will go, from ' + quoFrom() + '. Read them, then send.',
+        okLabel: null, cancelLabel: 'Close', staticActions: true, body: quoAllBodyHtml() });
+    });
+  }
+  function quoAllBodyHtml() {
+    var a = state.quoAll;
+    var go = a.jobs.filter(function (j) { return !j.skip; });
+    var sent = a.jobs.filter(function (j) { return j.result && j.result.state === 'SENT'; }).length;
+    var failed = a.jobs.filter(function (j) { return j.result && j.result.state === 'FAILED'; }).length;
+    return '<div class="quo-all" id="quoAll" data-running="' + (a.running ? '1' : '0') + '" data-done="' + (a.done ? '1' : '0') + '">' +
+      a.jobs.map(function (j, n) {
+        var st = j.result ? j.result.state : (j.skip ? 'SKIP' : 'READY');
+        return '<div class="quo-all-row" data-quo-row="' + n + '" data-key="' + esc(j.key) + '" data-state="' + esc(st) + '">' +
+          '<p class="quo-all-who"><strong>' + esc(j.name) + '</strong> · ' + esc(phoneWords(j.phone)) + '</p>' +
+          quoPartsHtml(j.parts) +
+          (j.note ? '<p class="sub">' + esc(j.note) + '</p>' : '') +
+          (j.skip ? '<p class="note-inline note-inline--warn">Will not be sent: ' + esc(j.skip) + '</p>' : '') +
+          (j.result ? '<p class="quo-all-res quo-all-res--' + esc(st.toLowerCase()) + '">' + esc(j.result.words) + '</p>' : '') +
+        '</div>';
+      }).join('') +
+      '<div class="rowcard-actions quo-all-act">' +
+        (a.done
+          ? '<p class="sub" id="quoAllSum">' + esc(sent + ' sent' + (failed ? ', ' + failed + ' not sent. The ones not sent are still on the list.' : '.')) + '</p>' +
+            (a.hoursBlocked ? '<button type="button" class="btn btn--quiet" data-act="quo-all-anyway">SEND THOSE ANYWAY (OUTSIDE 8 AM TO 9 PM)</button>' : '')
+          : (a.running ? '<p class="sub">Sending, one at a time…</p>'
+            : '<button type="button" class="btn btn--primary" data-act="quo-all-go">SEND ALL ' + go.length + '</button>')) +
+      '</div></div>';
+  }
+  function quoAllPaint() { var b = el('sheetBody'); if (b && state.quoAll && el('quoAll')) b.innerHTML = quoAllBodyHtml(); }
+  function quoAllRun(override) {
+    var a = state.quoAll;
+    if (!a || a.running) return;
+    var todo = a.jobs.filter(function (j) {
+      return !j.skip && (override ? (j.result && j.result.code === 'OUTSIDE_HOURS') : !j.result);
+    });
+    a.running = true; a.done = false; a.hoursBlocked = false;
+    quoAllPaint();
+    var step = function (k) {
+      if (k >= todo.length) {
+        a.running = false; a.done = true; quoAllPaint();
+        if (a.after) a.after();
+        return;
+      }
+      var j = todo[k];
+      j.result = { state: 'SENDING', words: 'Sending…' };
+      quoAllPaint();
+      var body = { action: 'send', key: j.key, parts: j.parts, draft_version: j.draft_version, client_send_id: j.cid };
+      if (override) body.override_hours = true;
+      api('/operator/quo', { method: 'POST', body: body }).then(function (r) {
+        j.result = { state: 'SENT', words: r && r.recorded === false ? r.words : (r && r.already ? 'Already sent' : 'Sent ✓') };
+      }, function (e) {
+        var er = quoErr(e);
+        if (e && e.status) j.cid = quoNewId();
+        if (er.code === 'OUTSIDE_HOURS') a.hoursBlocked = true;
+        j.result = { state: 'FAILED', code: er.code, words: 'Not sent: ' + er.message };
+      }).then(function () { step(k + 1); });
+    };
+    step(0);
+  }
+  /* After a send from TODAY or Customer messages: the screen it came from reads its list again. */
+  function quoAfterScreen() {
+    if (state.screen === 'messages') return loadMessages();
+    if (state.screen === 'owed') return loadOwed();
+    if (state.screen === 'today') { state.dueRows = null; return renderToday(); }
+    return null;
+  }
+
+  /* REPLIES AND TEXTS THAT DID NOT ARRIVE (TODAY's QUO_REPLIES / QUO_UNDELIVERED cards). */
+  function quoInboxSheet(which) {
+    openSheet({ title: which === 'undelivered' ? 'Texts that did not arrive' : 'New replies', okLabel: null, cancelLabel: 'Done',
+      staticActions: true, body: '<p class="empty">Loading…</p>' });
+    api('/operator/quo?view=inbox').then(function (d) {
+      state.quoInbox = d;
+      var b = el('sheetBody');
+      if (!b) return;
+      if (which === 'undelivered') {
+        var u = d.undelivered || [];
+        b.innerHTML = u.length ? '<div class="quo-inbox" data-quo="undelivered">' + u.map(function (x) {
+          return '<div class="rowcard quo-und" data-quo-und="' + esc(x.id) + '"><p class="rowcard-top"><strong>' + esc(x.who) + '</strong></p>' +
+            '<p class="rowcard-meta">' + esc(niceStamp(x.at)) + (x.error ? ' · carrier code ' + esc(x.error) : '') + '</p>' +
+            '<div class="msgcard msgcard--sent">' + esc(x.text) + '</div>' +
+            '<div class="rowcard-actions"><button type="button" class="btn btn--primary btn--sm" data-act="quo-retry" data-id="' + esc(x.id) + '">SEND AGAIN</button>' +
+              (x.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(x.order_id) + '">OPEN THE ORDER</button>' : '') +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="quo-putaway" data-id="' + esc(x.id) + '">I HANDLED IT</button></div></div>';
+        }).join('') + '</div>' : '<p class="empty">Every text arrived.</p>';
+        return;
+      }
+      var r = d.replies || [];
+      b.innerHTML = r.length ? '<div class="quo-inbox" data-quo="replies">' + r.map(function (x) {
+        return '<div class="rowcard quo-reply" data-quo-reply="' + esc(x.id) + '"' + (x.consent ? ' data-consent="' + esc(x.consent) + '"' : '') + '>' +
+          '<p class="rowcard-top"><strong>' + esc(x.who) + '</strong>' +
+            (x.phone ? '<span class="rowcard-meta"> ' + esc(phoneWords(x.phone)) + '</span>' : '') + '</p>' +
+          '<p class="rowcard-meta">' + esc(niceStamp(x.at)) + '</p>' +
+          '<div class="msgcard msgcard--sent">' + esc(x.text) + '</div>' +
+          (x.consent_words ? '<p class="note-inline note-inline--warn">' + esc(x.consent_words) + '</p>' : '') +
+          '<div class="rowcard-actions">' +
+            (x.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(x.order_id) + '">OPEN THE ORDER</button>' : '') +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="quo-read" data-id="' + esc(x.id) + '">READ</button></div></div>';
+      }).join('') + '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="quo-read-all">MARK ALL READ</button></div>' +
+        '<p class="sub">Answer them in Quo. Replies come in from ' + esc(quoFrom()) + '.</p></div>'
+        : '<p class="empty">No new replies.</p>';
+    }).catch(function (e) { var b = el('sheetBody'); if (b) b.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+
+  /* THE DRIVER GROUP TEXT THROUGH QUO (one group message, at most 10 numbers). */
+  function quoGroupSheet(date, scope, g) {
+    var job = { cid: quoNewId() };
+    var names = (g.recipients || []).map(function (r) { return r.name; }).join(', ');
+    var go = function (extra) {
+      return api('/operator/quo', { method: 'POST', body: Object.assign({ action: 'group', date: date, scope: scope, text: g.message,
+        client_send_id: job.cid }, extra || {}) }).then(function (r) {
+        toast(r && r.recorded === false ? r.words : 'Group text sent with Quo to ' + (r.recipients || '') + ' drivers');
+        if (state.outreachDate) openOutreachSheet(state.outreachDate);
+      }, function (e) {
+        var er = quoErr(e);
+        if (e && e.status) job.cid = quoNewId();
+        if (er.code === 'OUTSIDE_HOURS') {
+          setTimeout(function () { openSheet({ title: 'Send it anyway?', subtitle: er.message, okLabel: 'SEND ANYWAY',
+            body: quoPartsHtml([g.message]), onSave: function () { return go({ override_hours: true }); } }); }, 0);
+          return;
+        }
+        if (er.code === 'SEND_UNKNOWN') {
+          setTimeout(function () { openSheet({ title: 'Did it go?', subtitle: er.message, okLabel: 'IT WENT: RECORD IT', cancelLabel: 'It did not go',
+            body: quoPartsHtml([g.message]), onSave: function () { return go({ resolve_unknown: 'SENT' }); } }); }, 0);
+          return;
+        }
+        throw new Error(er.message);
+      });
+    };
+    openSheet({ title: 'Group text with Quo', subtitle: 'To ' + names + '. From ' + quoFrom() + '. One group text; everyone sees the replies.',
+      okLabel: 'SEND', body: '<div class="quo-sheet" data-quo="group">' + quoPartsHtml([g.message]) + '</div>', onSave: function () { return go(); } });
+  }
+
+  function quoAction(act, t) {
+    if (act === 'quo-send') {
+      var it = msgqItem(t.getAttribute('data-key'));
+      if (!it) { toast('That message is no longer on the list'); msgqAfter(); return true; }
+      quoSendSheet({ key: it.key, name: it.display_name || it.customer_name || 'them', phone: it.phone, parts: [msgqTextOf(it)],
+        draft_version: it.draft_version || null, after: function () { msgqAfter(); } });
+      return true;
+    }
+    if (act === 'quo-run') {
+      var r = state.run, ri = runItem();
+      if (!r || !ri) return true;
+      var box = el('runText');
+      if (box && box.tagName === 'TEXTAREA') r.text = box.value;
+      quoSendSheet({ key: quoKeyOf(ri, r.kind), name: runName(ri), phone: ri.phone, parts: [runDraft(ri)],
+        draft_version: r.kind === 'follow' ? null : (ri.draft_version || null),
+        after: function (res) {
+          if (r.kind === 'follow') { ccForget(ri.order_id); loadTodayFollowups(); }
+          if (!res) return;
+          if (r.kind === 'answer' && state.dueRows) state.dueRows = state.dueRows.filter(function (x) { return x !== ri; });
+          if (state.run === r && runItem() === ri) runAdvance('Sent with Quo');
+        } });
+      return true;
+    }
+    if (act === 'quo-all') {
+      var kind = t.getAttribute('data-kind'), date = t.getAttribute('data-date') || null;
+      api('/operator/messages').then(function (d) {
+        var rows = (d.items || []).filter(function (i) { return i.type === kind && (!date || i.delivery_date === date); });
+        quoSendAll(kind === 'ACK' ? 'Send all confirmations' : 'Send all day-before texts', rows, quoAfterScreen);
+      }).catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'quo-all-go') { quoAllRun(false); return true; }
+    if (act === 'quo-all-anyway') { quoAllRun(true); return true; }
+    if (act === 'quo-unknown-resend') {
+      var job = state.quoUnknownJob;
+      closeSheet();
+      if (job) quoPostSend(Object.assign({}, job, { resolve: 'NOT_SENT' })).catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'quo-inbox') { quoInboxSheet(t.getAttribute('data-which') || 'replies'); return true; }
+    if (act === 'quo-read' || act === 'quo-read-all') {
+      var ids = act === 'quo-read' ? [t.getAttribute('data-id')]
+        : ((state.quoInbox && state.quoInbox.replies) || []).map(function (x) { return x.id; });
+      api('/operator/quo', { method: 'POST', body: { action: 'read', ids: ids } }).then(function () {
+        if (act === 'quo-read-all') { closeSheet(); toast('Marked read'); }
+        else { var row = t.closest('.quo-reply'); if (row) row.remove(); }
+        if (state.screen === 'today') renderToday();
+      }).catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'quo-retry') {
+      var id = t.getAttribute('data-id');
+      api('/operator/quo', { method: 'POST', body: { action: 'retry', retry_of: id, client_send_id: quoNewId() } }).then(function () {
+        toast('Sent again with Quo');
+        var row = t.closest('.quo-und'); if (row) row.remove();
+        if (state.screen === 'today') renderToday();
+      }).catch(function (e) { toast(quoErr(e).message); });
+      return true;
+    }
+    if (act === 'quo-putaway') {
+      api('/operator/quo', { method: 'POST', body: { action: 'put_away', id: t.getAttribute('data-id') } }).then(function () {
+        var row = t.closest('.quo-und'); if (row) row.remove();
+        if (state.screen === 'today') renderToday();
+      }).catch(function (e) { toast(e.message); });
+      return true;
+    }
+    if (act === 'quo-group') {
+      var gd = t.getAttribute('data-date'), sc = t.getAttribute('data-scope');
+      var gv = state.outreach && state.outreach.group_round && state.outreach.group_round[String(sc).toLowerCase()];
+      if (!gv) { toast('Open the drivers sheet again'); return true; }
+      quoGroupSheet(gd, sc, gv);
+      return true;
+    }
+    return false;
+  }
+  window.__hsfQuo = function () { return { on: quoOn(), status: state.quo || null, all: state.quoAll ? state.quoAll.jobs.map(function (j) {
+    return { key: j.key, state: j.result ? j.result.state : (j.skip ? 'SKIP' : 'READY') }; }) : null }; };
 
   /* =========================================================================
      YESTERDAY'S DELIVERIES: THE FOLLOW-UP TEXTS (followups-card-1, owner 2026-10-17)
@@ -5178,7 +5558,10 @@
         ? '<button type="button" class="path path--row" data-act="msg-open" data-run="DAY_BEFORE" data-id="' + esc(texts[0].order_id) +
             '" data-mtype="' + esc(texts[0].message_type) + '"><span class="path-main"><span class="path-title">Texts for the customers</span>' +
             '<span class="path-hint">One at a time. You send each one, then say so.</span></span>' +
-            '<span class="path-count path-count--red">' + texts.length + '</span></button>'
+            '<span class="path-count path-count--red">' + texts.length + '</span></button>' +
+          (quoOn() && texts.length > 1
+            ? '<button type="button" class="btn-quiet2 quo-plan-all" data-act="quo-all" data-kind="DAY_BEFORE" data-date="' + esc(pd.date) + '">Send all ' +
+                texts.length + ' with Quo</button>' : '')
         : '';
     }
     var sum = el('planSummary');
@@ -5377,8 +5760,15 @@
         (!draft ? '<p class="run-note run-note--bad">' + esc(lastNameNeededWords()) + '</p>' : '');
       second = '<button type="button" class="btn-quiet2" data-act="run-handled">Already handled</button>';
       mainHtml = canText
-        ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>'
+        ? (quoOn() ? '<button type="button" class="btn-main" data-act="quo-run">Send with Quo</button>'
+          : '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>')
         : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">Open the order</button>';
+      /* SEND WITH QUO is the main way; Text (the texting app) stays beside it, quiet. SEND ALL when there are several. */
+      if (canText && quoOn()) {
+        second = '<button type="button" class="btn-quiet2" data-act="run-text">Text ' + esc(first) + '</button>' + second;
+        var ackLeft = (r.items || []).length;
+        if (ackLeft > 1) second += '<button type="button" class="btn-text" data-act="quo-all" data-kind="ACK">Send all ' + ackLeft + ' with Quo</button>';
+      }
     } else if (r.kind === 'lead') {
       /* A REFERRAL LEAD (referral-followup-1): the friend a customer sent us, the number, who sent them, the first text. */
       var leadPhone = !!phoneWords(it.phone);
@@ -5427,6 +5817,9 @@
         mainHtml = '<p class="run-note" data-quiet="1">' + esc((it.send_window && it.send_window.words) || 'Send after 8:00 AM') +
           '. It is too early or too late to text a customer; Copy text keeps the words.</p>' +
           '<button type="button" class="btn-main" data-act="run-next">Next customer</button>';
+      } else if (canText && quoOn()) {
+        mainHtml = '<button type="button" class="btn-main" data-act="quo-run">Send with Quo</button>';
+        second = '<button type="button" class="btn-quiet2" data-act="run-text">Text ' + esc(first) + '</button>' + second;
       } else if (canText) {
         mainHtml = '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>';
       } else if (!phoneWords(cm.phone) && cm.loaded) {
@@ -6250,6 +6643,7 @@
       '<h1 class="pg-title">Help</h1>' +
       '<div class="card lrows" id="helpRows">' +
         row('help-texting', 'Texting with', app.name, ' id="helpTexting"') +
+        row('help-quo', 'Quo', quoOn() ? 'Sends from ' + quoFrom() : 'Quo not connected yet', ' id="helpQuo"') +
         row('help-batch', 'Reorder texts a day', batch === null ? '' : String(batch), ' id="helpBatch"') +
         row('help-add-order', 'Add an order by hand', '') +
         row('help-call', 'Call ' + callWho, '', ' id="helpCall"') +
@@ -6263,6 +6657,7 @@
       '</div>' +
       '<p class="pg-sub" id="helpWho">Signed in as ' + esc(IDENTITY_NAME[state.identity] || state.identity || '') + '</p>';
     if (!helpReviewFeed) loadReviewFeedStatus();
+    if (state.quo === undefined) quoReady().then(function () { if (state.screen === 'help') renderHelp(); });
     if (!helpSettings) {
       api('/operator/settings').then(function (r) {
         helpSettings = (r && r.settings) || {};
@@ -6272,6 +6667,17 @@
   }
   function ownerPhoneKey() { return state.identity === 'BRAY' ? 'lyle_phone' : 'bray_phone'; }
   function helpAction(act) {
+    if (act === 'help-quo') {
+      quoReady(true).then(function (st) {
+        openSheet({ title: 'Quo', okLabel: null, cancelLabel: 'Done', staticActions: true,
+          body: st && st.connected
+            ? '<p class="sub">SEND WITH QUO sends a text from ' + esc(quoFrom()) + ' and records it as sent. ' +
+                (st.replies ? 'Replies come in on TODAY.' : 'Replies are not coming in yet: the webhook secret is not set.') + '</p>'
+            : '<p class="sub">Quo not connected yet. Bray adds the Quo API key on the server; until then, TEXT and I SENT IT work as always.</p>' });
+        if (state.screen === 'help') renderHelp();
+      });
+      return true;
+    }
     if (act === 'help-texting') {
       var cur = textingApp().id;
       openSheet({
@@ -6345,6 +6751,11 @@
   }
 
   function renderToday(opts) {
+    /* QUO (quo-send-1): known before the paths draw their buttons; once, then only when Help asks again. */
+    if (state.quo === undefined) {
+      state.quo = null;
+      quoReady().then(function (st) { if (st && st.connected && state.screen === 'today') renderToday(); });
+    }
     var today = HSFBusinessDate.today();
     /* QUIET (DP1): the screen already shows TODAY, so it stays until the new answer replaces it —
        no "Loading…" flash, no jump. Only the newest read may paint. */
@@ -7251,6 +7662,13 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="go-labor-end">RECORD HOW THE DAY ENDED</button>' +
         '</div>';
+    } else if (nx.type === 'QUO_REPLIES' || nx.type === 'QUO_UNDELIVERED') {
+      /* QUO (quo-send-1): the replies that came in, and the texts Quo could not deliver. */
+      actions = nx.type === 'QUO_REPLIES' && !nx.unread ? ''
+        : '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--primary" data-act="quo-inbox" data-which="' + (nx.type === 'QUO_REPLIES' ? 'replies' : 'undelivered') + '">' +
+              (nx.type === 'QUO_REPLIES' ? 'READ THEM' : 'SEE THEM') + '</button>' +
+          '</div>';
     } else if (nx.type === 'CHECK_TEXTS') {
       actions = nx.checked_today ? '<p class="sub">Done for today.</p>'
         : '<div class="rowcard-actions">' +
@@ -13532,6 +13950,8 @@
 
     /* THE SHARED CUSTOMER-MESSAGE QUEUE (customer-messaging-1). */
     if (act.indexOf('msgq-') === 0 && msgqAction(act, t)) return;
+    /* SEND WITH QUO (quo-send-1). */
+    if (act.indexOf('quo-') === 0 && quoAction(act, t)) return;
     /* TODAY'S PATHS, HELP, TEXTS ALREADY SENT (operator-redesign-1). */
     if ((act === 'path-open' || act === 'today-sent' || act.indexOf('run-') === 0 || act === 'more-prev' || act === 'more-next') && runAction(act, t)) return;
     if ((act === 'sent-row' || act === 'dont-text') && sentAction(act, t)) return;

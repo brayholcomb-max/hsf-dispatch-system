@@ -174,7 +174,7 @@ console.log('\n== 11, 4, 6, 13. the client pieces are in place ==');
   ok('4 Drivers & trucks is one card per driver: no six-column roster table', !/roster-grid/.test(op) && /function rosterCardsHtml/.test(op));
   ok('6 the "Also:" line is a button with the server\'s action', /function cycleAlsoHtml/.test(op) && /cycle_also_action/.test(op));
   ok('13 the fee sheet never re-offers a fee that was already sent', /data-fee-already-sent/.test(op));
-  ok('label Operator 5.0H.151.0', /OPERATOR_BUILD = 'Operator 5\.0H\.151\.0'/.test(op));
+  ok('label Operator 5.0H.152.0', /OPERATOR_BUILD = 'Operator 5\.0H\.152\.0'/.test(op));
   const oneOn = op.match(/—/g) || [];
   ok('no em dash in the strings this pass added', !/(Customer window|Told to be at the barn|isn\\u2019t needed|Nothing for you right now)[^\n]*—/.test(op), oneOn.length);
 }
