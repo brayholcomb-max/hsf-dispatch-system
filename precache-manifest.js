@@ -136,8 +136,14 @@
    for cash first. Venmo or Zelle only if they have no cash."; the door agenda adds "We prefer cash."; the ETA text says
    "We prefer cash, paid to me once it's delivered." (no Zelle line); the thank-you names Zelle only when they did not
    pay; the reviewed thank-you no longer carries Zelle; the Zelle code screen no longer says "NOT our phone number".
+   v102: 4.28.1 - wood-practice-1 (owner Fri 2026-10-30, training a new driver: no way to choose the wood in Practice
+   or in Help's custom counter). A Practice stop knows both woods like a real one: "Which wood are you stacking?" after
+   I'm parked (both choices, the targets follow, "Not sure which wood? Call Bray."), and a custom count asks it before
+   the total. The Help custom counter asks the wood the same way and its counts, curve and total follow it (no total
+   until a wood is tapped). Both use the route's own revision when one is on the phone, else Normal 210 / 70 / 20 and
+   Secondary 180 / 60 / 20 (sop-data.js WOOD_COUNT_DEFAULTS, the server's own defaults).
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v101';
+self.HSF_CACHE = 'hsf-driver-v102';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

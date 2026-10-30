@@ -33,8 +33,9 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import Pricing from '../../pricing.js';
 import { freshDb, ins, d1Over } from './_memory-db.mjs';
+import vm from 'node:vm';
 import { getActiveStandards, getStandardsByRev, priceStop, priceCountedCustom, forWood, packagesFor, woodMatters,
-  deriveStandards, saveStandards, woodPricingFor } from '../../functions/_lib/standards.mjs';
+  deriveStandards, saveStandards, woodPricingFor, DEFAULT_WOOD_COUNTS } from '../../functions/_lib/standards.mjs';
 import { woodContext, woodResolver, hashPartForDay } from '../../functions/_lib/wood-type.mjs';
 import { juniorEquivalent } from '../../functions/_lib/optimizer/adapter.mjs';
 import { piecesFor } from '../../functions/_lib/physical-load.mjs';
@@ -487,11 +488,48 @@ console.log('\n== 9. the phone source ==');
   eq('  DELIVERED (x2) and COMPLETE say when the wood was said at the door', (app.match(/wood_said: s\.flow && woodNorm\(s\.flow\.woodDoor\) \? 'DOOR' : null/g) || []).length, 3);
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.28.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1 and wood-early-1 and cash-first-1 follow)', /var APP_BUILD = 'Driver build 4\.28\.0'/.test(app));
-  ok('hsf-driver-v101', /self\.HSF_CACHE = 'hsf-driver-v101'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Driver 4.28.1 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1 and wood-practice-1 follow)', /var APP_BUILD = 'Driver build 4\.28\.1'/.test(app));
+  ok('hsf-driver-v102', /self\.HSF_CACHE = 'hsf-driver-v102'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
   ok('Operator 5.0H.151.0 (planner-fit-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.151\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));
+}
+
+console.log('\n== 10. Practice and the Help custom counter ask the wood too (wood-practice-1) ==');
+{
+  /* Owner, Fri 2026-10-30, training a new driver: "no way to choose the wood" in Practice or in Help's custom counter.
+     Both build on the phone with no server woodPricing, so stopWoodMatters was false and the wood was never asked. */
+  const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  const ctx = {}; ctx.window = ctx; vm.createContext(ctx);
+  vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx);
+  const SOP = ctx.window.HSF;
+  eq('the phone\'s built-in secondary counts are the server\'s DEFAULT_WOOD_COUNTS (180 / 60 / 20)',
+    JSON.parse(JSON.stringify(SOP.WOOD_COUNT_DEFAULTS)), DEFAULT_WOOD_COUNTS);
+  /* What phoneWoodPricing returns with no route on the phone: this phone's packages + the built-in counts. */
+  const pk = JSON.parse(JSON.stringify(SOP.PACKAGE_DEFAULTS));
+  const wc = JSON.parse(JSON.stringify(SOP.WOOD_COUNT_DEFAULTS));
+  ok('  with them the wood matters on the phone\'s own packages', Pricing.woodMatters(pk, wc) === true);
+  const sec = Pricing.packagesForWood(pk, wc, 'MEXICAN'), nor = Pricing.packagesForWood(pk, wc, 'NORMAL');
+  eq('  Secondary 180 / 60 / 20, Normal 210 / 70 / 20', [sec.JUNIOR.count, sec.SOPHOMORE.count, sec.FRESHMAN.count, nor.JUNIOR.count, nor.SOPHOMORE.count, nor.FRESHMAN.count],
+    [180, 60, 20, 210, 70, 20]);
+  eq('  the counter\'s total follows the wood: 180 secondary = $295, 180 normal is less', [Pricing.customTotalCents(180, sec), Pricing.customTotalCents(180, nor) < 29500], [29500, true]);
+  eq('  and the server prices a counted custom the same, both woods', [Pricing.customTotalCents(150, sec), Pricing.customTotalCents(150, nor)],
+    [Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'MEXICAN')),
+      Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'NORMAL'))]);
+  ok('phoneWoodPricing: the route\'s own revision first (highest that knows both woods, from the real shift), else the built-in counts',
+    /function phoneWoodPricing\(\) \{[\s\S]{0,400}realShift && realShift\.stops[\s\S]{0,200}stopWoodMatters\(s\)[\s\S]{0,400}SOP\.WOOD_COUNT_DEFAULTS/.test(app));
+  ok('every Practice stop (pStop) gets that woodPricing and a NORMAL order wood, so the real wood steps apply',
+    /function pStop\(cfg\) \{[\s\S]{0,500}if \(!st\.woodPricing\) st\.woodPricing = phoneWoodPricing\(\);\s*if \(!st\.woodType\) st\.woodType = 'NORMAL';/.test(app));
+  ok('  the door page and the counter share one wood-button builder (woodChoiceHtml)',
+    /woodChoiceHtml\('door', lit, 'rd-wood-door'/.test(app) && /woodChoiceHtml\('calc', wood, 'calc-wood'/.test(app));
+  ok('the Help custom counter: "Which wood are you stacking?", priced on that wood\'s curve, no total until a wood is tapped, Call Bray',
+    /Screens\.calculator = function \(\) \{\s*var wp = phoneWoodPricing\(\);[\s\S]{0,300}var p = Pricing\.packagesForWood\(wp\.packages, wp\.woodCounts \|\| null, wood \|\| 'NORMAL'\);/.test(app) &&
+    /data-wood-calc="1">Which wood are you stacking\?/.test(app) && /customTotalCentsNow\(count, p\)/.test(app) &&
+    /if \(!wood && !hasOverride\) \{\s*priceHtml = '<div class="note note--warn" data-calc-needs-wood="1">/.test(app) &&
+    /'calc-wood': function \(d\) \{[\s\S]{0,120}shift\.calcWood = v;/.test(app) &&
+    /woodChoiceHtml\('calc'[\s\S]{0,300}woodCallHtml\(\)/.test(app));
+  ok('  the counter\'s wood is kept on the shift (calcWood), blank until he taps one', /calcWood: '',/.test(app));
+  ok('  never "Mexican" on screen', !/'Mexican wood'|>Mexican/.test(app));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

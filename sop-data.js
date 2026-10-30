@@ -16,6 +16,13 @@ HSF.PACKAGE_DEFAULTS = {
   JUNIOR:    { label: 'Junior',    count: 210, price: 295, exact: false }
 };
 
+/* The secondary wood's counts when no route has brought the revision's own (wood-practice-1, owner 2026-10-30):
+   Practice and the Help custom counter. Counts only; prices are the packages above. The same numbers as the
+   server's DEFAULT_WOOD_COUNTS and standards rev 6 (owner 10/25: 180 / 60 / 20). */
+HSF.WOOD_COUNT_DEFAULTS = {
+  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } }
+};
+
 HSF.DUMP_DISCOUNT = 0.025; // 2.5% no-stacking discount, pre-selected orders only
 
 HSF.PACKAGE_ORDER = ['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM'];

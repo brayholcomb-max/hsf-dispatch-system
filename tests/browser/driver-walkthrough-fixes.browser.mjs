@@ -183,6 +183,10 @@ try {
   await click('[data-key="enoughWood"]'); await wait(400);
   eq('  ticked: I’m parked', await click('#actionbar [data-act="rd-parked"]'), 'OK'); await wait(700);
   await label();
+  /* wood-practice-1 (owner 2026-10-30): Practice asks the wood after I'm parked, like a real stop. */
+  eq('  then: Which wood are you stacking?', (await screen()).h1, 'Which wood are you stacking?');
+  await click('[data-act="rd-wood-door"].btn--primary'); await wait(600);
+  await label();
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(600);
   await label();
   s = await screen();

@@ -111,6 +111,9 @@ try {
   await snap('drive-there-no-houses');
   await js(`(function(){ var b = document.querySelector('[data-key="enoughWood"]'); if (b) b.click(); return 1; })()`); await wait(300);
   await click('#actionbar [data-act="rd-parked"]'); await wait(600);
+  /* wood-practice-1 (owner 2026-10-30): Practice asks the wood after I'm parked, like a real stop. */
+  eq('  then: Which wood are you stacking?', await h1(), 'Which wood are you stacking?');
+  await click('[data-act="rd-wood-door"].btn--primary'); await wait(500);
   const door = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-agenda-statement]'); if (!b) return null; var r = b.getBoundingClientRect();
     return { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize), inSight: r.bottom <= document.getElementById('actionbar').getBoundingClientRect().top + 1 }; })())`));
   ok('  the door page: the owner\'s agenda statement, big, in sight before he walks up', !!door && /^“In order to make the best use of your time/.test(door.text) &&

@@ -11,6 +11,8 @@
  *     buffer lines (navigation arrival, +5 min, the time the text says), Copy, and Reset after an edit;
  *   - in Practice, Text copies the words and opens nothing;
  *   - "I'm parked" is refused until "I sent it. Start driving", in Practice too;
+ *   - then "Which wood are you stacking?" as on a route (wood-practice-1, owner 2026-10-30): both choices, the piece
+ *     words, the Call hint; Secondary makes the stacking target about 60 for the Sophomore;
  *   - every customer text the real flow has is on the way (the on-my-way text, the referral note, the thank-you),
  *     and the score counts each one; finishing shows the result, all steps done.
  *
@@ -100,6 +102,19 @@ try {
   s = await screen(); eq('  Drive to Sam', s.h1, 'Drive to Sam Carter'); await snap('drive');
   if (await js(`!!document.querySelector('[data-act="flow-check"][data-key="enoughWood"]')`)) { await click('[data-act="flow-check"][data-key="enoughWood"]'); await wait(300); }
   await click('#actionbar [data-act="rd-parked"]'); await wait(500);
+  /* wood-practice-1 (owner 2026-10-30, training a new driver): Practice asks the wood like a real stop. */
+  s = await screen(); eq('  then the wood, as on a route', s.h1, 'Which wood are you stacking?');
+  const woodPage = JSON.parse(await js(`JSON.stringify({ choices: Array.prototype.map.call(document.querySelectorAll('[data-wood-choice="door"] [data-act="rd-wood-door"]'), function (b) { return b.getAttribute('data-v'); }),
+    lit: (document.querySelector('[data-wood-choice="door"]') || { getAttribute: function () { return ''; } }).getAttribute('data-wood-lit'),
+    pieces: Array.prototype.map.call(document.querySelectorAll('[data-wood-pieces]'), function (e) { return e.getAttribute('data-wood-pieces') + ':' + e.textContent; }),
+    help: (document.querySelector('[data-wood-help]') || { getAttribute: function () { return ''; } }).getAttribute('data-wood-help') })`));
+  eq('  both choices, Normal wood pre-selected', [woodPage.choices, woodPage.lit], [['NORMAL', 'MEXICAN'], 'NORMAL']);
+  eq('  each says its pieces (Sophomore about 70 normal / about 60 secondary)', woodPage.pieces, ['NORMAL:About 70 pieces', 'MEXICAN:About 60 pieces']);
+  ok('  "Secondary wood (bigger pieces)", never "Mexican", and the Call hint', /Normal wood/.test(s.text) && /Secondary wood/.test(s.text) && /bigger pieces/.test(s.text) &&
+    !/Mexican/i.test(s.text) && /Not sure which wood\? Call/.test(s.text) && woodPage.help !== '', { text: s.text.slice(0, 500), help: woodPage.help });
+  await snap('wood');
+  await click('[data-act="rd-wood-door"][data-v="MEXICAN"]'); await wait(500);
+  ok('  the answer is kept on the practice stop', (await stop()).flow.woodDoor === 'MEXICAN');
   s = await screen(); eq('  the door', s.h1, 'Walk to the door'); await snap('door');
   await click('#actionbar [data-act="flow-present"][data-v="yes"]'); await wait(500);
   s = await screen(); eq('  the agenda: one question (owner round 2)', s.h1, 'Did you say it?'); await snap('agenda');
@@ -110,6 +125,7 @@ try {
   await click('#actionbar [data-act="rd-placement"]'); await wait(400);
   s = await screen(); eq('  stack and count', s.h1, 'Stack and count');
   const target = Number(await js(`((document.querySelector('[data-of="0"]') || {}).textContent || '0 of 0').split(' of ')[1]`));
+  ok('  the stacking target follows the wood: Secondary wood, about 60 pieces', /Secondary wood · about 60 pieces/.test(s.text) && target === 60, { target, text: s.text.slice(0, 300) });
   await js(`(function(){ var i = document.getElementById('rdload-' + HSFApp.getShift().stops[0].id + '-0'); i.value = '${target}'; return 1; })()`);
   await click('[data-act="rd-count-load"]'); await wait(300);
   await snap('count');

@@ -124,6 +124,23 @@
   function pkForWood(s, w) {
     return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, w);
   }
+  /* THE WOOD PRICING WHEN NO STOP BROUGHT ONE (wood-practice-1, owner 2026-10-30, training a new driver: "there is no
+     way to choose the wood" in Practice or in Help's custom counter). A stop built on the phone (every Practice stop)
+     and the counter have no server woodPricing, so stopWoodMatters was false and the wood was never asked. They take
+     the revision a real route on this phone came with (the highest one that knows both woods; the real shift, even
+     while Practice is on), else this phone's packages with the built-in secondary counts (SOP.WOOD_COUNT_DEFAULTS,
+     the same as the server's). Same shape as driver-sync's seed, so every wood helper reads it unchanged. */
+  function phoneWoodPricing() {
+    var best = null;
+    ((realShift && realShift.stops) || []).forEach(function (s) {
+      if (stopWoodMatters(s) && (!best || Number(s.woodPricing.rev) > Number(best.rev))) best = s.woodPricing;
+    });
+    if (best) return JSON.parse(JSON.stringify(best));
+    var counts = SOP.WOOD_COUNT_DEFAULTS || null;
+    var packages = JSON.parse(JSON.stringify(settings.packages || SOP.PACKAGE_DEFAULTS));
+    return { rev: settings.pkgRev || 1, packages: packages, woodCounts: counts,
+      woodMatters: !!counts && Pricing.woodMatters(packages, counts) };
+  }
   function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
   function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
 
@@ -212,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.28.0';
+  var APP_BUILD = 'Driver build 4.28.1';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -380,6 +397,7 @@
       calcAdj: 0,
       calcDumped: false,
       calcOperatorTotal: '',
+      calcWood: '',         // wood-practice-1: NORMAL | MEXICAN, '' until he taps one
       refQuery: '',
       /* 5.0F: the optional barn load count. Always local-first, never a gate. */
       loadCheck: { loads: [], adj: 0, reported: false, skipped: false },
@@ -4136,24 +4154,33 @@
     var loadW = loadWoodOf(stopLoad(s));
     var known = loadW ? 'Your truck has ' + WOOD_WORDS[loadW].toLowerCase() + '.'
       : 'The order says ' + WOOD_WORDS[approvedWoodOf(s)].toLowerCase() + '.';
-    var big = function (w) {
-      var on = w === lit;
-      var pcs = woodPiecesWords(s, w);
-      return btn(woodBtnName(w) +
-        (pcs ? '<span class="small" data-wood-pieces="' + w + '">' + esc(pcs) + '</span>' : '') +
-        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
-        'rd-wood-door', (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', { id: s.id, v: w });
-    };
     return {
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1" data-wood-door="1">Which wood are you stacking?</h1>',
         '<p class="rd-sub" data-wood-known="' + lit + '">' + esc(known) + ' The piece count is different for each wood.</p>',
-        '<div class="rd-wood-choice" data-wood-choice="door" data-wood-lit="' + lit + '">' + big('NORMAL') + big('MEXICAN') + '</div>',
+        woodChoiceHtml('door', lit, 'rd-wood-door', { id: s.id }, function (w) { return woodPiecesWords(s, w); }),
         woodCallHtml()
       ]),
       actionbar: ''
     };
+  }
+  /* The two wood buttons, Normal then Secondary, each with its piece words; `lit` is pre-selected ("Tap to confirm"),
+     '' lights neither. One builder for the door page and the Help custom counter (wood-practice-1). */
+  function woodChoiceHtml(kind, lit, act, data, piecesFn) {
+    var big = function (w) {
+      var on = w === lit;
+      var pcs = piecesFn ? piecesFn(w) : '';
+      var d = {};
+      Object.keys(data || {}).forEach(function (k) { d[k] = data[k]; });
+      d.v = w;
+      return btn(woodBtnName(w) +
+        (pcs ? '<span class="small" data-wood-pieces="' + w + '">' + esc(pcs) + '</span>' : '') +
+        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
+        act, (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', d);
+    };
+    return '<div class="rd-wood-choice" data-wood-choice="' + kind + '" data-wood-lit="' + (lit || '') + '">' +
+      big('NORMAL') + big('MEXICAN') + '</div>';
   }
   function rdCountPage(s) {
     if (woodAskDue(s)) return rdWoodPage(s);
@@ -8941,21 +8968,39 @@
      half-up rounding, 2.5% only when dumping was pre-selected.
      An operator can still override the final amount for a special case. */
 
+  /* WHICH WOOD, ON THE CUSTOM COUNTER TOO (wood-practice-1, owner 2026-10-30). The counter priced every count on the
+     normal 210 / 70 / 20 curve, so 180 secondary pieces showed less than a Junior's $295. It asks the wood the way a
+     custom stop does (the same buttons, the same "Call Bray"), and the counts, the curve and the total follow the
+     answer (phoneWoodPricing -> Pricing.packagesForWood, the same chain a stop prices with). No total until he taps one. */
   Screens.calculator = function () {
-    var p = settings.packages;
+    var wp = phoneWoodPricing();
+    var wood = wp.woodMatters ? woodNorm(shift.calcWood) : 'NORMAL';
+    var p = Pricing.packagesForWood(wp.packages, wp.woodCounts || null, wood || 'NORMAL');
     var count = sumLoads(shift.calcLoads, shift.calcAdj);
     var dumped = !!shift.calcDumped;
     var opRaw = String(shift.calcOperatorTotal || '').trim();
     var opCents = toCents(parseMoney(opRaw));
     var hasOverride = opRaw !== '' && opCents > 0;
+    var woodHtml = wp.woodMatters
+      ? '<div class="card" data-calc-wood="' + (wood || '') + '">' +
+          '<h2 class="h" data-wood-calc="1">Which wood are you stacking?</h2>' +
+          '<p class="small muted">The piece count is different for each wood. The price of a Junior is the same.</p>' +
+          woodChoiceHtml('calc', wood, 'calc-wood', null, function (w) {
+            return 'A Junior is about ' + Pricing.packagesForWood(wp.packages, wp.woodCounts || null, w).JUNIOR.count + ' pieces';
+          }) +
+          woodCallHtml() +
+        '</div>'
+      : '';
 
-    var baseCents = customTotalCentsNow(count);
+    var baseCents = customTotalCentsNow(count, p);
     var dueCents = dumped ? dumpedTotalCents(baseCents) : baseCents;
     var segLabel = Pricing.customSegmentLabel(count, p);
     var rate = Pricing.customRateCents(count, p);
 
     var priceHtml;
-    if (hasOverride) {
+    if (!wood && !hasOverride) {
+      priceHtml = '<div class="note note--warn" data-calc-needs-wood="1">Tap the wood you are stacking to see the total.</div>';
+    } else if (hasOverride) {
       priceHtml =
         '<div class="total"><span class="total-label">Operator override</span><span class="total-value">$' + esc(money(fromCents(opCents))) + '</span></div>' +
         '<div class="note note--warn small">An operator-approved override replaces the formula amount' +
@@ -8972,6 +9017,8 @@
       priceHtml =
         '<dl class="kvlist card">' +
           '<div class="kv"><dt>Final count</dt><dd>' + count + ' pieces</dd></div>' +
+          (wp.woodMatters ? '<div class="kv" data-calc-wood-line="' + wood + '"><dt>Wood</dt><dd>' + esc(WOOD_WORDS[wood]) +
+            ' · ' + p.JUNIOR.count + ' pieces is a Junior</dd></div>' : '') +
           '<div class="kv"><dt>Segment</dt><dd>' + esc(segLabel) + ' ($' + esc(money(fromCents(rate))) + '/pc marginal)</dd></div>' +
           '<div class="kv"><dt>Custom total</dt><dd>$' + esc(money(fromCents(baseCents))) + '</dd></div>' +
           (dumped ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseCents - dueCents))) + '</dd></div>' : '') +
@@ -8988,7 +9035,9 @@
       showBack: true,
       html:
         '<div class="note note--info"><strong>The final count sets the price.</strong> ' +
-          'Approved HSF formula, computed for you — never estimate arithmetic in your head. Standards rev ' + (settings.pkgRev || 1) + '.</div>' +
+          'Approved HSF formula, computed for you — never estimate arithmetic in your head. Standards rev ' + (wp.rev || settings.pkgRev || 1) + '.</div>' +
+
+        woodHtml +
 
         '<div class="card">' +
           '<h2 class="h">Count load by load</h2>' +
@@ -9005,7 +9054,7 @@
 
         priceHtml +
 
-        '<h2 class="h" style="margin-top:22px">Current package pricing</h2>' +
+        '<h2 class="h" style="margin-top:22px">Current package pricing' + (wp.woodMatters && wood ? ' · ' + esc(WOOD_WORDS[wood]) : '') + '</h2>' +
         '<dl class="kvlist card">' +
           ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map(function (k) {
             var dumpedPrice = fromCents(dumpedTotalCents(toCents(p[k].price)));
@@ -9214,6 +9263,10 @@
     var st = newStop();
     Object.keys(cfg).forEach(function (k) { st[k] = cfg[k]; });
     if (!st.plannedEta) st.plannedEta = nowHHMM();
+    /* wood-practice-1 (owner 2026-10-30): a practice stop knows both woods like a real one, so "Which wood are you
+       stacking?" comes after I'm parked, the targets follow it, and a custom count asks it before the total. */
+    if (!st.woodPricing) st.woodPricing = phoneWoodPricing();
+    if (!st.woodType) st.woodType = 'NORMAL';
     return st;
   }
 
@@ -13489,6 +13542,14 @@
 
     'calc-dumped': function () {
       shift.calcDumped = !shift.calcDumped;
+      saveShift();
+      render();
+    },
+    /* wood-practice-1: the custom counter's wood; the counts and the total follow it. */
+    'calc-wood': function (d) {
+      var v = woodNorm(d.v);
+      if (!v) return;
+      shift.calcWood = v;
       saveShift();
       render();
     },
