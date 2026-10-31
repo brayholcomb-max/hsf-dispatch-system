@@ -107,7 +107,7 @@ export function hoursNote({ start, end, end_is_hard: hard }) {
     return { ok: true, usable: false,
       says: 'HSF needs every truck back at the barn by ' + clockWords(BARN_RETURN_MIN) +
         ', so a start at ' + clockWords(s) + ' is not something we can build a route around. ' +
-        'It is recorded, and it is worth telling Lyle directly.' };
+        'It is recorded, and it is worth telling Mr. Ashcroft directly.' };
   }
   if (hard && e !== null) {
     return { ok: true, usable: true,
@@ -223,7 +223,7 @@ export async function driverDayView(db, driverId, date, { today = businessToday(
     assigned,
     /* The sentence a driver must read BEFORE he changes an answer HSF has built a day on. */
     changing_means: conflict
-      ? 'HSF has your answer. Somebody still needs to take you off this route, so tell Lyle directly as well.'
+      ? 'HSF has your answer. Somebody still needs to take you off this route, so tell Mr. Ashcroft directly as well.'
       : (assigned
         ? 'You are on the route for this day. If your plans have changed, say so here and HSF will work the day out again.'
         : (committed

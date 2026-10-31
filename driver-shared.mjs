@@ -1259,7 +1259,7 @@ export function loadListCheck({ loads = null, attempt = null, phone = {}, online
     return { fetch: false, check: all
       ? { ok: true, says: 'The load list covers every stop on the route.', fix: '', action: '' }
       : { ok: false, says: 'The load list covers ' + covered + ' of ' + fromHsf.length + ' stops.',
-          fix: 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Lyle.', action: 'route-get' } };
+          fix: 'Tap GET TODAY\u2019S ROUTE. If it stays wrong, call Mr. Ashcroft.', action: 'route-get' } };
   }
 
   /* The server's list is NEWER than the route on the phone: that is the phone being behind, and
@@ -2255,7 +2255,7 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
       state.routeCheck = { at: Date.now(), server: result.draftPending ? 'DRAFT' : 'NONE',
         draftDate: result.draftDate || null };
       if (manual) toast(result.draftPending
-        ? 'Lyle has not sent your route yet. It is still being planned.'
+        ? 'Mr. Ashcroft has not sent your route yet. It is still being planned.'
         : 'No route is assigned to you yet');
       return { ok: false, error: 'NO_ROUTE_ASSIGNED', draftPending: !!result.draftPending };
     }
@@ -3616,7 +3616,7 @@ function panelHtml(routeName) {
           return '<p class="small mb0"><strong>' + t.stops + ' stop' + (t.stops === 1 ? '' : 's') +
             '</strong>' + (t.date ? ' for ' + esc(t.date) : '') + ' · route downloaded.</p>';
         }
-        const why = t.server === 'DRAFT' ? 'Lyle has not sent your route yet. It is still being planned.'
+        const why = t.server === 'DRAFT' ? 'Mr. Ashcroft has not sent your route yet. It is still being planned.'
           : (t.server === 'NONE' ? 'No route is assigned to you yet.'
             : 'Could not reach HSF to check for your route.');
         return '<p class="small mb0">' + esc(why) + '</p>' +

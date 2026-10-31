@@ -265,7 +265,7 @@ console.log('\n== 25-27. the route and the answer disagreeing ==');
   eq('26. once he says he can’t, his own screen does not tell him he is on the route',
     off.conflict, 'SAID_NO_BUT_STILL_ON_THE_ROUTE');
   ok('    it says both facts, and what to do about it',
-    /still on the route/i.test(off.status_words || '') && /tell Lyle/i.test(off.changing_means || ''),
+    /still on the route/i.test(off.status_words || '') && /tell Mr\. Ashcroft/.test(off.changing_means || '') && !/\bLyle\b/.test(off.changing_means || ''),
     [off.status_words, off.changing_means]);
   /* NOTHING HERE TAKES HIM OFF A ROUTE. A phone does not get to rewrite an approved day. */
   eq('27. the route is untouched', raw.prepare(`SELECT status FROM routes WHERE id = 'rte_1'`).get().status, 'APPROVED');

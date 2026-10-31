@@ -142,8 +142,13 @@
    the total. The Help custom counter asks the wood the same way and its counts, curve and total follow it (no total
    until a wood is tapped). Both use the route's own revision when one is on the phone, else Normal 210 / 70 / 20 and
    Secondary 180 / 60 / 20 (sop-data.js WOOD_COUNT_DEFAULTS, the server's own defaults).
+   v103: 4.28.2 - driver-ashcroft-1 on wood-practice-1 (owner Fri 2026-10-30: the drivers are high schoolers and call
+   him Mr. Ashcroft). Every sentence on the driver's phone that said "Lyle" says "Mr. Ashcroft": "Mr. Ashcroft has not
+   sent your route yet", "Text Mr. Ashcroft to drop off the cash", "I gave it to Mr. Ashcroft in person", "until
+   Mr. Ashcroft marks it received", the phone check's "tell / ask Mr. Ashcroft", the load list's "call Mr. Ashcroft",
+   and the server's truck and availability answers. Customer texts still sign as Lyle (sender-identity.mjs).
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v102';
+self.HSF_CACHE = 'hsf-driver-v103';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

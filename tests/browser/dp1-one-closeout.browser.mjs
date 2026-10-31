@@ -128,7 +128,7 @@ try {
   await chrome.screenshot('dp1-finish-blocked-390');
 
   console.log('\n== 11. answering it enables FINISH DAY, and nothing else is asked ==');
-  eq('one tap: the cash is handed over (to Lyle, in person)', await tap('#actionbar [data-act="finish-cash"][data-v="handed"]'), 'OK');
+  eq('one tap: the cash is handed over (to Mr. Ashcroft, in person)', await tap('#actionbar [data-act="finish-cash"][data-v="handed"]'), 'OK');
   await wait(1500);
   /* The gear page shows what the return list already says (shirt and meter back, the wood reported), then Next. */
   const gearSeen = JSON.parse(await chrome.eval(`JSON.stringify(Array.prototype.map.call(document.querySelectorAll('[data-gear-row]'), function (r) {

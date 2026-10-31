@@ -3,7 +3,7 @@
  * The screen-by-screen walkthrough of production (4ec728cc) found, on the Driver app:
  *   1  Finish the day was the old 3,400 px screen: 19 buttons, "Completion photos uploaded" nobody could do, the
  *      Outbox nag. Now one task per page (owner 2026-10-22): where are you; the cash (exact amounts, the total, the
- *      Venmo/Zelle list, "Text Lyle to drop off the cash"); the gear (returned / kept / missing); the official end time
+ *      Venmo/Zelle list, "Text Mr. Ashcroft to drop off the cash"); the gear (returned / kept / missing); the official end time
  *      (from his last event, editable with a reason); done. The summary and timing log are folded away.
  *   2  Three load counters; LOAD READY took 5,251 of 221; load 1 named customer 2 by address only. Now one counter
  *      design, every customer by name, and "Are you sure? Target is N" over about 120%, never COUNT REACHED.
@@ -447,9 +447,10 @@ try {
   eq('  the exact total to hand in', await js(`(document.querySelector('[data-cash-total]') || {}).getAttribute ? document.querySelector('[data-cash-total]').getAttribute('data-cash-total') : ''`), cashSum);
   ok('  each cash customer with the amount', (await js(`document.querySelectorAll('[data-handover="cash"] [data-handover-row]').length`)) === 2);
   ok('  the Venmo and Zelle list, with who paid', /Venmo and Zelle \(already in HSF’s account\)/.test(s.text) && /Venmo from D Zzwalk/.test(s.text), s.text.slice(0, 800));
-  ok('  it stays with him until Lyle marks it received', /until Lyle marks it received/.test(s.text));
+  ok('  it stays with him until Mr. Ashcroft marks it received', /until Mr\. Ashcroft marks it received/.test(s.text));
+  ok('  never "Lyle" on the driver\'s screen (owner 2026-10-30: Mr. Ashcroft)', !/\bLyle\b/.test(s.text + ' ' + s.main.map((m) => m.label).join(' ')), s.text.slice(0, 400));
   ok('  no em dash, no Outbox nag', !/\u2014|PENDING SEND/.test(s.text));
-  eq('  one red button: Text Lyle to drop off the cash', s.main.map((m) => m.label), ['Text Lyle to drop off the cash']);
+  eq('  one red button: Text Mr. Ashcroft to drop off the cash', s.main.map((m) => m.label), ['Text Mr. Ashcroft to drop off the cash']);
   await snap('69-finish-2-cash');
   await at200('Finish page 2');
   await click('#actionbar [data-act="cash-text-lyle"]'); await wait(800);

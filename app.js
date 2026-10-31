@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.28.1';
+  var APP_BUILD = 'Driver build 4.28.2';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1678,9 +1678,11 @@
     if (changed) saveSettings();
   }
   /* The one sentence about a route that is not on this phone, from what the
-     server said last: being planned, none, or could not ask. */
+     server said last: being planned, none, or could not ask.
+     MR. ASHCROFT, NEVER "LYLE" (owner 2026-10-30): the drivers are high schoolers and call him Mr. Ashcroft, so every
+     sentence on this phone does too. Customer texts still sign as Lyle (sender-identity.mjs). */
   function routeMissingWords(truth) {
-    if (truth.server === 'DRAFT') return 'Lyle has not sent your route yet. It is still being planned.';
+    if (truth.server === 'DRAFT') return 'Mr. Ashcroft has not sent your route yet. It is still being planned.';
     if (truth.server === 'NONE') return 'No route is assigned to you yet.';
     return 'Could not reach HSF to check for your route. Get on signal and try again.';
   }
@@ -3445,7 +3447,7 @@
     ROUTE_VERSION_STALE:   { rank: 1, what: 'The route changed and this phone has the old one.',
                              fix: 'Stay on signal for a moment so the new one comes down.' },
     STOP_COUNT_MISMATCH:   { rank: 1, what: 'This phone has a different number of stops than the plan.',
-                             fix: 'Stay on signal. If it does not settle, tell Lyle before you drive.' },
+                             fix: 'Stay on signal. If it does not settle, tell Mr. Ashcroft before you drive.' },
     ROUTE_DATE_WRONG:      { rank: 1, what: 'This phone is holding a different day.',
                              fix: 'Stay on signal for a moment.' },
     CACHE_INCOMPLETE:      { rank: 2, what: 'The app is not fully saved on this phone yet.',
@@ -3463,9 +3465,9 @@
     QUEUE_PROBE_FAILED:    { rank: 3, what: 'This phone cannot save anything right now.',
                              fix: 'The phone is probably full. Free up space, then check again.' },
     TRUCK_MISMATCH:        { rank: 4, what: 'The truck on this phone is not the truck in the plan.',
-                             fix: 'Check which truck you are taking and tell Lyle.' },
+                             fix: 'Check which truck you are taking and tell Mr. Ashcroft.' },
     NO_ROUTE_ON_SERVER:    { rank: 5, what: 'You have no route for this day.',
-                             fix: 'Nothing to do. If you think you are working, ask Lyle.' },
+                             fix: 'Nothing to do. If you think you are working, ask Mr. Ashcroft.' },
     UNSENT_WORK:           { rank: 5, what: 'There is work on this phone still to send.',
                              fix: 'Usually clears itself on signal. Worth another look later.' },
     STORAGE_NOT_PERSISTED: { rank: 6, what: 'The phone may drop saved work if it gets completely full.',
@@ -3492,7 +3494,7 @@
    * a tick. */
   var CHECK_UNKNOWN = { rank: 2.5,
     what: 'This phone reported a problem this screen does not have words for.',
-    fix: 'Tell Lyle or Bray before you drive, and say what the app showed.' };
+    fix: 'Tell Mr. Ashcroft or Bray before you drive, and say what the app showed.' };
 
   function checkWords(code) {
     /* The iPhone app is already installed: "open it in Safari" would be wrong there. */
@@ -10339,7 +10341,7 @@
             : 'Your day ended at ' + esc(fmtClock(dc.record && dc.record.closed_at)) + '. It is saved on this phone and goes up on its own the next time you have signal. You can close the app.') +
           '</p>',
           shift.finishCashHow === 'TEXTED' && shift.finishCashCents > 0
-            ? '<p class="rd-sub" data-cash-with-you="1">You still have $' + esc(money(fromCents(shift.finishCashCents))) + ' in cash and checks. Drop it off with Lyle.</p>' : '',
+            ? '<p class="rd-sub" data-cash-with-you="1">You still have $' + esc(money(fromCents(shift.finishCashCents))) + ' in cash and checks. Drop it off with Mr. Ashcroft.</p>' : '',
           finishSummaryHtml(dc)
         ]),
         actionbar: rdMain('Done', 'goto-home')
@@ -10387,7 +10389,7 @@
           '<span class="rd-money" data-cash-total="' + esc(money(fromCents(total))) + '">$' + esc(money(fromCents(total))) + '</span>' +
           m.cashList.map(function (x) { return handoverLine(x, 'cash'); }).join('') +
           m.checks.map(function (x) { return handoverLine(x, 'check'); }).join('') + '</div>');
-        parts.push('<p class="rd-sub">It stays with you, on HSF’s books, until Lyle marks it received.</p>');
+        parts.push('<p class="rd-sub">It stays with you, on HSF’s books, until Mr. Ashcroft marks it received.</p>');
       } else {
         parts.push('<p class="rd-big" data-handover="none">No cash or checks today.</p>');
       }
@@ -10399,8 +10401,8 @@
       var cashBar;
       if (total <= 0) cashBar = rdMain('Next', 'finish-cash', { v: 'none' }, fetching, fetching ? 'Checking the list with HSF. One moment.' : '');
       else if (!shift.cashTextedAt) {
-        cashBar = rdStepBar(rdTextBtn('I gave it to Lyle in person', 'finish-cash', { v: 'handed' }),
-          rdMain('Text Lyle to drop off the cash', 'cash-text-lyle'));
+        cashBar = rdStepBar(rdTextBtn('I gave it to Mr. Ashcroft in person', 'finish-cash', { v: 'handed' }),
+          rdMain('Text Mr. Ashcroft to drop off the cash', 'cash-text-lyle'));
       } else {
         cashBar = rdStepBar(rdTextBtn('Text him again', 'cash-text-lyle'),
           rdMain('I texted him. Next', 'finish-cash', { v: 'texted' }, fetching, fetching ? 'Checking the list with HSF. One moment.' : ''));

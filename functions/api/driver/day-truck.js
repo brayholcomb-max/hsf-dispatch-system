@@ -268,8 +268,8 @@ export const onRequestPost = handler(async (context) => {
 
   const unknown = !readiness(truck).ready;
   const says = 'Got it. Truck: ' + said + '.' +
-    (review ? ' Your route was made for your other truck, so Lyle will check it. Nothing on it changes until he does.' : '') +
-    (unknown ? ' HSF does not know yet how much fits in it, so Lyle will check before he plans your day.' : '');
+    (review ? ' Your route was made for your other truck, so Mr. Ashcroft will check it. Nothing on it changes until he does.' : '') +
+    (unknown ? ' HSF does not know yet how much fits in it, so Mr. Ashcroft will check before he plans your day.' : '');
 
   return ok({
     ...(await view(db, driverId, date)),

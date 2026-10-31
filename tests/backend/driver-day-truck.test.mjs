@@ -215,8 +215,8 @@ let routeBefore = null;
   eq('  because the capacity changed', sw.data.capacity_changed, true);
   eq('  recorded as a switch from the Frontier', sw.data.switched && sw.data.switched.from_truck_id, FRONTIER);
   eq('  a fresh load, since he has not left the barn', sw.data.switched && sw.data.switched.wood, 'RELOADED');
-  ok('  telling him Lyle will check it and nothing changes until then',
-    /Lyle will check it\. Nothing on it changes until he does\./.test(sw.data.says) && !/—/.test(sw.data.says), sw.data.says);
+  ok('  telling him Mr. Ashcroft will check it and nothing changes until then (never "Lyle" to a driver, owner 2026-10-30)',
+    /Mr\. Ashcroft will check it\. Nothing on it changes until he does\./.test(sw.data.says) && !/—/.test(sw.data.says), sw.data.says);
 
   const switches = (await rows('truck_switches')).filter((r) => r.driver_id === LOWELL.id && r.delivery_date === SENT);
   ok('the switch is on the record, by the driver', switches.length === 1 && switches[0].actor_type === 'DRIVER' &&
