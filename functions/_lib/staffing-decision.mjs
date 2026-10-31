@@ -745,9 +745,17 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   }
 
   /* TRUCK DETAILS BRAY SHOULD GET: every confirmed driver on an estimate, and the people Lyle is told to ask. */
+  /* A CONFIRMED driver on an estimate is a YES the real plan cannot use (logistics-next-1, production: Warrick Cleland
+     said YES for Sunday 11/1 on 10/22, his truck had no size, and for nine days the day plan left him out while this
+     card said "HSF is planning Warrick on an estimated truck size", NORMAL, never notified). `confirmed` and the truck in
+     words travel so the card can say what is true and how to fix it in one step. */
+  const confirmedIdSet = new Set(confirmedDrivers.map((d) => d.id));
   const truckInfoNeeded = [...confirmedDrivers, ...ask.slice(0, 3).map((a) => byId.get(a.driver_id))]
-    .filter((d) => d && truckFor(d.id).estimated)
-    .map((d) => ({ driver_id: d.id, name: d.display_name, basis: truckFor(d.id).basis, estimate_je: truckFor(d.id).je }));
+    .filter((d, i, arr) => d && truckFor(d.id).estimated && arr.findIndex((x) => x && x.id === d.id) === i)
+    .map((d) => { const own = dayTruck.get(d.id) || null;
+      return { driver_id: d.id, name: d.display_name, basis: truckFor(d.id).basis, estimate_je: truckFor(d.id).je,
+        confirmed: confirmedIdSet.has(d.id), date,
+        truck_words: own ? [own.year, own.make, own.model].filter(Boolean).join(' ') || own.name || null : null }; });
 
   /* BRAY'S DETAILS: the best plan for each crew OFFERED (confirmed + asked), in the numbers that decided it. The
      planner may leave an offered driver home; that is shown as used < offered, never folded into a smaller crew. */
@@ -900,6 +908,39 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
   };
 }
 
+/* THE TRUCK QUESTION, IN WORDS THAT ARE TRUE (logistics-next-1).
+ *
+ * Staffing plans an unknown truck on a PROVISIONAL size so it can answer "would it help if he came?"; the real day
+ * plan never does (CLAUDE.md: UNKNOWN capacity means no work). So for a driver who has said YES the old words, "HSF
+ * is planning Warrick on an estimated truck size", were the opposite of the truth: the plan was leaving him out. A
+ * confirmed driver's card is HIGH (it reaches the owner's phone), names the day, says he gets no deliveries, and
+ * offers the one-step fix the fleet already knows: the size another truck of the same make and model is planned at.
+ * A driver HSF is only thinking of asking keeps the slack NORMAL card. */
+const dayWords = (date) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || ''));
+  if (!m) return 'a day he said yes for';
+  const wd = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
+  return wd + ' ' + Number(m[2]) + '/' + Number(m[3]);
+};
+export function truckInfoCard(t, date = null) {
+  const first = String(t.name || '').split(' ')[0] || 'He';
+  const fix = 'Enter the truck and how much it really carries (MORE \u2192 Drivers & trucks), and the plan recomputes on its own.';
+  if (!t.confirmed) {
+    return { type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: t.driver_id, urgency: 'NORMAL',
+      summary: 'Get truck info \u2014 ' + t.name,
+      detail: 'If HSF asks ' + first + ', his truck size is only estimated. ' + fix };
+  }
+  const truck = t.truck_words ? 'His truck (' + t.truck_words + ')' : 'His truck';
+  const je = Number.isFinite(Number(t.estimate_je)) ? Number(t.estimate_je).toFixed(2) : null;
+  const same = t.basis === 'SAME_MODEL_IN_FLEET' && je
+    ? ' Another ' + (t.truck_words ? String(t.truck_words).replace(/^\d{4}\s+/, '') : 'truck of the same model') +
+      ' in the fleet is planned at ' + je + ' Juniors: enter that if it is the same bed.'
+    : (je ? ' HSF\u2019s rough guess is about ' + je + ' Juniors, but the plan never uses a guess.' : '');
+  return { type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: t.driver_id, urgency: 'HIGH',
+    summary: t.name + ' said YES for ' + dayWords(t.date || date) + ' \u2014 the plan cannot use him yet',
+    detail: truck + ' has no size HSF can plan with, so the plan gives him no deliveries.' + same + ' ' + fix };
+}
+
 /* ONE DAY-LEVEL CARD, AND BRAY'S TRUCK QUESTIONS. Raised, updated and discharged here only. */
 export function staffingObligations(decision) {
   const raise = [], keepTypes = ['DAY_STAFFING', 'GET_TRUCK_INFO'];
@@ -936,10 +977,7 @@ export function staffingObligations(decision) {
       detail: (decision.words.detail || '') + ' ' + (decision.tightness.says || '') });
   }
   for (const t of (decision && decision.truck_info_needed) || []) {
-    raise.push({ type: 'GET_TRUCK_INFO', entityType: 'driver', entityId: t.driver_id, urgency: 'NORMAL',
-      summary: 'Get truck info — ' + t.name,
-      detail: 'HSF is planning ' + String(t.name || '').split(' ')[0] + ' on an estimated truck size. Enter the truck ' +
-        'and how much it really carries (MORE → Drivers & trucks), and the plan recomputes on its own.' });
+    raise.push(truckInfoCard(t, decision && decision.date));
   }
   return { raise, keepTypes };
 }
