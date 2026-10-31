@@ -40,10 +40,12 @@ export const LEAD_OPEN = 'OPEN', LEAD_TEXTED = 'TEXTED', LEAD_SKIPPED = 'SKIPPED
 /* STEP 3, ONE WEEK LATER (followup-seq-2), Lyle's words (2026-10-21) in ONE string so an edit is one line. {name} is the
    usual greeting; {sender} is the sender's first name (Bray when Bray sends). With nobody signed in as a person the
    opening is "this is High School Firewood." rather than a guessed name. */
+/* LINKS LAST, LINES APART (links-last-1, owner 2026-10-31): a blank line between lines so Messages keeps the spacing,
+   and our info at the bottom with the website alone on the very last line, never mid-sentence. */
 export const SHARE_ASK_TEXT = "Hi {name}, it's {sender} with High School Firewood. Hope you've been enjoying your firewood " +
-  "this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: " +
-  HSF_WEBSITE + ' or ' + HSF_PUBLIC_PHONE + '. A quick post in your neighborhood Nextdoor or Facebook group helps a lot ' +
-  'too. Thanks for supporting our students!';
+  "this past week!\n\nIf you have a friend or neighbor who could use some, we'd be grateful if you passed along our info. " +
+  'A quick post in your neighborhood Nextdoor or Facebook group helps a lot too.\n\nThanks for supporting our students!' +
+  '\n\n' + HSF_PUBLIC_PHONE + '\n\n' + HSF_WEBSITE;
 export function shareAskText(order, actor = null) {
   const who = salutationOrNull(order && order.customer_name, { title: order && order.title });
   if (!who) return null;
@@ -65,8 +67,8 @@ export function leadText({ leadName, referrerName, actor = null }) {
   const first = firstOf(leadName);
   const ref = String(referrerName || '').trim();
   return 'Hi' + (first ? ' ' + first : '') + ', ' + senderPhrase(actor) + ' ' +
-    (ref || 'One of our customers') + ' thought you might be interested in firewood. We are a local high school crew that ' +
-    'delivers and stacks firewood. You can order at ' + HSF_WEBSITE + ', or call or text ' + HSF_PUBLIC_PHONE + '.';
+    (ref || 'One of our customers') + ' thought you might be interested in firewood.\n\nWe are a local high school crew ' +
+    'that delivers and stacks firewood. Call or text ' + HSF_PUBLIC_PHONE + ', or order online:\n\n' + HSF_WEBSITE;
 }
 
 /* THE DRIVER'S ASK AT THE DOOR, from the stop's NOTE events (payload already parsed), newest last. */

@@ -58,7 +58,7 @@ console.log('\n== PART W: the words ==');
   ok('c. a balance due names the delivery day and the remaining amount', /delivery on Saturday, October 24! We received \$429 of the \$439 total, so \$10 is still open\./.test(b) &&
     blankLines(b) && clean(b), b);
   eq('d. the thank-you, one line (owner wording)', paymentThanksText({ greeting: 'Mr. Hall' }), 'Got it, thank you Mr. Hall! You\'re all set.');
-  eq('e. the review link (owner wording)', reviewLinkText(), 'Here\'s our Google review link, if that helps: https://g.page/r/CfjM3MezTkQxEBM/review');
+  eq('e. the review link (owner wording)', reviewLinkText(), 'Here\'s our Google review link, if that helps:\n\nhttps://g.page/r/CfjM3MezTkQxEBM/review');
   eq('  the link is the owner’s', REVIEW_LINK_URL, 'https://g.page/r/CfjM3MezTkQxEBM/review');
   eq('placement notes read as a place, or say nothing',
     ['Backyard, along the fence left of the deck stairs.', 'Right side of the driveway next to the mailbox post.', 'Gate code 4411', 'Along the barn wall', 'Call first', ''].map(placementPhrase),

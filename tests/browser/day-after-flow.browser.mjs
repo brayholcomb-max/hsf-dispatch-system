@@ -253,7 +253,7 @@ if (!bray) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
       (await typesOf(NANCY)).includes('FOLLOW_UP_ALL_GOOD'));
     m = JSON.parse(await js(MEASURE));
     eq('  the review request text is Lyle\'s, with the one link', m.text,
-      "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!");
+      "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? Thank you!\n\nhttps://g.page/r/CfjM3MezTkQxEBM/review");
     eq('  the actions', m.buttons.map((b) => b.text).slice(0, 4), ['TEXT IT', 'I SENT IT', 'ALREADY REVIEWED', 'NOT NOW']);
     ok('  no star request, no incentive, no content request', !/star|rating|discount|free|bonus|\$|mention|driver/i.test(m.text.replace('https://g.page/r/CfjM3MezTkQxEBM/review', '')));
     ok('  the header is still Nancy', /^Customer: Nancy/.test(m.head), m.head);

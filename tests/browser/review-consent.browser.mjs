@@ -83,7 +83,7 @@ ok('a customer who has not answered waits for their answer: listed, no review wo
 await call('/api/operator/comms', { body: { order_id: WILLING, outcome: 'ALL_GOOD' } });
 const w2 = await state(WILLING);
 ok('  Happy: the review ask, Lyle\'s words, with the one link, in one message',
-  /would you leave us a quick review\? https:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review Thank you!$/.test(w2.text || '') && (w2.text.match(/g\.page/g) || []).length === 1, (w2.text || '').slice(0, 200));
+  /would you leave us a quick review\? Thank you!\n\nhttps:\/\/g\.page\/r\/CfjM3MezTkQxEBM\/review$/.test(w2.text || '') && (w2.text.match(/g\.page/g) || []).length === 1, (w2.text || '').slice(0, 200));
 
 /* The old three-step server paths are gone, not merely hidden. */
 const oldAnswer = await call('/api/operator/comms', { body: { order_id: WILLING, review_answer: 'YES' } });

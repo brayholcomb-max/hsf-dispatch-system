@@ -70,7 +70,7 @@ try {
   const barTop = await js(`Math.round(document.getElementById('actionbar').getBoundingClientRect().top)`);
   ok('  the text leads the page: all of it is on the first screen, above the buttons (' + taTop + ' <= ' + barTop + ')', taTop <= barTop, { taTop, barTop });
   ok('  the on-my-way text is on screen at once, in full and editable', !!ta && ta.vis && !ta.ro &&
-    /^Good (morning|afternoon|evening), Mr\. Carter\. This is ZZ Practice Driver with High School Firewood\. I am headed your way now and expect to arrive around \d{1,2}:\d{2} (AM|PM)\. I am looking forward to completing your delivery!\n\nWe prefer cash, paid to me once it's delivered\.$/.test(ta.v), ta);
+    /^Good (morning|afternoon|evening), Mr\. Carter\. This is ZZ Practice Driver with High School Firewood\. I am headed your way now and expect to arrive around \d{1,2}:\d{2} (AM|PM)\.\n\nI am looking forward to completing your delivery!\n\nWe prefer cash, paid to me once it's delivered\.$/.test(ta.v), ta);
   ok('  the old lines: navigation arrival, the +5 minute buffer, the time the text says', /Navigation arrival:/.test(s.text) && /HSF customer buffer: \+5 min/.test(s.text) && /Sam will be told/.test(s.text), s.text.slice(0, 600));
   ok('  "Check the name and the arrival time." and Copy the text', /Check the name and the arrival time\./.test(s.text) && /Copy the text/.test(s.text));
   eq('  the red button: Text Sam', mainLabel(s), 'Text Sam');

@@ -194,7 +194,8 @@ export function paymentThanksText({ greeting }) {
 
 /* e. One line (owner wording). */
 export function reviewLinkText() {
-  return 'Here\'s our Google review link, if that helps: ' + REVIEW_LINK_URL;
+  /* links-last-1 (owner 2026-10-31): the link alone on the last line. */
+  return 'Here\'s our Google review link, if that helps:\n\n' + REVIEW_LINK_URL;
 }
 
 /* ---------------------------------------------------------------------------

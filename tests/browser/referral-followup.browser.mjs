@@ -99,8 +99,8 @@ doorAsk(DORA, 'YES'); doorAsk(NORA, 'NO');
 const MINE = [WES.oid, KIM.oid, MARY.oid, PAM.oid, DORA.oid, NORA.oid];
 const events = async (id) => (((await call('/api/operator/comms?order_id=' + id)).data || {}).events || []);
 const typesOf = async (id) => (await events(id)).map((e) => e.type);
-const REVIEW_WORDS = "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!";
-const SHARE_WORDS = (greeting, sender) => 'Hi ' + greeting + ", it's " + sender + " with High School Firewood. Hope you've been enjoying your firewood this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: highschoolfirewood.com or (404) 698-1463. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too. Thanks for supporting our students!";
+const REVIEW_WORDS = "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? Thank you!\n\nhttps://g.page/r/CfjM3MezTkQxEBM/review";
+const SHARE_WORDS = (greeting, sender) => 'Hi ' + greeting + ", it's " + sender + " with High School Firewood. Hope you've been enjoying your firewood this past week!\n\nIf you have a friend or neighbor who could use some, we'd be grateful if you passed along our info. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too.\n\nThanks for supporting our students!\n\n(404) 698-1463\n\nhighschoolfirewood.com";
 
 /* ------------------------------------------------------------- the browser */
 const chrome = await Chrome.launch('tests/browser/artifacts');
@@ -309,7 +309,7 @@ try {
   const firstName = pg.name.split(' ')[0];
   ok('  the friend’s name, who referred them, and the number', [GINA, HAL].includes(pg.name) && pg.from === 'Referred by Mary ' + LAST && /^555-041-/.test(pg.tel), pg);
   eq('  the first text, signed by Bray', pg.words, 'Hi ' + firstName + ', this is Bray with High School Firewood. Mary ' + LAST +
-    ' thought you might be interested in firewood. We are a local high school crew that delivers and stacks firewood. You can order at highschoolfirewood.com, or call or text (404) 698-1463.');
+    ' thought you might be interested in firewood.\n\nWe are a local high school crew that delivers and stacks firewood. Call or text (404) 698-1463, or order online:\n\nhighschoolfirewood.com');
   ok('  Copy text, Skip, and one main button: Text ' + firstName, pg.mains === 1 && pg.buttons.includes('Copy text') && pg.buttons.includes('Skip') && pg.buttons[pg.buttons.length - 1] === 'Text ' + firstName, pg.buttons);
   m = JSON.parse(await js(MEASURE));
   ok('  at 320: no sideways scroll, nothing under 44 points, nothing clipped', !m.sideways && !m.small.length && !m.clipped.length, m);

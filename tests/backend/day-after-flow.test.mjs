@@ -220,7 +220,7 @@ console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, 
   const all = [...texts, reviewRequestText(), thank.draft];
   ok('11. no placeholder, bracket, em dash or half-written word in any of them', all.every((t) => typeof t === 'string' && !UNFINISHED.test(t)), all.filter((t) => UNFINISHED.test(t)));
   eq('22. the review text is Lyle\'s, word for word (followup-seq-2)', review.draft,
-    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!");
+    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? Thank you!\n\nhttps://g.page/r/CfjM3MezTkQxEBM/review");
   eq('22. the link is the one canonical constant', REVIEW_LINK, 'https://g.page/r/CfjM3MezTkQxEBM/review');
   eq('    and it appears exactly once in the request', review.draft.split(REVIEW_LINK).length - 1, 1);
   const server = [...walk(join(ROOT, 'functions')), ...walk(join(ROOT, 'operator')), ...walk(join(ROOT, 'workers'))]
@@ -233,7 +233,7 @@ console.log('\n== 11, 22-24. every rendered text: finished, one link, no stars, 
     !/discount|free|bonus|gift|credit|\$|coupon|reward|win\b|raffle|off your|% off/i.test(all.join(' ')), all.filter((t) => /discount|free|bonus|gift|credit|\$|coupon|reward/i.test(t)));
   ok('    nor a request for particular content (mention, driver, name)', !/mention|by name|driver/i.test(review.draft));
   ok('    step 3, the share ask, is Lyle\'s words: no incentive, nothing about the driver',
-    /Thanks for supporting our students!$/.test(thank.draft) && /highschoolfirewood\.com or \(404\) 698-1463\./.test(thank.draft) &&
+    /Thanks for supporting our students!\n\n\(404\) 698-1463\n\nhighschoolfirewood\.com$/.test(thank.draft) &&
     !/\$|free|discount|driver|Silas|Conrad/i.test(thank.draft), thank.draft);
 }
 function walk(dir) {
@@ -600,8 +600,8 @@ console.log('\n== followup-seq-2: waiting for the answer, Happy then the review 
   const list = (who) => call(leadsApi, 'Get', db, { path: '/referral-leads', who });
   const lj = (await list('OPERATOR')).data, lb = (await list('BRAY')).data;
   eq('Referral leads lists both, with who referred them', lj.leads.map((l) => [l.name, l.referred_by]), [['Sarah Jones', 'Yara Yes'], ['Tom Hill', 'Yara Yes']]);
-  eq('the first text, signed by Lyle', lj.leads[0].draft, 'Hi Sarah, this is Lyle with High School Firewood. Yara Yes thought you might be interested in firewood. ' +
-    'We are a local high school crew that delivers and stacks firewood. You can order at highschoolfirewood.com, or call or text (404) 698-1463.');
+  eq('the first text, signed by Lyle', lj.leads[0].draft, 'Hi Sarah, this is Lyle with High School Firewood. Yara Yes thought you might be interested in firewood.\n\n' +
+    'We are a local high school crew that delivers and stacks firewood. Call or text (404) 698-1463, or order online:\n\nhighschoolfirewood.com');
   ok('   and by Bray for Bray', /^Hi Sarah, this is Bray with High School Firewood\./.test(lb.leads[0].draft), lb.leads[0].draft);
   ok('   no discount, nothing about a driver, nothing unfinished', lj.leads.every((l) => !/discount|free|\$|driver/i.test(l.draft) && !UNFINISHED.test(l.draft)));
   const fy2 = (await call(orderApi, 'Get', db, { path: '/orders/' + yes, params: { orderId: yes } })).data.follow_up;

@@ -25,10 +25,12 @@
 export const REVIEW_LINK = 'https://g.page/r/CfjM3MezTkQxEBM/review';
 
 /* THE MESSAGE, Lyle's words (2026-10-21), in ONE string so an edit is one line. {link} is the link, once. A reply to
-   the customer's happy answer, so no greeting and no name: it cannot be blocked by a missing last name. */
+   the customer's happy answer, so no greeting and no name: it cannot be blocked by a missing last name.
+   LINKS LAST (links-last-1, owner 2026-10-31): the link goes alone on the last line after a blank line, so it arrives as
+   its own tap target, never mid-sentence. */
 export const REVIEW_ASK_TEXT = 'Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, ' +
-  'and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? ' +
-  '{link} Thank you!';
+  'and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? ' +
+  'Thank you!\n\n{link}';
 export function reviewRequestText() {
   return REVIEW_ASK_TEXT.replace('{link}', REVIEW_LINK);
 }

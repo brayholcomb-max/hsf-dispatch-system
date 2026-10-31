@@ -512,7 +512,7 @@ HSF.MESSAGES = {
   preArrival: function (d) {
     return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) + '. This is ' + d.driver +
            ' with High School Firewood. I am headed your way now and expect to arrive around ' + d.eta +
-           '. I am looking forward to completing your delivery!' +
+           '.\n\nI am looking forward to completing your delivery!' +
            /* cash-first-1: a stop that pays hears that we prefer cash, paid to the driver himself. */
            (d.pays ? '\n\n' + HSF.cashLine('me') : '');
   },
@@ -521,8 +521,9 @@ HSF.MESSAGES = {
   absentEnough: function (d) {
     return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you.' +
-           ' I have enough information to place it where you requested, so I am going to go ahead and complete the delivery.' +
-           ' I will send you a video when I finish.';
+           /* links-last-1 (owner 2026-10-31): a blank line between lines, so Messages keeps the spacing. */
+           '\n\nI have enough information to place it where you requested, so I am going to go ahead and complete the delivery.' +
+           '\n\nI will send you a video when I finish.';
   },
 
   /* Driver SOP, UNEXPECTED ABSENCE, NOT ENOUGH INFORMATION */
@@ -530,8 +531,8 @@ HSF.MESSAGES = {
     return 'Good ' + HSF.greetPart(d.partOfDay) + HSF.greetSuffix(d) +
            '. I stopped by for your High School Firewood delivery but was not able to reach you,' +
            ' and I do not have enough information to confidently access or place the wood.' +
-           ' I am going to continue to my next delivery so I do not hold up the route.' +
-           ' Please let us know the best access and placement instructions, and we will get you taken care of.';
+           '\n\nI am going to continue to my next delivery so I do not hold up the route.' +
+           '\n\nPlease let us know the best access and placement instructions, and we will get you taken care of.';
   },
 
   /* Driver SOP section 11, REVIEW REQUEST */
@@ -564,8 +565,9 @@ HSF.MESSAGES = {
   /* NOT SPECIFIED BY EITHER SOP. Used when a customer agrees to review
      and the driver sends the link. Editable draft. */
   reviewLinkDraft: function (d) {
+    /* links-last-1 (owner 2026-10-31): the link goes alone on the last line, so it arrives as its own tap target. */
     return 'Thank you again' + HSF.greetSuffix(d) +
-           '. Here is the link to leave a review for High School Firewood: ' + d.link;
+           '. Here is the link to leave a review for High School Firewood:\n\n' + d.link;
   },
 
   /* REFERRALS (owner 2026-10-20). Asked only of a customer who has reviewed, in the owner's own words. No discount
@@ -586,10 +588,11 @@ HSF.MESSAGES = {
     var lines = ['Thank you' + (n ? ', ' + n : '') + '! Your High School Firewood delivery is complete.'];
     if (topic) lines.push('I enjoyed talking with you about ' + topic + '.');
     lines.push('Thank you for leaving us a review. It means a lot to our students.');
-    lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
-    lines.push('highschoolfirewood.com');
-    lines.push(HSF.PUBLIC_PHONE);
     lines.push('Thanks for supporting our students!');
+    /* links-last-1 (owner 2026-10-31): our info last, the website alone on the very last line. */
+    lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
+    lines.push(HSF.PUBLIC_PHONE);
+    lines.push('highschoolfirewood.com');
     return lines.join('\n\n');
   },
 
@@ -599,7 +602,9 @@ HSF.MESSAGES = {
     var n = HSF.greetName(d.title, d.name);
     return 'Hi' + (n ? ' ' + n : '') + '! Here\u2019s our contact information. Would you be willing to share this with a couple friends?\n\n' +
            'High School Firewood: local high school students delivering seasoned firewood, stacked where you want it.\n\n' +
-           'Order at highschoolfirewood.com, or call or text ' + HSF.PUBLIC_PHONE + '.';
+           /* links-last-1 (owner 2026-10-31): the website alone on the last line, never mid-sentence. */
+           'Call or text ' + HSF.PUBLIC_PHONE + ', or order online:\n\n' +
+           'highschoolfirewood.com';
   }
 };
 

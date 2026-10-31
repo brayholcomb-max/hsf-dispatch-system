@@ -277,7 +277,7 @@ console.log('\n== the sequence (followup-seq-2, Lyle 2026-10-21): check in, wait
   comm(raw, o, OUTCOMES.ALL_GOOD, addDays(TODAY, 2) + 'T15:00:00.000Z', 'SENT');
   f = await stateOf(db, raw, o, addDays(TODAY, 2));
   eq('Happy (two days later): the review ask is the step', [f.step, f.awaiting_answer, f.text], [STEPS.REVIEW_REQUEST, false, reviewRequestText()]);
-  eq('  the words', f.text, "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? https://g.page/r/CfjM3MezTkQxEBM/review Thank you!");
+  eq('  the words', f.text, "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? Thank you!\n\nhttps://g.page/r/CfjM3MezTkQxEBM/review");
   comm(raw, o, 'REVIEW_REQUEST_SENT', addDays(TODAY, 2) + 'T15:05:00.000Z');
 
   /* 3. One week after the check-in: the share ask. */
@@ -285,7 +285,7 @@ console.log('\n== the sequence (followup-seq-2, Lyle 2026-10-21): check in, wait
   eq('six days after the check-in: nothing owed yet, the share ask is next', [f.step, f.hold, f.referral.share_due], [null, 'SHARE_LATER', DAY7]);
   f = await stateOf(db, raw, o, DAY7);
   eq('exactly seven days after the check-in (eight after the delivery): step 3', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.REFERRAL_ASK, 'DUE', true]);
-  eq('  in Lyle\'s words, signed with the sender\'s first name', f.text, "Hi Ms. Lark, it's Bray with High School Firewood. Hope you've been enjoying your firewood this past week! If you have a friend or neighbor who could use some, we'd be grateful if you passed along our info: highschoolfirewood.com or (404) 698-1463. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too. Thanks for supporting our students!");
+  eq('  in Lyle\'s words, signed with the sender\'s first name', f.text, "Hi Ms. Lark, it's Bray with High School Firewood. Hope you've been enjoying your firewood this past week!\n\nIf you have a friend or neighbor who could use some, we'd be grateful if you passed along our info. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too.\n\nThanks for supporting our students!\n\n(404) 698-1463\n\nhighschoolfirewood.com");
   eq('  Lyle signs as Lyle', (await stateOf(db, raw, o, DAY7, 'OPERATOR')).text, shareAskText({ customer_name: 'Lena Lark' }, 'OPERATOR'));
   ok('  "it\'s Lyle"', /^Hi Ms\. Lark, it's Lyle with High School Firewood\./.test((await stateOf(db, raw, o, DAY7, 'OPERATOR')).text));
   q = await followUpQueue(db, { today: DAY7, actor: 'BRAY' });

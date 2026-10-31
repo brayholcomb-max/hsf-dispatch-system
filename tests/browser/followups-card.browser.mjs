@@ -306,7 +306,7 @@ console.log('\n== Bray\'s TODAY: the same path, the same server truth ==');
   await call('/api/operator/comms', { body: { order_id: HAL, outcome: 'ALL_GOOD' } });
   r = (await rowOf(HAL))[0];
   ok('  Happy (two days later): the review text is right there on the same row', !!r && r.type === 'REVIEW_REQUEST' && !r.awaiting_answer &&
-    /would you leave us a quick review\? https:\/\/g\.page\/r\//.test(r.draft || ''), r);
+    /would you leave us a quick review\? Thank you!\n\nhttps:\/\/g\.page\/r\/\S+$/.test(r.draft || ''), r);
   const IDA = fixture('Ida ' + LAST, D4, SILAS); said(IDA, 'FOLLOW_UP_SENT', D2);
   await call('/api/operator/comms', { body: { order_id: IDA, review: 'ALREADY_REVIEWED' } });
   eq('Already left a review: off the card, no text', (await rowOf(IDA)).length, 0);

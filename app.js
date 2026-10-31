@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.28.2';
+  var APP_BUILD = 'Driver build 4.28.3';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -8730,21 +8730,26 @@
     if (f.present !== false && topic) {
       parts.push('I enjoyed talking with you about ' + topic + '.');
     }
-    if (f.present === false) {
-      /* Absent follow-up includes the review link by default. */
-      if (settings.reviewLink) {
-        parts.push('If you are willing to leave us a review, here is the link: ' + settings.reviewLink);
-      }
-    } else if (r.reviewDetail === 'NEEDS_LINK' && settings.reviewLink) {
-      parts.push('Here is the link to leave a review: ' + settings.reviewLink);
-      parts.push('Thank you for being willing to leave a review.');
-    }
     /* One enthusiastic closer — the only exclamation point we add. */
     parts.push('We appreciate your business and your support of our students!');
     /* cash-first-1 (owner 2026-10-27): Zelle is said only where cash did not happen, a stop that pays and was not paid
        at the door ("We prefer cash. If cash won't work, you can Zelle <email>."). A paid stop's thanks says nothing
        about money. */
-    return parts.join(' ') + (paymentDue(s) && r.payMethod === 'UNPAID' && SOP.ZELLE_FALLBACK ? '\n\n' + SOP.ZELLE_FALLBACK : '');
+    if (paymentDue(s) && r.payMethod === 'UNPAID' && SOP.ZELLE_FALLBACK) parts.push(SOP.ZELLE_FALLBACK);
+    /* LINKS LAST, LINES APART (links-last-1, owner 2026-10-31): one blank line between lines so Messages keeps the
+       spacing, and the review link alone on the very last line, so it arrives as its own tap target instead of
+       buried mid-sentence. */
+    if (f.present === false) {
+      /* Absent follow-up includes the review link by default. */
+      if (settings.reviewLink) {
+        parts.push('If you are willing to leave us a review, here is the link:');
+        parts.push(settings.reviewLink);
+      }
+    } else if (r.reviewDetail === 'NEEDS_LINK' && settings.reviewLink) {
+      parts.push('Thank you for being willing to leave a review. Here is the link:');
+      parts.push(settings.reviewLink);
+    }
+    return parts.join('\n\n');
   }
 
   function renderStepComplete(s) {

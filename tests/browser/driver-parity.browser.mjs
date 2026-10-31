@@ -363,7 +363,7 @@ try {
   eq('  Text Harold thank you', s.h1, 'Text Harold thank you');
   const thanks = await js(`(document.querySelector('textarea[data-bind="stop.${sid}.flow.thankYouText"]') || {}).value || ''`);
   const link = await js(`(JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}').reviewLink) || ''`);
-  ok('  the thank-you text, with the review link they asked for', /^Thank you, Mr\. Zzbrandt/.test(thanks) && (!link || thanks.indexOf(link) !== -1) && /link to leave a review/.test(thanks), thanks);
+  ok('  the thank-you text, with the review link they asked for', /^Thank you, Mr\. Zzbrandt/.test(thanks) && /Here is the link:\n\n\S+$/.test(thanks) && (!link || thanks.endsWith('\n\n' + link)), thanks);
   ok('  "Anything the owner should know?"', /Anything the owner should know\?/.test(s.text));
   eq('  one red button: Finish the stop', mainLabel(s), 'Finish the stop');
   noDash('LAST', s);

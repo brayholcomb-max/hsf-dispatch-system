@@ -147,8 +147,12 @@
    sent your route yet", "Text Mr. Ashcroft to drop off the cash", "I gave it to Mr. Ashcroft in person", "until
    Mr. Ashcroft marks it received", the phone check's "tell / ask Mr. Ashcroft", the load list's "call Mr. Ashcroft",
    and the server's truck and availability answers. Customer texts still sign as Lyle (sender-identity.mjs).
+   v104: 4.28.3 - links-last-1 on driver-ashcroft-1 (owner Sat 2026-10-31: a link in a customer text goes at the
+   bottom as its own tap target, and Text the customer keeps the spacing). The thank-you, the referral note, the
+   reviewed thank-you and the review-link draft end with the review link or highschoolfirewood.com alone on the last
+   line; the thank-you, the on-my-way and both nobody-home texts put a blank line between lines.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v103';
+self.HSF_CACHE = 'hsf-driver-v104';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

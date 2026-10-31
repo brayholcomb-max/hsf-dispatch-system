@@ -55,7 +55,7 @@ console.log('\n== 1-4. the one request: its words and its one link ==');
 {
   const t = reviewRequestText();
   eq('1. the words are Lyle\'s (followup-seq-2), finished', t,
-    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew. If you have a minute, would you leave us a quick review? " + REVIEW_LINK + " Thank you!");
+    "Thank you so much! Our goal this year is to be the top-rated firewood company in Georgia, and reviews make a huge difference for our high school crew.\n\nIf you have a minute, would you leave us a quick review? Thank you!\n\n" + REVIEW_LINK);
   eq('2. the link is the canonical one', REVIEW_LINK, 'https://g.page/r/CfjM3MezTkQxEBM/review');
   eq('3. and it appears exactly once', t.split(REVIEW_LINK).length - 1, 1);
   ok('4. no star request, no incentive, no content request, no em dash, no placeholder',
