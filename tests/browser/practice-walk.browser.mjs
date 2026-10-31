@@ -178,6 +178,32 @@ try {
     ['Made the on-my-way text', 'sent the ETA text BEFORE driving', 'Asked for referrals', 'Made the thank-you text', 'Thank-you marked sent']
       .every((w) => res.passed.some((p) => p.indexOf(w) !== -1)), res.passed);
   await snap('result');
+
+  /* referral-any-1 (owner 2026-10-31): Practice has the same "I asked for a referral" and the same thank-you option, and
+     still never opens a thread. The door work is already practised above, so this run jumps to the review page. */
+  console.log('\n== Practice: a referral instead of a review (referral-any-1) ==');
+  await js(`(function(){ location.hash = '#/practice'; HSFApp.render(); return 1; })()`); await wait(600);
+  eq('Practice starts the typical delivery again', await click('[data-act="practice-start"][data-scenario="typical"]'), 'OK'); await wait(800);
+  await js(`(function(){ var s = HSFApp.getShift().stops[0]; var f = s.flow; f.present = true; f.mapsArrival = '10:00'; f.etaTextSent = true; f.startedDriving = true; f.parked = true;
+    s.result.payMethod = 'CASH'; s.result.amountCollected = '295.00'; f.step = 'review'; f.far = 'review'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`);
+  await wait(500);
+  s = await screen(); eq('  the review page', s.h1, 'Ask for a review');
+  eq('  I asked for a referral', await click('[data-act="rd-referral-asked"][data-v="on"]'), 'OK'); await wait(400);
+  s = await screen(); eq('  what did they say', s.h1, 'Did Sam say yes to referring friends?');
+  await click('#actionbar [data-act="rd-referral"][data-v="yes"]'); await wait(400);
+  s = await screen(); ok('  back to the review answer, the yes shown', s.h1 === 'Ask for a review' && /Referral: Sam said yes\./.test(s.text), s.text.slice(0, 400));
+  await click('#actionbar [data-act="rd-review"][data-v="not"]'); await wait(300);
+  await js(`(function(){ var i = document.querySelector('textarea[data-bind$=".result.issue"]'); i.value = 'Practice: owner said ask for a referral.'; i.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);
+  await click('#actionbar [data-act="step-next"]'); await wait(400);
+  await click('#actionbar [data-act="flow-pulledaway"]'); await wait(400);
+  const pty = await js(`(document.querySelector('textarea[data-bind$=".flow.thankYouText"]') || {}).value || ''`);
+  ok('  the thank-you carries our info, on, the website alone on the last line', /\(404\) 698-1463\n\nhighschoolfirewood\.com$/.test(pty) &&
+    !!(await js(`!!document.querySelector('[data-referral-include="on"]')`)), pty);
+  const smsBefore = await js(`(window.__sms || []).length`);
+  await click('#actionbar [data-act="rd-thanks-text"]'); await wait(400);
+  ok('  Text thank you copies it in Practice, nothing opens', /highschoolfirewood\.com$/.test(await js(`(window.__clip || []).slice(-1)[0] || ''`)) &&
+    (await js(`(window.__sms || []).length`)) === smsBefore);
+  await snap('referral-instead-thank-you');
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

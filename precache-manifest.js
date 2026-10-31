@@ -151,8 +151,11 @@
    bottom as its own tap target, and Text the customer keeps the spacing). The thank-you, the referral note, the
    reviewed thank-you and the review-link draft end with the review link or highschoolfirewood.com alone on the last
    line; the thank-you, the on-my-way and both nobody-home texts put a blank line between lines.
+   v105: 4.28.4 - referral-any-1 on links-last-1 (owner Sat 2026-10-31: "did you ask for a review or a referral?").
+   "I asked for a referral" on the review pages records a referral without a review (the same REFERRAL_ASK note), and
+   the thank-you offers "put our info in it" (on after a yes): the phone and website, before any review link.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v104';
+self.HSF_CACHE = 'hsf-driver-v105';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

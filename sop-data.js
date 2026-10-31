@@ -570,8 +570,9 @@ HSF.MESSAGES = {
            '. Here is the link to leave a review for High School Firewood:\n\n' + d.link;
   },
 
-  /* REFERRALS (owner 2026-10-20). Asked only of a customer who has reviewed, in the owner's own words. No discount
-     is offered. */
+  /* REFERRALS (owner 2026-10-20). Asked of a customer who has reviewed, in the owner's own words. No discount is
+     offered. referral-any-1 (owner 2026-10-31): a driver who asked for a referral without a review (the owner told him
+     not to ask for one, or they did not commit) records it too, with the same words. */
   referralAsk: 'Would you be willing to refer us to your friends? If so, we can send you our contact information.',
 
   /* THE REFERRAL QUESTION FOR A CUSTOMER WHO ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): always asked at the
@@ -590,10 +591,15 @@ HSF.MESSAGES = {
     lines.push('Thank you for leaving us a review. It means a lot to our students.');
     lines.push('Thanks for supporting our students!');
     /* links-last-1 (owner 2026-10-31): our info last, the website alone on the very last line. */
-    lines.push('If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:');
-    lines.push(HSF.PUBLIC_PHONE);
-    lines.push('highschoolfirewood.com');
-    return lines.join('\n\n');
+    return lines.concat(HSF.MESSAGES.referralShareLines()).join('\n\n');
+  },
+
+  /* HSF'S INFO TO PASS ALONG, AS LINES (referral-any-1, owner 2026-10-31): the reviewed thank-you's own words, shared by
+     it and by the plain thank-you when a customer said yes to referring friends (app.js composeThankYou). The phone,
+     then the website alone on its own line. Nothing about the driver, no discount. */
+  referralShareLines: function () {
+    return ['If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:',
+      HSF.PUBLIC_PHONE, 'highschoolfirewood.com'];
   },
 
   /* The note the customer shares (owner 2026-10-20): simply HSF's contact information. Nothing about the driver and
@@ -873,7 +879,7 @@ HSF.REFERENCE = [
   {
     id: 'payment',
     title: 'Completion, payment, and review',
-    tags: 'payment cash check venmo zelle unpaid review bonus 5 dollars photo',
+    tags: 'payment cash check venmo zelle unpaid review referral bonus 5 dollars photo',
     body: [
       { t: 'ul', v: [
         'Before getting the customer, compare Sophomore/Junior work to the correct package photo and adjust it.',
@@ -891,6 +897,8 @@ HSF.REFERENCE = [
         'ask, the same plain way, whatever you think they will say.',
         'Never ask for stars or a rating, and never ask a customer to mention you or anyone by name.',
         'If you skip the review request, use Review: NOT ASKED and explain the reason in Issue.',
+        /* referral-any-1 (owner 2026-10-31). */
+        'Asked for a referral, instead of the review or as well? On the review page tap I asked for a referral and record what they said. If they said yes, your thank-you text carries our phone number and website to pass along (you can turn it off).',
         'Only a confirmed review by the SAME person suppresses asking that person again \u2014 thank them instead. Someone else at the same address who has not personally reviewed still gets asked. If uncertain, ask.',
         'HSF credits a review bonus only when a genuine review names you on its own. It is never something to ask a customer for.'
       ] }

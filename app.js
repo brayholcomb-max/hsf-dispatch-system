@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.28.3';
+  var APP_BUILD = 'Driver build 4.28.4';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4553,6 +4553,25 @@
        referral text opened Messages at the door, one screen before "pull away before you touch the phone"). Asked
        right after a review, in the review step, so the step count never changes. Yes or No, and who they named if
        they did; the text itself is offered after pulling away, with the thank-you text. */
+    /* A REFERRAL WITHOUT A REVIEW (referral-any-1, owner 2026-10-31: "did you ask for a review or a referral?"). He tapped
+       "I asked for a referral" on a review page: what they said, the same Yes or No and the same record, then back to
+       the review answer (or on, when that is answered too). */
+    if (rdReferralAskedNow(s) && !rdCustomerReviewed(s)) {
+      return {
+        html: rdPage('', [
+          stepLabelHtml(s),
+          '<h1 class="rd-h1">Did ' + esc(first) + ' say yes to referring friends?</h1>',
+          '<p class="rd-label">You asked something like</p>',
+          '<div class="rd-say" data-say="referral">“' + esc(SOP.MESSAGES.referralAsk) + '”</div>',
+          field('Did they name anyone? (optional)', textInput('stop.' + s.id + '.flow.referralWho', s.flow.referralWho,
+            { placeholder: 'Names they mentioned' })),
+          '<p class="rd-sub" data-referral-any="1">If yes, your thank-you text after you pull away carries our info to share.</p>',
+          rdQuiet('I didn’t ask for a referral', 'rd-referral-asked', { id: s.id, v: 'off' })
+        ]),
+        actionbar: rdStepBar(rdTextBtn('No', 'rd-referral', { id: s.id, v: 'no' }),
+          rdMain('Yes', 'rd-referral', { id: s.id, v: 'yes' }))
+      };
+    }
     if (rdReferralAskNow(s)) {
       return {
         html: rdPage('', [
@@ -4588,6 +4607,7 @@
             rdChoice('They didn’t say yes', 'review-agreed', r.reviewDetail === 'NO_COMMIT', { id: s.id, v: 'no' }) +
           '</div>',
           '<p class="rd-sub">They want it texted: the link goes into your thank-you text.</p>',
+          rdReferralOfferHtml(s),
           rdQuiet('Show the review code', 'qt-qrshow', { id: s.id, v: 'review' })
         ]),
         actionbar: rdStepBar(rdTextBtn('I didn’t ask after all', 'rd-review', { id: s.id, v: 'not' }),
@@ -4604,7 +4624,8 @@
           '<h1 class="rd-h1">Why didn’t you ask?</h1>',
           '<p class="rd-sub">Something not right yet, or they already reviewed? Say so. The owner reads this.</p>',
           rdQuiet('They said they already left a review', 'rd-review', { id: s.id, v: 'said' }),
-          textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'A short, true reason' })
+          textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'A short, true reason' }),
+          rdReferralOfferHtml(s)
         ]),
         actionbar: rdStepBar(rdTextBtn('I asked after all', 'rd-review', { id: s.id, v: 'asked' }),
           rdMain('Next', 'step-next', { id: s.id }, !why, 'Type why you didn’t ask.'))
@@ -4632,6 +4653,9 @@
         /* "I ALREADY DID" (driver-flow-next-1, owner 2026-10-25): recorded as ALREADY REVIEWED, then the referral
            question (always), and the thank-you text after pulling away thanks them and gives our info to share. */
         rdQuiet('They said they already left a review', 'rd-review', { id: s.id, v: 'said' }),
+        /* "DID YOU ASK FOR A REVIEW OR A REFERRAL?" (referral-any-1): the review answer is the bar below; a referral,
+           instead or as well, is this one quiet button. */
+        rdReferralOfferHtml(s),
         /* THE SAME NEUTRAL RULE FOR EVERYBODY (OS1, owner correction): asking only the customers who seemed happy
            is review gating, which Google prohibits. */
         /* The old review step's rule (OS1, owner correction), in its own words: who not to ask, and everyone else the
@@ -4662,7 +4686,41 @@
   }
   function rdReferralAskNow(s) {
     var f = s.flow;
-    return f.present !== false && !f.referralAnswer && rdReferralApplies(s) && rdReviewAnswered(s);
+    return (f.present !== false && !f.referralAnswer && rdReferralApplies(s) && rdReviewAnswered(s)) || rdReferralAskedNow(s);
+  }
+  /* A REFERRAL ASKED WITHOUT A REVIEW (referral-any-1, owner 2026-10-31: Ansel was told not to ask for a review, asked
+     for a referral, they said yes, and nothing could record it or put it in the text). Only an option, never a prompt:
+     the 10/22 rule stands that the referral QUESTION is shown to a customer who reviewed. "I asked for a referral" on
+     any review page opens what they said; the answer is the same REFERRAL_ASK note the reviewer's is. */
+  function rdReferralAskedNow(s) {
+    var f = s.flow;
+    return !!f.referralAsked && !f.referralAnswer && f.present !== false && !laterTripFollows(s);
+  }
+  function rdReferralOfferable(s) {
+    var f = s.flow;
+    return f.present !== false && !laterTripFollows(s) && !rdCustomerReviewed(s);
+  }
+  function rdReferralOfferHtml(s) {
+    if (!rdReferralOfferable(s)) return '';
+    var f = s.flow;
+    if (f.referralAnswer) {
+      return '<p class="rd-sub" data-referral-recorded="' + esc(f.referralAnswer) + '">Referral: ' + esc(rdFirst(s)) +
+        (f.referralAnswer === 'NO' ? ' said no.' : ' said yes. Our info goes in your thank-you text.') + '</p>';
+    }
+    return rdQuiet('I asked for a referral', 'rd-referral-asked', { id: s.id, v: 'on' });
+  }
+  /* OUR INFO IN THE THANK-YOU (referral-any-1): offered on the last page wherever no other text already carries it (the
+     reviewed thank-you has it; a reviewer's yes has its own referral text, unchanged). On when they said yes at the door;
+     off otherwise; never offered after a no. Ticking it with no answer recorded IS the answer: they said yes. */
+  function rdReferralIncludeOffered(s) {
+    var f = s.flow;
+    return f.present !== false && !laterTripFollows(s) && !rdReviewedThanks(s) && !rdReferralTextDue(s) &&
+      f.referralAnswer !== 'NO';
+  }
+  function rdReferralIncluded(s) {
+    var f = s.flow;
+    if (!rdReferralIncludeOffered(s)) return false;
+    return f.referralInclude === true || (f.referralInclude !== false && (f.referralAnswer === 'YES' || f.referralAnswer === 'SENT'));
   }
   function rdReviewAnswered(s) {
     var rr = s.result;
@@ -4739,7 +4797,13 @@
           r.conversationTopic, { placeholder: 'e.g. baseball season' }), 'Only if it is true. Leave it blank otherwise.') : '',
         rdReviewedThanks(s) ? '<p class="rd-sub" data-reviewed-thanks="1">' + esc(first) +
           ' already reviewed HSF. This text thanks them for it and gives our info to share with friends.</p>' : '',
-        textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: rdReviewedThanks(s) ? 12 : 5 }),
+        textArea('stop.' + s.id + '.flow.thankYouText', thankText, { rows: rdReviewedThanks(s) || rdReferralIncluded(s) ? 12 : 5 }),
+        /* referral-any-1 (owner 2026-10-31): "an option for them to include the referral information". */
+        rdReferralIncludeOffered(s) ? '<div data-referral-include="' + (rdReferralIncluded(s) ? 'on' : 'off') + '">' +
+          rdTick('referralInclude', f.referralAnswer
+            ? 'Put our info in it (' + first + ' said yes to referring friends)'
+            : first + ' said yes to referring friends: put our info in it', rdReferralIncluded(s), 'rd-referral-include', { id: s.id }) +
+          '</div>' : '',
         lastNameFlagHtml(s),
         rdTick('thankYouSent', 'I sent the thank-you', !!f.thankYouSent, 'flow-absent-check', { id: s.id }),
         rdReferralTextHtml(s),
@@ -7158,7 +7222,8 @@
 
   /* THE REFERRAL QUESTION ONLY FOR A CUSTOMER WHO REVIEWED (owner walkthrough round 2, 2026-10-22; his latest word,
      reversing the morning's "only non-reviewers"): they scanned the code, already had a review, or have one on file.
-     Asked at the door after the review, on the last trip; he records only Yes or No. No review, no referral. */
+     Asked at the door after the review, on the last trip; he records only Yes or No. No review, no referral QUESTION;
+     referral-any-1 (owner 2026-10-31) lets him record one he asked anyway (rdReferralAskedNow). */
   function rdReferralApplies(s) {
     if (!s || !s.flow || !s.result) return false;
     if (s.flow.referralAnswer) return true;
@@ -8736,6 +8801,11 @@
        at the door ("We prefer cash. If cash won't work, you can Zelle <email>."). A paid stop's thanks says nothing
        about money. */
     if (paymentDue(s) && r.payMethod === 'UNPAID' && SOP.ZELLE_FALLBACK) parts.push(SOP.ZELLE_FALLBACK);
+    /* OUR INFO TO PASS ALONG (referral-any-1, owner 2026-10-31): they said yes to referring friends, and no other text
+       carries it. The reviewed thank-you's own lines: the sentence, the phone, the website on its own line. Placed
+       BEFORE any review link, so the review link (the one thing to tap) stays alone on the very last line and the
+       website, which is for passing along, is still never mid-sentence. */
+    if (rdReferralIncluded(s) && SOP.MESSAGES.referralShareLines) parts = parts.concat(SOP.MESSAGES.referralShareLines());
     /* LINKS LAST, LINES APART (links-last-1, owner 2026-10-31): one blank line between lines so Messages keeps the
        spacing, and the review link alone on the very last line, so it arrives as its own tap target instead of
        buried mid-sentence. */
@@ -12412,7 +12482,44 @@
         sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: answer === 'NO' ? 'NO' : 'YES', sent: answer === 'SENT',
           asked: f.present !== false, who: who || null, at: new Date(f.referralAnsweredAt).toISOString() },
           { eventId: milestoneEventId(s, answer === 'SENT' ? 'REFERRAL_SENT' : 'REFERRAL') });
-        if (atDoor && f.step === 'review') rdAdvance(s);
+        /* referral-any-1: a referral answered before the review stays on the review step for the review answer. */
+        if (atDoor && f.step === 'review' && stepGate(s).ok) rdAdvance(s);
+      });
+    },
+    /* "I asked for a referral" (referral-any-1): on opens what they said; "I didn't ask for a referral" takes it back. */
+    'rd-referral-asked': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.referralAnswer) return;
+        s.flow.referralAsked = d.v !== 'off';
+      });
+    },
+    /* Our info in the thank-you, on or off (referral-any-1). With no answer recorded, ticking it records the yes the
+       label says, the same REFERRAL_ASK note as at the door. The text follows: rebuilt when he has not edited it,
+       otherwise only our lines are added or taken out. */
+    'rd-referral-include': function (d) {
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (!rdReferralIncludeOffered(s)) return;
+        var before = composeThankYou(s);
+        var wasOn = rdReferralIncluded(s);
+        if (!wasOn && !f.referralAnswer) {
+          f.referralAnswer = 'YES';
+          f.referralAnsweredAt = Date.now();
+          var who = String(f.referralWho || '').trim();
+          sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: 'YES', sent: false, asked: true, who: who || null,
+            via: 'THANK_YOU_PAGE', at: new Date(f.referralAnsweredAt).toISOString() },
+            { eventId: milestoneEventId(s, 'REFERRAL') });
+        }
+        f.referralInclude = !wasOn;
+        var t = f.thankYouText;
+        if (t === null || t === undefined || t === before) { f.thankYouText = null; return; }
+        var block = SOP.MESSAGES.referralShareLines().join('\n\n');
+        if (wasOn) {
+          f.thankYouText = t.replace('\n\n' + block, '').replace(block, '');
+        } else if (t.indexOf(block) === -1) {
+          var lead = t.indexOf('\n\nThank you for being willing to leave a review.');
+          f.thankYouText = lead !== -1 ? t.slice(0, lead) + '\n\n' + block + t.slice(lead) : t.replace(/\s+$/, '') + '\n\n' + block;
+        }
       });
     },
     'rd-referral-text': function (d) {
@@ -12700,7 +12807,8 @@
         /* THE THANK-YOU TO A CUSTOMER WHO ALREADY REVIEWED CARRIES OUR INFO TO SHARE (driver-flow-next-1): sending it
            is the referral note going out, recorded the way "I sent our information" is (NOTE REFERRAL_ASK, sent), with
            the answer he got at the door kept. */
-        if (d.key === 'thankYouSent' && s.flow.thankYouSent && rdReviewedThanks(s) && !s.flow.referralShareSentAt) {
+        /* referral-any-1: so does a thank-you carrying our info because they said yes to referring friends. */
+        if (d.key === 'thankYouSent' && s.flow.thankYouSent && (rdReviewedThanks(s) || rdReferralIncluded(s)) && !s.flow.referralShareSentAt) {
           s.flow.referralShareSentAt = Date.now();
           var who0 = String(s.flow.referralWho || '').trim();
           sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: s.flow.referralAnswer === 'NO' ? 'NO' : 'YES', sent: true,

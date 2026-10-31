@@ -8,6 +8,7 @@
  * alone on its own last line, after a blank line, and appears nowhere else in the text. Every multi-line customer text
  * puts one blank line between lines (a lone newline is bunching waiting to happen). Covered: the Driver app's own texts
  * (sop-data.js and the thank-you built in app.js) and the Operator's (review ask, review link, share ask, referral lead).
+ * referral-any-1 (owner 2026-10-31) adds the thank-you that carries HSF's info after a yes to referring friends.
  */
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -58,6 +59,53 @@ const linkPush = body.lastIndexOf('parts.push(settings.reviewLink)');
 ok('Driver: the review link is the last thing pushed, on its own line', linkPush !== -1 &&
   !/parts\.push\(/.test(body.slice(linkPush + 'parts.push(settings.reviewLink)'.length)) &&
   !/parts\.push\([^)]*\+\s*settings\.reviewLink/.test(body), body);
+
+/* ---- referral-any-1 (owner 2026-10-31): the thank-you with our info, when they said yes to referring friends ----
+ * "Hey, did you ask for a review or a referral?" A customer who said yes (with or without a review) gets HSF's info
+ * in the thank-you, on by default. Run the real composeThankYou from app.js with the stop's state stubbed.
+ * The order chosen: our info (sentence, phone, website on its own line) goes BEFORE the review sentence, so when both
+ * appear the review link (the one thing to tap) is alone on the very last line, the website alone on its own line
+ * just above the review sentence, never mid-sentence. */
+const REVIEW_LINK = 'https://g.page/r/CfjM3MezTkQxEBM/review';
+function thankYou({ include = false, detail = '', unpaid = false, topic = '' } = {}) {
+  const ctx = {
+    SOP: sandbox.HSF || sandbox.SOP, settings: { reviewLink: REVIEW_LINK },
+    rdReviewedThanks: () => false, rdReferralIncluded: () => include, paymentDue: () => unpaid
+  };
+  vm.createContext(ctx);
+  vm.runInContext(body + '\nthis.composeThankYou = composeThankYou;', ctx);
+  return ctx.composeThankYou({ title: 'Mr.', name: 'Jared Mullingham', flow: { present: true },
+    result: { conversationTopic: topic, reviewDetail: detail, payMethod: unpaid ? 'UNPAID' : 'CASH' } });
+}
+const sharePhone = '(404) 698-1463';
+{
+  const t = thankYou({ include: true });
+  linkLast('Driver: the thank-you with our info (said yes to a referral, no review link)', t);
+  const L = t.split('\n\n');
+  ok('  our info: the reviewed thank-you\'s sentence, the phone, then the website last', L.slice(-3).join('|') ===
+    'If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:|' + sharePhone + '|highschoolfirewood.com', L);
+  ok('  nothing about the driver, no discount', !/discount|% off|Ansel|tell them/i.test(t), t);
+  const t2 = thankYou({ include: true, unpaid: true, topic: 'his dog' });
+  linkLast('Driver: the thank-you with our info and the Zelle fallback', t2);
+  ok('  the Zelle line comes before our info', t2.indexOf('Zelle') !== -1 && t2.indexOf('Zelle') < t2.indexOf(sharePhone), t2);
+}
+{
+  const t = thankYou({ include: true, detail: 'NEEDS_LINK' });
+  const L = t.split('\n\n');
+  ok('Driver: our info AND the review link: the review link alone on the very last line', L[L.length - 1] === REVIEW_LINK && t.indexOf(REVIEW_LINK) === t.length - REVIEW_LINK.length, t);
+  ok('  the website alone on its own line, once, just above the review sentence', L[L.length - 3] === 'highschoolfirewood.com' &&
+    L.filter((x) => /highschoolfirewood\.com/.test(x)).length === 1 && L[L.length - 2] === 'Thank you for being willing to leave a review. Here is the link:', L);
+  ok('  lines are a blank line apart, never bunched', !/[^\n]\n[^\n]/.test(t) && !/\n{3,}/.test(t), t);
+  ok('  the phone once, on its own line', L.filter((x) => x === sharePhone).length === 1 && t.split(sharePhone).length === 2, L);
+}
+{
+  const off = thankYou({ include: false });
+  ok('Driver: our info turned off (or never said yes): no phone, no website', off.indexOf(sharePhone) === -1 && !/highschoolfirewood\.com/.test(off), off);
+  const offLink = thankYou({ include: false, detail: 'NEEDS_LINK' });
+  linkLast('Driver: the thank-you with only the review link, unchanged', offLink);
+}
+ok('Driver: one source for our info (the reviewed thank-you uses the same lines)', typeof M.referralShareLines === 'function' &&
+  M.reviewedThankYou({ name: 'Brent Stansworth' }).endsWith(M.referralShareLines().join('\n\n')));
 
 /* ---- the Operator's texts ---- */
 const { reviewRequestText } = await import('../../functions/_lib/review-request.mjs');

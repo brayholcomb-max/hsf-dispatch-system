@@ -326,7 +326,24 @@ try {
   const B = await run('B', 'STACKED', 'NORMAL', 9863, { reviewUnknown: [0, 1, 2], reapprove: true });
   ok('  stop 1 is on the v2 route', Number(B.S1.ver) === Number(B.D.version), B.S1);
   await fastForward(B.S1.id, 'complete');
+  /* referral-any-1 (owner 2026-10-31): nothing was recorded at the door (no review asked), and the customer said yes to
+     referring friends anyway. The last page still offers our info in the thank-you, off; ticking it is the yes. */
+  console.log('\n== B stop 1: no referral recorded at the door, the thank-you can still carry our info (referral-any-1) ==');
+  const tyText = async () => String(await chrome.eval(`(document.querySelector('#main textarea[data-bind$=".flow.thankYouText"]') || {}).value || ''`));
+  const flowOf = async (id) => JSON.parse(String(await chrome.eval(`JSON.stringify((function(){ var s = HSFApp.getShift().stops.find(function (x) { return x.id === ${J(id)}; });
+    return { step: s.flow.step, ra: s.flow.referralAnswer || null, asked: !!s.flow.referralAsked, inc: s.flow.referralInclude, o: s.result.reviewOutcome || '', d: s.result.reviewDetail || '' }; })())`)));
+  ok('the last page offers our info, off', await has('[data-referral-include="off"] [data-key="referralInclude"][aria-pressed="false"]') &&
+    /said yes to referring friends: put our info in it/.test(await text()), (await text()).slice(0, 500));
+  ok('  and the thank-you has none of it yet', !/698-1463|highschoolfirewood/.test(await tyText()), await tyText());
+  eq('  tick it', await tap('[data-key="referralInclude"]'), 'OK'); await wait(600);
+  let fB = await flowOf(B.S1.id);
+  ok('  on: recorded as their yes, and our info is the end of the text', fB.ra === 'YES' && await has('[data-referral-include="on"]') &&
+    /passed along our info:\n\n\(404\) 698-1463\n\nhighschoolfirewood\.com$/.test(await tyText()), { fB, t: await tyText() });
   const NB = await finishAndExpectNext('B stop 1', B.S1);
+  await flushUntil(B.S1.shared, /NOTE/);
+  let nB = '';
+  for (let t = 0; t < 8 && !/YES/.test(nB); t++) { nB = sql(`SELECT group_concat(json_extract(event_payload_json, '$.answer') || ':' || json_extract(event_payload_json, '$.sent') || ':' || ifnull(json_extract(event_payload_json, '$.via'), ''), ',') FROM (SELECT event_payload_json FROM completion_events WHERE route_stop_id = ${lit(B.S1.shared)} AND event_type = 'NOTE' AND json_extract(event_payload_json, '$.kind') = 'REFERRAL_ASK' ORDER BY rowid)`); if (!/YES/.test(nB)) await wait(1000); }
+  eq('  HSF has the REFERRAL_ASK yes, from the thank-you page', nB, 'YES:0:THANK_YOU_PAGE');
   ok('  the next customer is on the v2 route too, review status blank, not stopped for it', Number(NB.ver) === Number(B.D.version) && NB.rs === '' && NB.eh === '', NB);
   await chrome.screenshot('flownext-B-next-customer-v2-390');
   /* Home's "Go to <name>" opens the same page. */
@@ -335,6 +352,83 @@ try {
   await tap('[data-act="rd-go"][data-id="' + NB.id + '"]'); await wait(700);
   await nextPage('Home Go to');
   await minutesThenText('B stop 2', NB.name);
+
+  /* ================= C: A REFERRAL INSTEAD OF A REVIEW (referral-any-1, owner 2026-10-31) ================= */
+  /* "I told him not to ask for a review... 'ask for the referral.' He did, they said yes, but it's not in the text." */
+  console.log('\n== C: "Did you ask for a review or a referral?" A referral instead of a review ==');
+  await fastForward(NB.id, 'review');
+  ok('the review page: Ask for a review, its answers unchanged (I asked / I didn\'t ask)', /Ask for a review/.test(await text()) &&
+    await has('#actionbar .btn--primary[data-act="rd-review"][data-v="asked"]') && await has('#actionbar [data-act="rd-review"][data-v="not"]'), (await text()).slice(0, 200));
+  ok('  and one quiet button: I asked for a referral', await has('#main [data-act="rd-referral-asked"][data-v="on"]:not(.btn--primary)') && /I asked for a referral/.test(await text()));
+  await chrome.screenshot('flownext-C-1-review-or-referral-390');
+  eq('I asked for a referral', await tap('[data-act="rd-referral-asked"][data-v="on"]'), 'OK'); await wait(600);
+  ok('  what did they say: Yes / No, in the owner\'s words, still the review step', /Did .+ say yes to referring friends\?/.test(await text()) &&
+    /Would you be willing to refer us to your friends\? If so, we can send you our contact information\./.test(await text()) &&
+    await has('#actionbar [data-act="rd-referral"][data-v="yes"]') && await has('#actionbar [data-act="rd-referral"][data-v="no"]') &&
+    (await flowOf(NB.id)).step === 'review', (await text()).slice(0, 300));
+  ok('  with a way back: I didn\'t ask for a referral', await has('[data-act="rd-referral-asked"][data-v="off"]'));
+  await chrome.screenshot('flownext-C-2-referral-answer-390');
+  await chrome.eval(`(function(){ var i = document.querySelector('input[data-bind$=".flow.referralWho"]'); if (!i) return 0; i.value = 'Neighbor Sam'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await wait(300);
+  eq('  Yes', await tap('#actionbar [data-act="rd-referral"][data-v="yes"]'), 'OK'); await wait(700);
+  let fC = await flowOf(NB.id);
+  ok('  recorded yes, and back to the review answer (nothing about the review was assumed)', fC.ra === 'YES' && fC.step === 'review' && fC.o === '' &&
+    /Ask for a review/.test(await text()) && await has('[data-referral-recorded="YES"]'), { fC, t: (await text()).slice(0, 300) });
+  eq('I didn\'t ask (for the review)', await tap('#actionbar [data-act="rd-review"][data-v="not"]'), 'OK'); await wait(600);
+  ok('  Why didn\'t you ask? (the reason the owner reads), the referral shown as recorded', /Why didn.t you ask\?/.test(await text()) && await has('[data-referral-recorded="YES"]'), (await text()).slice(0, 300));
+  await chrome.eval(`(function(){ var i = document.querySelector('textarea[data-bind$=".result.issue"]'); if (!i) return 0; i.value = 'The owner said to ask for a referral today.'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+  await wait(400);
+  eq('  Next', await tap('#actionbar [data-act="step-next"]'), 'OK'); await wait(700);
+  ok('  on to pulling away', /Pull away first/.test(await text()), (await text()).slice(0, 200));
+  eq('I have pulled away', await tap('#actionbar [data-act="flow-pulledaway"]'), 'OK'); await wait(700);
+  let tC = await tyText();
+  ok('the thank-you carries our info, on by default after the yes', await has('[data-referral-include="on"] [data-key="referralInclude"][aria-pressed="true"]') &&
+    /Put our info in it \(.+ said yes to referring friends\)/.test(await text()), (await text()).slice(0, 500));
+  ok('  the reviewed thank-you\'s words, the phone, the website alone on the last line', /passed along our info:\n\n\(404\) 698-1463\n\nhighschoolfirewood\.com$/.test(tC), tC);
+  ok('  a blank line between every line, nothing about the driver, no discount, no review link', tC.split('\n').every((l, i) => i % 2 === 1 ? l === '' : l.trim() !== '') &&
+    !/driver|discount|Flownext|sent you|https?:/i.test(tC), J(tC));
+  ok('  one text: no separate referral note', !(await has('[data-referral-text]')));
+  await chrome.screenshot('flownext-C-3-thank-you-with-our-info-390');
+  eq('  turn it off', await tap('[data-key="referralInclude"]'), 'OK'); await wait(500);
+  ok('  off: the text has none of it', !/698-1463|highschoolfirewood/.test(await tyText()) && await has('[data-referral-include="off"]'), await tyText());
+  eq('  and back on', await tap('[data-key="referralInclude"]'), 'OK'); await wait(500);
+  ok('  on again', /highschoolfirewood\.com$/.test(await tyText()), await tyText());
+  await chrome.eval(`(function(){ window.__sms = []; return 1; })()`);
+  eq('Text <name> thank you', await tap('#actionbar [data-act="rd-thanks-text"]'), 'OK'); await wait(700);
+  ok('  Messages opens with our phone and website', /highschoolfirewood\.com/.test(decodeURIComponent(await lastSms())) && /698-1463/.test(decodeURIComponent(await lastSms())), await lastSms());
+  eq('I sent the thank-you', await tap('[data-key="thankYouSent"]'), 'OK'); await wait(600);
+  eq('FINISH THE STOP', await tap('#actionbar [data-act="finish-stop"]'), 'OK'); await wait(1600);
+  await flushUntil(NB.shared, /COMPLETE/);
+  let nC = '';
+  for (let t = 0; t < 8 && !/YES:1/.test(nC); t++) { nC = sql(`SELECT group_concat(json_extract(event_payload_json, '$.answer') || ':' || json_extract(event_payload_json, '$.sent') || ':' || ifnull(json_extract(event_payload_json, '$.who'), '') || ':' || json_extract(event_payload_json, '$.asked'), ',') FROM (SELECT event_payload_json FROM completion_events WHERE route_stop_id = ${lit(NB.shared)} AND event_type = 'NOTE' AND json_extract(event_payload_json, '$.kind') = 'REFERRAL_ASK' ORDER BY rowid)`); if (!/YES:1/.test(nC)) await wait(1000); }
+  eq('  HSF has REFERRAL_ASK: yes at the door (who), then our info sent with the thank-you', nC, 'YES:0:Neighbor Sam:1,YES:1:Neighbor Sam:1');
+  let rvC = '';
+  for (let t = 0; t < 8 && !/NOT ASKED/.test(rvC); t++) { rvC = sql(`SELECT json_extract(event_payload_json, '$.outcome') FROM completion_events WHERE route_stop_id = ${lit(NB.shared)} AND event_type = 'REVIEW_STATUS' ORDER BY rowid DESC LIMIT 1`); if (!/NOT ASKED/.test(rvC)) await wait(1000); }
+  eq('  and the review: NOT ASKED, as he said', rvC, 'NOT ASKED');
+
+  /* ================= D: BOTH (review link texted + referral yes) ================= */
+  console.log('\n== D: both: they want the review link texted, and said yes to a referral ==');
+  const S3 = JSON.parse(String(await chrome.eval(`JSON.stringify((function(){ var ids = ${J([B.S1.id, NB.id])}; var s = HSFApp.getShift().stops.find(function (x) { return ids.indexOf(x.id) === -1; }); return s ? { id: s.id } : null; })())`)));
+  ok('a third stop to walk', !!S3, S3);
+  if (S3) {
+    await fastForward(S3.id, 'review');
+    eq('I asked (for the review)', await tap('#actionbar [data-act="rd-review"][data-v="asked"]'), 'OK'); await wait(600);
+    ok('  What happened when you asked? with I asked for a referral', /What happened when you asked\?/.test(await text()) && await has('[data-act="rd-referral-asked"][data-v="on"]'), (await text()).slice(0, 300));
+    eq('  I asked for a referral', await tap('[data-act="rd-referral-asked"][data-v="on"]'), 'OK'); await wait(600);
+    eq('  Yes', await tap('#actionbar [data-act="rd-referral"][data-v="yes"]'), 'OK'); await wait(600);
+    let fD = await flowOf(S3.id);
+    ok('  back on What happened (the review still to answer)', fD.step === 'review' && fD.o === 'ASKED' && fD.ra === 'YES' && /What happened when you asked\?/.test(await text()), fD);
+    eq('  They want the link texted', await tap('.rd-choice[data-act="review-agreed"][data-v="link"]'), 'OK'); await wait(700);
+    ok('  on to pulling away', /Pull away first/.test(await text()), (await text()).slice(0, 200));
+    eq('I have pulled away', await tap('#actionbar [data-act="flow-pulledaway"]'), 'OK'); await wait(700);
+    const tD = await tyText();
+    const L = tD.split('\n\n');
+    ok('the review link alone on the very last line, the website alone on its own line above the review sentence',
+      /^https?:\/\/\S+$/.test(L[L.length - 1]) && L[L.length - 2] === 'Thank you for being willing to leave a review. Here is the link:' &&
+      L[L.length - 3] === 'highschoolfirewood.com' && L[L.length - 4] === '(404) 698-1463', L);
+    ok('  a blank line between every line', tD.split('\n').every((l, i) => i % 2 === 1 ? l === '' : l.trim() !== ''), J(tD));
+    await chrome.screenshot('flownext-D-thank-you-both-390');
+  }
 } catch (e) {
   failures++;
   console.log('FAIL harness threw  ' + JSON.stringify(String(e && e.stack || e)));
