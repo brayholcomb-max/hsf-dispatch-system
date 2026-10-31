@@ -204,10 +204,27 @@ export function sameCustomer(a, b) {
   return sharedPhone || sharedAddress;
 }
 
+/* A MIXED ORDER'S TWIN IS COMPARED BY ITS LINES (intake-dup-1, 2026-10-29).
+
+   A website cart of "1x Sophomore | Custom — Fill the space" is written as two lines, so the stored order's
+   `package` is the projection MIXED, while the row carries its FIRST line as its package. Compared by package,
+   the website's second row for that same submission read SOPHOMORE against MIXED, and Hope's identical twin
+   (SOURCE_A:310/311, same fingerprint) was flagged AMBIGUOUS as "different package/service". So when both sides
+   say their lines, the lines are what is compared, by the same rule as a package: WHICH packages. A different
+   quantity or piece count is not a second delivery (it never was for a single package); a merge says it to Lyle
+   (orders.mjs mergeNews). Rows without lines compare by package, as before. */
+export function lineSet(items) {
+  if (!Array.isArray(items) || !items.length) return null;
+  return [...new Set(items.map((i) => String(i.package || '').toUpperCase().trim()).filter(Boolean))].sort().join('+') || null;
+}
+
 /* True when the two rows describe incompatible orders (both state a value and
-   the values differ). Missing values never conflict. */
+   the values differ). Missing values never conflict. `lines` is set only by a
+   caller that has them (classifyIncoming); see lineSet. */
 export function contentConflicts(a, b) {
-  if (a.package && b.package && a.package !== b.package) return true;
+  if (a.lines && b.lines) {
+    if (a.lines !== b.lines) return true;
+  } else if (a.package && b.package && a.package !== b.package) return true;
   if (a.service && b.service && a.service !== b.service) return true;
   return false;
 }
@@ -237,7 +254,8 @@ export const CLOSED_ORDER_STATUSES = ['COMPLETED', 'CANCELED', 'CANCELLED', 'VOI
 export const isClosedOrder = (o) => !!o && CLOSED_ORDER_STATUSES.includes(String(o.order_status || '').toUpperCase().trim());
 
 /* Decide what an incoming row is, given the existing canonical orders.
-   `existing` is an array of stored order rows (raw DB shape is fine).
+   `existing` is an array of stored order rows (raw DB shape is fine). Either
+   side may carry `items` (its package lines); see lineSet.
 
    Returns one of:
      { decision: 'DUPLICATE',  orderId, reason }  → attach raw row, do not create
@@ -245,13 +263,13 @@ export const isClosedOrder = (o) => !!o && CLOSED_ORDER_STATUSES.includes(String
      { decision: 'NEW',        reason }           → create a canonical order
 */
 export function classifyIncoming(incomingRow, existing = []) {
-  const inc = normalizeRow(incomingRow);
+  const inc = { ...normalizeRow(incomingRow), lines: lineSet(incomingRow.items) };
 
   /* Newest candidates first: a resubmission almost always relates to the most
      recent order for that customer. */
   const candidates = existing
     .filter((o) => !isClosedOrder(o))
-    .map((o) => ({ row: o, norm: normalizeRow(o) }))
+    .map((o) => ({ row: o, norm: { ...normalizeRow(o), lines: lineSet(o.items) } }))
     .filter((c) => sameCustomer(inc, c.norm))
     .sort((a, b) => String(b.norm.timestamp || '').localeCompare(String(a.norm.timestamp || '')));
 
