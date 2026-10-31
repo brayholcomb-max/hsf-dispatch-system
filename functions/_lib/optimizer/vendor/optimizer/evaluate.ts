@@ -50,6 +50,9 @@ export interface Evaluation {
   ownerIdlePenalty: number;
   /** SAT-CREW: loads finishing after OWNER OUT BY, priced (0 unless ownerOutPenalize). */
   ownerOutPenalty: number;
+  /** logistics-next-1: visit minutes before sunrise or after sunset, and what they were priced. */
+  afterDarkMinutes: number;
+  afterDarkPenalty: number;
   /** SAT-CREW: when the last load or reload of the day finishes loading (the owner's barn work ends). */
   ownerOutMin: number | null;
   /** SAT-CREW: every load that finishes loading after ownerOutByMin. */
@@ -165,6 +168,25 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     }
   }
 
+  /* DAYLIGHT IS SOFT (logistics-next-1, owner 2026-10-31: "I don't think there should be a hard deadline around
+     daylight"). Minutes of a visit outside sunrise-sunset are priced at afterDarkPenaltyPerMinute (the soft-window
+     rate, $3 an hour): enough to prefer the same day in daylight, never enough to leave a customer out (the cheapest
+     customer is worth more than a whole evening of it). No daylight on the input (tests, old callers): nothing. */
+  const light = a.daylight;
+  let afterDarkMinutes = 0;
+  if (light && (Number.isFinite(light.sunset_min) || Number.isFinite(light.sunrise_min))) {
+    for (const schedule of day.drivers) {
+      for (const l of schedule.loads) {
+        for (const st of l.stops) {
+          const arr = st.arrival, dep = Number.isFinite(st.departure) ? st.departure : st.arrival;
+          if (Number.isFinite(light.sunset_min)) afterDarkMinutes += Math.max(0, dep - Math.max(arr, light.sunset_min));
+          if (Number.isFinite(light.sunrise_min)) afterDarkMinutes += Math.max(0, Math.min(dep, light.sunrise_min) - arr);
+        }
+      }
+    }
+  }
+  const afterDarkPenalty = afterDarkMinutes * (Number(a.afterDarkPenaltyPerMinute) || 0);
+
   const spread = day.drivers.length > 1 ? maxHours - minHours : 0;
   const fairnessPenalty =
     Math.max(0, spread - w.fairnessSpreadToleranceHours) * w.fairnessPenaltyPerHour;
@@ -202,7 +224,8 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     shortShiftPenalty +
     unassignedPenalty +
     ownerIdlePenalty +
-    ownerOutPenalty;
+    ownerOutPenalty +
+    afterDarkPenalty;
 
   return {
     feasible: day.feasible,
@@ -227,6 +250,8 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     unassignedPenalty,
     ownerIdlePenalty,
     ownerOutPenalty,
+    afterDarkMinutes,
+    afterDarkPenalty,
     ownerOutMin: out.last,
     ownerLateLoads: out.late,
     workloadSpreadHours: spread,

@@ -114,6 +114,53 @@ export function economicsOf(plan, judgements) {
   return summary;
 }
 
+/* THE BETTER OF TWO SHORT DAYS (logistics-next-1, production Sun 2026-11-01).
+ *
+ * A day that does not fit is solved twice: the serve-all probe, then the shortfall re-solve. Each is a real,
+ * feasible plan, and the search can stop in different valleys: on 11/1 the probe left out a $0 friend delivery
+ * and the re-solve a $330 customer, and the re-solve always replaced the probe. Both are now compared on the
+ * shortfall policy itself (compareSets: promises kept, stated urgency, then revenue less driver pay, then more
+ * customers) and the better one is the day. A tie keeps the re-solve, which is what the day used to be.
+ * Returns { plan, attempts } where attempts says what each one left out and earned, for the screen. */
+export function betterShortDay(serveAllPlan, shortfallPlan, judgements) {
+  const summary = (p) => {
+    if (!p) return null;
+    const paid = p.objective ? p.objective.paid_minutes : null;
+    return economicsOf({ ...p, paid_minutes: paid, labor_cents: laborCentsFor(paid) }, judgements);
+  };
+  const usable = (p) => !!p && !!p.objective && p.objective.violations === 0;
+  const a = usable(serveAllPlan) ? summary(serveAllPlan) : null;
+  const b = usable(shortfallPlan) ? summary(shortfallPlan) : null;
+  const say = (p, s, kept) => (s ? { kept, left_out: (p.unassigned || []).map((u) => u.order_id),
+    revenue_cents: s.revenue_cents, labor_cents: s.labor_cents, contribution_cents: contributionCents(s) } : null);
+  let keep = shortfallPlan;
+  if (a && (!b || compareSets(a, b) < 0)) keep = serveAllPlan;
+  return { plan: keep, attempts: { serve_all: say(serveAllPlan, a, keep === serveAllPlan),
+    shortfall: say(shortfallPlan, b, keep === shortfallPlan) } };
+}
+
+/* Every customer left out who has a pin (logistics-next-1): `pin` on their unassigned entry, and the sentence after
+   the why. `pins` are the live pins, `rp` is plan.route_pins, `drivers` the roster rows (for names). In place. */
+export function pinsOnLeftOut(plan, pins, rp, drivers = []) {
+  const name = (id) => ((drivers || []).find((d) => String(d.id) === String(id)) || {}).display_name || 'that driver';
+  for (const u of (plan && plan.unassigned) || []) {
+    const p = (pins || []).find((x) => String(x.order_id) === String(u.order_id));
+    const note = ((rp && rp.referral_notes) || []).find((n) => String(n.order_id) === String(u.order_id));
+    if (!p && !note) continue;
+    const refused = rp && rp.refused && (rp.refused.order_ids || []).map(String).includes(String(u.order_id)) ? rp.refused : null;
+    const conflict = ((rp && rp.conflicts) || []).find((c) => String(c.order_id) === String(u.order_id)) || null;
+    const target = (p && p.target_driver_id) || (note && note.driver_id) || null;
+    const why = note && note.says ? note.says
+      : (refused && refused.says) || (conflict && conflict.why) || 'HSF could not keep it and still serve everybody else.';
+    u.pin = { kind: p ? p.kind : 'REFERRAL', target_driver_id: target, target_driver_name: target ? name(target) : null,
+      source: p ? (p.created_by || 'OPERATOR') : 'REFERRAL', kept: false, why };
+    const said = 'Your pin' + (target ? ' to ' + String(name(target)).split(' ')[0] : '') + ' was not kept: ' +
+      String(why).replace(/\.$/, '') + '.';
+    u.reasons = (u.reasons || []).slice(0, 1).concat([said], (u.reasons || []).slice(1));
+  }
+  return plan;
+}
+
 /* ---------------------------------------------------------------------------
    THE RECOMMENDATION
 

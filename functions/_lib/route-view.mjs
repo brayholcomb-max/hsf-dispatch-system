@@ -164,6 +164,8 @@ export function routeView(plan, opts = {}) {
         planned_arrival_min: s.planned_arrival_min,
         planned_departure_min: s.planned_departure_min,
         keeps_promise: kept,
+        /* DAYLIGHT, DUSK or DARK for the planned visit (logistics-next-1); null when the day's light is unknown. */
+        light: s.light || null,
         load_index: s.load_index,
         /* One trip of a split order (order-split-trips-1): "Trip 1 of 2", and whether it collects. */
         visit: s.visit ? { index: s.visit.index || null, count: s.visit.count || null,

@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.151.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.153.0';
 
   var state = {
     screen: 'today',
@@ -9147,6 +9147,8 @@
           keeps: st.keeps_promise, window: st.expected_window || null,
           /* The window the day-before text will give (finding 14), and the plan's own arrival beside it. */
           custWindow: st.customer_window || null, arrives: st.expected_arrival || null,
+          /* logistics-next-1: DUSK or DARK when the plan's visit runs past sunset (or before sunrise). */
+          light: st.light === 'DUSK' || st.light === 'DARK' ? st.light : null,
           amount: st.amount_due_cents, load: seg.load_number
         });
       });
@@ -9325,6 +9327,18 @@
         act: 'ref-override', id: n.order_id, label: 'DELIVER WITHOUT ' + String(first).toUpperCase(),
         block: true, ord: n.order_id });
     });
+    /* DAYLIGHT IS A QUESTION, NOT A WALL (logistics-next-1, owner 10/31: "ask the customer 'is it okay if we
+       deliver early, when it's darker out, or later?'"). The plan may run into dusk when that serves more customers;
+       each delivery it puts after sunset (or before sunrise) is one customer to ask before the day is sent. Never a
+       blocker: the answer is the owner's. */
+    var dl = m.plan && m.plan.daylight;
+    if (dl && dl.ask && dl.ask.length && !m.sent) {
+      dl.ask.forEach(function (q) {
+        out.push({ key: 'dusk-' + q.order_id, title: (q.customer_name || 'A customer') + ': about ' + (q.planned_arrival || '?') +
+            (q.light === 'DARK' ? ', in the dark' : ', after sunset ' + (dl.sunset || '')),
+          says: q.says || '', act: 'order-edit', id: q.order_id, label: 'OPEN ORDER', block: false });
+      });
+    }
     if (m.refused && !m.sent) {
       out.push({ key: 'refused', title: 'Your change could not be kept',
         says: (m.refused.says || '') + ' HSF is showing its own plan.',
@@ -10015,6 +10029,8 @@
             ? '<span class="ev-sub" data-cust-window="' + esc(e.custWindow) + '">Customer window ' + esc(e.custWindow) +
                 (e.arrives ? ' \u00b7 plan arrives ' + esc(e.arrives) : '') + '</span>'
             : (e.window ? '<span class="ev-sub">Arrives ' + esc(e.window) + '</span>' : '')) + promiseBit +
+          (e.light ? '<span class="ev-sub ev-light" data-light="' + esc(e.light) + '">' +
+            (e.light === 'DARK' ? 'IN THE DARK' : 'AFTER SUNSET') + ' \u00b7 ask the customer</span>' : '') +
         '</button>' +
         (editing
           ? '<span class="ev-updown">' +

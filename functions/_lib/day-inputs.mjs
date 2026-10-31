@@ -30,6 +30,7 @@ import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 import { isCanDrive } from './availability-state.mjs';
 import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
+import { daylightFor } from './sunset.mjs';
 
 export async function loadInputs(db, date) {
   /* THE DAY'S INDEPENDENT READS, STARTED TOGETHER (today-speed-2): the standards, the fleet, the day's trucks and the
@@ -254,7 +255,7 @@ export async function loadInputs(db, date) {
   const barn = await barnP.catch(() => null);
   const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
            allTrucks, dayTruck, truckChoicesNeeded, plannability,
-           barn, assumptionOverrides: assumptionOverrides(barn) };
+           barn, assumptionOverrides: { ...assumptionOverrides(barn), daylight: daylightFor(date) } };
   /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
      plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
      availability row. A day with no stored intent is untouched. See crew-intent.mjs. */
