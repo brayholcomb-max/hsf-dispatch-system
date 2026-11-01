@@ -185,6 +185,29 @@ export function validateOrderPayload(p) {
 const UNSTATED_SERVICE_SQL = `(orders.service_defaulted = 1 AND NOT EXISTS (
   SELECT 1 FROM order_changes c WHERE c.order_id = orders.id AND c.field = 'service'))`;
 
+/* A CANDIDATE'S PACKAGE LINES, for the comparison (intake-dup-1, 2026-10-29). A mixed order's `package` is the
+   projection MIXED, which no incoming row ever says, so the classifier is given the lines themselves
+   (canonical.mjs lineSet). One read for the whole candidate list; an order without lines keeps `items` unset
+   and compares by package, as before. */
+async function attachLines(db, rows) {
+  const ids = rows.map((r) => r.id).filter(Boolean);
+  if (!ids.length) return rows;
+  const byOrder = new Map();
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const { results = [] } = await db.prepare(
+      `SELECT order_id, package, quantity, custom_pieces FROM order_items
+        WHERE order_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY order_id, seq`
+    ).bind(...chunk).all();
+    for (const it of results) {
+      if (!byOrder.has(it.order_id)) byOrder.set(it.order_id, []);
+      byOrder.get(it.order_id).push(it);
+    }
+  }
+  for (const r of rows) if (byOrder.has(r.id)) r.items = byOrder.get(r.id);
+  return rows;
+}
+
 /* The canonical-order INSERT as a statement, so it can join the import batch. */
 function orderInsertStatement(db, id, key, fields, ts) {
   return db.prepare(
@@ -390,8 +413,12 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
       WHERE UPPER(COALESCE(order_status, '')) NOT IN (${CLOSED_ORDER_STATUSES.map(() => '?').join(', ')})
         AND created_at >= ?`
   ).bind(...CLOSED_ORDER_STATUSES, cutoff).all();
+  await attachLines(db, candidates);
 
   const incoming = { ...fields, source_timestamp: sourceTimestamp };
+  /* The row's package lines go to the comparison only (canonical.mjs lineSet). The canonical key and the raw
+     fingerprint stay built from the row as it arrived, exactly as before. */
+  const classified = Array.isArray(opts.items) && opts.items.length ? { ...incoming, items: opts.items } : incoming;
 
   /* A MAKE-GOOD IS NEVER A DUPLICATE OF THE DELIVERY IT MAKES GOOD (5.0H.74).
    *
@@ -409,7 +436,7 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
     ? { decision: 'NEW',
         reason: 'Fulfilment of a recorded make-up delivery, which is a second ' +
                 'delivery to this customer rather than a resubmission of the first' }
-    : classifyIncoming(incoming, candidates);
+    : classifyIncoming(classified, candidates);
 
   let orderId = verdict.orderId || null;
   let reviewFlag = verdict.decision === 'AMBIGUOUS' ? 1 : 0;
@@ -701,6 +728,7 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
           `SELECT id, customer_name, phone, address, package, order_status,
                   CASE WHEN ${UNSTATED_SERVICE_SQL} THEN NULL ELSE service END AS service, amount_due_cents, created_at
              FROM orders WHERE canonical_key = ?`).bind(key).first() : null;
+        if (winner) await attachLines(db, [winner]);
 
         /* AND THE SAME EXEMPTION APPLIES HERE (5.0H.74).
 
@@ -712,7 +740,7 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
            handler, and the make-good silently became the order it was making
            good — the same disappearance, by a different route. */
         if (winner && payload.allow_duplicate !== true && !payload.service_recovery_id) {
-          const recheck = classifyIncoming(incoming, [winner]);
+          const recheck = classifyIncoming(classified, [winner]);
           if (recheck.decision !== 'NEW') {
             return {
               decision: recheck.decision,

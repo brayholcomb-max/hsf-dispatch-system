@@ -635,7 +635,12 @@ async function importBatch(context, heard) {
              and a total that did not match it.
 
              Writing only into an EMPTY set keeps the rule that matters: a
-             replay can never overwrite lines a person has corrected. */
+             replay can never overwrite lines a person has corrected.
+
+             ONLY A DUPLICATE (intake-dup-1, 2026-10-29). An AMBIGUOUS row is attached because it might be a
+             second delivery or a correction, which a person decides; its lines are not the order's lines,
+             even into an empty set. */
+          if (decision !== 'DUPLICATE') return [];
           const existing = await readItems(db, orderId);
           if (existing && existing.length) return [];
           const built = writeItemStatements(db, {

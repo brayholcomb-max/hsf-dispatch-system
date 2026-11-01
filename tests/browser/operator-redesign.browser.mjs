@@ -385,7 +385,7 @@ try {
   await click('#menuBtn');
   ok('O9: Help', await waitFor(`(document.querySelector('#main .pg-title')||{}).textContent === 'Help'`));
   const helpRows = await js(`[].map.call(document.querySelectorAll('#helpRows .lrow .lrow-l'), function (x) { return x.textContent; })`);
-  eq('  the six rows (Driver stats added by driver-stats-1)', helpRows, ['Texting with', 'Reorder texts a day', 'Add an order by hand', 'Call Bray', 'How the app works', 'Driver stats']);
+  eq('  the seven rows (Driver stats added by driver-stats-1, Quo by quo-send-1)', helpRows, ['Texting with', 'Quo', 'Reorder texts a day', 'Add an order by hand', 'Call Bray', 'How the app works', 'Driver stats']);
   eq('  Texting with says the app', await text('#helpTexting .lrow-v'), 'Google Voice');
   ok('  reorder texts a day shows the number', await waitFor(`/^\\d+$/.test((document.querySelector('#helpBatch .lrow-v')||{}).textContent||'')`, 15000));
   ok('  back says Back', (await text('#backBtn')) === '\u2039 Back');
