@@ -393,7 +393,7 @@ export function hoursState(r, rate, policy = null) {
     /* Which clock started the pay, when the record says (driver-scorecard-1 labels it): TOLD_BARN_TIME, BARN_ARRIVAL or
        ROUTE_DEPARTURE from the record's PAY START note; null for a record that does not say. */
     const said = /^PAY START: /.test(String(r.work_notes || '')) ? basisOfRecord(r.work_notes) : null;
-    return { minutes, basis: r.work_source === 'MANUAL_CONFIRMED' ? 'STATED' : 'RECORDED', start_used: said,
+    return { minutes, basis: r.work_source === 'MANUAL_CONFIRMED' ? 'STATED' : 'RECORDED', ...(said ? { start_used: said } : {}),
       needs_review: false, why: null,
       labor_cents: hourly ? Math.round((minutes / 60) * hourly) : null, hourly_cents: hourly };
   }
@@ -403,7 +403,7 @@ export function hoursState(r, rate, policy = null) {
   if (r.closed_at && Number(r.recorded_late) !== 1 && start.at) {
     const derived = minutesFrom({ startAt: start.at, endAt: r.closed_at });
     if (derived !== null && derived >= MIN_CREDIBLE_MINUTES) {
-      return { minutes: derived, basis: 'DERIVED', start_used: start.used || null, needs_review: false, why: null,
+      return { minutes: derived, basis: 'DERIVED', ...(start.used ? { start_used: start.used } : {}), needs_review: false, why: null,
         labor_cents: hourly ? Math.round((derived / 60) * hourly) : null, hourly_cents: hourly };
     }
   }
