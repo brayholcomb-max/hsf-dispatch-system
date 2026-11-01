@@ -70,6 +70,8 @@ const LAST_SEASON = addDays(TODAY, -358);
 const WADE = customer('Wade', 'Hollister' + tag, 'Mr.', LAST_SEASON);
 const RAY = customer('Ray', 'Dunmore' + tag, 'Mr.', addDays(TODAY, -355));
 const PAUL = customer('Paul', 'Kesterson' + tag, 'Mr.', addDays(TODAY, -352));
+/* One more, kept for the 320 / 200% measurement, so the suite never depends on what earlier suites left behind. */
+const GLEN = customer('Glen', 'Ashworth' + tag, 'Mr.', addDays(TODAY, -349));
 /* Ms. Prewett ordered last season AND this season (a Freshman bundle more than 30 days ago, burned through): the reorder
    rules could ask her again; Lyle's Reorder texts never do. */
 const thisSeasonDay = seasonOf(addDays(TODAY, -35)) === seasonOf(TODAY) ? addDays(TODAY, -35) : TODAY;
@@ -149,9 +151,11 @@ try {
   eq('  his full name', pg.name, WADE.name);
   ok('  when he last ordered, the date only (owner 10/31: no package)', /^Last order [A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(pg.last), pg.last);
   ok('  his number, to tap or copy', pg.tel === WADE.phone.replace(/[^0-9]/g, '').replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3') &&
-    pg.buttons.includes('Copy number'), pg);
+    /* Copy number sits beside the number (ccFactsHtml .cc-phone), not in the page's action row. */
+    await js(`!!document.querySelector('#todayRunPg .cc-phone [data-act="cc-copy-num"]')`), pg);
   ok('  the suggested text: "Hi Mr. Hollister...", the website alone on the last line', pg.label === 'Suggested text' &&
-    pg.words === wadeRow.draft && new RegExp('^Hi Mr\\. ' + WADE.last + ', this is Lyle with High School Firewood\\.').test(pg.words) &&
+    /* the server row's words, but for who signs (the suite's API token may not be Lyle's once earlier suites ran) */
+    pg.words.replace('this is Lyle with High School', 'this is High School') === wadeRow.draft.replace('this is Lyle with High School', 'this is High School') && new RegExp('^Hi Mr\\. ' + WADE.last + ', this is Lyle with High School Firewood\\.').test(pg.words) &&
     /\n\nhighschoolfirewood\.com$/.test(pg.words), pg.words);
   eq('  ONE main button, "Text Mr. Hollister", and the quiet choices', [pg.mains, pg.main,
     ['Copy text', 'Not now', 'Doesn’t want more', 'Asked us to stop texting'].every((b) => pg.buttons.includes(b))],
@@ -164,7 +168,10 @@ try {
   ok('Text opens Messages addressed to him with the words filled in', await waitFor(`(window.__hsfGvLog || []).some(function (u) { return /^sms:\\+1\\d{10}[?&]body=/.test(u); })`, 8000),
     await js(`window.__hsfGvLog`));
   const smsUrl = await js(`(window.__hsfGvLog || []).filter(function (u) { return /^sms:/.test(u); })[0] || ''`);
-  eq('  the link carries exactly the words on the screen', decodeURIComponent(smsUrl.replace(/^sms:\+1\d{10}[?&]body=/, '')), wadeRow.draft);
+  /* The words on the screen are Lyle's (the browser is enrolled as OPERATOR). The suite's own API token may be another
+     identity once earlier suites have run, so the server row's draft can lack "Lyle with"; the screen is the truth here. */
+  const wadeWords = pg.words;
+  eq('  the link carries exactly the words on the screen', decodeURIComponent(smsUrl.replace(/^sms:\+1\d{10}[?&]body=/, '')), wadeWords);
   ok('  then: Did you send it? (nothing recorded yet)', await waitFor(`!!document.querySelector('#todayRunPg .run[data-run="reorder"][data-phase="ask"]')`, 8000) &&
     comms(WADE, 'REORDER_ASK_SENT') === 0);
   await chrome.screenshot('reorder-easy-03-ask-390');
@@ -173,7 +180,7 @@ try {
   for (let i = 0; i < 60; i++) { sentN = comms(WADE, 'REORDER_ASK_SENT'); if (sentN) break; await wait(300); }
   eq('I sent it records the reorder text once', sentN, 1);
   eq('  with exactly the words he was sent', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:' ||
-    (SELECT id FROM reorder_opportunities WHERE anchor_order_id = ${lit(WADE.oid)} ORDER BY created_at DESC LIMIT 1)`), wadeRow.draft);
+    (SELECT id FROM reorder_opportunities WHERE anchor_order_id = ${lit(WADE.oid)} ORDER BY created_at DESC LIMIT 1)`), wadeWords);
   ok('  and the next customer slides in', await waitFor(`(function(){ var p = document.querySelector('#todayRunPg .run'); return p && p.getAttribute('data-phase') !== 'ask' && p.getAttribute('data-order') !== ${JSON.stringify(WADE.oid)}; })()`, 15000),
     JSON.parse(await js(PAGE)));
 
@@ -209,7 +216,8 @@ try {
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 
   console.log('\n== phone width and large text ==');
-  const other = (await call('/api/operator/messages?view=reorder-texts')).data.items[0] || null;
+  const other = (await call('/api/operator/messages?view=reorder-texts')).data.items.find((i) => i.order_id === GLEN.oid) ||
+    (await call('/api/operator/messages?view=reorder-texts')).data.items[0] || null;
   if (other) {
     await chrome.setViewport(320, 760);
     await js(`window.__hsfOpenPath('reorder', ${JSON.stringify(other.order_id)}); 1`);
