@@ -3,7 +3,7 @@
  *
  * As LYLE (the OPERATOR identity), at 390 wide, then 320 wide and 200% text:
  *   - TODAY carries a "Reorder texts" path with the count; REORDERS_DUE is no longer a card in Other things.
- *   - One tap opens the first customer: the full name, "Last order <date> · <package>", the number (tap to call, Copy
+ *   - One tap opens the first customer: the full name, "Last order <date>", the number (tap to call, Copy
  *     number), the suggested text (Mr. + last name, the website alone on the last line), ONE main button "Text Mr. X",
  *     and Copy text / Not now / Doesn't want more / Asked us to stop texting.
  *   - With Messages chosen on Help, Text opens Messages addressed to them with the words filled in (sms: ... body=),
@@ -151,7 +151,7 @@ try {
   ok('the path opens at Mr. Hollister', await openAt(WADE), JSON.parse(await js(PAGE)));
   let pg = JSON.parse(await js(PAGE));
   eq('  his full name', pg.name, WADE.name);
-  ok('  when he last ordered and what: "Last order <Mon D, YYYY> · Junior"', /^Last order [A-Z][a-z]{2} \d{1,2}, \d{4} · Junior$/.test(pg.last), pg.last);
+  ok('  when he last ordered, the date only (owner 10/31: no package)', /^Last order [A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(pg.last), pg.last);
   ok('  his number, to tap or copy', pg.tel === WADE.phone.replace(/[^0-9]/g, '').replace(/^(\d{3})(\d{3})(\d{4})$/, '$1-$2-$3') &&
     /* Copy number sits beside the number (ccFactsHtml .cc-phone), not in the page's action row. */
     await js(`!!document.querySelector('#todayRunPg .cc-phone [data-act="cc-copy-num"]')`), pg);
