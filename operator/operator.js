@@ -5378,12 +5378,12 @@
     var who = it.driver_first_name || null;
     return who ? who + ' delivered ' + day : 'Delivered ' + day;
   }
-  /* "Last order Dec 20, 2025 · Senior" (reorder-easy-1). The package only when one is recorded. */
+  /* "Last order Dec 20, 2025" (reorder-easy-1). */
   function rrLastWords(it) {
     var d = it && it.last_order_date ? new Date(String(it.last_order_date).slice(0, 10) + 'T12:00:00') : null;
     var when = d && !isNaN(d) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null;
+    /* The date only (owner 10/31: no package on the reorder page). */
     var bits = [when ? 'Last order ' + when : 'Last order date not recorded'];
-    if (it && it.last_package_words) bits.push(it.last_package_words);
     /* An order this season that was canceled: they got no wood, and the text says so (reorder-easy-1). */
     if (it && it.canceled_this_season) bits.push('canceled');
     return bits.join(' \u00b7 ');
@@ -5480,15 +5480,17 @@
       canText = !!phoneWords(it.phone) && !!draft;
       html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
         '<p class="run-line" id="rrLast">' + esc(rrLastWords(it)) + '</p>' +
-        (it.reorder_touch && it.why_due ? '<p class="run-wait" id="rrTouch">' + esc(it.why_due) +
-          (it.reorder_touch === 'REMINDER' ? '. The last text this season.' : '. One follow-up.') + '</p>' : '') +
+        (it.reorder_touch && it.why_due ? '<p class="run-wait" id="rrTouch">' + esc(it.why_due) + '.' +
+          (it.best_words ? ' Best time: ' + esc(it.best_words) + '.' : '') + '</p>' : '') +
         ccFactsHtml({ phone: it.phone, loaded: true });
       second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
         '<button type="button" class="btn-quiet2" data-act="run-rr-notnow">Not now</button>' +
         '<button type="button" class="btn-quiet2" data-act="run-rr-nomore">Doesn\u2019t want more</button>' +
         '<button type="button" class="btn-text" data-act="run-rr-stop">Asked us to stop texting</button>' + rrAnswersButton();
       /* WHEN TO SEND (the server's words): the best hours, quietly, under the facts. */
-      if (state.rrRun && state.rrRun.timing && state.rrRun.timing.best) html += '<p class="run-wait" id="rrBest">' + esc(state.rrRun.timing.best) + '</p>';
+      if (!it.reorder_touch && state.rrRun && state.rrRun.timing && state.rrRun.timing.best) {
+        html += '<p class="run-wait" id="rrBest">' + esc(state.rrRun.timing.best) + (state.rrRun.timing.follow_ups ? ' ' + esc(state.rrRun.timing.follow_ups) : '') + '</p>';
+      }
       mainHtml = rrQuiet && canText
         ? '<p class="run-note" data-quiet="1">' + esc((it.send_window && it.send_window.words) || 'Send after 8:00 AM') +
             '. It is too early or too late to text a customer; Copy text keeps the words.</p>' +
