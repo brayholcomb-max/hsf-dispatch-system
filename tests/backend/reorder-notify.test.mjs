@@ -139,7 +139,7 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   eq('Lyle and Bray read the same queue', [qJ.count, qB.count], [4, 4]);
   const target = qJ.opportunities.find((o) => o.id === 'rro_1');
   ok('  with a drafted text that greets by surname', !!target && /^Hi Mr\. Rrdue1, this is Lyle with High School Firewood\. /.test(target.draft || ''), target && target.draft);
-  ok('  and the text ENDS with the website on its own last line (owner 2026-10-08)', !!target && (target.draft || '').split('\n').pop() === 'Order anytime at highschoolfirewood.com' && /\n\nOrder anytime at highschoolfirewood\.com$/.test(target.draft), target && target.draft);
+  ok('  and the text ENDS with the website on its own last line (owner 2026-10-08)', !!target && (target.draft || '').split('\n').pop() === 'highschoolfirewood.com' && / You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(target.draft), target && target.draft);
   ok('  no em dash in the reorder text', !!target && !/\u2014/.test(target.draft));
   const ap = await act(db, LYLE, { id: 'rro_1', action: 'APPROVE' });
   const sent = await act(db, LYLE, { id: 'rro_1', action: 'SENT' });
@@ -214,7 +214,7 @@ console.log('\n== 5. names typed in one case are capitalised in the reorder queu
   ok('"MARY-KATE O\'NEIL" with no title: "Hi Mary-Kate," (first name, properly capitalised)', /^Hi Mary-Kate, /.test(by('rro_12')), by('rro_12'));
   ok('"BOB" with no title: "Hi Bob,"', /^Hi Bob, /.test(by('rro_13')), by('rro_13'));
   for (const id of ['rro_11', 'rro_12', 'rro_13']) {
-    ok(id + ': last line is the website, alone', by(id).split('\n').pop() === 'Order anytime at highschoolfirewood.com' && by(id).split('\n').length === 3, by(id));
+    ok(id + ': last line is the website, alone', by(id).split('\n').pop() === 'highschoolfirewood.com' && by(id).split('\n').length === 3, by(id));
     ok(id + ': no lower-case name, no em dash', !/\b(dave|smith|bob|o'neil)\b/.test(by(id)) && !/\u2014/.test(by(id)), by(id));
   }
 }

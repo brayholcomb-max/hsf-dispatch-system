@@ -61,12 +61,12 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
     ['follow-up', followUpDraftFor(o, 'BRAY')], ['first-name ask', draftFor({ customer_name: 'Wren' }, 'BRAY')],
     ['stored-Ms. ask', draftFor({ customer_name: 'Wren', title: 'Ms.' }, 'BRAY')], ['no-title follow-up', followUpDraftFor({ customer_name: 'Wren Pureton' }, 'BRAY')]]) {
     const lines = x.text.split('\n');
-    eq(l + ': the last line is "Order anytime at highschoolfirewood.com"', lines[lines.length - 1], 'Order anytime at highschoolfirewood.com');
+    eq(l + ': the last line is "highschoolfirewood.com" alone (reorder-easy-1: the link alone on the last line)', lines[lines.length - 1], 'highschoolfirewood.com');
     ok(l + ': the website is on its own line, after the message', lines.length === 3 && lines[1] === '' && lines[0].length > 40, x.text);
     ok(l + ': no em dash', !/\u2014/.test(x.text), x.text);
   }
   eq('the exact new reorder text', draftFor(o, 'BRAY').text,
-    'Hi Mr. Pureton, this is Bray with High School Firewood. You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.\n\nOrder anytime at highschoolfirewood.com');
+    'Hi Mr. Pureton, this is Bray with High School Firewood. You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season. You can order anytime on our website:\n\nhighschoolfirewood.com');
   /* NAMES: one-case names are capitalised in the reorder greeting (owner: "Mr. dave", "Hi Dave") */
   eq('"dave smith", recorded Mr.', reorderGreeting({ customer_name: 'dave smith', title: 'Mr.' }).greeting, 'Hi Mr. Smith');
   eq('"DAVE SMITH", nothing recorded: an obvious first name, Mr. + the surname (owner 2026-10-12)', reorderGreeting({ customer_name: 'DAVE SMITH' }).greeting, 'Hi Mr. Smith');
@@ -223,7 +223,7 @@ console.log('\n== delivered this season (reorder-season-1, owner 2026-10-27): ne
     ['ELIGIBLE', 'ELAPSED', '2026-12-02', '2027-06-30']);
   const words = draftFor({ ...c60, customer_name: 'Chas Ballingham', title: 'Mr.' }, 'OPERATOR').text;
   eq('  the words are true: the month of the delivery, no "a little while"', words,
-    "Hi Mr. Ballingham, this is Lyle with High School Firewood. Hope the wood from October has kept you warm. Running low? We'd be glad to bring more whenever you're ready.\n\nOrder anytime at highschoolfirewood.com");
+    "Hi Mr. Ballingham, this is Lyle with High School Firewood. Hope the wood from October has kept you warm. Running low? We'd be glad to bring more whenever you're ready. You can order anytime on our website:\n\nhighschoolfirewood.com");
   ok('  plain quotes, no em dash, under 600 characters', !/[\u2018\u2019\u201C\u201D\u2014]/.test(words) && words.length < 600 && !/little while/.test(words), words);
   const soph = P({ orders: [o('s2', '(970) 555-0302', '2026-10-03', { pkg: 'SOPHOMORE' })] });
   eq('a Sophomore waits its own 45 days', [judge(soph, '2026-11-16')[0].suppress_reason, judge(soph, '2026-11-17')[0].trigger_model], ['DELIVERED_THIS_SEASON', 'ELAPSED']);
@@ -365,7 +365,7 @@ ok('  the text says "Mr." and the last name, never the first name',
   a && /^Hi Mr\. Rrsmith\d*, this is .*High School Firewood\. You ordered firewood from us around this time before/.test(a.draft), a && a.draft);
 ok('  the row names the customer as Mr. + last name', a && a.customer === 'Mr. Rrsmith' + stamp, a && a.customer);
 ok('  the text has no em dash and promises no discount', a && !/—/.test(a.draft) && !/discount|%|off\b/i.test(a.draft));
-ok('  and ends with the website on its own last line', a && a.draft.split('\n').pop() === 'Order anytime at highschoolfirewood.com', a && a.draft);
+ok('  and ends with the website on its own last line', a && a.draft.split('\n').pop() === 'highschoolfirewood.com', a && a.draft);
 ok('  and says why, in words', a && a.why.some((w) => /^Last order: Oct 2032$/.test(w)) && !a.why.some((w) => /Junior|Sophomore|Freshman|Senior/.test(w)) && a.why.some((w) => /due 14 days before Oct 15, when they ordered last season/.test(w)), a && a.why);
 eq('  last purchase month, package and the suggested package (same as last)',
   a && [a.last_purchase_month, a.package, a.suggested_package_words], ['Oct 2032', 'Junior', 'Junior (same as last time)']);
@@ -499,7 +499,7 @@ const sent = await act(a.id, 'SENT');
 eq('marking the approved text sent works', sent.data && sent.data.sent, true);
 eq('  exactly one send is recorded', sentCount(), s0 + 1);
 ok('  with the exact words', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:${a.id}'`).startsWith('Hi Mr. Rrsmith'));
-ok('  the recorded words end with the website on its own last line', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:${a.id}'`).endsWith('\n\nOrder anytime at highschoolfirewood.com'));
+ok('  the recorded words end with the website on its own last line', sql(`SELECT body_text FROM communication_events WHERE idempotency_key = 'repeat:${a.id}'`).endsWith(' You can order anytime on our website:\n\nhighschoolfirewood.com'));
 eq('  no discount was used', sql(`SELECT discount_used_cents || '|' || COALESCE(offer_code,'none') FROM reorder_opportunities WHERE id = ${lit(a.id)}`), '0|none');
 const again = await act(a.id, 'SENT');
 eq('a second tap is not a second send', [again.data.already, sentCount()], [true, s0 + 1]);
@@ -540,7 +540,7 @@ eq('13 days after the follow-up: no reminder can be recorded', (await act(lf.id,
 const q14 = await queue('2033-11-14');
 const rm = (q14.follow_ups || []).find((o) => o.id === lf.id);
 ok('14 days after the follow-up, no reply, no order: the reminder is drafted', !!rm && rm.touch === 'REMINDER' &&
-  /^Hi Lee, this is .*High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\.\n\nOrder anytime at highschoolfirewood\.com$/.test(rm.draft), rm);
+  /^Hi Lee, this is .*High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\. You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(rm.draft), rm);
 ok('  and it is in today\'s batch', rm && rm.in_batch === true, rm);
 const rs1 = await act(lf.id, 'REMINDER_SENT', {}, '2033-11-14');
 eq('I SENT THE REMINDER records it', [rs1.data.reminder_sent, allMsgs()], [true, 3]);

@@ -127,17 +127,16 @@ try {
   await chrome.setViewport(390, 844);
 
   /* ---------------------------------------------------------- 2. the ways in */
-  console.log('\n== 2. TODAY\'s card and the reminder link open the reorder rows ==');
+  console.log('\n== 2. TODAY\'s Reorder texts path and the reminder link open the reorder texts ==');
   await js(`(function(){ var t = document.querySelector('#tabs [data-screen="today"]'); if (t) t.click(); return 1; })()`);
-  const hasCard = await waitFor(`(function(){ var b = document.querySelector('[data-act="go-reorders"]');
-    if (!b) { var d = document.querySelectorAll('#main details'); for (var i = 0; i < d.length; i++) d[i].open = true; b = document.querySelector('[data-act="go-reorders"]'); }
-    return !!b; })()`, 30000);
-  ok('TODAY carries the REORDERS_DUE card', hasCard);
+  /* reorder-easy-1: REORDERS_DUE is TODAY's "Reorder texts" path (one customer per page), not a card in Other things. */
+  const hasCard = await waitFor(`!!document.querySelector('#todayBlocks [data-path="reorder"]')`, 30000);
+  ok('TODAY carries the Reorder texts path', hasCard);
   if (hasCard) {
-    ok('  whose button says what it opens', await js(`/OPEN REORDER TEXTS/.test(document.querySelector('[data-act="go-reorders"]').textContent)`));
-    await js(`document.querySelector('[data-act="go-reorders"]').click()`);
-    ok('  and lands on the reorder rows of the customer messages, not ORDERS',
-      await waitFor(`!!document.querySelector('.msgq-head') && !!document.querySelector('[data-msgq^="REORDER"][data-landed="1"]')`, 20000));
+    ok('  and no REORDERS_DUE card in Other things as well', await js(`!document.querySelector('#needsBody [data-act="go-reorders"]')`));
+    await js(`document.querySelector('#todayBlocks [data-path="reorder"]').click()`);
+    ok('  which opens the reorder texts one customer per page',
+      await waitFor(`!!document.querySelector('#todayRunPg .run[data-run="reorder"]') && !document.getElementById('todayRunPg').hidden`, 20000));
   }
   await js(`(function(){ var t = document.querySelector('#tabs [data-screen="today"]'); if (t) t.click(); return 1; })()`);
   await wait(1500);
