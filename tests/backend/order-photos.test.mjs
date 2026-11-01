@@ -336,8 +336,8 @@ console.log('\n== 8. the daily plan packet, export, migration, binding, labels =
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('driver-shared: a customer off the route takes his photos with him; unpair deletes them all', /takes his photos with him/.test(shared) && /caches\.delete\(PHOTO_CACHE\)/.test(shared));
   ok('Operator 5.0H.155.0', /OPERATOR_BUILD = 'Operator 5\.0H\.155\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
-  ok('Driver 4.29.0 / hsf-driver-v106', /Driver build 4\.29\.0 \/ hsf-driver-v106/.test(sw) && /HSF_CACHE = 'hsf-driver-v106'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-    /APP_BUILD = 'Driver build 4\.29\.0'/.test(app));
+  ok('Driver 4.29.1 / hsf-driver-v107 (wood-160-1 follows)', /Driver build 4\.29\.1 \/ hsf-driver-v107/.test(sw) && /HSF_CACHE = 'hsf-driver-v107'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+    /APP_BUILD = 'Driver build 4\.29\.1'/.test(app));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
   const block = css.slice(css.indexOf('/* order-photos-1'));
   ok('operator.css: the photo block is rem only (no px font size)', block.length > 100 && !/font-size:\s*[\d.]+px/.test(block));

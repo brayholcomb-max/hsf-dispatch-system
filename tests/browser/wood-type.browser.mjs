@@ -68,7 +68,7 @@ const priceOf = async (pieces, wood) => {
 };
 
 const stamp = String(Date.now()).slice(-6);
-const ESTIMATE = 150, COUNTED = 180;
+const ESTIMATE = 150, COUNTED = 160;   /* wood-160-1: a secondary Junior is 160 (rev 7), so 160 is a Junior's $295 */
 const RUNS = [{ width: 390, height: 844, tag: 'w390' }, { width: 320, height: 640, tag: 'w320' }];
 const DAYS = await emptyDays((p) => api(p).then((r) => r.data), { seed: 9611, count: RUNS.length });
 
@@ -100,7 +100,7 @@ for (const [i, run] of RUNS.entries()) {
   eq(run.tag + ': the stop goes out as Mexican wood', sql(`SELECT wood_type FROM route_stops WHERE id = ${lit(run.stopId)}`), 'MEXICAN');
   run.normalCents = await priceOf(COUNTED, 'NORMAL');
   run.mexicanCents = await priceOf(COUNTED, 'MEXICAN');
-  ok(run.tag + ': 180 Mexican pieces is $295, 180 normal pieces is less', run.mexicanCents === 29500 && run.normalCents < 29500,
+  ok(run.tag + ': 160 Mexican pieces is $295, 160 normal pieces is less', run.mexicanCents === 29500 && run.normalCents < 29500,
     { mexican: run.mexicanCents, normal: run.normalCents });
 }
 
@@ -135,7 +135,7 @@ try {
 
     const seeded = JSON.parse(String(await js(`(function(){ var s = ${findStop(run.order)}; return JSON.stringify(s ? { wood: s.woodType,
       matters: !!(s.woodPricing && s.woodPricing.woodMatters), mx: s.woodPricing && s.woodPricing.woodCounts && s.woodPricing.woodCounts.MEXICAN.JUNIOR.count } : null); })()`)));
-    eq('the stop arrives as Mexican wood, with both woods to price by', JSON.stringify(seeded), JSON.stringify({ wood: 'MEXICAN', matters: true, mx: 180 }));
+    eq('the stop arrives as Mexican wood, with both woods to price by', JSON.stringify(seeded), JSON.stringify({ wood: 'MEXICAN', matters: true, mx: 160 }));
 
     await network(false);
     /* At the door, nothing counted yet. */
@@ -166,7 +166,7 @@ try {
       String(await js(`String(!!document.querySelector('.rd-counter'))`)) === 'true', page0.slice(0, 400));
     ok('  and never says "Mexican"', !/Mexican/i.test(page0), page0.slice(0, 400));
 
-    /* He stacks 180 and the customer says stop. */
+    /* He stacks COUNTED (160) and the customer says stop. */
     await js(`(function(){ var a = window.HSFApp; var s = ${findStop(run.order)};
       s.flow.countDraft = { 0: '${COUNTED}' }; a.saveShift(); a.render(); return 1; })()`);
     await sleep(500);
@@ -197,9 +197,9 @@ try {
       a.saveShift(); a.render(); var b = document.querySelector('#actionbar [data-act="rd-shown"]'); if (!b) return 'NO_SHOWN'; b.click(); return 'OK'; })()`), 'OK');
     await sleep(700);
     const money = String(await js(`((document.querySelector('.rd-money') || {}).textContent || '').trim()`));
-    eq('PAYMENT: 180 pieces at the NORMAL price, worked out offline', money, '$' + dollars(run.normalCents));
+    eq('PAYMENT: ' + COUNTED + ' pieces at the NORMAL price, worked out offline', money, '$' + dollars(run.normalCents));
     ok('  not the secondary wood $295.00', money !== '$295.00', money);
-    eq('  "180 pieces. Priced at the normal wood rate."', String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)),
+    eq('  "' + COUNTED + ' pieces. Priced at the normal wood rate."', String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)),
       COUNTED + ' pieces. Priced at the normal wood rate.');
     await chrome.screenshot('wood-03-payment-' + run.width);
 

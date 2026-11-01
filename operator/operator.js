@@ -9120,7 +9120,7 @@
         selectHtml('o_service', 'Stacked or dumped', o.service, SERVICES) +
         /* WHICH WOOD (wood-type-1, owner 2026-10-24). Blank follows the day's wood, which is the usual
            case; picking one sets it for this order only. A custom order is priced by the piece in that
-           wood (180 Mexican pieces or 210 normal pieces is a Junior's $295). */
+           wood (160 Mexican pieces on rev 7, 180 on rev 6, or 210 normal pieces is a Junior's $295). */
         woodSelectHtml('o_wood', o.wood_type, d.pricing && d.pricing.wood) +
         /* wood-at-barn-1: what the driver SAID he had, once he said it (at the barn for his load, or at the door). */
         (d.driver_wood ? '<p class="sub" data-driver-wood="' + esc(d.driver_wood.wood_type) + '">Driver says: <strong>' +
@@ -10206,7 +10206,7 @@
   }
 
   /* WHICH WOOD IS GOING OUT THIS DAY (wood-type-1, owner 2026-10-24 9 AM). HSF sells normal wood and
-     Mexican wood (bigger pieces: a Junior is 180 of them, not 210; a Sophomore 60, not 70; same prices).
+     Mexican wood (bigger pieces: a Junior is 160 of them since rev 7, owner 11/1, 180 before; not 210; a Sophomore 60, not 70; same prices).
      One control on the day: the two woods, the one going out lit. Every order on the day follows it
      unless its own sheet says otherwise, and the planner, the barn counts and a custom order's price
      all read it. Read from /operator/wood-type when the day is drawn; one tap saves and re-plans. */

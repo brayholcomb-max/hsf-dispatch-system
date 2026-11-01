@@ -27,13 +27,16 @@ export const DEFAULT_PACKAGES = {
   JUNIOR: { label: 'Junior', count: 210, price: 295, exact: false }
 };
 
-/* THE MEXICAN WOOD (wood-type-1, owner 2026-10-24). Counts only: a Mexican Junior is 180 bigger
-   pieces ("more around 180", owner 11 AM; 190 at 9 AM), the Sophomore 60 (a third of the Junior, as
-   70 is of 210, so it still matches the website's package photo), the Freshman stays 20. The
-   prices are the revision's own, for every wood (pricing.js packagesForWood). Stored per revision
-   in standards_revisions.wood_counts_json (0111); a revision without it has one list for all wood. */
+/* THE MEXICAN WOOD (wood-type-1, owner 2026-10-24). Counts only: a Mexican Junior is 160 bigger
+   pieces (wood-160-1, owner 2026-11-01, standards rev 7; it was 180 under rev 6, 10/25, and 190 on
+   10/24 morning), the Sophomore 60 and the Freshman 20 (both unchanged by the 11/1 rule; 60 was a
+   third of 180, it is not a third of 160). The prices are the revision's own, for every wood
+   (pricing.js packagesForWood), unchanged. Stored per revision in standards_revisions.wood_counts_json
+   (0111); a revision without it has one list for all wood. These defaults seed a FRESH database and
+   the phone's sop-data.js WOOD_COUNT_DEFAULTS must equal them; production's numbers are its active
+   revision (POST /api/operator/standards), not this constant. */
 export const DEFAULT_WOOD_COUNTS = {
-  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } }
+  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } }
 };
 export const WOOD_TYPES = Pricing.WOOD_TYPES;
 /* Never "Mexican" on any screen or text (pay-wood-1, owner 2026-10-25): the stored value stays MEXICAN, the words are these. */
@@ -96,12 +99,12 @@ function hydrate(row) {
 
    Everything downstream of the standards — pricing, junior-equivalents, load counts, Better Value,
    the planner — reads `std.packages`. So the wood is applied HERE, once, by handing those callers a
-   revision whose packages are that wood's: forWood(std, 'MEXICAN').packages.JUNIOR.count is 180 on
-   a revision that knows Mexican wood, and 210 (or whatever the one list says) on one that does not.
+   revision whose packages are that wood's: forWood(std, 'MEXICAN').packages.JUNIOR.count is 160 on
+   a revision that knows Mexican wood (rev 7; 180 on rev 6), and 210 (or whatever the one list says) on one that does not.
 
    A Mexican Junior is still ONE Junior of truck: juniorEquivalent() treats Junior, Sophomore and
    Senior as physical sizes, so they do not move. A CUSTOM count divides by the Junior count of ITS
-   wood: 110 Mexican pieces is 110/180 JE, not 110/210, because the pieces are bigger. A plain
+   wood: 110 Mexican pieces is 110/160 JE (rev 7), not 110/210, because the pieces are bigger. A plain
    standards object with no woodCounts (tests, old callers) comes back untouched.
    --------------------------------------------------------------------------- */
 export function packagesFor(std, woodType) {

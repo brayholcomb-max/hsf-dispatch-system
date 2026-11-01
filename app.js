@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.29.0';
+  var APP_BUILD = 'Driver build 4.29.1';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -4134,8 +4134,8 @@
   /* WHICH WOOD, AFTER THE FINAL COUNT AND BEFORE THE TOTAL (pay-wood-1, owner 2026-10-25: "when they're doing custom
      orders, they can choose: is it [secondary] wood or normal wood? That needs to pop up when they enter in the final
      number, when they go to get the total ... It needs to directly come to them before they can get the total.").
-     A custom order is priced by the piece and the two woods have different pieces (210 normal or 180 secondary pieces
-     is a Junior's $295). wood-type-1 asked before the count; now the driver counts first, taps "Customer said stop: N
+     A custom order is priced by the piece and the two woods have different pieces (210 normal or 160 secondary pieces
+     on rev 7, 180 on rev 6, is a Junior's $295). wood-type-1 asked before the count; now the driver counts first, taps "Customer said stop: N
      stacked", and THIS one-question screen comes before anything else: the wood his load went out as (or the order's)
      is pre-selected, and he must tap one to go on. Nothing about money is on this screen. His answer prices the count
      (stdPk follows stopWood), goes out on DELIVERED / COMPLETE as wood_type, as before, and the payment page shows the
@@ -9133,7 +9133,7 @@
      An operator can still override the final amount for a special case. */
 
   /* WHICH WOOD, ON THE CUSTOM COUNTER TOO (wood-practice-1, owner 2026-10-30). The counter priced every count on the
-     normal 210 / 70 / 20 curve, so 180 secondary pieces showed less than a Junior's $295. It asks the wood the way a
+     normal 210 / 70 / 20 curve, so a secondary Junior's pieces (180 then, 160 on rev 7) showed less than a Junior's $295. It asks the wood the way a
      custom stop does (the same buttons, the same "Call Bray"), and the counts, the curve and the total follow the
      answer (phoneWoodPricing -> Pricing.packagesForWood, the same chain a stop prices with). No total until he taps one. */
   Screens.calculator = function () {

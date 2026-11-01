@@ -386,8 +386,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     const svc = String(o.service || 'STACKED').toUpperCase();
     /* THIS ORDER'S WOOD (wood-type-1, 2026-10-24). loadInputs resolves it (the order's own, else the
        day's, else the default, else NORMAL); its standards are that wood's counts. A Mexican Junior
-       is still one Junior of truck, but 110 Mexican custom pieces are 110/180 of one, and a counted
-       Mexican Junior is 180 pieces, not 210. No wood (tests, old callers) = the standards as given. */
+       is still one Junior of truck, but 110 Mexican custom pieces are 110/160 of one, and a counted
+       Mexican Junior is 160 pieces (rev 7; 180 on rev 6), not 210. No wood (tests, old callers) = the standards as given. */
     const ostd = forWood(standards, o.wood_effective);
     /* MIXED ITEMS (0018): an item-carrying order arrives with its additive
        junior-equivalent total pre-computed; the single-package derivation is

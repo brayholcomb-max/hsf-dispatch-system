@@ -11,8 +11,8 @@
  *   - the LATEST wood statement for a load (by the phone's own time) is the load's wood, and it is
  *     written onto every still-pending stop on that load: route_stops.wood_type, wood_source = BARN.
  *     A custom stop whose wood he said at the door (DOOR) keeps that;
- *   - package PRICES never change with the wood (same $295); piece TARGETS do (a Mexican Junior is 180,
- *     a normal one 210), so a COUNT load's target is worked out again in the wood he loaded and kept on
+ *   - package PRICES never change with the wood (same $295); piece TARGETS do (a Mexican Junior is 160 on
+ *     rev 7, 180 on rev 6; a normal one 210), so a COUNT load's target is worked out again in the wood he loaded and kept on
  *     the WOOD_LOADED row (barn_event_json), for the barn-count learning;
  *   - an older phone (4.26.5) never sends a wood: every stop keeps the wood approval stamped.
  *
