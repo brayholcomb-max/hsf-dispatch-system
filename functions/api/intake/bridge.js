@@ -30,6 +30,7 @@ import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { syncOrderSyncHealth } from '../../_lib/obligations.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { geocoderFor, checkOpenOrders } from '../../_lib/address-truth.mjs';
+import { readIntakePhone, phoneProblemLine } from '../../_lib/intake-phone.mjs';
 
 const SOURCE_LABELS = { SOURCE_A: 'CURRENT WEBSITE', SOURCE_B: 'BACKUP FORM' };
 
@@ -408,6 +409,15 @@ export function mapRow(values, { form = false } = {}) {
     else if (w.indexOf('AFTER') !== -1) out.time_window = 'AFTERNOON';
     else if (w.indexOf('EVEN') !== -1) out.time_window = 'EVENING';
   }
+  /* THE PHONE IS TEN DIGITS, OR IT IS SAID (phone-plain-text-1, 2026-11-01). "+1 (678) 5550107" arrives as
+     6785550107. A sheet error ("#ERROR! (Formula parse error.)", Anna on 11/1) is never stored as a phone, and
+     anything else that is not ten US digits is kept as written; both travel out as `phone_problem` so the
+     import raises them for Lyle. See functions/_lib/intake-phone.mjs. */
+  if (out.phone !== undefined) {
+    const read = readIntakePhone(out.phone);
+    if (read.phone) out.phone = read.phone; else delete out.phone;
+    if (read.problem) out.phone_problem = read;
+  }
   return out;
 }
 
@@ -503,6 +513,8 @@ async function importBatch(context, heard) {
     }
 
     const mapped = mapRow(row.values, { form: sourceId === 'SOURCE_B' });
+    const phoneLine = phoneProblemLine(mapped.phone_problem);
+    delete mapped.phone_problem;
     const hasSomething = mapped.customer_name || mapped.phone || mapped.address;
 
     if (!hasSomething) {
@@ -604,6 +616,9 @@ async function importBatch(context, heard) {
       checks.push('They asked to add more packages: "' + mapped.addon_request + '". Nothing was priced or added: ' +
         'add the package lines on the order if that is what they want.');
     }
+    /* A phone that did not come through is the card's whole point when it is the only check, so the card says so. */
+    if (phoneLine) checks.push(phoneLine);
+    const checkSummary = phoneLine && !mapped.addon_request ? 'phone' : null;
 
     let verdict;
     try {
@@ -648,7 +663,7 @@ async function importBatch(context, heard) {
             standardsRev: itemPricing.standards_rev
           });
           return [...built.statements, amountStatement(db, orderId, itemPricing.amount_due_cents), ...fillStmt];
-        }, { items: normalizedItems, checks });
+        }, { items: normalizedItems, checks, checkSummary });
     } catch (e) {
       /* Store the row even when canonicalization fails, so nothing is lost and
          a human can see exactly what arrived. */
@@ -703,6 +718,17 @@ async function importBatch(context, heard) {
         WHERE id = ?`
     ).bind(spreadsheetId, sheetName, rowNumber, SOURCE_LABELS[sourceId],
       mismatchNote ? 1 : null, mismatchNote, verdict.raw_id).run();
+    /* The Sources log says it too, beside the raw row, ADDED to whatever reason is already there
+       (phone-plain-text-1). */
+    if (phoneLine) {
+      await db.prepare(
+        `UPDATE raw_order_sources
+            SET review_flag = 1,
+                review_reason = CASE WHEN TRIM(COALESCE(review_reason, '')) = '' THEN ?
+                                     ELSE review_reason || ' \u00b7 ' || ? END
+          WHERE id = ?`
+      ).bind(phoneLine, phoneLine, verdict.raw_id).run();
+    }
 
     if (verdict.decision === 'NEW') imported++;
     else if (verdict.decision === 'AMBIGUOUS') ambiguous++;

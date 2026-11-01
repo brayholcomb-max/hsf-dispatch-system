@@ -308,18 +308,25 @@ function raiseStatement(db, spec) {
    not. Two statements for the caller's batch, in that order, so the append never touches a card this same
    batch just opened. DON'T ASK AGAIN on the card is honoured by raiseStatement. */
 export const INTAKE_CHECK = 'ORDER_INTAKE_CHECK';
-export function intakeCheckStatements(db, { orderId, customerName = null, lines = [] }) {
+export function intakeCheckStatements(db, { orderId, customerName = null, lines = [], kind = null }) {
   const words = (lines || []).map((l) => String(l || '').trim()).filter(Boolean);
   if (!orderId || !words.length) return [];
   const detail = words.join(' \u00b7 ');
+  const whose = customerName ? customerName + '\u2019s' : 'this';
   return [
+    /* The same words are never appended twice: the website writes every order as two rows, and both rows can
+       carry the same problem (a phone the sheet turned into #ERROR!, phone-plain-text-1). */
     db.prepare(
-      `UPDATE operator_obligations SET detail = CASE WHEN TRIM(COALESCE(detail, '')) = '' THEN ? ELSE detail || ' \u00b7 ' || ? END
+      `UPDATE operator_obligations SET detail = CASE WHEN TRIM(COALESCE(detail, '')) = '' THEN ?
+                                                     WHEN instr(detail, ?) > 0 THEN detail
+                                                     ELSE detail || ' \u00b7 ' || ? END
         WHERE type = ? AND entity_type = 'order' AND entity_id = ? AND completed_at IS NULL`
-    ).bind(detail, detail, INTAKE_CHECK, orderId),
+    ).bind(detail, detail, detail, INTAKE_CHECK, orderId),
     raiseStatement(db, {
       type: INTAKE_CHECK, entityType: 'order', entityId: orderId, urgency: 'HIGH',
-      summary: 'Check ' + (customerName ? customerName + '\u2019s' : 'this') + ' order: the customer asked for something HSF did not add',
+      summary: kind === 'phone'
+        ? 'Check ' + whose + ' phone: it did not come through from the order sheet'
+        : 'Check ' + whose + ' order: the customer asked for something HSF did not add',
       detail
     })
   ];

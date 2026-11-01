@@ -243,7 +243,9 @@ function orderInsertStatement(db, id, key, fields, ts) {
      items   the incoming row's normalized package lines, when the caller has them (the bridge does), so a merge
              can say that a later order asked for different lines
      checks  sentences the caller wants Lyle to read about this row (the old form's add-on request); they go on
-             the order's ORDER_INTAKE_CHECK card in this import's own batch */
+             the order's ORDER_INTAKE_CHECK card in this import's own batch
+     checkSummary  'phone' when the only check is a phone that did not come through (phone-plain-text-1), so the
+             card's title says that instead of "asked for something HSF did not add" */
 export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id: null },
                                      buildExtraStatements = null, opts = {}) {
   const fields = fieldsFromPayload(payload);
@@ -648,7 +650,8 @@ export async function importRawOrder(db, payload, actor = { type: 'OPERATOR', id
 
     /* The card, in the same transaction as the order it is about. */
     statements.push(...intakeCheckStatements(db, {
-      orderId: candidateOrderId, customerName: fields.customer_name, lines: checkLines }));
+      orderId: candidateOrderId, customerName: fields.customer_name, lines: checkLines,
+      kind: opts.checkSummary || null }));
 
     if (extra) {
       const more = replayExtras !== null
