@@ -135,6 +135,10 @@ order(2, { name: 'Carla Prewitt', title: 'Ms.', date: '2026-08-15', pkg: 'SOPHOM
 order(4, { name: 'Ray Dunaway', date: '2025-12-13' });
 order(5, { name: 'Tom Ashby', date: '2025-12-20' });
 order(5, { name: 'Tom Ashby', date: '2026-11-07', status: 'SCHEDULED', paid: 0 });
+/* 6 Ms. Hurley: ordered in October and CANCELED, no wood (audit 10/31: Laura Hullingham, the Beckers, Harrison Clellingham were
+   missing). 7 Mr. Whitlock: texted 10/13 by hand, never answered in the app; he said "no thanks" on his phone. */
+order(6, { name: 'Laura Hurley', title: 'Ms.', date: '2026-10-24', status: 'CANCELED', paid: 0 });
+order(7, { name: 'Dale Whitlock', date: '2025-11-29' });
 
 console.log('\n== (b) the Reorder texts view ==');
 const v0 = await runView();
@@ -191,6 +195,36 @@ ok('DOESN\'T WANT MORE takes him off for the season, nothing sent', no.status ==
 ok('  gone today and tomorrow', !(await runView()).items.some((i) => i.key === dunaway.key) && !(await runView(TOMORROW)).items.concat((await runView(TOMORROW)).rest).some((i) => i.key === dunaway.key));
 ok('  with the reason on the record', /Does not want more/.test(sql(`SELECT after_json FROM audit_log WHERE entity_id = '${dunaway.reorder_id}' AND action = 'REORDER_SKIPPED'`) || ''));
 eq('the repeat-revenue view agrees (NOT NOW counted apart, not as texted)', (await rrQueue(TOMORROW)).not_asked.NOT_NOW_TODAY || 0, 0);
+
+console.log('\n== (f) a canceled order this season, and the answers nobody recorded ==');
+const hurley = v0.items.concat(v0.rest).find((i) => i.display_name === 'Laura Hurley');
+ok('a customer whose only order this season was CANCELED is on Reorder texts (she got no wood)', !!hurley && hurley.canceled_this_season === true, v0.left_out);
+ok('  with words that are true for her: no "a little while", no "around this time before"', !!hurley &&
+  /^Hi Ms\. Hurley, this is Lyle with High School Firewood\. I saw your firewood order with us this season didn't go through\./.test(hurley.draft) &&
+  !/little while|around this time/.test(hurley.draft) && /\n\nhighschoolfirewood\.com$/.test(hurley.draft), hurley && hurley.draft);
+ok('  and her canceled order is not an anniversary', !!hurley && hurley.trigger_model === 'PAST_CUSTOMER', hurley && hurley.trigger_model);
+const whit = v0.items.find((i) => i.display_name === 'Dale Whitlock');
+await act({ id: whit.reorder_id, action: 'APPROVE' });
+raw.prepare(`UPDATE reorder_opportunities SET state = 'SENT_MANUALLY', sent_at = '2026-10-13T16:00:00.000Z', sent_by = 'OPERATOR' WHERE id = ?`).run(whit.reorder_id);
+const va = await runView();
+const wAns = (va.answers || []).find((w) => w.id === whit.reorder_id);
+ok('a customer texted with no answer recorded is on the answers list, with his name and number', !!wAns && wAns.display_name === 'Dale Whitlock' && wAns.phone === phone(7), va.answers);
+ok('  and is not offered a new ask', !va.items.concat(va.rest).some((i) => i.reorder_id === whit.reorder_id));
+const said = await act({ id: whit.reorder_id, action: 'REPLY', answer: 'NOT_NOW', text: '' });
+ok('DOESN\'T WANT MORE on the answers list records it', said.status === 200 && said.data.response === 'NOT_NOW' &&
+  sql(`SELECT state || '|' || response FROM reorder_opportunities WHERE id = '${whit.reorder_id}'`) === 'SKIPPED|NOT_NOW', said);
+for (const d of [T, '2026-11-10', '2026-11-20', '2026-12-15']) {
+  const vv = await runView(d);
+  const q = await queueRr(d);
+  ok('  ' + d + ': he never comes back this season (no ask, no follow-up, not on the answers list, not in Customer messages)',
+    !vv.items.concat(vv.rest).some((i) => i.reorder_id === whit.reorder_id) && !(vv.answers || []).some((w) => w.id === whit.reorder_id) &&
+    !(q.items || []).concat(q.reorders_rest || []).some((i) => i.reorder_id === whit.reorder_id));
+}
+for (const d of ['2026-11-10', '2026-12-15']) {
+  const vv = await runView(d);
+  ok('  ' + d + ': Mr. Dunaway (Doesn\'t want more before any text) never comes back either', !vv.items.concat(vv.rest).some((i) => i.key === dunaway.key));
+}
+ok('the screen carries when to send', /^Best times: Saturday 9 to 11 AM, or Tuesday and Thursday 5 to 7 PM\.$/.test((va.timing || {}).best || ''), va.timing);
 
 console.log('\n== (e) the Operator client ==');
 {

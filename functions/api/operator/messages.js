@@ -27,7 +27,7 @@ import { quietOptions } from '../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
-import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES, reorderRun } from '../../_lib/message-queue.mjs';
+import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES, reorderRun, displayName, REORDER_TIMING } from '../../_lib/message-queue.mjs';
 import { reorderView } from './repeat-revenue.js';
 import { withoutEmDash } from '../../_lib/customer-name.mjs';
 import { followUpsCard } from '../../_lib/day-after-card.mjs';
@@ -56,9 +56,13 @@ export const onRequestGet = handler(async (context) => {
     return ok({ ...card, perf: perf() });
   }
   if (url.searchParams.get('view') === 'reorder-texts') {
+    let rrv = null;
     const rq = await messageQueue(db, actor, { today: asOf, ...quietOptions(context.env, context.request),
-      reorders: (today) => reorderView(db, actor, today, { withMetrics: false }) });
-    return ok({ ...reorderRun(rq), sending: 'HSF sends nothing. Text them from your phone, then tap I sent it.', perf: perf() });
+      reorders: async (today) => (rrv = await reorderView(db, actor, today, { withMetrics: false })) });
+    /* Texted, no answer recorded yet: Lyle records "no" (or "yes") here so nobody texts them again this season. */
+    const answers = ((rrv && rrv.waiting_list) || []).map((w) => ({ ...w, display_name: displayName(w.customer_name) }));
+    return ok({ ...reorderRun(rq), answers, timing: REORDER_TIMING,
+      sending: 'HSF sends nothing. Text them from your phone, then tap I sent it.', perf: perf() });
   }
   const type = String(url.searchParams.get('type') || '').toUpperCase();
   const dayAfterOnly = type === 'DAY_AFTER';

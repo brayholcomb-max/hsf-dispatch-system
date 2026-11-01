@@ -108,7 +108,8 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
       last_order_date: j.last_order_date, last_delivered_date: j.last_delivered_date, past_orders: j.past_orders,
       /* THIS SEASON (reorder-easy-1): Lyle's Reorder texts never show a customer who ordered this season; the month of
          a this-season delivery also reaches the ELAPSED words ("Hope the wood from October..."). */
-      ordered_this_season: !!j.ordered_this_season, season_delivered_date: j.season_delivered_date || null,
+      ordered_this_season: !!j.ordered_this_season, canceled_this_season: !!j.canceled_this_season,
+      season_delivered_date: j.season_delivered_date || null,
       priority: j.priority, current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
   });
   const item = (r) => {
@@ -126,6 +127,7 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
       eligible_on: r.eligible_on || null, approved_by: r.approved_by || null, approved_at: r.approved_at || null,
       anchor_order_id: r.anchor_order_id || null, priority: r.priority || null, sendable: d.ok,
       last_order_date: r.last_order_date || r.last_paid_date || null, ordered_this_season: !!r.ordered_this_season,
+      canceled_this_season: !!r.canceled_this_season,
       draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words
     };
   };
@@ -137,6 +139,7 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   const asks = rank(live.filter((r) => r.blocker !== HOLD && offered(r)).map(item));
   const held = rank(live.filter((r) => r.blocker === HOLD).map(item));
   const touches = [];
+  const waitingList = [];
   let waiting = 0;
   for (const r of rows.filter((x) => x.state === 'SENT_MANUALLY')) {
     const next = nextMessage(r, today);
@@ -148,8 +151,17 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
         opens_on: next.opens_on || null, closes_on: next.closes_on,
         last_purchase_month: lastPurchaseMonth(r), last_order_month: lastOrderMonth(r), package: packageWords(r.last_package),
         last_order_date: r.last_order_date || r.last_paid_date || null, ordered_this_season: !!r.ordered_this_season,
+      canceled_this_season: !!r.canceled_this_season,
         draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
-    } else if (!r.response && !r.converted_order_id) waiting++;
+    } else if (!r.response && !r.converted_order_id) {
+      waiting++;
+      /* TEXTED, NO ANSWER RECORDED (reorder-easy-1, audit 10/31: customers who answered "no" or "not this year" were never
+         recorded). Lyle records the answer from Reorder texts; a recorded answer ends the texts for the season. */
+      const g = reorderGreeting(r);
+      waitingList.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
+        anchor_order_id: r.anchor_order_id || null, sent_at: r.sent_at, follow_up_at: r.follow_up_at || null,
+        reminder_at: r.reminder_at || null, ordered_this_season: !!r.ordered_this_season });
+    }
   }
   /* TODAY'S BATCH: due follow-ups and reminders first, then the best new asks, up to the owner's
      daily number less every reorder text already marked sent today. The rest wait behind MORE. */
@@ -165,6 +177,7 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   return {
     today, season, count: batch.asks.length, opportunities: batch.asks, on_hold: held,
     follow_ups: batch.touches, waiting_on_reply: waiting,
+    waiting_list: waitingList.sort((a, b) => String(b.sent_at || '').localeCompare(String(a.sent_at || ''))),
     batch: { size: batch.size, sent_today: batch.sent_today, open: batch.open, in_batch: batch.in_batch, rest: batch.rest,
       setting: 'operator_settings reorder.daily_batch (' + POLICY.daily_batch_range[0] + ' to ' + POLICY.daily_batch_range[1] + ')' },
     not_asked: suppressed,

@@ -400,7 +400,8 @@ export function judge(rows, today, policy = POLICY) {
     const since = lastDelivered ? daysBetween(lastDelivered, today) : null;
     const seasonInterval = seasonLast ? (policy.elapsed_days[seasonLast.package] || policy.elapsed_days.JUNIOR) : null;
     const seasonDue = seasonLast ? addDays(seasonLast.delivered, seasonInterval) : null;
-    const lastOrdered = list.filter((x) => x.ordered || x.when)
+    /* A CANCELED ORDER IS NOT WHEN THEY LAST BOUGHT (reorder-easy-1): the anniversary is of an order that happened. */
+    const lastOrdered = list.filter((x) => !x.canceled && (x.ordered || x.when))
       .sort((a, b) => String(a.ordered || a.when).localeCompare(String(b.ordered || b.when))).pop() || null;
     const lastOrderedDate = lastOrdered ? (lastOrdered.ordered || lastOrdered.when) : null;
     const name = app ? app.name : linkedOne ? linkedOne.name : historyOrder ? historyOrder.name : last.name;
@@ -435,7 +436,11 @@ export function judge(rows, today, policy = POLICY) {
 
     /* THE ANNIVERSARY OF THE LAST ORDER (owner 2026-10-05), only for a customer who has not ordered
        again this season, and the time since the last delivery: words and priority, not a gate. */
-    const orderedThisSeason = !!seasonLast || list.some((x) => (x.ordered || x.when) && seasonOf(x.ordered || x.when) === season);
+    /* A CANCELED ORDER THIS SEASON IS NOT "ORDERED THIS SEASON" (reorder-easy-1, audit 10/31: Laura Hullingham, Larry and Ryan
+       Bellingham, Harrison Clellingham canceled in October and got no wood). They are asked, with their own words (draftFor). */
+    const thisSeason = (x) => (x.ordered || x.when) && seasonOf(x.ordered || x.when) === season;
+    const orderedThisSeason = !!seasonLast || list.some((x) => !x.canceled && thisSeason(x));
+    const canceledThisSeason = !orderedThisSeason && list.some((x) => x.canceled && thisSeason(x));
     const annCandidate = !orderedThisSeason && lastOrderedDate ? inSeason(lastOrderedDate.slice(5, 10), today) : null;
     const ann = annCandidate && daysBetween(annCandidate, today) <= policy.anniversary_trail_days ? annCandidate : null;
     const annOpen = ann ? addDays(ann, -policy.anniversary_lead_days) : null;
@@ -446,7 +451,7 @@ export function judge(rows, today, policy = POLICY) {
     const annNow = !!ann && today >= annOpen && today <= annClose;
     const elapsedNow = !!due && today >= due && today <= dueClose && inBurnSeason(today, policy.burn_season);
     const row = { ...base, last_delivered_date: lastDelivered, anniversary_date: ann,
-      elapsed_due_date: seasonDue || due, ordered_this_season: orderedThisSeason,
+      elapsed_due_date: seasonDue || due, ordered_this_season: orderedThisSeason, canceled_this_season: canceledThisSeason,
       season_delivered_date: seasonLast ? seasonLast.delivered : null };
 
     if (reason) { out.push({ ...row, state: 'SUPPRESSED', suppress_reason: reason }); continue; }
@@ -635,7 +640,10 @@ export function draftFor(o, actor) {
      customer HSF delivered to this season, so the words name the month when it is known. */
   const fromDate = o.season_delivered_date || o.last_delivered_date || null;
   const month = fromDate ? new Date(t(fromDate)).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' }) : null;
-  const middle = o.trigger_model === 'ELAPSED'
+  /* An order this season that was canceled (reorder-easy-1): never "a little while", never "around this time before". */
+  const middle = o.canceled_this_season
+    ? 'I saw your firewood order with us this season didn\'t go through. If you\'d still like a delivery, we\'d be glad to get you on the schedule.'
+    : o.trigger_model === 'ELAPSED'
     ? 'Hope the wood ' + (month ? 'from ' + month : 'we brought you') + ' has kept you warm. Running low? We\'d be glad to bring more whenever you\'re ready.'
     : o.trigger_model === 'ANNIVERSARY'
     ? 'You ordered firewood from us around this time before, so I wanted to check whether you need another delivery this season.'

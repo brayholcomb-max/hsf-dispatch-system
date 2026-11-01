@@ -11,7 +11,8 @@
  *   - Not now passes a customer over for today; Doesn't want more (confirmed) ends it for the season. Nothing is sent.
  *   - A customer who ordered this season is never on it.
  *   - Customer messages' reorder rows offer the same run (REORDER TEXTS: ONE AT A TIME).
- * Screenshots: reorder-easy-01-today-390, -02-customer-390, -03-ask-390, -04-customer-320-200.
+ *   - Texted earlier and they answered?: the customers texted with no answer recorded; DOESN'T WANT MORE records it.
+ * Screenshots: reorder-easy-01-today-390, -02-customer-390, -03-ask-390, -04-customer-320-200, -05-answers-390.
  *
  *   node tests/browser/reorder-easy.browser.mjs
  */
@@ -192,6 +193,20 @@ try {
   await js(`document.querySelector('.float-panel [data-yes]').click(); 1`);
   for (let i = 0; i < 40; i++) { st = rrState(PAUL); if (/^SKIPPED/.test(st)) break; await wait(300); }
   ok('  and ends it for the season, nothing sent', /^SKIPPED/.test(st) && comms(PAUL, 'REORDER_ASK_SENT') === 0, st);
+
+  console.log('\n== they answered an earlier text ==');
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
+  await js(`window.__hsfOpenPath('reorder', null); 1`);
+  ok('a reorder page offers "Texted earlier and they answered?"', await waitFor(`!!document.querySelector('#todayRunPg [data-act="run-rrw-open"]')`, 20000));
+  await js(`document.querySelector('#todayRunPg [data-act="run-rrw-open"]').click(); 1`);
+  ok('  which lists Mr. Hollister (texted today, no answer yet)', await waitFor(`!!document.querySelector('#opSheet [data-rrw]') &&
+    /${WADE.name}/.test(document.getElementById('opSheet').textContent)`, 10000));
+  await js(`(function(){ var row = [].filter.call(document.querySelectorAll('#opSheet [data-rrw]'), function (r) { return r.textContent.indexOf(${JSON.stringify(WADE.name)}) !== -1; })[0];
+    row.querySelector('[data-answer="NOT_NOW"]').click(); return 1; })()`);
+  for (let i = 0; i < 40; i++) { st = sql(`SELECT state || '|' || COALESCE(response, '') FROM reorder_opportunities WHERE anchor_order_id = ${lit(WADE.oid)} ORDER BY created_at DESC LIMIT 1`); if (/NOT_NOW/.test(st)) break; await wait(300); }
+  eq('  DOESN\u2019T WANT MORE records his answer: no more reorder texts this season', st, 'SKIPPED|NOT_NOW');
+  await chrome.screenshot('reorder-easy-05-answers-390');
+  await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 
   console.log('\n== phone width and large text ==');
   const other = (await call('/api/operator/messages?view=reorder-texts')).data.items[0] || null;

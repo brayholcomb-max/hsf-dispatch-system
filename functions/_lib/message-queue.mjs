@@ -399,7 +399,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
 function reorderFacts(o) {
   return { last_order_date: o.last_order_date || null,
     last_package_words: o.package && o.package !== 'package not recorded' ? o.package : null,
-    ordered_this_season: !!o.ordered_this_season, trigger_model: o.trigger_model || null };
+    ordered_this_season: !!o.ordered_this_season, canceled_this_season: !!o.canceled_this_season, trigger_model: o.trigger_model || null };
 }
 
 /* LYLE'S REORDER TEXTS, ONE CUSTOMER AT A TIME (reorder-easy-1, Lyle 2026-10-31: "it is really hard to send reorder
@@ -407,6 +407,11 @@ function reorderFacts(o) {
    reminders, then the best new asks, the server's own order), then the rest of the season's list for KEEP GOING. Only
    a row Lyle can send now is in it: words, a number, nothing blocking. A customer who ordered this season is NEVER in
    it, whatever the reorder rules would allow later (owner rule 10/27, Lyle's list is last season's customers). */
+/* WHEN TO SEND THEM (coordinator 10/31, the hint on Lyle's Reorder texts): the best hours, said once. The app's own
+   quiet hours (quiet-hours.mjs, before 8:00 AM or after 8:30 PM) still decide whether Text is offered at all. */
+export const REORDER_TIMING = { best: 'Best times: Saturday 9 to 11 AM, or Tuesday and Thursday 5 to 7 PM.',
+  slots: [{ day: 6, from: '09:00', to: '11:00' }, { day: 2, from: '17:00', to: '19:00' }, { day: 4, from: '17:00', to: '19:00' }] };
+
 export function reorderRun(q) {
   const isRr = (i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP';
   const sendable = (i) => !!i.draft && !!i.phone && !i.blocked_reason && i.status === STATUS.READY;
@@ -417,6 +422,7 @@ export function reorderRun(q) {
     reorder_touch: i.reorder_touch || null, order_id: i.order_id || null, customer: i.customer || null,
     customer_name: i.customer_name || null, display_name: i.display_name || i.customer_name || null, phone: i.phone || null,
     last_order_date: i.last_order_date || null, last_package_words: i.last_package_words || null,
+    canceled_this_season: !!i.canceled_this_season,
     trigger_model: i.trigger_model || null, why_due: i.why_due || null, draft: i.draft, owner_edit: i.owner_edit || null,
     send_window: i.send_window || null, quiet_hours: !!i.quiet_hours, primary: i.primary || null });
   const today = fresh.filter((i) => i.reorder_batch !== 'REST' && sendable(i)).map(pick);

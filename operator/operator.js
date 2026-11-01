@@ -5384,7 +5384,32 @@
     var when = d && !isNaN(d) ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : null;
     var bits = [when ? 'Last order ' + when : 'Last order date not recorded'];
     if (it && it.last_package_words) bits.push(it.last_package_words);
+    /* An order this season that was canceled: they got no wood, and the text says so (reorder-easy-1). */
+    if (it && it.canceled_this_season) bits.push('canceled');
     return bits.join(' \u00b7 ');
+  }
+  /* TEXTED BEFORE, AND THEY ANSWERED (reorder-easy-1, audit 10/31: the "no"s were never recorded). One quiet way in from
+     every reorder page and the done page: the customers texted with no answer recorded, newest first. */
+  function rrAnswersButton() {
+    var n = ((state.rrRun && state.rrRun.answers) || []).length;
+    return n ? '<button type="button" class="btn-text" data-act="run-rrw-open" id="rrAnswers">Texted earlier and they answered? (' + n + ')</button>' : '';
+  }
+  function rrAnswersSheet() {
+    var list = (state.rrRun && state.rrRun.answers) || [];
+    if (!list.length) { toast('Nobody is waiting on an answer'); return; }
+    var day = function (iso) { var d = iso ? bizDayOf(iso) : null; return d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''; };
+    openSheet({ title: 'What did they say?', subtitle: 'Texted, no answer recorded yet. A "no" here means no more reorder texts to them this season.',
+      okLabel: null, cancelLabel: 'Done', staticActions: true,
+      body: '<div class="rrw-list" id="rrwList">' + list.map(function (w) {
+        return '<div class="rowcard rrw-row" data-rrw="' + esc(w.id) + '"><div class="rowcard-top"><strong>' + esc(w.display_name || w.customer_name || 'Customer') + '</strong>' +
+          (phoneWords(w.phone) ? ' <span class="sub">' + esc(phoneWords(w.phone)) + '</span>' : '') + '</div>' +
+          '<p class="rowcard-meta">Texted ' + esc(day(w.reminder_at || w.follow_up_at || w.sent_at)) + '</p>' +
+          '<div class="rowcard-actions">' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="run-rrw" data-id="' + esc(w.id) + '" data-answer="NOT_NOW">DOESN\u2019T WANT MORE</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="run-rrw" data-id="' + esc(w.id) + '" data-answer="YES_ORDER">WANTS WOOD</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="run-rrw" data-id="' + esc(w.id) + '" data-answer="STOP">ASKED US TO STOP</button>' +
+          '</div></div>';
+      }).join('') + '</div>' });
   }
   function paintRun() {
     var pg = el('todayRunPg');
@@ -5461,7 +5486,9 @@
       second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
         '<button type="button" class="btn-quiet2" data-act="run-rr-notnow">Not now</button>' +
         '<button type="button" class="btn-quiet2" data-act="run-rr-nomore">Doesn\u2019t want more</button>' +
-        '<button type="button" class="btn-text" data-act="run-rr-stop">Asked us to stop texting</button>';
+        '<button type="button" class="btn-text" data-act="run-rr-stop">Asked us to stop texting</button>' + rrAnswersButton();
+      /* WHEN TO SEND (the server's words): the best hours, quietly, under the facts. */
+      if (state.rrRun && state.rrRun.timing && state.rrRun.timing.best) html += '<p class="run-wait" id="rrBest">' + esc(state.rrRun.timing.best) + '</p>';
       mainHtml = rrQuiet && canText
         ? '<p class="run-note" data-quiet="1">' + esc((it.send_window && it.send_window.words) || 'Send after 8:00 AM') +
             '. It is too early or too late to text a customer; Copy text keeps the words.</p>' +
@@ -5544,6 +5571,7 @@
     var restN = kind === 'reorder' && state.rrRun ? rrRestLeft().length : 0;
     var keepGoing = restN ? '<div class="pg-actions"><button type="button" class="btn-quiet2" data-act="run-rr-more" id="rrMore">Keep going: ' +
       restN + ' more reorder text' + (restN === 1 ? '' : 's') + '</button></div>' : '';
+    if (kind === 'reorder' && rrAnswersButton()) keepGoing += '<div class="pg-actions">' + rrAnswersButton() + '</div>';
     return '<div class="pg run run--done" data-run="' + esc(kind) + '" data-phase="done">' +
       '<div class="done-mark" aria-hidden="true">✓</div>' +
       '<h1 class="pg-title done-title">' + esc(RUN_DONE_WORDS[kind] || 'Done.') + '</h1>' + keepGoing +
@@ -5662,6 +5690,21 @@
       return true;
     }
     if (act === 'run-home') { state.run = null; setTodayPage('lead'); return true; }
+    if (act === 'run-rrw-open') { rrAnswersSheet(); return true; }
+    if (act === 'run-rrw') {
+      /* THEIR ANSWER, RECORDED (the endpoint's REPLY / STOP): no more reorder texts to them this season either way. */
+      var wid = t.getAttribute('data-id'), ans = t.getAttribute('data-answer');
+      var wbody = ans === 'STOP' ? { id: wid, action: 'STOP' } : { id: wid, action: 'REPLY', answer: ans, text: '' };
+      t.disabled = true;
+      api('/operator/repeat-revenue', { method: 'POST', body: wbody }).then(function () {
+        if (state.rrRun) state.rrRun.answers = (state.rrRun.answers || []).filter(function (w) { return w.id !== wid; });
+        var row = document.querySelector('[data-rrw="' + wid + '"]'); if (row) row.remove();
+        toast(ans === 'YES_ORDER' ? 'Recorded: they want wood. Add their order when it comes.' : (ans === 'STOP' ? 'Recorded. They will not be texted again.' : 'Recorded. No more reorder texts to them this season.'));
+        if (!(state.rrRun && state.rrRun.answers || []).length) { var sh = document.getElementById('opSheet'); if (sh) sh.remove(); }
+        loadTodayReorders(); paintRunIfOn();
+      }).catch(function (e) { t.disabled = false; toast('Not saved: ' + e.message); });
+      return true;
+    }
     if (act === 'run-rr-more') {
       /* KEEP GOING: the rest of the season's reorder texts, in the server's order, counted on from this run. */
       var more = rrRestLeft();
@@ -13533,7 +13576,7 @@
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
     /* reorder-easy-1: KEEP GOING and Customer messages' ONE AT A TIME only open the next page. */
-    'run-rr-more': 1, 'msgq-rr-run': 1,
+    'run-rr-more': 1, 'msgq-rr-run': 1, 'run-rrw-open': 1,
     'map-stop': 1, 'map-driver': 1, 'sch-move': 1,
     /* driver-stats-1: the Drivers page only reads. */
     'dstats-open': 1, 'dstats-window': 1, 'dstats-driver': 1, 'dstats-day': 1,
