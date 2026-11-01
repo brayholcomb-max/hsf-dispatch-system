@@ -427,7 +427,9 @@ export function pinsNotKept(plan, pins, { moveable = (st) => !(st && st.fixed), 
     const k = String(orderId);
     if (seen.has(k)) return;
     seen.add(k);
-    out.push({ order_id: k, pin, driver_id: driverId || null, why });
+    /* A referral (referral-pins.mjs, created_by REFERRAL) is not the owner's pin, and its sentence says so. */
+    const referral = live.some((x) => String(x.order_id) === k && x.created_by === 'REFERRAL');
+    out.push({ order_id: k, pin, driver_id: driverId || null, why, ...(referral ? { referral: true } : {}) });
   };
   /* A pin on a delivery that is not moveable here is kept by definition. One that is on no route at
      all is not kept: it is NOT_PLACED (and the repair's own "cannot place" names it too). */
@@ -469,6 +471,17 @@ export function pinsNotKept(plan, pins, { moveable = (st) => !(st && st.fixed), 
    physical reason when the engine knows it (a promise, a hard end, wood aboard). */
 export function pinNotKeptWords(p, { customer = null, driverName = null, because = null } = {}) {
   const who = customer || 'A delivery';
+  if (p && p.referral) {
+    /* THE REFERRER (route-change-notice-1): the same instruction the approval's REFERRER_NOT_WITH_ORDER gives. */
+    const him = driverName || 'the driver who referred them';
+    const whyRef = because
+      || (p.why === 'DRIVER_NOT_ON_DAY' ? him + ' is not driving this day'
+        : p.why === 'NO_ROUTE' ? him + ' has no route out today to add them to'
+        : p.why === 'NOT_PLACED' ? 'HSF could not place them on any route'
+        : 'it does not fit on ' + him + '\u2019s route');
+    return who + ' was referred by ' + him + ' and cannot go with him: ' + String(whyRef).replace(/\.$/, '') +
+      '. Get ' + him + ' able to take it, or choose to deliver without ' + him + ' this time.';
+  }
   const what = p.pin === PIN_FIRST ? who + ' cannot go first'
     : p.pin === PIN_SEQUENCE ? who + ' cannot go in the order you set'
     : who + ' cannot go with ' + (driverName || 'the driver you chose');

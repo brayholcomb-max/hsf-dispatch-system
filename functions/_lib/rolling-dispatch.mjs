@@ -67,6 +67,7 @@ import { serviceMinutesForItems, serviceMinutesFor, defaultAssumptions, clockFro
 import { businessDate, businessMinutes } from './business-date.mjs';
 import { loadRoutePins, pinsForOrders, pinRules, arrangeByPins, insertionKeepsPins, pinsNotKept,
          pinNotKeptWords } from './route-pins.mjs';
+import { referralRepairPins } from './referral-pins.mjs';
 import { effectiveWindow } from './effective-window.mjs';
 
 /* Work that a repair may rearrange. Everything else is carried through. */
@@ -190,7 +191,10 @@ export async function rollingRepair(db, env, date, {
    * definition. A delivery pinned to ANOTHER driver who is out today comes off this driver's remaining
    * stops and is placed on that driver's route by the insertion below; if it cannot go there, it goes
    * back exactly where it was and Lyle is told (PIN_NOT_KEPT). Nothing is ever dropped for a pin. */
-  const dayPins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  const storedPins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
+  /* A REFERRAL IS A PIN HERE TOO (route-change-notice-1): a referred order on a sent day goes with the referrer, or is
+     named in pins_not_kept, never silently with someone else (referral-pins.mjs referralRepairPins). */
+  const dayPins = storedPins.concat(await referralRepairPins(db, date, orders, storedPins));
   const rules = pinRules(dayPins, { assignments: committed.assignments });
   const pinTrouble = new Map();          /* order_id -> the physical reason a pin could not be kept */
   const pulled = new Map();              /* order_id -> { from, index, entry } */
