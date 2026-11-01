@@ -201,8 +201,12 @@ try {
   ok('TODAY: titled Today', await waitFor(`(document.querySelector('#todayLead .pg-title')||{}).textContent === 'Today'`));
   ok('  the paths arrive', await waitFor(`/answer/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'') && /follow/.test(document.getElementById('todayBlocks').getAttribute('data-paths')||'')`, 30000));
   const paths = await js(`[].map.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.getAttribute('data-path'); })`);
-  /* Referral leads (referral-followup-1) and Still owed (money-texts-1), when any, follow these. */
-  const order3 = paths.filter((p) => p !== 'more' && p !== 'lead' && p !== 'owed');
+  /* Referral leads (referral-followup-1), Still owed (money-texts-1) and Reorder texts (reorder-easy-1), when any, follow
+     these. Reorder texts is there whenever a last-season customer is due today (earlier suites' or the dev seed's), and
+     under the weekly cadence (reorder-weekly-1) an unanswered customer stays due until texted. */
+  const order3 = paths.filter((p) => p !== 'more' && p !== 'lead' && p !== 'owed' && p !== 'reorder');
+  ok('  Reorder texts, when any are due, comes after the follow-up texts and before Other things',
+    paths.indexOf('reorder') === -1 || (paths.indexOf('reorder') > paths.indexOf('follow') && (paths.indexOf('more') === -1 || paths.indexOf('reorder') < paths.indexOf('more'))), paths);
   ok('  Still owed, when a money text is due, comes after the follow-up texts and before Other things',
     paths.indexOf('owed') === -1 || (paths.indexOf('owed') > paths.indexOf('follow') && (paths.indexOf('more') === -1 || paths.indexOf('owed') < paths.indexOf('more'))), paths);
   eq('  in the owner\u2019s order: orders to answer first, then the plan, then follow-up texts (owner 2026-10-20)', order3, ['answer', 'plan', 'follow']);

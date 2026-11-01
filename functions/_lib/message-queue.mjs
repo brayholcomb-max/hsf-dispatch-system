@@ -281,11 +281,13 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     /* TODAY'S BATCH (owner change 9): the server ranks and marks in_batch; a row outside today's
        batch is kept apart (reorders_rest, behind SHOW THE REST) so it never counts as owed today. */
     for (const o of rr.follow_ups || []) {
+      /* ONE FOLLOW-UP A WEEK UNTIL THEY ANSWER (owner 2026-10-31): due from its good time (Saturday 9-11 AM, else Tuesday
+         or Thursday 5-7 PM), each week's its own key so an edit to one week's words never carries into the next. */
       const dueDate = String(o.opens_on || today).slice(0, 10);
-      const reminder = o.touch === 'REMINDER';
+      const n = Number(o.number || 1);
       rrItems.push({
-        key: (reminder ? 'REORDER_REMINDER:' : 'REORDER_FOLLOW_UP:') + o.id, type: 'REORDER_FOLLOW_UP',
-        reorder_touch: reminder ? 'REMINDER' : 'FOLLOW_UP', type_label: reminder ? 'REORDER REMINDER' : 'REORDER FOLLOW-UP',
+        key: 'REORDER_FOLLOW_UP:' + o.id + (n > 1 ? ':' + n : ''), type: 'REORDER_FOLLOW_UP',
+        reorder_touch: 'FOLLOW_UP', follow_up_number: n, type_label: 'REORDER FOLLOW-UP',
         order_id: o.anchor_order_id || null,
         route_stop_id: null, reorder_id: o.id, reorder_batch: o.in_batch === false ? 'REST' : 'TODAY',
         customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
@@ -293,13 +295,12 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
         bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
         due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
-        why_due: reminder ? 'Followed up ' + geoDay(o.follow_up_at, '') + ', no reply. Friendly reminder' : 'Asked ' + geoDay(o.sent_at, '') + ', no reply',
-        detail: reminder
-          ? 'The third and last reorder text this season, allowed until ' + (o.closes_on || '') + '.'
-          : 'One follow-up is allowed, until ' + (o.closes_on || '') + '. If they still do not answer, one friendly reminder about two weeks later, then no more texts this season.',
+        why_due: 'Texted ' + geoDay(o.last_text_at || o.sent_at, '') + ', no answer. Follow-up ' + n,
+        detail: 'One follow-up a week until they answer; any answer ends them.' + (o.best && o.best.words ? ' Best time: ' + o.best.words + '.' : ''),
+        best_words: o.best && o.best.words ? o.best.words : null,
         auto_draft: o.draft || null,
-        draft_version: draftVersion([reminder ? 'REORDER_REMINDER' : 'REORDER_FOLLOW_UP', o.customer, o.trigger_model || null]),
-        plan_version: null, prepared_at: (reminder ? o.follow_up_at : o.sent_at) || null,
+        draft_version: draftVersion(['REORDER_FOLLOW_UP', n, o.customer, o.trigger_model || null]),
+        plan_version: null, prepared_at: o.last_text_at || o.sent_at || null,
         blocked_reason: o.draft ? null : (o.blocker || NAME_REQUIRED_WORDS),
         reorder_state: 'SENT_MANUALLY', source: o
       });
@@ -410,6 +411,7 @@ function reorderFacts(o) {
 /* WHEN TO SEND THEM (coordinator 10/31, the hint on Lyle's Reorder texts): the best hours, said once. The app's own
    quiet hours (quiet-hours.mjs, before 8:00 AM or after 8:30 PM) still decide whether Text is offered at all. */
 export const REORDER_TIMING = { best: 'Best times: Saturday 9 to 11 AM, or Tuesday and Thursday 5 to 7 PM.',
+  follow_ups: 'If they do not answer, a follow-up comes up once a week at a good time until they do.',
   slots: [{ day: 6, from: '09:00', to: '11:00' }, { day: 2, from: '17:00', to: '19:00' }, { day: 4, from: '17:00', to: '19:00' }] };
 
 export function reorderRun(q) {
@@ -423,7 +425,8 @@ export function reorderRun(q) {
     customer_name: i.customer_name || null, display_name: i.display_name || i.customer_name || null, phone: i.phone || null,
     last_order_date: i.last_order_date || null, last_package_words: i.last_package_words || null,
     canceled_this_season: !!i.canceled_this_season,
-    trigger_model: i.trigger_model || null, why_due: i.why_due || null, draft: i.draft, owner_edit: i.owner_edit || null,
+    trigger_model: i.trigger_model || null, why_due: i.why_due || null, best_words: i.best_words || null,
+    follow_up_number: i.follow_up_number || null, draft: i.draft, owner_edit: i.owner_edit || null,
     send_window: i.send_window || null, quiet_hours: !!i.quiet_hours, primary: i.primary || null });
   const today = fresh.filter((i) => i.reorder_batch !== 'REST' && sendable(i)).map(pick);
   const rest = fresh.filter((i) => i.reorder_batch === 'REST' && sendable(i)).map(pick);
