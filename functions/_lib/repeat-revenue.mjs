@@ -127,7 +127,11 @@ export async function touchFacts(db) {
     if (m[2]) {
       f.follow_ups_sent++;
       if (m[2] === 'follow-up') f.follow_up_at = r.occurred_at;
-      if (m[2] === 'reminder') f.reminder_at = r.occurred_at;
+      /* THE FRIENDLY REMINDER: the 10/16 third text, or since 10/31 any weekly follow-up after the first (they carry the
+         reminder words, weeklyDraftFor). The earliest one, as the season funnel counts it (measurement). */
+      if ((m[2] === 'reminder' || /^follow-up:\d+$/.test(m[2])) && (!f.reminder_at || String(r.occurred_at) < String(f.reminder_at))) {
+        f.reminder_at = r.occurred_at;
+      }
     }
     if (!f.last_text_at || String(r.occurred_at) > String(f.last_text_at)) f.last_text_at = r.occurred_at;
     by.set(m[1], f);
@@ -844,11 +848,16 @@ export async function attribute(db, today) {
 /* MEASUREMENT, per opportunity: eligible -> approved -> sent (and followed up) -> replied ->
    ordered -> delivered -> paid -> reorder revenue. Everything is read from what is stored: the
    opportunity row, its follow-up message, and the converted order's own delivery and money
-   records (the order is the authority; nothing is copied that could drift). No name, no phone. */
+   records (the order is the authority; nothing is copied that could drift). No name, no phone.
+   REMINDED (reorder-weekly-1): the 10/16 reminder key, or a weekly follow-up after the first ('repeat:<id>:follow-up:<n>',
+   sent with the friendly-reminder words since 10/31). Reading only ':reminder' left the funnel at reminded 0 for good. */
 export async function measurement(db, season) {
   const { results = [] } = await db.prepare(
     `SELECT r.id, r.state, r.evidence, r.trigger_model, r.suppress_reason, r.blocker, r.created_at AS eligible_at,
-            r.approved_at, r.sent_at, f.occurred_at AS follow_up_at, m.occurred_at AS reminder_at, r.response, r.response_at,
+            r.approved_at, r.sent_at, f.occurred_at AS follow_up_at, r.response, r.response_at,
+            (SELECT MIN(c.occurred_at) FROM communication_events c
+              WHERE c.idempotency_key = 'repeat:' || r.id || ':reminder'
+                 OR c.idempotency_key LIKE 'repeat:' || r.id || ':follow-up:%') AS reminder_at,
             (SELECT COUNT(*) FROM communication_events c WHERE c.idempotency_key LIKE 'repeat:' || r.id || ':%') AS touches_n,
             r.converted_order_id, r.converted_at, r.converted_package, r.converted_revenue_cents,
             o.order_status AS converted_status,
@@ -860,7 +869,6 @@ export async function measurement(db, season) {
                  AND COALESCE(e.charge_kind, 'CHARGED') != 'COMPLIMENTARY') AS paid_cents
        FROM reorder_opportunities r
        LEFT JOIN communication_events f ON f.idempotency_key = 'repeat:' || r.id || ':follow-up'
-       LEFT JOIN communication_events m ON m.idempotency_key = 'repeat:' || r.id || ':reminder'
        LEFT JOIN orders o ON o.id = r.converted_order_id
       WHERE r.season = ? AND r.data_mode = 'PRODUCTION'
       ORDER BY r.created_at, r.id`).bind(season).all();

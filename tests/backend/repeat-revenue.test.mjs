@@ -598,6 +598,8 @@ eq('the asked-and-reordered customer: eligible, approved, sent, ordered, deliver
   [true, true, true, 1, true, re.data.order_id, true, true, reorderPrice]);
 const mf = (m.opportunities || []).find((o) => o.id === lf.id);
 eq('the customer followed up twice: three messages, no reply, no order', mf && [mf.messages_sent, !!mf.follow_up_at, mf.replied, mf.ordered], [3, true, false, false]);
+eq('  follow-up 2 (the friendly reminder words) counts as reminded, from its own record',
+  mf && mf.reminder_at, sql(`SELECT occurred_at FROM communication_events WHERE idempotency_key = 'repeat:${lf.id}:follow-up:2'`));
 const ml = (m.opportunities || []).find((o) => o.id === lp.id);
 eq('the customer who replied: replied', ml && [ml.replied, ml.response], [true, 'OTHER']);
 const mh = (m.opportunities || []).find((o) => o.id === held.id);

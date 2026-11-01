@@ -5787,7 +5787,7 @@
       body: '<div class="rrw-list" id="rrwList">' + list.map(function (w) {
         return '<div class="rowcard rrw-row" data-rrw="' + esc(w.id) + '"><div class="rowcard-top"><strong>' + esc(w.display_name || w.customer_name || 'Customer') + '</strong>' +
           (phoneWords(w.phone) ? ' <span class="sub">' + esc(phoneWords(w.phone)) + '</span>' : '') + '</div>' +
-          '<p class="rowcard-meta">Texted ' + esc(day(w.reminder_at || w.follow_up_at || w.sent_at)) + '</p>' +
+          '<p class="rowcard-meta">Texted ' + esc(day(w.last_text_at || w.reminder_at || w.follow_up_at || w.sent_at)) + '</p>' +
           '<div class="rowcard-actions">' +
             '<button type="button" class="btn btn--quiet btn--sm" data-act="run-rrw" data-id="' + esc(w.id) + '" data-answer="NOT_NOW">DOESN\u2019T WANT MORE</button>' +
             '<button type="button" class="btn btn--quiet btn--sm" data-act="run-rrw" data-id="' + esc(w.id) + '" data-answer="YES_ORDER">WANTS WOOD</button>' +
