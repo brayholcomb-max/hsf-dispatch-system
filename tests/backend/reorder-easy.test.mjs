@@ -229,7 +229,7 @@ ok('the screen carries when to send', /^Best times: Saturday 9 to 11 AM, or Tues
 console.log('\n== (e) the Operator client ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('the build says 5.0H.154.0', /OPERATOR_BUILD = 'Operator 5\.0H\.154\.0'/.test(op));
+  ok('the build says 5.0H.155.0 (order-photos-1 follows)', /OPERATOR_BUILD = 'Operator 5\.0H\.155\.0'/.test(op));
   ok('TODAY has a Reorder texts path, read from ?view=reorder-texts', /id: 'reorder', title: 'Reorder texts'/.test(op) && /\/operator\/messages\?view=reorder-texts/.test(op));
   ok('  REORDERS_DUE is that path, not a card in Other things as well', /REORDERS_DUE: 'reorder'/.test(op));
   ok('  one customer per page: Text <them>, Copy text, Not now, Doesn\'t want more, Asked us to stop texting',

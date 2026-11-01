@@ -2,7 +2,7 @@
    Cache-first for everything we ship, so a driver with no signal still gets
    the full app, the package photos and both QR codes.
    Release marker (changes every deploy so the SW bytes change):
-   Driver build 4.28.4 / hsf-driver-v105
+   Driver build 4.29.0 / hsf-driver-v106
 
    5.0C: the Driver cache never touches the shared-data API or the Operator app.
    Both are live-data surfaces where a cached copy is always wrong, so the fetch
@@ -11,6 +11,8 @@
 importScripts('./precache-manifest.js');
 
 var CACHE = self.HSF_CACHE;
+/* order-photos-1: the page's own store of the customers' photos (driver-shared.mjs). Never an app generation. */
+var ORDER_PHOTO_CACHE = 'hsf-order-photos';
 var PRECACHE = self.HSF_PRECACHE || [];
 
 /* THE SHELL, and the bug that made this its own function.
@@ -275,7 +277,9 @@ self.addEventListener('activate', function (event) {
     caches.open(CACHE).then(verifyComplete).then(function () {
       return caches.keys().then(function (keys) {
         return Promise.all(keys.map(function (k) {
-          return k === CACHE ? null : caches.delete(k);
+          /* The customers' photos saved for no-signal driveways (order-photos-1) are not an app generation: they
+             outlive an update, and the page itself deletes a customer's photos once he is off the route. */
+          return (k === CACHE || k === ORDER_PHOTO_CACHE) ? null : caches.delete(k);
         }));
       });
     }).catch(function () {

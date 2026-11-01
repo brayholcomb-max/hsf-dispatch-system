@@ -20,6 +20,16 @@ binding = "HSF_DB"
 database_name = "hsf-shared-data"
 database_id = "00000000-0000-0000-0000-000000000004"
 
+# R2: the private photo bucket (order-photos-1, migration 0114). Photos a customer sent of where the wood goes,
+# attached to the order and shown to the driver on the stop. The bucket "hsf-photos" was created by the owner
+# 2026-10-06 (private, no public access, no custom domain). Bytes are only ever read through
+# /api/operator/orders/:id/photos/:photoId (Operator token) and /api/driver/order-photos/:photoId (a driver's own
+# route); nothing hands out a bucket URL. Local `wrangler pages dev` binds a local simulated bucket under this
+# same name, so a test never touches the real one. Preview keeps its own review bucket (below).
+[[r2_buckets]]
+binding = "HSF_PHOTOS"
+bucket_name = "hsf-photos"
+
 # HSF_OPERATOR_TOKEN is NOT stored here. It is a Pages secret, set with:
 #   npx wrangler pages secret put HSF_OPERATOR_TOKEN --project-name=sop
 # Local development reads it from .dev.vars (git-ignored, never committed).
@@ -33,10 +43,9 @@ database_id = "00000000-0000-0000-0000-000000000004"
 # for any environment ... all non-inheritable keys must also be specified in the environment
 # configuration and overridden". The top level keeps applying to local (`wrangler pages dev`) and to
 # production. https://developers.cloudflare.com/pages/functions/wrangler-configuration/
-# This config has no top-level vars, kv, r2 or services, so the D1 binding is the only
-# non-inheritable key to redeclare. The preview's R2 binding is the owner's private review bucket
-# "hsf-photos-review" (never the real "hsf-photos"; this branch has no photo feature, the binding only
-# keeps the preview's storage_bound answer on a review bucket).
+# This config has top-level D1 and R2 (order-photos-1) and no vars, kv or services, so the preview
+# redeclares both. The preview's R2 binding is the owner's private review bucket "hsf-photos-review"
+# (never the real "hsf-photos"), so a photo added on a preview URL never lands in production storage.
 # The database "hsf-review-train" is the owner-review-train-1 review world (created 2026-10-07; fake
 # "ZZ " customers only): schema-only load + reference rows + migrations through 0090 applied with
 # --env preview. The older previews keep their own databases (hsf-review-messaging, hsf-phone-preview).

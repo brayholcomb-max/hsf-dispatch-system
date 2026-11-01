@@ -37,6 +37,7 @@ import { hasNoPackage, NO_PACKAGE_WORDS, NO_PACKAGE_OPEN_STATUSES, fillHint } fr
 import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
 import { checkOrderAddressQuietly, addressTruthOf } from '../../../_lib/address-truth.mjs';
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
+import { listPhotos } from '../../../_lib/order-photos.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -197,7 +198,11 @@ export const onRequestGet = handler(async (context) => {
     label: WOOD_LABELS[saidRow.wood_type], source: saidRow.wood_source, said_at: saidRow.wood_said_at || null,
     load_index: saidRow.load_index == null ? null : Number(saidRow.load_index), route_date: saidRow.route_date } : null;
   /* QUIET HOURS (ops-fixes-1): the window the customer card re-judges its follow-up Text button with (null = off). */
+  /* PHOTOS ON THE ORDER (order-photos-1): what the driver will see on the stop, oldest first. A database without the
+     table yet is no photos, never a failed sheet. */
+  const photos = await listPhotos(db, order.id).catch(() => []);
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    photos, photo_storage_bound: !!context.env.HSF_PHOTOS,
     send_window: sendWindowFor(quietOptions(context.env, context.request)),
     driver_wood: driverWood,
     customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,

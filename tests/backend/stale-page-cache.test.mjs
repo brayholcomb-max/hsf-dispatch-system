@@ -366,7 +366,12 @@ console.log('\n== the page never opens a cache by its own name any more ==');
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('app.js has no caches.open at all', !/caches\.open\(/.test(app));
   ok('driver-shared.mjs checks the cache exists before any open',
-     /caches\.has\(out\.generation\)/.test(shared) && (shared.match(/caches\.open\(/g) || []).length === 1);
+     /caches\.has\(out\.generation\)/.test(shared) && (shared.match(/caches\.open\((?!PHOTO_CACHE\))/g) || []).length === 1);
+  /* order-photos-1: the one other open is the customers' photo store, by its own fixed name, which is not an app
+     generation (the worker keeps it); a read asks caches.has first, so looking never creates it. */
+  ok('  the only other open is the photo store by its fixed name, and a read checks it exists first',
+     (shared.match(/caches\.open\(PHOTO_CACHE\)/g) || []).length === 1 && /const PHOTO_CACHE = 'hsf-order-photos'/.test(shared) &&
+     /!create && caches\.has && !\(await caches\.has\(PHOTO_CACHE\)\)/.test(shared));
   ok('driver-shared.mjs no longer counts caches to call a phone MIXED',
      !/driverCaches\.length > 1/.test(shared));
   ok('and no longer pushes MIXED_GENERATION', !/push\('MIXED_GENERATION'\)/.test(shared));

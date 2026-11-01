@@ -154,8 +154,15 @@
    v105: 4.28.4 - referral-any-1 on links-last-1 (owner Sat 2026-10-31: "did you ask for a review or a referral?").
    "I asked for a referral" on the review pages records a referral without a review (the same REFERRAL_ASK note), and
    the thank-you offers "put our info in it" (on after a yes): the phone and website, before any review link.
+   v106: 4.29.0 - order-photos-1 (owner, asked for a while; Carbridge 10/31, Kenmore 11/1). The customer's photos of where
+   the wood goes (the spot, the rack, the gate), attached to the order by the Operator, show on the stop next to the
+   note (Drive there, Placement, the night-before order, nobody home), tap for full screen with the caption. They come
+   with the route, also after it was sent, and are saved on the phone ("hsf-order-photos", kept across updates, a
+   customer's photos deleted once he is off the route). A note or placement Lyle changed after the route was sent is
+   shown labelled "Updated note from HSF". (v102-v105 are rc-1102's: text-links-1, referral-any-1, driver-ashcroft-1,
+   wood-practice-1.)
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v105';
+self.HSF_CACHE = 'hsf-driver-v106';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

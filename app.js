@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.28.4';
+  var APP_BUILD = 'Driver build 4.29.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1382,6 +1382,9 @@
       payMethodKnown: '',
       /* WHERE THE MAP BUTTONS GO (address-truth-1): { lat, lng, label } for an address verified on the map, or null. */
       navPoint: null,
+      /* order-photos-1: the order's notes / placement changed after approval (or null), and the customer's photos. */
+      liveUpdate: null,
+      orderPhotos: [],
       reviewStatus: '',
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
       expectedHome: '',
@@ -2011,6 +2014,7 @@
     modalOnCancel = opts.onCancel || null;
     el('modalBackdrop').hidden = false;
     decorateZoomables();
+    hydrateOrderPhotos();
     var first = actions.querySelector('button');
     if (first) first.focus();
   }
@@ -3706,6 +3710,79 @@
     if (!p.due) return '';
     return '$' + money(fromCents(p.due)) + (p.fee ? ' ($' + money(fromCents(p.wood)) + ' wood + $' + money(fromCents(p.fee)) + ' delivery fee)' : '');
   }
+  /* NOTES AND PLACEMENT AS THEY ARE NOW (order-photos-1, Driver 4.29.0; Carbridge 10/31, Kenmore 11/1). The stop's own
+     notes / placement are what was approved and are never rewritten. When Lyle changed the order after the route was
+     sent, the server sends the order's words beside them (liveUpdate) and every screen shows THOSE, labelled as an
+     update from HSF. An update that cleared the note says so. */
+  function stopNotesNow(s) {
+    var u = s && s.liveUpdate;
+    if (u && u.notesChanged) return { text: String(u.notes || '').trim(), updated: true };
+    return { text: String((s && s.notes) || '').trim(), updated: false };
+  }
+  function stopPlacementNow(s) {
+    var u = s && s.liveUpdate;
+    if (u && u.placementChanged) return { text: String(u.placement || '').trim(), updated: true };
+    return { text: String((s && s.placement) || '').trim(), updated: false };
+  }
+  /* The order's note box: "Note on the order", or "Updated note from HSF" when it changed after the route was sent. */
+  function rdNotesBoxHtml(s) {
+    var n = stopNotesNow(s);
+    if (!n.text && !n.updated) return '';
+    return '<div class="rd-box' + (n.updated ? ' rd-box--updated' : '') + '" data-order-notes="1"' + (n.updated ? ' data-notes-updated="1"' : '') + '>' +
+      '<span class="rd-note-label">' + (n.updated ? 'Updated note from HSF' : 'Note on the order') + '</span>' +
+      '<span class="rd-note-text">' + esc(n.text || 'HSF removed the note that was on this order.') + '</span></div>';
+  }
+  /* The older card layouts (the night-before order, the customer card, nobody home) show the same two facts. */
+  function notesNotesHtml(s) {
+    var pl = stopPlacementNow(s), n = stopNotesNow(s);
+    var tag = function (u) { return u ? ' <span class="rd-updated" data-live-update="1">Updated by HSF</span>' : ''; };
+    return (pl.text || pl.updated ? '<div class="note note--info" style="margin-top:12px"' + (pl.updated ? ' data-placement-updated="1"' : '') +
+        '><strong>Placement / access:</strong>' + tag(pl.updated) + ' ' + esc(pl.text || 'HSF removed the placement note.') + '</div>' : '') +
+      (n.text || n.updated ? '<div class="note" style="margin-top:0"' + (n.updated ? ' data-notes-updated="1"' : '') +
+        '><strong>Notes:</strong>' + tag(n.updated) + ' ' + esc(n.text || 'HSF removed the note that was on this order.') + '</div>' : '');
+  }
+  /* THE CUSTOMER'S PHOTOS OF WHERE THE WOOD GOES (order-photos-1). Customers text them (the spot, the rack, the gate);
+     Lyle or Bray attach them to the order and they come with the route, also after it was sent. Each one is drawn
+     from the bytes saved on this phone (HSF.shared.orderPhotoSrc), so it works with no signal once saved; a tap
+     shows it full screen with its caption (the one viewer). One that is not saved yet says so. */
+  var BLANK_PHOTO = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+  function rdPhotosHtml(s, where) {
+    var list = (s && Array.isArray(s.orderPhotos)) ? s.orderPhotos : [];
+    if (!list.length) return '';
+    var now = (window.HSF && HSF.shared && HSF.shared.orderPhotoNow) ? HSF.shared.orderPhotoNow : function () { return null; };
+    return '<div class="rd-photos" data-order-photos="' + list.length + '" data-photos-on="' + esc(where || '') + '">' +
+      '<span class="rd-note-label">' + (list.length === 1 ? 'Photo from ' : 'Photos from ') + esc(rdFirst(s)) + '. Tap to see it big.</span>' +
+      '<div class="rd-photo-grid">' + list.map(function (p) {
+        var src = now(p.id);
+        var alt = p.caption ? 'Photo from the customer: ' + p.caption : 'Photo from the customer';
+        return '<figure class="rd-photo" data-photo-id="' + esc(p.id) + '">' +
+          '<img alt="' + esc(alt) + '" data-order-photo="' + esc(p.id) + '"' + (src ? ' src="' + esc(src) + '"'
+            : ' src="' + BLANK_PHOTO + '" data-photo-pending="1"') + '>' +
+          (src ? '' : '<span class="rd-photo-wait" data-photo-wait="1">Saving to this phone…</span>') +
+          (p.caption ? '<figcaption class="rd-photo-cap">' + esc(p.caption) + '</figcaption>' : '') +
+        '</figure>';
+      }).join('') + '</div></div>';
+  }
+  /* After a render: a photo drawn before its bytes were ready gets them now, or says it is not on the phone yet. */
+  function hydrateOrderPhotos() {
+    try {
+      if (!(window.HSF && HSF.shared && HSF.shared.orderPhotoSrc)) return;
+      Array.prototype.forEach.call(document.querySelectorAll('img[data-photo-pending]'), function (img) {
+        if (img.getAttribute('data-photo-asked')) return;
+        img.setAttribute('data-photo-asked', '1');
+        var fig = img.closest ? img.closest('.rd-photo') : null;
+        Promise.resolve(HSF.shared.orderPhotoSrc(img.getAttribute('data-order-photo'))).then(function (u) {
+          var wait = fig && fig.querySelector('[data-photo-wait]');
+          if (!u) { if (wait) wait.textContent = 'Not on this phone yet. It saves when there is a signal.'; return; }
+          img.src = u;
+          img.removeAttribute('data-photo-pending');
+          if (wait) wait.remove();
+          decorateZoomables();
+        }, function () { /* the photo stays as it is */ });
+      });
+    } catch (e) { /* a photo never blocks a screen */ }
+  }
+
   /* THE ORDER CHECK, PARKED A FEW HOUSES AWAY (owner 2026-10-20): the package and the count, stacked or dumped, the
      extras (a delivery fee, a make-good, a trip of a bigger order), the placement note and what they owe. The order's
      own notes stay in their box below. */
@@ -3715,7 +3792,7 @@
     var rows = [
       ['Deliver', (itemsLabel(s) || pkgLabel(s)) + (pieces ? ', ' + pieces : '')],
       ['How', s.service === 'DUMPED' ? 'Dumped' : 'Stacked'],
-      String(s.placement || '').trim() ? ['Where', String(s.placement).trim()] : null,
+      stopPlacementNow(s).text ? ['Where', stopPlacementNow(s).text + (stopPlacementNow(s).updated ? ' (updated by HSF)' : '')] : null,
       tripWords(s) ? ['Trip', tripWords(s)] : null,
       rdOwesWords(s) ? ['They owe', rdOwesWords(s)] : null
     ].filter(Boolean);
@@ -3748,9 +3825,11 @@
         /* The "2-3 houses away" line is gone (owner walkthrough round 2): once the map app is open it is not read. */
         '<p class="rd-strong" data-order-first="1">Check the order before you pull up.</p>',
         rdOrderCheckHtml(s),
-        /* A note on the order (a gate code, a dog) is read before he walks up, so it is here, only when there is one. */
-        String(s.notes || '').trim() ? '<div class="rd-box" data-order-notes="1"><span class="rd-note-label">Note on the order</span>' +
-          '<span class="rd-note-text">' + esc(String(s.notes).trim()) + '</span></div>' : '',
+        /* A note on the order (a gate code, a dog) is read before he walks up, so it is here, only when there is one.
+           A note Lyle changed after the route was sent is the one shown, labelled as an update (order-photos-1). */
+        rdNotesBoxHtml(s),
+        /* The customer's photos of where the wood goes (the gate, the rack), next to the note. */
+        rdPhotosHtml(s, 'arrive'),
         /* One trip of a bigger order: which trip, and what to bring on it. */
         tripWords(s) ? '<p class="rd-sub" data-trip="' + esc(tripWords(s)) + '">' + esc(tripWords(s)) + ' \u00b7 bring ' +
           esc(pkgLabel(s)) + '</p>' : '',
@@ -3959,13 +4038,18 @@
   /* D8. PLACEMENT. The customer's own note on the order, only when there is one. */
   function rdPlacementPage(s) {
     var first = rdFirst(s);
-    var note = String(s.placement || '').trim();
+    var pl = stopPlacementNow(s);
+    var note = pl.text;
     return {
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1">Put the wood where ' + esc(first) + ' showed you</h1>',
-        note ? '<div class="rd-box" data-placement-note="1"><span class="rd-note-label">' + esc(first) +
-          '’s note on the order</span><span class="rd-note-text">' + esc(note) + '</span></div>' : '',
+        note || pl.updated ? '<div class="rd-box' + (pl.updated ? ' rd-box--updated' : '') + '" data-placement-note="1"' +
+          (pl.updated ? ' data-placement-updated="1"' : '') + '><span class="rd-note-label">' +
+          (pl.updated ? 'Updated by HSF: where the wood goes' : esc(first) + '’s note on the order') + '</span><span class="rd-note-text">' +
+          esc(note || 'HSF removed the placement note.') + '</span></div>' : '',
+        /* Where to stack, as the customer photographed it (order-photos-1). */
+        rdPhotosHtml(s, 'placement'),
         '<p class="rd-sub">If ' + esc(first) + ' showed you a different spot, use that spot.</p>'
       ]),
       actionbar: rdMain('It’s in the right spot', 'rd-placement', { id: s.id })
@@ -5999,7 +6083,9 @@
         if (ok) {
           return systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') +
             systemTruthCard('OFFLINE_MEDIA', true, 'OFFLINE READY',
-              'Package photos and payment and review codes are saved on this phone.');
+              'Package photos and payment and review codes are saved on this phone.' +
+              (check && Number(check.photos_expected) > 0 ? (Number(check.photos_expected) === 1 ? ' So is the customer\u2019s photo.'
+                : ' So are the ' + Number(check.photos_expected) + ' customer photos.') : ''));
         }
         return (routeOk ? systemTruthCard('ROUTE', true, 'ROUTE DOWNLOADED', '') : '') +
           systemTruthCard('OFFLINE_MEDIA', false, routeOk ? 'OFFLINE READY' : 'ROUTE DOWNLOADED',
@@ -7412,8 +7498,8 @@
       ['Customer', s.name || '—'],
       ['Address', s.address || '—'],
       ['Phone', s.phone || 'No number on this stop'],
-      ['Placement / access', s.placement || 'None entered'],
-      ['Notes', s.notes || '—'],
+      ['Placement / access', stopPlacementNow(s).text || 'None entered'],
+      ['Notes', stopNotesNow(s).text || '—'],
       ['Amount due', !paymentDue(s) ? noPayWords(s)
         : (isFillStop(s) && !customCountFinal(s) ? 'Final price: TBD — set by the actual count'
         : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set')))],
@@ -7564,8 +7650,7 @@
       '<dl class="kvlist">' + rows.map(function (r) {
         return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]).replace(/\n/g, '<br>') + '</dd></div>';
       }).join('') + '</dl>' +
-      (s.placement ? '<div class="note note--info" style="margin-top:12px"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
-      (s.notes ? '<div class="note" style="margin-top:0"><strong>Notes:</strong> ' + esc(s.notes) + '</div>' : '') +
+      notesNotesHtml(s) + rdPhotosHtml(s, 'card') +
       '<button type="button" class="btn btn--ghost btn--sm zoom-order-btn" data-zoom-order="' + esc(s.id) + '">Show full screen</button>' +
     '</div>';
   }
@@ -7653,8 +7738,7 @@
       '<dl class="kvlist">' + rows.map(function (r) {
         return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]) + '</dd></div>';
       }).join('') + '</dl>' +
-      (s.placement ? '<div class="note note--info" style="margin-top:12px"><strong>Placement / access:</strong> ' + esc(s.placement) + '</div>' : '') +
-      (s.notes ? '<div class="note" style="margin-top:0"><strong>Notes:</strong> ' + esc(s.notes) + '</div>' : '') +
+      notesNotesHtml(s) + rdPhotosHtml(s, 'card') +
       /* GATE 3 (5.0H.16): correcting the LINES, not swapping the order.
 
          "Change order" replaces one package with another, which for a mixed
@@ -8531,9 +8615,11 @@
     if (f.expectedAbsence === true) {
       var out =
         '<div class="note note--ok"><strong>Planned absence.</strong> Do not knock. Do not call. Do not wait.</div>' +
-        (s.placement ? '<div class="card"><h2 class="h">Placement / access</h2><p>' + esc(s.placement) + '</p></div>'
+        (stopPlacementNow(s).text ? '<div class="card"><h2 class="h">Placement / access' + (stopPlacementNow(s).updated ? ' (updated by HSF)' : '') +
+            '</h2><p>' + esc(stopPlacementNow(s).text) + '</p></div>'
                      : '<div class="note note--warn">No placement instructions were entered on this card.</div>') +
-        (s.notes ? '<p class="small"><strong>Notes:</strong> ' + esc(s.notes) + '</p>' : '');
+        (stopNotesNow(s).text ? '<p class="small"><strong>Notes' + (stopNotesNow(s).updated ? ' (updated by HSF)' : '') + ':</strong> ' + esc(stopNotesNow(s).text) + '</p>' : '') +
+        rdPhotosHtml(s, 'absent');
 
       return {
         html: out +
@@ -8592,8 +8678,9 @@
           steps += btn('Fast-forward the wait (practice only)', 'practice-ff-wait', 'btn--quiet btn--sm', { id: s.id });
         }
         steps += '<div class="card"><h2 class="h">Use the wait — re-check placement and access</h2>' +
-          (s.placement ? '<p>' + esc(s.placement) + '</p>' : '<p class="muted">No placement instructions on this card.</p>') +
-          (s.notes ? '<p class="small"><strong>Notes:</strong> ' + esc(s.notes) + '</p>' : '') +
+          (stopPlacementNow(s).text ? '<p>' + esc(stopPlacementNow(s).text) + '</p>' : '<p class="muted">No placement instructions on this card.</p>') +
+          (stopNotesNow(s).text ? '<p class="small"><strong>Notes' + (stopNotesNow(s).updated ? ' (updated by HSF)' : '') + ':</strong> ' + esc(stopNotesNow(s).text) + '</p>' : '') +
+          rdPhotosHtml(s, 'absent-wait') +
           '</div>';
         steps += accessRulesHelp();
 
@@ -10723,6 +10810,7 @@
       }
     } catch (e) { /* the app must work with or without shared data */ }
     decorateZoomables();
+    hydrateOrderPhotos();
   }
 
 
@@ -13841,7 +13929,7 @@
      sheet opens full screen, not only the ones a selector happened to list. Only the app's own logo is left alone. */
   var ZOOM_IMG_SEL = 'img';
   function zoomableImg(img) {
-    return !!img && !!img.matches && img.matches(ZOOM_IMG_SEL) && !img.closest('#zoomView') &&
+    return !!img && !!img.matches && img.matches(ZOOM_IMG_SEL) && !img.closest('#zoomView') && !img.hasAttribute('data-photo-pending') &&
       !img.classList.contains('appbar-mark') && !img.closest('.hero') && !img.closest('[data-act]');
   }
   var Zoom = (function () {
@@ -13892,7 +13980,7 @@
     var qr = !!(img.closest && img.closest('figure.qr')) || /qr/i.test(img.getAttribute('src') || '');
     var alt = img.getAttribute('alt') || 'Picture';
     var cap = '';
-    var fig = img.closest ? img.closest('figure.qr, .refphoto') : null;
+    var fig = img.closest ? img.closest('figure.qr, .refphoto, .rd-photo') : null;
     var capEl = fig ? fig.querySelector('figcaption, .refphoto-cap') : null;
     if (capEl) cap = (capEl.textContent || '').trim();
     Zoom.open('<img class="zoom-img' + (qr ? ' zoom-img--qr' : '') + '" src="' + esc(img.getAttribute('src') || '') +

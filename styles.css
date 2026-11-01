@@ -1245,3 +1245,17 @@ html:has(.paycode) { overflow: hidden; }
 .rd-wood-btn .rd-wood-name { display: block; font-size: 1.25rem; font-weight: 800; line-height: 1.2; }
 .rd-wood-btn .small { display: block; line-height: 1.25; }
 .rd-wood-btn .rd-wood-on { margin-top: 0.25rem; }
+
+/* order-photos-1: the customer's photos on the stop, and a note HSF changed after the route was sent. */
+.rd-box--updated { background: var(--warn-tint); border-left: 6px solid var(--warn); }
+.rd-updated { display: inline-block; font-size: 13px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--warn); background: var(--warn-tint); border-radius: 6px; padding: 1px 6px; vertical-align: 1px; }
+.rd-photos { display: block; }
+.rd-photos > .rd-note-label { margin-bottom: 8px; }
+.rd-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.rd-photo { margin: 0; min-width: 0; position: relative; background: var(--surface); border-radius: var(--r); overflow: hidden; }
+.rd-photo img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--surface); cursor: zoom-in; }
+.rd-photo img[data-photo-pending] { cursor: default; }
+.rd-photo-wait { position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center;
+  padding: 8px; text-align: center; font-size: 15px; font-weight: 600; color: var(--muted); }
+.rd-photo-cap { padding: 8px 10px; font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }

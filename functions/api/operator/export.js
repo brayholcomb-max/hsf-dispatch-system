@@ -117,6 +117,9 @@ const ENTITIES = {
   review_matches: 'SELECT * FROM review_matches ORDER BY created_at',
   driver_bonuses: 'SELECT * FROM driver_bonuses ORDER BY created_at',
   photo_assets: 'SELECT * FROM photo_assets ORDER BY uploaded_at',
+  /* order-photos-1 (0114): the photos attached to an order for its driver. Metadata only (keys, captions, sizes, who
+     added or removed it); the bytes stay in the private bucket. */
+  order_photos: 'SELECT * FROM order_photos ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',
   drivers: 'SELECT id, display_name, active, training_status, driver_tier, created_at, updated_at FROM drivers ORDER BY created_at',
   trucks: 'SELECT * FROM trucks ORDER BY created_at',
