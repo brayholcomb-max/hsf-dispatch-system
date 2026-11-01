@@ -44,6 +44,7 @@ import { judgeOrders } from './priority.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { committedPlan } from './committed-plan.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from './route-pins.mjs';
+import { referralRepairPins } from './referral-pins.mjs';
 
 /* Events that mean a driver has begun this customer. Arriving is enough: the
    truck is there and the customer has seen it. */
@@ -165,7 +166,9 @@ export async function repairPlan(db, env, date, { syntheticRoad = false } = {}) 
      break a hard limit or not do what he said is refused OUT LOUD — the repair then uses HSF's own
      answer and names each pin it could not keep, never silently. Pins on done or started work are
      kept by definition and are not handed to the solver. */
-  const pins = pinsForOrders(await loadRoutePins(db, date), futureOrders.map((o) => o.id));
+  const storedPins = pinsForOrders(await loadRoutePins(db, date), futureOrders.map((o) => o.id));
+  /* A referral on a sent day is a pin to the referrer (route-change-notice-1, referral-pins.mjs referralRepairPins). */
+  const pins = storedPins.concat(await referralRepairPins(db, date, futureOrders, storedPins));
   let futurePlan = null;
   let pinResult = null;
   if (futureOrders.length) {

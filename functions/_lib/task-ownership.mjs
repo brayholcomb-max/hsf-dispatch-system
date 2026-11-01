@@ -197,6 +197,10 @@ const AREA_BY_TYPE = {
      driver the evening before, so operations; on Lyle's AND Bray's TODAY (SHARED_TYPES), whoever texts first. */
   DRIVER_GEAR_NOT_CONFIRMED: AREAS.OPERATIONS,
 
+  /* A RE-APPROVAL CHANGED A DRIVER'S STOPS AND HIS PHONE DOES NOT HAVE IT (route-change-notice-1, owner 2026-11-01):
+     a text to the driver, so operations; on Lyle's AND Bray's TODAY (SHARED_TYPES), whoever texts first. */
+  DRIVER_ROUTE_CHANGED_TEXT: AREAS.OPERATIONS,
+
   /* ---- problems a driver reported from the road: Lyle ----
      These are `exceptions` rows, prefixed PROBLEM_. Access, a cancellation, a
      reload, an order that changed after the route was approved: every one of
@@ -365,8 +369,9 @@ export function assignOwnership(needs) {
 /* A customer who has an issue (day-after-1): Bray raises it from the day-after sheet and Lyle plans the make-good,
    so the case is on both of their TODAYs and ranks above the routine texts on each. */
 /* A driver who has not confirmed his wheelbarrow and strap (release-c gear): "a TODAY card for both". */
+/* A driver whose route changed and whose phone does not have it (route-change-notice-1): both, whoever texts first. */
 export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
-  'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED']);
+  'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED', 'DRIVER_ROUTE_CHANGED_TEXT']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

@@ -156,10 +156,15 @@ async function approvedRoutes(db, dates, { routeIds = null } = {}) {
  * time his phone shows. Deliberately NOT each stop's planned minute: every re-solve moves those by a few minutes,
  * and "your route changed" for a two-minute drift is how a driver learns to ignore the buzz. The barn time is the
  * time he is told to be somewhere; that one is in. */
-export async function routeFingerprint(db, routeId, plannedScheduleJson) {
-  const stops = await q(db,
+/* The stops the fingerprint is made of, in the order he drives them (route-change-notice-1 stores these with the
+   notice, so the Operator can say WHAT changed: driver_notifications.stops_json, migration 0115). */
+export function routeStopList(db, routeId) {
+  return q(db,
     `SELECT order_id, COALESCE(visit_key, 1) AS visit, COALESCE(load_index, 1) AS load_index FROM route_stops
       WHERE route_id = ? AND UPPER(status) <> 'CANCELED' ORDER BY stop_sequence, id`, routeId);
+}
+export async function routeFingerprint(db, routeId, plannedScheduleJson, stopList = null) {
+  const stops = stopList || await routeStopList(db, routeId);
   const barn = barnByOfSchedule(plannedScheduleJson);
   const text = stops.map((s) => s.order_id + '/' + s.visit + '/' + s.load_index).join(',') + '|barn:' + (barn === null ? '-' : barn);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -202,7 +207,8 @@ export async function noteRouteApprovals(db, date, { now = Date.now() } = {}) {
   const routes = await approvedRoutes(db, [date]);
   const raised = [];
   for (const r of routes) {
-    const fp = await routeFingerprint(db, r.route_id, r.planned_schedule_json);
+    const stopList = await routeStopList(db, r.route_id);
+    const fp = await routeFingerprint(db, r.route_id, r.planned_schedule_json, stopList);
     const rows = await q(db,
       `SELECT id, kind, status, fingerprint FROM driver_notifications
         WHERE driver_id = ? AND route_date = ? AND kind IN (?, ?) ORDER BY created_at DESC, rowid DESC`,
@@ -215,14 +221,26 @@ export async function noteRouteApprovals(db, date, { now = Date.now() } = {}) {
       .bind(nowIso, r.driver_id, date, ...ROUTE_KINDS).run().catch(() => null);
     const lastSent = rows.find((x) => x.status === 'SENT') || null;
     if (lastSent && lastSent.fingerprint === fp) continue;
-    const kind = lastSent ? KINDS.ROUTE_CHANGED : KINDS.ROUTE_READY;
+    /* "CHANGED", NOT "READY", WHEN HIS PHONE ALREADY HAD AN EARLIER VERSION (route-change-notice-1). A driver with
+       alerts off was never SENT anything, so 11/1's v5 told Warrick Cleland "your route is ready" about a route his phone
+       had been driving since v3. What his phone downloaded counts as being told. */
+    const phoneHad = lastSent ? null : await db.prepare(
+      `SELECT 1 AS x FROM route_downloads WHERE route_id = ? AND route_version < ? LIMIT 1`)
+      .bind(r.route_id, r.version).first().catch(() => null);
+    const kind = lastSent || phoneHad ? KINDS.ROUTE_CHANGED : KINDS.ROUTE_READY;
     const made = await queue(db, {
       driver_id: r.driver_id, kind, subject_key: r.route_id + ':v' + r.version, route_id: r.route_id,
       route_date: date, route_version: r.version, fingerprint: fp, barn_by_min: barnByOfSchedule(r.planned_schedule_json),
       /* A route notice stays true through its own day; held overnight it goes at 7 AM. */
       expires_at: businessInstant(addDays(date, 1), '00:00')
     }, nowIso);
-    if (made) raised.push({ driver_id: r.driver_id, kind, route_id: r.route_id });
+    if (made) {
+      /* WHAT THIS NOTICE IS ABOUT, for the Operator's "text these drivers" card (route-change-notice.mjs). A separate
+         write, so a database without migration 0115 still raises and sends the alert; it only loses the detail. */
+      await db.prepare(`UPDATE driver_notifications SET stops_json = ? WHERE driver_id = ? AND kind = ? AND subject_key = ?`)
+        .bind(JSON.stringify(stopList), r.driver_id, kind, r.route_id + ':v' + r.version).run().catch(() => null);
+      raised.push({ driver_id: r.driver_id, kind, route_id: r.route_id });
+    }
   }
   return { raised };
 }

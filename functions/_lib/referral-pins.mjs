@@ -169,6 +169,38 @@ export async function applyReferralPins(db, date, { inputs, pins, build, recomme
   return { pins: live, notes };
 }
 
+/* THE REFERRAL, AS A PIN THE REPAIRS CAN READ (route-change-notice-1, production Sun 2026-11-01).
+ *
+ * applyReferralPins above makes the referral a stored pin when a day is planned, and deliberately does nothing on a
+ * day that has been SENT ("its routes are the drivers' phones"). So a referred order that arrived after the day was
+ * sent reached the repairs (rolling-dispatch.mjs, repair-plan.mjs) as an ordinary order: ROLLING put Emily Dellingham's
+ * CUSTOM order (preferred_driver_id = Ansel) on Warrick Cleland, pins_not_kept was empty, and APPROVE_ALL then refused the
+ * repair with REFERRER_NOT_WITH_ORDER. The repair and the approval preflight disagreed about the same rule.
+ *
+ * The answer is the same rule in both places, without a write on a GET: every referred order the owner has NOT
+ * explicitly put elsewhere (an override, or his own pin) and that has no live pin of its own is handed to the repair as
+ * a "who delivers it" pin to the referrer, in memory only, created_by REFERRAL. The repair then keeps it like any pin
+ * (the referrer's route), or names it in pins_not_kept with the reason it could not (he is not driving, or it would
+ * break his day), which is exactly the case referralBlockers refuses to send. Never throws: no pins on any error. */
+export async function referralRepairPins(db, date, orders, livePins = []) {
+  try {
+    const referred = (orders || []).filter((o) => o && o.preferred_driver_id);
+    if (!referred.length) return [];
+    const overrides = await loadReferralOverrides(db, date);
+    const pinned = new Set((livePins || []).map((p) => String(p.order_id)));
+    const out = [];
+    for (const o of referred) {
+      if (pinned.has(String(o.id))) continue;
+      if (ownerChoseOther(o.id, o.preferred_driver_id, overrides, livePins)) continue;
+      const row = await db.prepare('SELECT display_name FROM drivers WHERE id = ?').bind(o.preferred_driver_id).first()
+        .catch(() => null);
+      out.push({ id: null, order_id: o.id, kind: PIN_DRIVER, reason: 'Referred by ' + ((row && row.display_name) || 'a driver'),
+        target_driver_id: o.preferred_driver_id, seq_rank: null, created_by: REFERRAL_SOURCE, created_at: null });
+    }
+    return out;
+  } catch { return []; }
+}
+
 /* THE APPROVAL'S OWN CHECK (owner, 10/8: never silently plan the order with someone else).
 
    Whatever route a plan took — a pin that was refused, the referrer withdrawing, a hand edit — an

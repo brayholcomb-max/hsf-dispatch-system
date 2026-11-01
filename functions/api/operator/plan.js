@@ -13,7 +13,7 @@ import { noteRouteApprovals, deliverDriverAlerts } from '../../_lib/driver-notif
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { categorizeOrders } from '../../_lib/eligibility.mjs';
-import { newId, nowIso, audit } from '../../_lib/db.mjs';
+import { newId, nowIso, audit, selectIn } from '../../_lib/db.mjs';
 import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent, searchMeter } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
@@ -38,7 +38,7 @@ import { issuePlanArtifact, verifyPlanSubmission, consumeArtifactStatement,
          casStatement, currentRevision, currentDateRevision, retentionStatements, PLAN_REFUSALS }
   from '../../_lib/plan-authority.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins, pinsNotKept, pinNotKeptWords } from '../../_lib/route-pins.mjs';
-import { applyReferralPins } from '../../_lib/referral-pins.mjs';
+import { applyReferralPins, referralRepairPins } from '../../_lib/referral-pins.mjs';
 import { measureUnmeasured } from '../../_lib/distance-on-arrival.mjs';
 import { sendCheck, sendCheckSummary, testNowMs, PAST_TIMES_REFUSAL } from '../../_lib/send-check.mjs';
 import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_lib/send-outcome.mjs';
@@ -770,7 +770,14 @@ export const onRequestGet = handler(async (context) => {
         {
           const onDay = new Set(repaired.assignments.flatMap((a) => (a.stops || []).map((st) => String(st.order_id))));
           for (const u of (repaired.summary.unplaced || repaired.summary.refused || [])) onDay.add(String(u.order_id));
-          const livePins = pinsForOrders(await loadRoutePins(db, date), [...onDay]);
+          const storedPins = pinsForOrders(await loadRoutePins(db, date), [...onDay]);
+          /* The referrals the engines were handed (route-change-notice-1), so one the final order does not keep is
+             named here instead of surfacing only as APPROVE_ALL's REFERRER_NOT_WITH_ORDER. */
+          const dayOrders = await selectIn(db, (q) => `SELECT id, preferred_driver_id FROM orders WHERE id IN (${q})`,
+            [...onDay]).catch(() => []);
+          const livePins = storedPins.concat(await referralRepairPins(db, date, dayOrders, storedPins));
+          const driverNames = new Map(((await db.prepare('SELECT id, display_name FROM drivers').all()
+            .catch(() => null)) || { results: [] }).results.map((d) => [String(d.id), d.display_name]));
           const reported = new Map(((repaired.summary.pins_not_kept) || []).map((p) => [String(p.order_id), p]));
           const drivingIds = repaired.available_drivers ? new Set(repaired.available_drivers.map(String)) : null;
           const names = new Map();
@@ -779,6 +786,7 @@ export const onRequestGet = handler(async (context) => {
             ? pinsNotKept({ assignments: repaired.assignments }, livePins, { drivingIds }).map((p) =>
                 reported.get(String(p.order_id)) || { ...p, customer_name: names.get(String(p.order_id)) || null,
                   what: pinNotKeptWords(p, { customer: names.get(String(p.order_id)),
+                    driverName: p.driver_id ? driverNames.get(String(p.driver_id)) || null : null,
                     because: woodRules.length ? 'wood still at the barn has to come after the wood already on the truck' : null }) })
             : [];
         }

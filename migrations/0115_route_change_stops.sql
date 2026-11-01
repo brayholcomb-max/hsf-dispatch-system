@@ -1,0 +1,13 @@
+-- WHAT A ROUTE NOTICE WAS ABOUT (route-change-notice-1).
+--
+-- Additive only: one nullable column. No UPDATE, no DROP, nothing rewritten.
+--
+-- driver_notifications.fingerprint says THAT a driver's stops changed, as a hash, so nothing could say WHAT changed.
+-- Sun 2026-11-01 the plan was re-approved four times while five trucks were out, and three of the five drivers had
+-- HSF alerts off, so the only way the change could reach them was a text from Bray, written by hand each time.
+--
+-- stops_json is the stop list the fingerprint was made from, written when a route notice is raised: an array of
+-- order id, visit and load, in the order he drives them. No customer name, no address, no amount (those are read from
+-- orders when the Operator's "text these drivers" card is drawn, and never reach the driver's lock screen).
+-- A row without it (every row before this migration) is read as "his route changed", with no detail.
+ALTER TABLE driver_notifications ADD COLUMN stops_json TEXT;
