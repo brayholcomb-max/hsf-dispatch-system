@@ -207,7 +207,9 @@ try {
   const stepText = async (scenario, step) => {
     await ev(`(function(){ location.hash = '#/practice'; return 1; })()`); await wait(400);
     await ev(`document.querySelector('[data-act="practice-start"][data-scenario="${scenario}"]').click()`); await wait(900);
-    const sid = await ev(`(function(){ var s = (HSFApp.getShift().stops || [])[0]; if (!s) return ''; s.flow.step = ${J(step)}; s.flow.far = ${J(step)};
+    /* wood-practice-1 (owner 2026-10-30): a Practice stop asks the wood after I'm parked, and a page past that step
+       opens only once the wood was said, as on a real stop. A stop saved on a later step has said it. */
+    const sid = await ev(`(function(){ var s = (HSFApp.getShift().stops || [])[0]; if (!s) return ''; s.flow.step = ${J(step)}; s.flow.far = ${J(step)}; s.flow.woodDoor = s.flow.woodDoor || 'NORMAL';
       location.hash = '#/stop/' + s.id; HSFApp.render(); return s.id; })()`);
     if (!sid) return { text: '', hash: 'NO_STOP' };
     await wait(700);

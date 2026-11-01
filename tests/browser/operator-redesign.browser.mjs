@@ -351,7 +351,8 @@ try {
   ok('  I sent it records the check-in through comms', await waitFor(`document.querySelector('#todayRunPg .run[data-phase="done"]')`, 20000) &&
     /FOLLOW_UP_SENT/.test(JSON.stringify((await call('/api/operator/comms?order_id=' + lastFu)).data || {})));
   ok('  the end of the last path: You\u2019re done for today., Back to Today', (await text('#todayRunPg .run-line')) === 'You\u2019re done for today.' ||
-    /^Next: Other things/.test(await text('#todayRunPg .btn-main') || ''), await text('#todayRunPg'));
+    /* reorder-easy-1 (Lyle 10/31): Reorder texts is a TODAY path too, so when one is owed it can come next. */
+    /^Next: (Other things|Reorder texts)/.test(await text('#todayRunPg .btn-main') || ''), await text('#todayRunPg'));
 
   /* ---------------- O7 texts already sent ---------------- */
   await click('#backBtn');
