@@ -92,11 +92,12 @@ export const POLICY = {
   burn_season: ['10-15', '02-28'],
   min_days_since_delivery: 21,
   attribution_days: 45,
-  /* OWNER 2026-10-31 (reorder-easy-1): ONE FOLLOW-UP EVERY WEEK, at a good time, until they answer. Any answer (yes, no,
-     stop), an order, Doesn't want more or a stop ends them; the season's end does too. Replaces the 10/16 cadence (one
-     follow-up 10-14 days after the ask, one reminder 14-21 days after that, three texts a season). */
-  follow_up_every_days: 7,
-  max_messages_per_season: null,
+  follow_up_after_days: 10,
+  follow_up_until_days: 14,
+  /* Owner change 9: one friendly reminder 14 to 21 days after the follow-up. */
+  reminder_after_days: 14,
+  reminder_until_days: 21,
+  max_messages_per_season: 3,
   daily_batch: 25,
   daily_batch_range: [1, 200],
   offer: 'NONE'
@@ -109,49 +110,8 @@ export const HOLD = 'OWNER_HOLD';
 export const NOT_NOW = 'NOT_NOW:';
 export const notNowMark = (today) => NOT_NOW + today;
 export const notNowToday = (r, today) => !!r && r.blocker === notNowMark(today);
-/* One key per text, so a double tap records one: the ask 'repeat:<id>', the first follow-up 'repeat:<id>:follow-up' (as
-   before), the n-th weekly follow-up 'repeat:<id>:follow-up:<n>'. REMINDER_KEY is the 10/16 third text, still read. */
-export const FOLLOW_UP_KEY = (id, n = 1) => 'repeat:' + id + ':follow-up' + (Number(n) > 1 ? ':' + Number(n) : '');
+export const FOLLOW_UP_KEY = (id) => 'repeat:' + id + ':follow-up';
 export const REMINDER_KEY = (id) => 'repeat:' + id + ':reminder';
-
-/* WHAT HAS BEEN SENT FOR EACH OPPORTUNITY, from its own text records (one read for the whole list): how many follow-ups,
-   the first follow-up, the old reminder, and the last text of any kind. */
-export async function touchFacts(db) {
-  const { results = [] } = await db.prepare(
-    `SELECT idempotency_key, occurred_at FROM communication_events WHERE idempotency_key LIKE 'repeat:%'`).all().catch(() => ({ results: [] }));
-  const by = new Map();
-  for (const r of results) {
-    const m = /^repeat:([^:]+)(?::(.+))?$/.exec(String(r.idempotency_key || ''));
-    if (!m) continue;
-    const f = by.get(m[1]) || { follow_ups_sent: 0, follow_up_at: null, reminder_at: null, last_text_at: null };
-    if (m[2]) {
-      f.follow_ups_sent++;
-      if (m[2] === 'follow-up') f.follow_up_at = r.occurred_at;
-      if (m[2] === 'reminder') f.reminder_at = r.occurred_at;
-    }
-    if (!f.last_text_at || String(r.occurred_at) > String(f.last_text_at)) f.last_text_at = r.occurred_at;
-    by.set(m[1], f);
-  }
-  return by;
-}
-export const withTouchFacts = (row, facts) => ({ ...row, ...((facts && facts.get(row.id)) || { follow_ups_sent: 0, follow_up_at: null, reminder_at: null, last_text_at: null }) });
-
-/* A GOOD TIME (owner 2026-10-31): Saturday 9 to 11 AM first, Tuesday or Thursday 5 to 7 PM second, never in quiet hours.
-   From a day a text may go: that week's Saturday when it is at most two days away, else the first Tuesday or Thursday
-   that comes sooner (Thursday or Friday -> Saturday; Sunday or Monday -> Tuesday; Wednesday -> Thursday). */
-const SLOTS = { 6: { from: '09:00', to: '11:00', hours: '9 to 11 AM' }, 2: { from: '17:00', to: '19:00', hours: '5 to 7 PM' },
-  4: { from: '17:00', to: '19:00', hours: '5 to 7 PM' } };
-const DOW = (d) => new Date(String(d).slice(0, 10) + 'T12:00:00Z').getUTCDay();
-export function bestSlot(fromDay) {
-  const next = (want) => { let d = String(fromDay).slice(0, 10); for (let i = 0; i < 7 && !want(DOW(d)); i++) d = addBusinessDays(d, 1); return d; };
-  const sat = next((w) => w === 6);
-  const tt = next((w) => w === 2 || w === 4);
-  const date = businessDaysBetween(String(fromDay).slice(0, 10), sat) <= 2 || sat <= tt ? sat : tt;
-  const slot = SLOTS[DOW(date)];
-  const words = new Date(date + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric', timeZone: 'UTC' }) +
-    ', ' + slot.hours;
-  return { date, from: slot.from, to: slot.to, words };
-}
 /* The day the pre-cutover history was imported: a stored date on it is the import, not the order. */
 const IMPORT_DAY = '2026-08-29';
 
@@ -711,16 +671,13 @@ export function reminderDraftFor(o, actor) {
     ' Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you.') };
 }
 
-/* THE N-TH WEEKLY FOLLOW-UP'S WORDS: the follow-up first, the friendly reminder after that (owner words both). */
-export function weeklyDraftFor(o, actor, n = 1) {
-  return Number(n) > 1 ? reminderDraftFor(o, actor) : followUpDraftFor(o, actor);
-}
-
 /* WHAT MAY BE DRAFTED NEXT for one opportunity: the initial ask, the one follow-up, the one
    reminder, or nothing. Pure. `o` carries the row plus follow_up_at and reminder_at (from their
    communication_events rows) and current_reason (today's suppression for the phone, if any). The
    count is the rule: after three messages in a season nothing is ever drafted again. */
 export function nextMessage(o, today, policy = POLICY) {
+  const sent = (o.sent_at ? 1 : 0) + (o.follow_up_at ? 1 : 0) + (o.reminder_at ? 1 : 0);
+  if (sent >= policy.max_messages_per_season) return { kind: null, why: 'LIMIT_REACHED' };
   if (!o.sent_at) {
     return o.state === 'ELIGIBLE' || o.state === 'APPROVED' ? { kind: 'INITIAL' } : { kind: null, why: o.state };
   }
@@ -730,18 +687,21 @@ export function nextMessage(o, today, policy = POLICY) {
   if (o.current_reason && o.current_reason !== 'ASKED_THIS_SEASON') return { kind: null, why: o.current_reason };
   const sentOn = businessDate(Date.parse(o.sent_at));
   if (seasonOf(sentOn) !== seasonOf(today)) return { kind: null, why: 'SEASON_OVER' };
-  /* EVERY WEEK UNTIL THEY ANSWER (owner 2026-10-31): seven days after the last reorder text of any kind, at the next good
-     time. NOT NOW on a follow-up moves it to the next good time after that day, never sooner than the seven days. */
-  const lastIso = [o.last_text_at, o.reminder_at, o.follow_up_at, o.sent_at].filter(Boolean).sort().pop();
-  const last = businessDate(Date.parse(lastIso));
-  const due = addDays(last, policy.follow_up_every_days);
-  const nn = /^NOT_NOW:(\d{4}-\d{2}-\d{2})$/.exec(String(o.blocker || ''));
-  const from = nn && addDays(nn[1], 1) > due ? addDays(nn[1], 1) : due;
-  const slot = bestSlot(from);
-  if (seasonOf(slot.date) !== seasonOf(sentOn)) return { kind: null, why: 'SEASON_OVER' };
-  const number = Number(o.follow_ups_sent || 0) + 1;
-  if (today < slot.date) return { kind: null, why: 'NOT_YET', opens_on: slot.date, best: slot, number, due_on: due };
-  return { kind: 'FOLLOW_UP', opens_on: slot.date, closes_on: null, best: slot, number, due_on: due };
+  if (!o.follow_up_at) {
+    const d = daysBetween(sentOn, today);
+    const opens = addDays(sentOn, policy.follow_up_after_days), closes = addDays(sentOn, policy.follow_up_until_days);
+    if (d < policy.follow_up_after_days) return { kind: null, why: 'NOT_YET', opens_on: opens, closes_on: closes };
+    if (d > policy.follow_up_until_days) return { kind: null, why: 'FOLLOW_UP_WINDOW_PASSED' };
+    return { kind: 'FOLLOW_UP', opens_on: opens, closes_on: closes };
+  }
+  /* The reminder: 14 to 21 days after the follow-up went, still no reply and no order. */
+  const fuOn = businessDate(Date.parse(o.follow_up_at));
+  if (seasonOf(fuOn) !== seasonOf(today)) return { kind: null, why: 'SEASON_OVER' };
+  const d = daysBetween(fuOn, today);
+  const opens = addDays(fuOn, policy.reminder_after_days), closes = addDays(fuOn, policy.reminder_until_days);
+  if (d < policy.reminder_after_days) return { kind: null, why: 'NOT_YET', opens_on: opens, closes_on: closes };
+  if (d > policy.reminder_until_days) return { kind: null, why: 'REMINDER_WINDOW_PASSED' };
+  return { kind: 'REMINDER', opens_on: opens, closes_on: closes };
 }
 
 /* Rows a person has not acted on yet. HOLD is an ELIGIBLE row the owner parked (blocker). */
@@ -849,7 +809,6 @@ export async function measurement(db, season) {
   const { results = [] } = await db.prepare(
     `SELECT r.id, r.state, r.evidence, r.trigger_model, r.suppress_reason, r.blocker, r.created_at AS eligible_at,
             r.approved_at, r.sent_at, f.occurred_at AS follow_up_at, m.occurred_at AS reminder_at, r.response, r.response_at,
-            (SELECT COUNT(*) FROM communication_events c WHERE c.idempotency_key LIKE 'repeat:' || r.id || ':%') AS touches_n,
             r.converted_order_id, r.converted_at, r.converted_package, r.converted_revenue_cents,
             o.order_status AS converted_status,
             (SELECT MAX(rr.route_date) FROM route_stops s JOIN routes rr ON rr.id = s.route_id
@@ -872,7 +831,7 @@ export async function measurement(db, season) {
       on_hold: r.blocker === HOLD, suppress_reason: r.suppress_reason,
       eligible_at: r.eligible_at, approved_at: r.approved_at, sent_at: r.sent_at, follow_up_at: r.follow_up_at,
       reminder_at: r.reminder_at,
-      messages_sent: (r.sent_at ? 1 : 0) + Number(r.touches_n || 0),
+      messages_sent: (r.sent_at ? 1 : 0) + (r.follow_up_at ? 1 : 0) + (r.reminder_at ? 1 : 0),
       replied: !!(r.response && r.response !== 'NO_REPLY'), response: r.response, response_at: r.response_at,
       ordered: !!r.converted_order_id, converted_order_id: r.converted_order_id, ordered_at: r.converted_at,
       delivered: !!r.converted_order_id && (r.converted_status === 'COMPLETED' || !!deliveredOn), delivered_on: deliveredOn,
