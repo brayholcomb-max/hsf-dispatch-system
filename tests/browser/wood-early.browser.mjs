@@ -7,7 +7,7 @@
  *      route; until it is saved the phone offers its own owner number ("Call the owner").
  *   2. "The piece count for each one is going to change": right after "I'm parked", before the door and before any
  *      count, "Which wood are you stacking?" with the load's (or the order's) wood pre-selected and one tap required.
- *      The stacking target follows it (a Junior is about 210 normal / about 180 secondary pieces).
+ *      The stacking target follows it (a Junior is about 210 normal / about 160 secondary pieces).
  *   3. A custom stop still asks after the final count and before the total, pre-selected from the door answer, and
  *      the total is that wood's curve.
  *   4. A package changed to custom at the door (even after its count) asks the same before the total.
@@ -158,8 +158,8 @@ try {
   let t = await screenText();
   ok('  "Which wood are you stacking?" and the piece count changes with it', /Which wood are you stacking\?/.test(t) &&
     /The piece count is different for each wood/.test(t), t.slice(0, 400));
-  ok('  Normal wood about 210 pieces, Secondary wood (bigger pieces) about 180, never "Mexican"', /Normal wood\s*About 210 pieces/.test(t) &&
-    /Secondary wood\s*\(bigger pieces\)\s*About 180 pieces/.test(t) && !/Mexican/i.test(t), t.slice(0, 500));
+  ok('  Normal wood about 210 pieces, Secondary wood (bigger pieces) about 160, never "Mexican"', /Normal wood\s*About 210 pieces/.test(t) &&
+    /Secondary wood\s*\(bigger pieces\)\s*About 160 pieces/.test(t) && !/Mexican/i.test(t), t.slice(0, 500));
   eq('  the order\'s wood (normal) pre-selected, he must tap', await js(`(function(){ var b = document.querySelector('[data-act="rd-wood-door"].btn--primary');
     return b ? b.getAttribute('data-v') + (b.querySelector('[data-wood-preselected]') ? '+' : '') : ''; })()`), 'NORMAL+');
   ok('  no main button: nothing goes on until he taps a wood', !(await js(`!!document.querySelector('#actionbar .rd-main')`)));
@@ -200,8 +200,8 @@ try {
   eq('the door pages said, he is at Stack and count', await toCount(JUNIOR_ORDER), 'OK');
   await sleep(700);
   t = await screenText();
-  ok('  "This trip: 1 Junior · Secondary wood · about 180 pieces"', /This trip: 1 Junior · Secondary wood · about 180 pieces\./.test(t), t.slice(0, 300));
-  eq('  the counter says "0 of 180"', String(await js(`((document.querySelector('[data-of]') || {}).textContent || '')`)), '0 of 180');
+  ok('  "This trip: 1 Junior · Secondary wood · about 160 pieces"', /This trip: 1 Junior · Secondary wood · about 160 pieces\./.test(t), t.slice(0, 300));
+  eq('  the counter says "0 of 160"', String(await js(`((document.querySelector('[data-of]') || {}).textContent || '')`)), '0 of 160');
   ok('  no wood question here (it was asked at the door), never "Mexican"', !/Which wood/.test(t) && !/Mexican/i.test(t));
   await setCount(JUNIOR_ORDER, 182); await sleep(400);
   await chrome.screenshot('woodearly-02-stacking-secondary-390');
@@ -230,7 +230,7 @@ try {
   await sleep(700);
   t = await screenText();
   ok('  the door asks the wood; a custom order shows what a Junior is in each', /Which wood are you stacking\?/.test(t) &&
-    /A Junior is about 210 pieces/.test(t) && /A Junior is about 180 pieces/.test(t), t.slice(0, 400));
+    /A Junior is about 210 pieces/.test(t) && /A Junior is about 160 pieces/.test(t), t.slice(0, 400));
   eq('he taps Secondary wood', await click('[data-act="rd-wood-door"][data-v="MEXICAN"]'), 'OK');
   await sleep(500);
   eq('at the count', await toCount(CUSTOM_ORDER), 'OK');

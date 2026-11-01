@@ -161,8 +161,12 @@
    customer's photos deleted once he is off the route). A note or placement Lyle changed after the route was sent is
    shown labelled "Updated note from HSF". (v102-v105 are rc-1102's: text-links-1, referral-any-1, driver-ashcroft-1,
    wood-practice-1.)
+   v107: 4.29.1 - wood-160-1 (owner Sun 2026-11-01: a secondary-wood Junior is 160 pieces, not 180; Sophomore 60 and
+   Freshman 20 unchanged; prices unchanged). sop-data.js WOOD_COUNT_DEFAULTS is Secondary 160 / 60 / 20, the server's
+   DEFAULT_WOOD_COUNTS and standards rev 7, so Practice and the Help custom counter say "about 160 pieces" when no route
+   on the phone brought its revision. A real stop still counts and prices from its own stamped revision.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v106';
+self.HSF_CACHE = 'hsf-driver-v107';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

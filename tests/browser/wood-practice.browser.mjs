@@ -5,10 +5,10 @@
  * woodPricing, so the real stop's wood steps (wood-early-1, pay-wood-1) never applied. This suite holds, at 390 px:
  *
  *   1. Practice, custom order: after I'm parked, "Which wood are you stacking?" with both choices, "A Junior is about
- *      210 / 180 pieces", the Call hint; after the final count "Which wood did you stack?" pre-selected from the door
- *      answer; the total is the secondary curve (180 pieces = a Junior's price), "Priced at the secondary wood rate."
+ *      210 / 160 pieces", the Call hint; after the final count "Which wood did you stack?" pre-selected from the door
+ *      answer; the total is the secondary curve (160 pieces = a Junior's price), "Priced at the secondary wood rate."
  *   2. Help, Order calculator: the same two buttons and the Call hint; no total until a wood is tapped; Secondary makes
- *      180 pieces a Junior's price, Normal prices the same count lower; the package list follows the wood.
+ *      160 pieces a Junior's price, Normal prices the same count lower; the package list follows the wood.
  *   3. Nothing sideways at 390, and never "Mexican" on screen.
  *
  * Screenshots (made-up names) go to tests/browser/artifacts/: woodpractice-01-door-390, woodpractice-02-custom-ask-390,
@@ -29,7 +29,8 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
 }
 /* The phone's own packages and the built-in secondary counts (sop-data.js), as phoneWoodPricing builds them. */
 const PK = { FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } };
-const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } } };
+/* wood-160-1 (owner 2026-11-01, rev 7): the secondary Junior is 160 (was 180). */
+const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } } };
 const cents = (n, w) => Pricing.customTotalCents(n, Pricing.packagesForWood(PK, WC, w));
 const dollars = (c) => '$' + (c / 100).toFixed(2);
 
@@ -65,7 +66,7 @@ try {
   eq('  "Which wood are you stacking?" (the real stop\'s page)', await h1(), 'Which wood are you stacking?');
   let c = await choiceOf('door');
   eq('  both choices, Normal pre-selected, what a Junior is in each, the Call hint', c,
-    { lit: 'NORMAL', v: ['NORMAL', 'MEXICAN'], pieces: ['A Junior is about 210 pieces', 'A Junior is about 180 pieces'], help: true });
+    { lit: 'NORMAL', v: ['NORMAL', 'MEXICAN'], pieces: ['A Junior is about 210 pieces', 'A Junior is about 160 pieces'], help: true });
   let t = await text();
   ok('  "Secondary wood (bigger pieces)", "Not sure which wood?", never "Mexican"', /Secondary wood/.test(t) && /bigger pieces/.test(t) &&
     /Not sure which wood\? Call/.test(t) && !/Mexican/i.test(t), t.slice(0, 500));
@@ -74,9 +75,9 @@ try {
   eq('he taps Secondary wood', await click('[data-act="rd-wood-door"][data-v="MEXICAN"]'), 'OK'); await wait(500);
   eq('  then the door', await h1(), 'Walk to the door');
   await js(`(function(){ var s = HSFApp.getShift().stops[0]; s.flow.present = true; ['placement','agenda','moisture'].forEach(function (k) { s.flow.checks[k] = true; });
-    s.flow.agendaSaid = 'YES'; s.flow.step = 'count'; s.flow.countDraft = { 0: '180' }; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(500);
+    s.flow.agendaSaid = 'YES'; s.flow.step = 'count'; s.flow.countDraft = { 0: '160' }; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(500);
   ok('  the door answer is kept on the practice stop', (await stop()).flow.woodDoor === 'MEXICAN');
-  eq('he taps Customer said stop: 180 stacked', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK'); await wait(600);
+  eq('he taps Customer said stop: 160 stacked', await click('#actionbar [data-act="rd-count-done"][data-v="CUSTOMER_SAID_STOP"]'), 'OK'); await wait(600);
   t = await text();
   ok('  "Which wood did you stack?" before any total, "At the door you said secondary wood."', /Which wood did you stack\?/.test(t) &&
     /At the door you said secondary wood\./.test(t) && !/\$\d/.test(t) && !/Mexican/i.test(t), t.slice(0, 500));
@@ -87,19 +88,19 @@ try {
   eq('  the practice stop is final in secondary wood', [st.flow.customFinal, st.woodType], [true, 'MEXICAN']);
   await js(`(function(){ var s = HSFApp.getShift().stops[0]; ['cleanup','photo','shown'].forEach(function (k) { s.flow.checks[k] = true; }); s.flow.photoSent = true;
     s.flow.visual = { 0: 'MATCHES' }; s.flow.step = 'payment'; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(600);
-  eq('  the total is 180 pieces on the secondary curve (a Junior\'s price)', String(await js(`((document.querySelector('.rd-money') || {}).textContent || '').trim()`)), dollars(cents(180, 'MEXICAN')));
-  eq('  "Priced at the secondary wood rate."', String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)), '180 pieces. Priced at the secondary wood rate.');
+  eq('  the total is 160 pieces on the secondary curve (a Junior\'s price)', String(await js(`((document.querySelector('.rd-money') || {}).textContent || '').trim()`)), dollars(cents(160, 'MEXICAN')));
+  eq('  "Priced at the secondary wood rate."', String(await js(`((document.querySelector('[data-pay-wood]') || {}).textContent || '')`)), '160 pieces. Priced at the secondary wood rate.');
   await js(`(function(){ location.hash = '#/practice'; HSFApp.render(); return 1; })()`); await wait(400);
   await click('[data-act="practice-exit"]'); await wait(600);
 
   console.log('\n== 2. Help, Order calculator: the wood, then the total ==');
   await js(`(function(){ location.hash = '#/help'; HSFApp.render(); return 1; })()`); await wait(500);
   eq('Help has the Order calculator', await click('[data-act="goto-calculator"]'), 'OK'); await wait(500);
-  await js(`(function(){ var sh = HSFApp.getShift(); sh.calcLoads = [180]; sh.calcAdj = 0; sh.calcWood = ''; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
+  await js(`(function(){ var sh = HSFApp.getShift(); sh.calcLoads = [160]; sh.calcAdj = 0; sh.calcWood = ''; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   ok('  "Which wood are you stacking?" on the counter', /Which wood are you stacking\?/i.test(await text()));
   c = await choiceOf('calc');
   eq('  both choices, neither lit until he taps, what a Junior is in each, the Call hint', c,
-    { lit: '', v: ['NORMAL', 'MEXICAN'], pieces: ['A Junior is about 210 pieces', 'A Junior is about 180 pieces'], help: true });
+    { lit: '', v: ['NORMAL', 'MEXICAN'], pieces: ['A Junior is about 210 pieces', 'A Junior is about 160 pieces'], help: true });
   t = await text();
   ok('  no total until a wood is tapped', /Tap the wood you are stacking to see the total\./.test(t) && !/Current total/i.test(t), t.slice(0, 800));
   ok('  nothing sideways at 390, never "Mexican"', !(await sideways()) && !/Mexican/i.test(t));
@@ -107,15 +108,15 @@ try {
   eq('he taps Secondary wood', await click('[data-act="calc-wood"][data-v="MEXICAN"]'), 'OK'); await wait(500);
   eq('  it is kept on the shift', await js(`HSFApp.getShift().calcWood`), 'MEXICAN');
   t = await text();
-  ok('  180 secondary pieces = ' + dollars(cents(180, 'MEXICAN')) + ', "Secondary wood · 180 pieces is a Junior"',
-    /Current total/i.test(t) && t.indexOf(dollars(cents(180, 'MEXICAN'))) !== -1 && /Secondary wood · 180 pieces is a Junior/i.test(t), t.slice(-1500));
-  ok('  the package list follows the wood (Sophomore 60, Junior 180)', /Current package pricing · Secondary wood/i.test(t) && /60 pieces/.test(t) && /180 pieces/.test(t));
+  ok('  160 secondary pieces = ' + dollars(cents(160, 'MEXICAN')) + ', "Secondary wood · 160 pieces is a Junior"',
+    /Current total/i.test(t) && t.indexOf(dollars(cents(160, 'MEXICAN'))) !== -1 && /Secondary wood · 160 pieces is a Junior/i.test(t), t.slice(-1500));
+  ok('  the package list follows the wood (Sophomore 60, Junior 160)', /Current package pricing · Secondary wood/i.test(t) && /60 pieces/.test(t) && /160 pieces/.test(t));
   eq('  Secondary is the lit choice now', await attr('[data-wood-choice="calc"]', 'data-wood-lit'), 'MEXICAN');
   await chrome.screenshot('woodpractice-04-calc-secondary-390');
   eq('he taps Normal wood', await click('[data-act="calc-wood"][data-v="NORMAL"]'), 'OK'); await wait(500);
   t = await text();
-  ok('  the same 180 pieces in normal wood = ' + dollars(cents(180, 'NORMAL')) + ', less than a Junior', cents(180, 'NORMAL') < cents(180, 'MEXICAN') &&
-    t.indexOf(dollars(cents(180, 'NORMAL'))) !== -1 && /Normal wood · 210 pieces is a Junior/i.test(t), t.slice(-1500));
+  ok('  the same 160 pieces in normal wood = ' + dollars(cents(160, 'NORMAL')) + ', less than a Junior', cents(160, 'NORMAL') < cents(160, 'MEXICAN') &&
+    t.indexOf(dollars(cents(160, 'NORMAL'))) !== -1 && /Normal wood · 210 pieces is a Junior/i.test(t), t.slice(-1500));
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

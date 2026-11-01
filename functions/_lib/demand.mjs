@@ -94,7 +94,7 @@ export async function scheduledDemand(db, { fromDate, days = 28 } = {}) {
   ).bind(start, end).all();
 
   const standards = await activeStandards(db);
-  /* Each order in its own wood (wood-type-1): a Mexican custom order is pieces / 180 of a Junior. */
+  /* Each order in its own wood (wood-type-1): a Mexican custom order is pieces / 160 of a Junior (rev 7). */
   const wood = await woodContext(db);
   const byDay = new Map();
 

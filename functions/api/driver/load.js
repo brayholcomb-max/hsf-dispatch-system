@@ -532,7 +532,7 @@ export const onRequestPost = handler(async (context) => {
     } catch (e) { barnEventJson = null; }
   }
   /* A COUNT LOAD'S TARGET IN THE WOOD HE LOADED (wood-at-barn-1). The approved target was worked out in the
-     office's wood: 221 for a normal Junior, 189 for a Mexican one. Kept on the WOOD_LOADED row, so the
+     office's wood: 221 for a normal Junior, 168 for a Mexican one (rev 7's 160; 189 on rev 6's 180). Kept on the WOOD_LOADED row, so the
      barn-count learning judges what he counted against the wood that was really on the truck. */
   let woodTarget = null;
   if (event === 'WOOD_LOADED') {
@@ -676,7 +676,7 @@ export const onRequestPost = handler(async (context) => {
       }
       const went = onLoad.filter((r) => !named.has(r.id)).map((r) => {
         const lines = lineRows.get(r.order_id);
-        /* In the stop's wood (wood-type-1): a Mexican Junior that went on is 180 pieces, not 210. */
+        /* In the stop's wood (wood-type-1): a Mexican Junior that went on is its revision's count (160 on rev 7), not 210. */
         const pieces = std ? piecesFor({ items: lines && lines.length ? lines : null,
           package: r.package, custom_pieces: r.custom_pieces }, forWood(std, r.wood_type)) : null;
         return { id: r.id, je: Number(r.load_je) || 0, pieces: pieces === undefined ? null : pieces };
