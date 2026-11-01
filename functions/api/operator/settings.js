@@ -14,6 +14,7 @@ import { nowIso, audit } from '../../_lib/db.mjs';
 import { PAY_START_BASES } from '../../_lib/shift-evidence.mjs';
 import { validBatchSize } from '../../_lib/repeat-revenue.mjs';
 import { BARN_DEFAULTS, validateBarnSetting } from '../../_lib/barn-settings.mjs';
+import { DEFAULT_WEIGHTS as SCORECARD_WEIGHTS, weightProblem } from '../../_lib/driver-scorecard.mjs';
 
 const DEFAULTS = {
   communications: {
@@ -60,7 +61,11 @@ const DEFAULTS = {
   /* THE BARN (planner-fit-1, owner 2026-10-24: "The barn can handle two at a time to load up"). How many trucks load
      at once (1-4, default 2) and the time every truck is back at the barn (15:00-22:00, default 19:00, the 7 PM rule).
      Every planner reads these through loadInputs(); see _lib/barn-settings.mjs. */
-  barn: { ...BARN_DEFAULTS }
+  barn: { ...BARN_DEFAULTS },
+  /* THE DRIVER SCORECARD'S WEIGHTS (driver-scorecard-1, owner 2026-11-01). How much each category counts in a driver's
+     composite on "Drivers: who's best": whole numbers 0-100 (they need not add to 100; the composite divides by their sum).
+     All four at zero reads as the defaults. See _lib/driver-scorecard.mjs. */
+  scorecard: { ...SCORECARD_WEIGHTS }
 };
 
 const NUMERIC = { ack_due_hours: [1, 72] };
@@ -151,6 +156,10 @@ export const onRequestPost = handler(async (context) => {
       const v2 = validateBarnSetting(k, v);
       if (!v2.ok) return badRequest(v2.says);
       merged[k] = v2.value;
+    } else if (key === 'scorecard') {
+      const why = weightProblem(k, v);
+      if (why) return badRequest(why);
+      merged[k] = Number(v);
     } else if (k === 'day_before_send_by') {
       if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
       merged[k] = String(v);

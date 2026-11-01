@@ -50,7 +50,7 @@ import { businessToday, businessDate, businessMinutes, businessDayOf, addDays } 
 import { loadEventRouteSql, loadEventDaySql } from './day-association.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { getStandardsByRev, forWood } from './standards.mjs';
-import { juniorEquivalent } from './optimizer/adapter.mjs';
+import { juniorEquivalent, serviceMinutesForItems, defaultAssumptions } from './optimizer/adapter.mjs';
 import { acceptedSurchargeCents, isComplimentary } from './price-truth.mjs';
 import { PLAUSIBLE } from './learning.mjs';
 import { CUSTOM_COUNT_DEVIATION } from './custom-count-review.mjs';
@@ -69,6 +69,7 @@ export const DRIVE_PLAUSIBLE = { min: 1, max: 180 };
 const ARRIVAL_EVENTS = ['PARKED', 'ARRIVED'];
 const DONE_EVENTS = ['COMPLETE', 'DELIVERED'];
 const NON_WORK = ['CANCELLATION', 'ORDER_CHANGE'];
+const ASSUMPTIONS = defaultAssumptions();
 
 export const RANK_FORMULA = 'Each driver with at least ' + RANK_MIN_DELIVERIES + ' deliveries gets a place (1 = best) on four ' +
   'measures: profit per hour (counts twice), on-time %, reviews per delivery, and problems per delivery (fewer is better). ' +
@@ -383,7 +384,28 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
   const windows = windowsFor({ from, to, now });
   const lo = windows.reduce((m, w) => (w.from < m ? w.from : m), windows[0].from);
   const hi = windows.reduce((m, w) => (w.to > m ? w.to : m), windows[0].to);
+  const { ctx, rate } = await driverFacts(db, { lo, hi, today, concurrency });
+  const out = windows.map((w) => windowAnswer(w, ctx));
+  const dayRows = daysAnswer(ctx, windows[0].from, windows[0].to);
 
+  return {
+    generated_at: new Date(now).toISOString(),
+    today,
+    from: windows[0].from, to: windows[0].to,
+    windows: out,
+    days: dayRows,
+    assumptions: { wood_cents_per_je: WOOD_CENTS_PER_JE, wood_basis: WOOD_BASIS, hourly_cents: rate,
+      season_starts: SEASON_START_MMDD, rank_min_deliveries: RANK_MIN_DELIVERIES },
+    rank_formula: RANK_FORMULA,
+    definitions: DEFINITIONS,
+    discipline: 'Read from records only. Nothing here is entered by a driver, nothing is written, and an UNKNOWN is never a zero.'
+  };
+}
+
+/* ------------------------------------------------------------------ THE FACTS, ONCE (driver-scorecard-1)
+   Everything a stop, a load and a driver-day can say, between lo and hi. driverStats and the driver scorecard
+   (driver-scorecard.mjs) both read these, so the two screens can never disagree about what a driver did. */
+export async function driverFacts(db, { lo, hi, today, concurrency = 6 }) {
   const [routes, stops, stopEvents, loadEvents, activity, snapshots, reviews, reviewBonuses, recoveries, deviations,
     availability, workOnly, payByDate, referralRows, rate, reviewDates] = await Promise.all([
     readRoutes(db, lo, hi), readStops(db, lo, hi), readStopEvents(db, lo, hi), readLoadEvents(db, lo, hi),
@@ -428,6 +450,7 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
     const parked = first(['PARKED']), arrived = first(['ARRIVED']);
     const arrivalAt = parked || arrived;
     const completeAt = first(['COMPLETE']) || first(['DELIVERED']);
+    const lastComplete = (() => { const c = evs.filter((x) => x.event_type === 'COMPLETE'); return c.length ? c[c.length - 1].at : null; })();
     const startedAt = (() => {
       const a = ms(arrivalAt);
       const c = evs.filter((x) => x.event_type === 'STARTED_DRIVING' && (a === null || ms(x.at) <= a));
@@ -437,6 +460,8 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
     const f = { stop_id: s.id, route_id: s.route_id, order_id: s.order_id, date: rt.route_date, driver_id: rt.driver_id,
       customer_name: s.customer_name, status: s.status, complete, load_index: Number(s.load_index) || 1 };
     f.has_work_event = evs.some((x) => !NON_WORK.includes(x.event_type));
+    /* The raw taps the driver scorecard judges for itself (driver-scorecard-1): first PARKED, last COMPLETE. */
+    f.parked_at = parked; f.complete_last_at = lastComplete;
     f.arrived = !!arrivalAt;
     f.unfinished = !complete && s.status !== 'CANCELED' && evs.some((x) => ARRIVAL_EVENTS.includes(x.event_type)) && rt.route_date < today;
     if (complete) {
@@ -458,6 +483,14 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
       const svc = parked ? minutesBetween(parked, completeAt) : minutesBetween(arrived, completeAt);
       f.service_minutes = svc;
       f.service_ok = svc !== null && svc >= PLAUSIBLE.SERVICE_MINUTES.min && svc <= PLAUSIBLE.SERVICE_MINUTES.max;
+      /* What the planner expected the driveway to take (plan-actuals' model, in the standards the stop was frozen at), so
+         actual against planned can be read per driver (driver-scorecard-1). Null when the stop carries no item lines. */
+      const snapP = safeJson(s.operational_snapshot_json, {}) || {};
+      const linesP = Array.isArray(snapP.items) && snapP.items.length ? snapP.items : (snapP.pkg ? [{ package: snapP.pkg, quantity: 1 }] : []);
+      let plannedSvc = null;
+      try { plannedSvc = linesP.length ? serviceMinutesForItems(linesP, snapP.service, ASSUMPTIONS, await stdFor(s.standards_rev)) : null; }
+      catch { plannedSvc = null; }
+      f.planned_service_minutes = Number(plannedSvc) > 0 ? r1(Number(plannedSvc)) : null;
       const drive = minutesBetween(startedAt, arrivalAt);
       f.drive_minutes = drive;
       f.drive_ok = drive !== null && drive >= DRIVE_PLAUSIBLE.min && drive <= DRIVE_PLAUSIBLE.max;
@@ -471,15 +504,17 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
       f.pay_short = owes && !f.written_off && method && method !== 'UNPAID' && f.reported_cents !== null && f.reported_cents !== undefined &&
         Number(f.reported_cents) < Number(f.expected_cents);
       /* Reviews: confident, dated on or after this delivery (an older review cannot be about it). */
-      f.reviews = 0; f.five_star = 0; f.reviews_undated = 0; f.reviews_older = 0;
+      f.reviews = 0; f.five_star = 0; f.reviews_undated = 0; f.five_star_undated = 0; f.reviews_older = 0;
+      /* A review with no rating (the sheet-imported ones) is five stars: every HSF Google review is (owner; scorecard 11/1). */
+      const fiveStar = (rv) => rv.rating === null || rv.rating === undefined || rv.rating === '' || Number(rv.rating) === 5;
       for (const rv of reviewsByStop.get(s.id) || []) {
         if (matchTier(rv) !== TIER.CONFIDENT) continue;
         const day = String(rv.review_date_basis || '').toUpperCase() === 'REAL' ? businessDayOf(rv.review_date) : null;
-        if (!day) { f.reviews_undated += 1; continue; }
+        if (!day) { f.reviews_undated += 1; if (fiveStar(rv)) f.five_star_undated += 1; continue; }
         const slack = Number((safeJson(rv.raw_json, {}) || {}).date_precision_days) || 0;
         if (addDays(day, slack) < rt.route_date) { f.reviews_older += 1; continue; }
         f.reviews += 1;
-        if (Number(rv.rating) === 5) f.five_star += 1;
+        if (fiveStar(rv)) f.five_star += 1;
       }
       f.customer_issues = recoveryOrders.get(s.order_id) || 0;
       f.count_deviation = deviationStops.has(s.id);
@@ -555,6 +590,7 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
         d.minutes = Number(mins);
         d.labor_cents = Number(p.labor_cents) + Number(p.adjustment_cents || 0);
         d.pay_basis = p.pay_basis;
+        d.start_used = (p.hours && p.hours.start_used) || null;
       } else {
         d.hours_why = (p.hours && p.hours.why) || 'No paid hours can be derived for this day.';
       }
@@ -594,22 +630,8 @@ export async function driverStats(db, { from = null, to = null, now = Date.now()
     noShows.push({ driver_id: rt.driver_id, date: rt.route_date, route_id: rt.id, stops: ss.length });
   }
 
-  const ctx = { stopFacts, loadFacts, dd, avail, noShows, driverName, reviewDates };
-  const out = windows.map((w) => windowAnswer(w, ctx));
-  const dayRows = daysAnswer(ctx, windows[0].from, windows[0].to);
-
-  return {
-    generated_at: new Date(now).toISOString(),
-    today,
-    from: windows[0].from, to: windows[0].to,
-    windows: out,
-    days: dayRows,
-    assumptions: { wood_cents_per_je: WOOD_CENTS_PER_JE, wood_basis: WOOD_BASIS, hourly_cents: rate,
-      season_starts: SEASON_START_MMDD, rank_min_deliveries: RANK_MIN_DELIVERIES },
-    rank_formula: RANK_FORMULA,
-    definitions: DEFINITIONS,
-    discipline: 'Read from records only. Nothing here is entered by a driver, nothing is written, and an UNKNOWN is never a zero.'
-  };
+  const ctx = { stopFacts, loadFacts, dd, avail, noShows, driverName, reviewDates, routes, referralRows, availability };
+  return { ctx, rate };
 }
 
 /* ------------------------------------------------------------------ ONE WINDOW: per driver, ranked */

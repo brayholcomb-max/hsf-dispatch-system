@@ -34,7 +34,7 @@
 import { customerAmountSql } from './price-truth.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
-import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT }
+import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT, basisOfRecord }
   from './shift-evidence.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
@@ -390,7 +390,10 @@ export function hoursState(r, rate, policy = null) {
   const hourly = Number(rate || 0) || null;
   if (r.minutes !== null && r.minutes !== undefined) {
     const minutes = Number(r.minutes);
-    return { minutes, basis: r.work_source === 'MANUAL_CONFIRMED' ? 'STATED' : 'RECORDED',
+    /* Which clock started the pay, when the record says (driver-scorecard-1 labels it): TOLD_BARN_TIME, BARN_ARRIVAL or
+       ROUTE_DEPARTURE from the record's PAY START note; null for a record that does not say. */
+    const said = /^PAY START: /.test(String(r.work_notes || '')) ? basisOfRecord(r.work_notes) : null;
+    return { minutes, basis: r.work_source === 'MANUAL_CONFIRMED' ? 'STATED' : 'RECORDED', start_used: said,
       needs_review: false, why: null,
       labor_cents: hourly ? Math.round((minutes / 60) * hourly) : null, hourly_cents: hourly };
   }
@@ -400,7 +403,7 @@ export function hoursState(r, rate, policy = null) {
   if (r.closed_at && Number(r.recorded_late) !== 1 && start.at) {
     const derived = minutesFrom({ startAt: start.at, endAt: r.closed_at });
     if (derived !== null && derived >= MIN_CREDIBLE_MINUTES) {
-      return { minutes: derived, basis: 'DERIVED', needs_review: false, why: null,
+      return { minutes: derived, basis: 'DERIVED', start_used: start.used || null, needs_review: false, why: null,
         labor_cents: hourly ? Math.round((derived / 60) * hourly) : null, hourly_cents: hourly };
     }
   }
@@ -627,7 +630,7 @@ function payRowsQuery(db, date, dataMode, to = null) {
                 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
                 AND COALESCE(le.note, '') <> ?) AS load_arrival_at,
             dc.money_handoff,
-            w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence,
+            w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence, w.notes AS work_notes,
             c.id AS comp_id, c.owed_cents, c.paid_cents, c.payment_status, c.bonus_cents,
             c.hourly_cents, c.paid_method, c.paid_at,
             c.minutes AS comp_minutes, c.base_cents, c.bonus_reason,

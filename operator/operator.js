@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.157.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.158.0';
 
   var state = {
     screen: 'today',
@@ -3946,6 +3946,154 @@
       var box = t.parentNode && t.parentNode.querySelector('.dst-detail');
       if (box) box.hidden = !state.dstOpen[k];
       t.setAttribute('aria-expanded', state.dstOpen[k] ? 'true' : 'false');
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------- DRIVERS: WHO'S BEST (driver-scorecard-1, owner 2026-11-01) ----------
+     "Who to use first, and who might not be worth the seat", always current. Phone first: a ranked list of cards, each with
+     the full name, the tier, the composite and three numbers; a tap opens the why, what would settle it, and every measure
+     with its evidence. LOW EVIDENCE measures are shown and never scored. Inactive and out drivers sit at the bottom, greyed
+     and unranked. The only thing this page changes is the owner's weights (Settings key `scorecard`). Read from
+     GET /operator/driver-scorecard, computed fresh on every open. Reached from MORE (Drivers & trucks) and the roster. */
+  var scSeq = 0;
+  var SC_WINDOWS = [['season', 'This season'], ['90d', '90 days'], ['30d', '30 days']];
+  var SC_CATS = [['speed', 'Speed'], ['reviews', 'Reviews'], ['reliability', 'Reliability'], ['economics', 'Economics']];
+  var SC_INFO = ['days_worked', 'deliveries', 'je_delivered', 'review_count', 'pending_reviews', 'referrals', 'revenue', 'pay_cost',
+    'paid_hours', 'not_closed_on_day', 'complaints', 'truck_capacity', 'limits', 'weekday_yes', 'alerts'];
+  function scTierClass(t) {
+    return t === 'USE FIRST' ? 'scard-tier--first' : t === 'USE' ? 'scard-tier--use' : t === 'WATCH' ? 'scard-tier--watch' : 'scard-tier--dev';
+  }
+  function scMetricHtml(m) {
+    var tag = m.unknown ? '<span class="scard-tag">Unknown</span>'
+      : m.low_evidence ? '<span class="scard-tag scard-tag--low">Low evidence</span>'
+      : m.scored ? '<span class="scard-score">' + esc(String(m.score)) + '</span>'
+      : '<span class="scard-tag">Not scored</span>';
+    var more = m.unknown ? (m.why || '') : (m.n + ' ' + m.unit + (m.note ? '. ' + m.note : ''));
+    return '<div class="scard-m"><dt>' + esc(m.label) + '</dt><dd><span class="scard-mv">' + esc(m.unknown ? 'Unknown' : m.display) + '</span>' +
+      tag + '<span class="scard-why">' + esc(more) + '</span></dd></div>';
+  }
+  function scCardHtml(d, data, open) {
+    var grey = d.status !== 'ACTIVE';
+    var labels = data.info_labels || {};
+    var head = '<span class="scard-rank">' + (d.rank ? esc(String(d.rank)) : '–') + '</span>' +
+      '<span class="scard-name">' + esc(d.full_name || '') + '</span>' +
+      '<span class="scard-top">' +
+        (d.tier ? '<span class="scard-tier ' + scTierClass(d.tier) + '">' + esc(d.tier) + '</span>'
+          : '<span class="scard-tier scard-tier--grey">' + esc(d.status === 'OUT' ? 'OUT' : 'NOT ACTIVE') + '</span>') +
+        '<span class="scard-comp">' + (d.composite === null || d.composite === undefined ? '<span class="scard-k">No score yet</span>'
+          : '<strong>' + esc(String(d.composite)) + '</strong><span class="scard-k">/100</span>') + '</span>' +
+      '</span>' +
+      '<span class="scard-keys">' + (d.key_numbers || []).map(function (k) {
+        return '<span class="scard-key"><span class="scard-k">' + esc(k.label) + '</span><span class="scard-v">' + esc(k.display) + '</span></span>';
+      }).join('') + '</span>';
+    var cats = SC_CATS.map(function (c) {
+      var cat = (d.categories || {})[c[0]] || {};
+      var ms = (cat.metrics || []).map(function (k) { return d.metrics[k]; }).filter(Boolean);
+      return '<section class="scard-cat"><h4>' + esc(c[1]) + ' <span class="scard-catscore">' +
+          (cat.score === null || cat.score === undefined ? 'not scored' : esc(String(cat.score)) + '/100') +
+          ' · weight ' + esc(String(cat.weight)) + '</span></h4><dl class="scard-ms">' + ms.map(scMetricHtml).join('') + '</dl></section>';
+    }).join('');
+    var info = '<section class="scard-cat"><h4>Also worth knowing <span class="scard-catscore">not scored</span></h4><dl class="scard-ms">' +
+      SC_INFO.map(function (k) {
+        var f = (d.info || {})[k]; if (!f) return '';
+        return '<div class="scard-m"><dt>' + esc(labels[k] || k) + '</dt><dd><span class="scard-mv">' + esc(String(f.display)) + '</span>' +
+          (f.why || f.note ? '<span class="scard-why">' + esc(String(f.why || f.note)) + '</span>' : '') + '</dd></div>';
+      }).join('') + '</dl></section>';
+    return '<li class="scard' + (grey ? ' scard--grey' : '') + '" data-driver="' + esc(d.driver_id) + '" data-tier="' + esc(d.tier || d.status) + '">' +
+      '<button type="button" class="scard-toggle" data-act="scard-driver" data-id="' + esc(d.driver_id) + '" aria-expanded="' + (open ? 'true' : 'false') + '">' +
+        head + '</button>' +
+      '<div class="scard-detail"' + (open ? '' : ' hidden') + '>' +
+        '<p class="scard-line">' + esc(d.why || '') + '</p>' +
+        (d.settle ? '<p class="scard-line scard-settle">' + esc(d.settle) + '</p>' : '') +
+        cats + info + '</div></li>';
+  }
+  function scWeightsHtml(data) {
+    var w = data.weights || {};
+    return '<details class="scard-how" id="scWeights"><summary>Weights</summary>' +
+      '<p class="sub">How much each part counts in the score. Whole numbers 0 to 100; they need not add to 100.</p>' +
+      '<div class="scard-wgrid">' + SC_CATS.map(function (c) {
+        return '<label class="field scard-wfield"><span>' + esc(c[1]) + '</span><input type="number" inputmode="numeric" min="0" max="100" step="1" ' +
+          'id="scW_' + c[0] + '" value="' + esc(String(w[c[0]])) + '"></label>';
+      }).join('') + '</div>' +
+      '<div class="rowcard-actions"><button type="button" class="btn" data-act="scard-weights-save" id="scWeightsSave">SAVE WEIGHTS</button>' +
+      '<button type="button" class="btn btn--quiet" data-act="scard-weights-reset">DEFAULTS</button></div>' +
+      '<p class="sub" id="scWeightsMsg" role="status"></p></details>';
+  }
+  function scBodyHtml(data) {
+    var open = state.scOpen || {};
+    var ranked = (data.drivers || []).filter(function (d) { return d.status === 'ACTIVE'; });
+    var grey = (data.drivers || []).filter(function (d) { return d.status !== 'ACTIVE'; });
+    var crew = data.suggested_crew;
+    var crewHtml = crew && crew.drivers && crew.drivers.length ? '<section class="card scard-crew" id="scCrew"><h2>Suggested crew, ' + esc(satDateWords(crew.date)) + '</h2>' +
+        '<ol class="scard-crewlist">' + crew.drivers.map(function (c) {
+          return '<li><strong>' + esc(c.full_name) + '</strong> <span class="scard-tier ' + scTierClass(c.tier) + '">' + esc(c.tier || '') + '</span>' +
+            (c.hours ? ' <span class="sub">' + esc(c.hours) + '</span>' : '') + '</li>';
+        }).join('') + '</ol><p class="sub">' + esc(crew.note || '') + '</p></section>' : '';
+    /* The ranked list first (it is the page's answer); the crew line, the weights and the how come after it. */
+    return '<div class="dst-seg scard-seg" role="group" aria-label="Which days">' + SC_WINDOWS.map(function (x) {
+        var on = (data.window && data.window.key) === x[0];
+        return '<button type="button" class="dst-segbtn' + (on ? ' dst-segbtn--on' : '') + '" data-act="scard-window" data-id="' + x[0] + '"' +
+          ' aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(x[1]) + '</button>';
+      }).join('') + '</div>' +
+      '<section class="card" id="scRanked"><h2>Best first</h2>' +
+        (ranked.length ? '<ul class="scard-list">' + ranked.map(function (d) { return scCardHtml(d, data, !!open[d.driver_id]); }).join('') + '</ul>'
+          : '<p class="empty">No active drivers.</p>') + '</section>' +
+      crewHtml +
+      (grey.length ? '<section class="card" id="scGrey"><h2>Not ranked</h2><p class="sub">Inactive, or out (their NO answers say so).</p>' +
+        '<ul class="scard-list">' + grey.map(function (d) { return scCardHtml(d, data, !!open[d.driver_id]); }).join('') + '</ul></section>' : '') +
+      '<section class="card">' + scWeightsHtml(data) +
+        '<details class="scard-how"><summary>How the score works</summary><p>' + esc(data.how || '') + '</p>' +
+        '<p>' + esc(data.discipline || '') + '</p><p>Kept by the app from what drivers already tap, fresh every time you open it.</p></details></section>';
+  }
+  function renderScorecard(head) {
+    el('main').innerHTML = head +
+      '<div id="scBody">' + (state.scData ? scBodyHtml(state.scData) : '<section class="card"><p class="empty">Loading…</p></section>') + '</div>';
+    return loadScorecard();
+  }
+  function loadScorecard() {
+    var seq = ++scSeq;
+    var win = state.scWindow || 'season';
+    return api('/operator/driver-scorecard?window=' + encodeURIComponent(win)).then(function (d) {
+      if (seq !== scSeq || state.screen !== 'more:scorecard' || !el('scBody')) return;
+      state.scData = d;
+      el('scBody').innerHTML = scBodyHtml(d);
+      document.body.setAttribute('data-hsf-scorecard', String(Date.now()));
+    }).catch(function (e) {
+      if (seq !== scSeq || !el('scBody')) return;
+      el('scBody').innerHTML = '<section class="card"><p class="empty">Could not load the scorecard: ' + esc((e && e.message) || 'no answer') + '</p></section>';
+    });
+  }
+  function scorecardAction(act, t) {
+    var id = t.getAttribute('data-id') || '';
+    if (act === 'scard-window') { state.scWindow = id; loadScorecard(); return true; }
+    if (act === 'scard-driver') {
+      state.scOpen = state.scOpen || {};
+      state.scOpen[id] = !state.scOpen[id];
+      var box = t.parentNode && t.parentNode.querySelector('.scard-detail');
+      if (box) box.hidden = !state.scOpen[id];
+      t.setAttribute('aria-expanded', state.scOpen[id] ? 'true' : 'false');
+      return true;
+    }
+    if (act === 'scard-weights-save' || act === 'scard-weights-reset') {
+      var value = {};
+      var defs = (state.scData && state.scData.default_weights) || { speed: 25, reviews: 25, reliability: 30, economics: 20 };
+      var bad = null;
+      SC_CATS.forEach(function (c) {
+        var v = act === 'scard-weights-reset' ? defs[c[0]] : Number((el('scW_' + c[0]) || {}).value);
+        if (!(v >= 0 && v <= 100 && Math.round(v) === v)) bad = c[1] + ' must be a whole number from 0 to 100.';
+        value[c[0]] = v;
+      });
+      var msg = el('scWeightsMsg');
+      if (bad) { if (msg) msg.textContent = bad; return true; }
+      if (msg) msg.textContent = 'Saving…';
+      api('/operator/settings', { method: 'POST', body: { key: 'scorecard', value: value } }).then(function () {
+        return loadScorecard();
+      }).then(function () {
+        var d = el('scWeights'); if (d) d.open = true;
+        var m2 = el('scWeightsMsg'); if (m2) m2.textContent = 'Saved. The scores above use the new weights.';
+      }).catch(function (e) { var m3 = el('scWeightsMsg'); if (m3) m3.textContent = (e && e.message) || 'That did not save.'; });
       return true;
     }
     return false;
@@ -14170,6 +14318,7 @@
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
     if (act.indexOf('rvf-') === 0 && reviewFeedAction(act, t)) return;
     if (act.indexOf('dstats-') === 0 && driverStatsAction(act, t)) return;
+    if (act.indexOf('scard-') === 0 && scorecardAction(act, t)) return;
     /* THE MAPS (operator-map-1): a stop says its name and time; a driver brings his row up. Nothing is recorded. */
     if ((act === 'map-stop' || act === 'map-driver') && mapAction(act, t)) return;
     if ((act.indexOf('wait-') === 0 || act.indexOf('newday-') === 0) && waitAction(act, t)) return;
@@ -18061,6 +18210,7 @@
     { id: 'messages',  title: 'Customer messages', hint: 'Every text owed: day-before, follow-ups, reorders' },
     { id: 'learn',     title: 'Guided tutorial', hint: 'What each control really does' },
     { id: 'standards', title: 'Package & pricing', hint: 'One save updates everything' },
+    { id: 'scorecard', title: 'Drivers: who\u2019s best', hint: 'Who to use first, from what each driver did' },
     { id: 'preferred', title: 'Preferred drivers', hint: 'Who gets asked first' },
     { id: 'reviews',   title: 'Reviews', hint: 'Google reviews and $5 credits' },
     { id: 'photos',    title: 'Completion photos', hint: 'What drivers recorded' },
@@ -18162,7 +18312,7 @@
     { title: 'If the app is not there', ids: ['packet'] },
     { title: 'Customers', ids: ['messages'] },
     { title: 'This phone', ids: ['notifs'] },
-    { title: 'Drivers & trucks', ids: ['drivers', 'avail', 'preferred', 'photos', 'preview'] },
+    { title: 'Drivers & trucks', ids: ['scorecard', 'drivers', 'avail', 'preferred', 'photos', 'preview'] },
     { title: 'Prices', ids: ['standards'] },
     { title: 'Data & backup', ids: ['manualday', 'databackup', 'learning', 'sources', 'reviews', 'problems', 'data'] },
     /* DELIBERATELY NOT ON TODAY. A diagnostic is something you go and find
@@ -20460,8 +20610,13 @@
       el('main').innerHTML = head + '<div id="learnBody"><p class="empty">Loading…</p></div>';
       return loadLearn();
     }
+    if (which === 'scorecard') return renderScorecard(head);
     if (which === 'drivers') {
-      el('main').innerHTML = head + '<section class="card"><div id="rosterBody"><p class="empty">Loading…</p></div></section>';
+      el('main').innerHTML = head +
+        /* DRIVERS: WHO'S BEST (driver-scorecard-1), one tap from the roster. */
+        '<div class="card lrows scard-link"><button type="button" class="lrow lrow--tap" data-act="more-open" data-id="scorecard" id="rosterScorecard">' +
+          '<span class="lrow-l lrow-l--ink">Drivers: who\u2019s best</span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
+        '<section class="card"><div id="rosterBody"><p class="empty">Loading…</p></div></section>';
       return loadRoster();
     }
     if (which === 'preferred') {
