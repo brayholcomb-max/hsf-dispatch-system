@@ -136,8 +136,15 @@
    for cash first. Venmo or Zelle only if they have no cash."; the door agenda adds "We prefer cash."; the ETA text says
    "We prefer cash, paid to me once it's delivered." (no Zelle line); the thank-you names Zelle only when they did not
    pay; the reviewed thank-you no longer carries Zelle; the Zelle code screen no longer says "NOT our phone number".
+   v106: 4.29.0 - order-photos-1 (owner, asked for a while; Carbridge 10/31, Kenmore 11/1). The customer's photos of where
+   the wood goes (the spot, the rack, the gate), attached to the order by the Operator, show on the stop next to the
+   note (Drive there, Placement, the night-before order, nobody home), tap for full screen with the caption. They come
+   with the route, also after it was sent, and are saved on the phone ("hsf-order-photos", kept across updates, a
+   customer's photos deleted once he is off the route). A note or placement Lyle changed after the route was sent is
+   shown labelled "Updated note from HSF". (v102-v105 are rc-1102's: text-links-1, referral-any-1, driver-ashcroft-1,
+   wood-practice-1.)
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v101';
+self.HSF_CACHE = 'hsf-driver-v106';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

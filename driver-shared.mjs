@@ -17,6 +17,7 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
+  refreshStopLive, fetchOrderPhoto,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
   fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck
 } from './driver-sync.mjs';
@@ -669,6 +670,13 @@ function unpair() {
   saveEndpoint('');
   alerts.verified = false;
   try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(DRIVER_KEY); } catch {}
+  /* His customers' photos go with him (order-photos-1): the next driver on this phone never sees them. */
+  try {
+    for (const u of photoObjectUrls.values()) { try { URL.revokeObjectURL(u); } catch {} }
+    photoObjectUrls.clear();
+    photoState.expected = 0; photoState.saved = 0; photoState.missing = [];
+    if (typeof caches !== 'undefined' && caches.delete) caches.delete(PHOTO_CACHE).catch(() => {});
+  } catch { /* never block a switch on this */ }
   /* THE QUEUE BELONGS TO THE DRIVER WHO MADE IT.
 
      Corrections waiting to go up are that driver's work against that driver's
@@ -1299,16 +1307,24 @@ function systemReadinessChecks(date, cache) {
     const routeOk = !!(r.routeId && stopCount > 0 && (!date || !r.date || String(r.date) === String(date)));
     const swSupported = typeof navigator !== 'undefined' && !!navigator.serviceWorker;
     const mediaOk = !!(cache && cache.complete && (cache.controlling || !swSupported));
+    /* The customers' own photos of where the wood goes (order-photos-1), saved on the phone by cacheOrderPhotos. */
+    const photosShort = Math.max(0, Number(photoState.expected || 0) - Number(photoState.saved || 0));
+    const photosOk = photosShort === 0;
     out.OFFLINE_MEDIA = {
-      ok: routeOk && mediaOk,
+      ok: routeOk && mediaOk && photosOk,
       route_ok: routeOk,
       media_ok: mediaOk,
+      photos_ok: photosOk,
+      photos_expected: Number(photoState.expected || 0),
+      photos_saved: Number(photoState.saved || 0),
       says: !routeOk ? 'The route has not downloaded to this phone yet.'
         : (!mediaOk ? 'The photos and payment codes are not all saved on this phone yet.'
-          : 'Route and materials are on this phone.'),
+          : (!photosOk ? (photosShort === 1 ? '1 customer photo is' : photosShort + ' customer photos are') + ' not saved on this phone yet.'
+          : 'Route and materials are on this phone.')),
       fix: !routeOk ? 'Tap GET TODAY\u2019S ROUTE.'
-        : (!mediaOk ? 'Tap PREPARE FOR OFFLINE USE and wait for OFFLINE READY.' : ''),
-      action: !routeOk ? 'route-get' : (!mediaOk ? 'prepare-offline' : '')
+        : (!mediaOk ? 'Tap PREPARE FOR OFFLINE USE and wait for OFFLINE READY.'
+          : (!photosOk ? 'Tap GET TODAY\u2019S ROUTE with a signal. The photos save by themselves.' : '')),
+      action: !routeOk ? 'route-get' : (!mediaOk ? 'prepare-offline' : (!photosOk ? 'route-get' : ''))
     };
   } catch {
     out.OFFLINE_MEDIA = { ok: false, route_ok: false, media_ok: false,
@@ -2285,6 +2301,9 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
   /* A VERIFIED OR CORRECTED ADDRESS since the download (address-truth-1): copied onto the held stops of this same route on
      every sync, whatever else the sync decides. Never a prompt. */
   refreshNavFacts(result.remote);
+  /* A NOTE OR A PHOTO ADDED SINCE THE DOWNLOAD (order-photos-1): the same, for the order's changed notes / placement and
+     its photos. Every held stop of this route, started ones too; never a prompt. Then the photos are saved on the phone. */
+  refreshLiveFacts(result.remote);
 
   if (plan.action === 'UP_TO_DATE') {
     refreshRouteFacts(result.remote);
@@ -2407,6 +2426,131 @@ function refreshNavFacts(remote) {
   } catch { /* a map point refresh never blocks a sync */ }
 }
 
+/* order-photos-1: notes / placement changed after approval and the order's photos, copied onto the held stops of the
+   same route on every sync (refreshStopLive). A note update that is new to this phone is said once, by name. */
+function refreshLiveFacts(remote) {
+  try {
+    const a = app();
+    if (!a || !remote || !remote.route || isPracticeMode()) return;
+    const shift = a.getShift();
+    const held = shift && shift.sharedRoute;
+    if (!held || (held.route_id || held.routeId) !== remote.route.route_id) { cacheOrderPhotosSoon(); return; }
+    const r = refreshStopLive(shift.stops, remote);
+    if (r.changed > 0) {
+      if (a.saveShift) a.saveShift();
+      if (a.renderIfIdle) a.renderIfIdle();
+    }
+    const open = r.notesNew.filter((ls) => !ls.status || ls.status === 'PENDING');
+    if (open.length) {
+      const who = open.map((ls) => String(ls.name || '').trim().split(/\s+/)[0]).filter(Boolean);
+      toast('HSF updated the note for ' + (who.length === 1 ? who[0] : open.length + ' customers') + '. It is on the stop.');
+    }
+  } catch { /* a live-facts refresh never blocks a sync */ }
+  cacheOrderPhotosSoon();
+}
+
+/* =============================================================
+   THE CUSTOMER'S PHOTOS, SAVED ON THIS PHONE (order-photos-1, Driver 4.29.0 / hsf-driver-v106)
+
+   Half these driveways have no signal, so a photo of where to stack is worth nothing if it only loads online. Every
+   photo on the held route is fetched once with the device token and kept in its own Cache Storage bucket,
+   "hsf-order-photos" (the service worker keeps that one across app updates; it never serves it to anything but this
+   code). Photos of customers no longer on the phone's route are deleted from it: a customer's yard is not kept on a
+   driver's phone after the day. The screen draws a photo from an object URL made from the saved bytes, so nothing
+   with a token is ever put in an <img> address. Practice never touches it.
+   ============================================================= */
+const PHOTO_CACHE = 'hsf-order-photos';
+const photoKey = (id) => (typeof location !== 'undefined' ? location.origin : '') + '/__hsf-order-photo/' + encodeURIComponent(id);
+const photoObjectUrls = new Map();     /* photo id -> object URL for this page */
+const photoState = { expected: 0, saved: 0, missing: [], running: false, again: false, at: 0 };
+function heldOrderPhotos() {
+  const a = app();
+  const shift = a && a.getShift ? a.getShift() : null;
+  const out = new Map();
+  for (const s of (shift && Array.isArray(shift.stops) ? shift.stops : [])) {
+    for (const p of (s && Array.isArray(s.orderPhotos) ? s.orderPhotos : [])) if (p && p.id && p.url) out.set(p.id, p);
+  }
+  return out;
+}
+/* The photo store, by its own fixed name (never an app generation: the service worker's rule about generations does not
+   apply, and it keeps this one). Only a WRITE creates it; a read asks whether it exists first, so looking never makes an
+   empty store (stale-page-cache.test.mjs). */
+async function photoCache(create = false) {
+  try {
+    if (typeof caches === 'undefined' || !caches.open) return null;
+    if (!create && caches.has && !(await caches.has(PHOTO_CACHE))) return null;
+    return await caches.open(PHOTO_CACHE);
+  } catch { return null; }
+}
+let photoTimer = null;
+function cacheOrderPhotosSoon() {
+  if (photoTimer) return;
+  photoTimer = setTimeout(() => { photoTimer = null; cacheOrderPhotos().catch(() => {}); }, 60);
+}
+async function cacheOrderPhotos() {
+  if (isPracticeMode()) return photoState;
+  if (photoState.running) { photoState.again = true; return photoState; }
+  photoState.running = true;
+  try {
+    const want = heldOrderPhotos();
+    const cache = await photoCache(want.size > 0);
+    let saved = 0;
+    const missing = [];
+    for (const [id, p] of want) {
+      let hit = cache ? await cache.match(photoKey(id)).catch(() => null) : null;
+      if (!hit && sharedDataEnabled() && !(typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const res = await fetchOrderPhoto(p.url);
+        if (res && res.ok) {
+          const blob = await res.blob().catch(() => null);
+          if (blob && blob.size) {
+            const copy = new Response(blob, { headers: { 'Content-Type': blob.type || res.headers.get('Content-Type') || 'image/jpeg' } });
+            if (cache) await cache.put(photoKey(id), copy).catch(() => null);
+            if (!photoObjectUrls.has(id)) photoObjectUrls.set(id, URL.createObjectURL(blob));
+            hit = true;
+          }
+        }
+      }
+      if (hit || photoObjectUrls.has(id)) saved += 1; else missing.push(id);
+    }
+    /* A customer who is no longer on this phone's route takes his photos with him. */
+    if (cache) {
+      const keys = await cache.keys().catch(() => []);
+      for (const k of keys) {
+        const m = /\/__hsf-order-photo\/([^/?#]+)$/.exec(k.url || '');
+        const id = m ? decodeURIComponent(m[1]) : null;
+        if (!id || !want.has(id)) {
+          await cache.delete(k).catch(() => null);
+          if (id && photoObjectUrls.has(id)) { try { URL.revokeObjectURL(photoObjectUrls.get(id)); } catch {} photoObjectUrls.delete(id); }
+        }
+      }
+    }
+    const before = photoState.saved + '/' + photoState.expected;
+    photoState.expected = want.size; photoState.saved = saved; photoState.missing = missing; photoState.at = Date.now();
+    const a = app();
+    if (before !== saved + '/' + want.size && a && a.renderIfIdle) a.renderIfIdle();
+  } finally {
+    photoState.running = false;
+    if (photoState.again) { photoState.again = false; cacheOrderPhotosSoon(); }
+  }
+  return photoState;
+}
+/* The object URL to draw a photo with, from the bytes saved on this phone (or fetched now when they are not and there
+   is a signal). Null when this phone does not have it. */
+async function orderPhotoSrc(id) {
+  if (!id) return null;
+  if (photoObjectUrls.has(id)) return photoObjectUrls.get(id);
+  const cache = await photoCache();
+  const hit = cache ? await cache.match(photoKey(id)).catch(() => null) : null;
+  if (hit) {
+    const blob = await hit.blob().catch(() => null);
+    if (blob && blob.size) { photoObjectUrls.set(id, URL.createObjectURL(blob)); return photoObjectUrls.get(id); }
+  }
+  const p = heldOrderPhotos().get(id);
+  if (!p) return null;
+  await cacheOrderPhotos().catch(() => null);
+  return photoObjectUrls.get(id) || null;
+}
+
 function apply(remote, plan) {
   const a = app();
   if (!a || isPracticeMode()) return;
@@ -2421,6 +2565,8 @@ function apply(remote, plan) {
   a.replaceStops(applied.stops, applied.sharedRoute);
   state.pendingPlan = null;
   a.render();
+  /* The new version's photos are saved on the phone, and a customer taken off takes his with him (order-photos-1). */
+  cacheOrderPhotosSoon();
 }
 
 /* A ROUTE CHECK AT A SAFE BOUNDARY (5.0H.57, Parts 32-37).
@@ -3965,7 +4111,13 @@ const api = {
   saveMyAvailability: (payload) => sendMyAvailability(payload),
 
   enabled: sharedDataEnabled,
-  queueRef: () => queue
+  queueRef: () => queue,
+  /* order-photos-1: the customer's photos on the stop. orderPhotoNow is the object URL already made on this page (or
+     null), orderPhotoSrc resolves one from the saved bytes, orderPhotosState says how many are saved on this phone. */
+  orderPhotoNow: (id) => photoObjectUrls.get(id) || null,
+  orderPhotoSrc: (id) => orderPhotoSrc(id),
+  orderPhotosState: () => ({ expected: photoState.expected, saved: photoState.saved, missing: photoState.missing.slice(), at: photoState.at }),
+  cacheOrderPhotos: () => cacheOrderPhotos()
 };
 
 if (typeof globalThis !== 'undefined') {

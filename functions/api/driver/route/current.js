@@ -38,6 +38,7 @@ import { isFillMySpace } from '../../../_lib/order-items.mjs';
 import { driverGreetName } from '../../../_lib/customer-name.mjs';
 import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split-trips.mjs';
 import { navPointFor } from '../../../_lib/address-truth.mjs';
+import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -171,6 +172,7 @@ export const onRequestGet = handler(async (context) => {
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
             o.geocode_lat, o.geocode_lng,
+            o.notes AS live_notes, o.placement_access AS live_placement, o.updated_at AS live_updated_at,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -388,6 +390,9 @@ export const onRequestGet = handler(async (context) => {
         const rs = await getStandardsByRev(db, rev).catch(() => null);
         if (rs && Number(rs.rev) === Number(rev)) woodPricingByRev.set(Number(rev), woodPricingFor(rs));
       }
+      /* PHOTOS ON THE ORDER, READ LIVE (order-photos-1, migration 0114). Not planning content, so never frozen: a photo
+         Lyle adds after the route was approved reaches the phone on its next sync. One query for the whole route. */
+      const photosOf = await photosByOrder(db, stops.map((s) => s.order_id)).catch(() => new Map());
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER (split-trips.mjs: two orders naming each other, this one at $0).
@@ -590,6 +595,14 @@ export const onRequestGet = handler(async (context) => {
              (docs/DRIVER_GREETING_INTEGRATION.md). */
           customer_greeting: driverGreetName(s.live_title, s.live_customer_name || snap.name || ''),
           service_minutes: workMinutes(snap),
+          /* NOTES AND PLACEMENT CHANGED AFTER THE ROUTE WAS SENT (order-photos-1; Carbridge 10/31, Kenmore 11/1). The
+             snapshot below keeps what was approved and is never rewritten; this is the order's own words, sent only
+             when they differ from the frozen ones, so the phone shows them labelled as an update. Null otherwise. */
+          order_update: liveOrderUpdate(snap, { notes: s.live_notes, placement_access: s.live_placement,
+            updated_at: s.live_updated_at }),
+          /* The customer's photos of where the wood goes, oldest first. Each url is this driver's own photo endpoint
+             (device token, own route only); never a bucket URL. */
+          photos: photosOf.get(s.order_id) || [],
           snapshot: snap
         };
       });

@@ -85,6 +85,72 @@ export function refreshStopNav(localStops, remote) {
   return changed;
 }
 
+/* NOTES AND PLACEMENT CHANGED AFTER THE ROUTE WAS SENT (order-photos-1, Driver 4.29.0; Carbridge 10/31, Kenmore 11/1).
+   The server sends `order_update` only when the order's own words differ from the approved snapshot. Kept on the stop
+   as liveUpdate { notes, notesChanged, placement, placementChanged, label }; the snapshot's notes / placement stay
+   exactly as approved. Null when nothing changed (or an older server). */
+export function liveUpdateSeed(remoteStop) {
+  const u = remoteStop && remoteStop.order_update;
+  if (!u || typeof u !== 'object' || (!u.notes_changed && !u.placement_changed)) return null;
+  return {
+    notes: u.notes_changed ? String(u.notes || '') : null,
+    notesChanged: !!u.notes_changed,
+    placement: u.placement_changed ? String(u.placement_access || '') : null,
+    placementChanged: !!u.placement_changed,
+    label: String(u.label || 'Updated by HSF after your route was sent')
+  };
+}
+/* THE CUSTOMER'S PHOTOS OF WHERE THE WOOD GOES (order-photos-1), oldest first: { id, caption, url, w, h }. Only this
+   driver's photo endpoint is accepted as the url; anything else is dropped. */
+export function orderPhotosSeed(remoteStop) {
+  const list = remoteStop && Array.isArray(remoteStop.photos) ? remoteStop.photos : [];
+  return list.filter((p) => p && p.photo_id && /^\/api\/driver\/order-photos\/[A-Za-z0-9_%-]+$/.test(String(p.url || '')))
+    .map((p) => ({ id: String(p.photo_id), caption: p.caption ? String(p.caption) : '', url: String(p.url),
+      w: Number(p.width) > 0 ? Number(p.width) : null, h: Number(p.height) > 0 ? Number(p.height) : null }));
+}
+/* LIVE FACTS ON A HELD ROUTE (order-photos-1). Like refreshStopNav: not a change to the route, so it never asks the
+   driver anything and touches started and finished stops too (it is information, not his work). Every held stop of
+   the same route takes the server's current note update and photo list. A stop whose details the server withheld is
+   left as it was. Returns { changed, notesNew } where notesNew lists the held stops whose update text is new to this
+   phone (the caller says so once). Mutates the held stops. */
+/* What the held stop should show, against what IT holds: the server's current words (the live update, else the snapshot)
+   compared with the stop's own notes / placement. A started stop keeps the notes it was seeded with when the route is
+   re-approved (adoptRemoteIdentity), so after a re-approval that folded Lyle's note into the snapshot the server sends
+   no update, and the phone must still show the newer words. */
+function heldUpdate(ls, rs) {
+  const norm = (x) => String(x || '').replace(/\s+/g, ' ').trim();
+  const u = liveUpdateSeed(rs);
+  const snap = rs.snapshot || {};
+  const notesNow = u && u.notesChanged ? u.notes : String(snap.notes || '');
+  const placeNow = u && u.placementChanged ? u.placement : String(snap.placement_access || '');
+  const notesChanged = norm(notesNow) !== norm(ls.notes);
+  const placementChanged = norm(placeNow) !== norm(ls.placement);
+  if (!notesChanged && !placementChanged) return null;
+  return { notes: notesChanged ? notesNow : null, notesChanged, placement: placementChanged ? placeNow : null, placementChanged,
+    label: (u && u.label) || 'Updated by HSF after your route was sent' };
+}
+export function refreshStopLive(localStops, remote) {
+  const out = { changed: 0, notesNew: [] };
+  if (!Array.isArray(localStops) || !remote || !Array.isArray(remote.stops)) return out;
+  const byKey = new Map(remote.stops.map((rs) => [syncKeyRemote(rs), rs]));
+  for (const ls of localStops) {
+    if (!ls || !ls.sharedOrderId) continue;
+    const rs = byKey.get(syncKeyLocal(ls));
+    if (!rs || rs.detail_withheld === true) continue;
+    const upd = heldUpdate(ls, rs);
+    const photos = orderPhotosSeed(rs);
+    const updBefore = JSON.stringify(ls.liveUpdate || null), photosBefore = JSON.stringify(ls.orderPhotos || []);
+    if (JSON.stringify(upd) !== updBefore) {
+      const prev = ls.liveUpdate || null;
+      if (upd && (!prev || prev.notes !== upd.notes || prev.placement !== upd.placement)) out.notesNew.push(ls);
+      ls.liveUpdate = upd;
+      out.changed += 1;
+    }
+    if (JSON.stringify(photos) !== photosBefore) { ls.orderPhotos = photos; out.changed += 1; }
+  }
+  return out;
+}
+
 /* wood-type-1: the two woods HSF sells; anything else is no wood (= the one list). */
 export function woodTypeSeed(v) {
   const w = String(v || '').toUpperCase().trim();
@@ -263,7 +329,11 @@ export function stopSeedFromSnapshot(remoteStop) {
        arrival: that includes any wait for the window to open (P2R). */
     serviceMinutes: Number(remoteStop.service_minutes) > 0 ? Number(remoteStop.service_minutes) : null,
     /* A correction this driver proposed that nobody has decided yet (P2R). */
-    correctionPending: remoteStop.correction_pending || null
+    correctionPending: remoteStop.correction_pending || null,
+    /* order-photos-1: the order's notes / placement when they changed after approval, and the customer's photos. Read
+       live by the server; refreshed on every sync by refreshStopLive, started stops included. */
+    liveUpdate: liveUpdateSeed(remoteStop),
+    orderPhotos: orderPhotosSeed(remoteStop)
   };
 }
 
@@ -815,6 +885,22 @@ export async function fetchAssignedRoute() {
     return { ok: false, error: (data && data.error && data.error.message) || ('HTTP ' + res.status) };
   }
   return { ok: true, remote: data };
+}
+
+/* ONE ORDER PHOTO'S BYTES (order-photos-1), through this phone's device token. Only this driver's own photo endpoint;
+   resolves to the Response (ok or not), or null offline. Bounded like every other call. */
+export async function fetchOrderPhoto(url) {
+  if (!config.enabled || !config.deviceToken || !config.fetchImpl) return null;
+  if (!/^\/api\/driver\/order-photos\/[A-Za-z0-9_%-]+$/.test(String(url || ''))) return null;
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 15000) : null;
+  try {
+    return await config.fetchImpl(config.baseUrl + url, {
+      headers: { Authorization: 'Bearer ' + config.deviceToken }, cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch { return null; }
+  finally { if (deadline) clearTimeout(deadline); }
 }
 
 /* Convenience wrapper: fetch + plan in one call, for a SYNC ASSIGNED ROUTE

@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.151.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.155.0';
 
   var state = {
     screen: 'today',
@@ -194,14 +194,15 @@
       return Promise.reject(new Error('This phone is not signed in yet.'));
     }
     var headers = { 'Authorization': 'Bearer ' + state.token };
-    if (options.body) headers['Content-Type'] = 'application/json';
+    /* options.form: a FormData (a photo upload, order-photos-1). The browser writes its own multipart boundary. */
+    if (options.body && !options.form) headers['Content-Type'] = 'application/json';
     warnIfDriverServiceWorker();
     var isWrite = !!options.method && options.method !== 'GET' && !options.housekeeping && !/^\/operator\/(enroll|device-request|push-subscription)/.test(path);
     return fetch('/api' + path, {
       method: options.method || 'GET',
       headers: headers,
       cache: 'no-store',
-      body: options.body ? JSON.stringify(options.body) : undefined
+      body: options.form ? options.form : (options.body ? JSON.stringify(options.body) : undefined)
     }).then(function (res) {
       /* EVERY ANSWERED WRITE MAKES TODAY OLD (DP1). Counted here, where every write passes, so no
          sheet has to remember to say so; TODAY re-reads itself when the sheet it came from closes.
@@ -8553,6 +8554,9 @@
             ? '' : (o.amount_override_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
         fieldHtml('o_override_why', 'Why override?', o.amount_override_reason) +
         fieldHtml('o_notes', 'Notes', o.notes, { textarea: true }) +
+        /* PHOTOS FOR THE DRIVER (order-photos-1): beside the notes, because that is where the driver sees them. They
+           save on their own (not with SAVE), so adding one never needs the rest of the form. */
+        orderPhotosHtml(o.id, d.photos || [], d.photo_storage_bound) +
         /* COMPLETED IS A RECORD, NOT A WORD (Revenue Truth 2). Choosing COMPLETED here wrote no
            delivery and no money, and two real sales fell out of revenue that way. An open order
            is completed by recording the delivery below; COMPLETED stays listed only on an order
@@ -8746,6 +8750,8 @@
         node.addEventListener('change', function () { editor.reprice(); });
         node.addEventListener('input', function () { editor.reprice(); });
       });
+      /* The thumbnails load through the Operator token (order-photos-1). */
+      hydrateOrderPhotos(sheet);
     }).catch(function (err) { toast('Could not open: ' + err.message); });
   }
 
@@ -13388,6 +13394,8 @@
     'owed-open': 1, 'owed-more': 1, 'owed-back': 1,
     /* SCHEDULE (schedule-tab-1): opening or closing a day is only looking. */
     'sch-toggle': 1,
+    /* order-photos-1: looking at a photo full screen. */
+    'ophoto-view': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
     'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
@@ -13606,6 +13614,7 @@
       return;
     }
     if (act === 'nopkg-outside') return noPackageOutside(id);
+    if (act.indexOf('ophoto-') === 0 && orderPhotoAction(act, t)) return;
     if (act === 'addr-use' || act === 'addr-keep') return addressDecision(id, act === 'addr-use' ? 'USE_SUGGESTED' : 'KEEP_AS_TYPED', t);
     if (act === 'addr-backfill') return addressBackfill(t);
     if (act === 'nopkg-follow') return noPackageFollow(id);
@@ -17962,6 +17971,182 @@
   /* ALREADY ASKED OUTSIDE THE APP (by phone, or a text from the owner's own phone): put the order in the waiting box without a second text. */
   /* USE THIS / KEEP AS TYPED on a "Check this address" card (address-truth-1), on TODAY or in the order sheet. One tap:
      the card already shows both addresses. The order sheet, if open, is shown again with the answer. */
+  /* =============================================================
+     PHOTOS FOR THE DRIVER (order-photos-1, Operator 5.0H.155.0)
+
+     Customers text photos of where to stack, the rack, the gate, and they lived only in Quo, so the driver never saw
+     them. On the order sheet, beside the notes: ADD PHOTO (the phone's camera or library), an optional caption, the
+     thumbnails (tap for full screen) and REMOVE (tap twice). The photo is shrunk on this phone first (long edge
+     1600 px, JPEG) so it uploads quickly on one bar and costs the driver's phone little to keep for no-signal
+     driveways. It saves on its own, without SAVE, and reaches the driver's stop on his next route check, also on a
+     route that is already sent (the server reads photos live, never from the approved snapshot).
+
+     Bytes come back through the Operator token as a blob (no token, and no bucket address, ever goes in a URL).
+     ============================================================= */
+  var ORDER_PHOTO_EDGE = 1600;
+  var orderPhotoBlobs = {};
+  function orderPhotosHtml(orderId, photos, bound) {
+    var list = photos || [];
+    return '<div class="ophotos" id="o_photos" data-order-photos="' + esc(orderId) + '" data-count="' + list.length + '">' +
+      '<p class="ophotos-h"><strong>Photos for the driver</strong></p>' +
+      '<p class="sub">The driver sees these on the stop, next to the notes, even on a route already sent.</p>' +
+      (list.length ? '<div class="ophotos-grid">' + list.map(function (p) {
+        return '<figure class="ophoto" data-ophoto="' + esc(p.photo_id) + '">' +
+          '<button type="button" class="ophoto-open" data-act="ophoto-view" data-id="' + esc(orderId) + '" data-photo="' + esc(p.photo_id) +
+            '" data-caption="' + esc(p.caption || '') + '" aria-label="Show full screen">' +
+            '<img alt="' + esc(p.caption || 'Photo for the driver') + '" data-ophoto-src="' + esc(p.url) + '"></button>' +
+          (p.caption ? '<figcaption>' + esc(p.caption) + '</figcaption>' : '') +
+          '<button type="button" class="btn btn--quiet btn--sm ophoto-rm" data-act="ophoto-remove" data-id="' + esc(orderId) +
+            '" data-photo="' + esc(p.photo_id) + '">REMOVE</button>' +
+        '</figure>';
+      }).join('') + '</div>' : '') +
+      (bound === false ? '<p class="note-inline note-inline--warn" data-ophoto-nostore>Photo storage is not connected here, so a photo cannot be saved.</p>' : '') +
+      '<label class="field"><span>Caption (optional)</span><input id="o_photo_caption" maxlength="200" placeholder="Stack between these two trees"></label>' +
+      '<input type="file" id="o_photo_file" accept="image/*" hidden>' +
+      '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="ophoto-add" data-id="' + esc(orderId) + '">ADD PHOTO</button></div>' +
+      '<p class="sub" data-ophoto-status hidden></p>' +
+    '</div>';
+  }
+  function orderPhotoBlobUrl(url) {
+    if (orderPhotoBlobs[url]) return Promise.resolve(orderPhotoBlobs[url]);
+    return fetch('/api' + String(url).replace(/^\/api/, ''), { headers: { 'Authorization': 'Bearer ' + state.token }, cache: 'no-store' })
+      .then(function (res) { if (!res.ok) throw new Error('HTTP ' + res.status); return res.blob(); })
+      .then(function (b) { orderPhotoBlobs[url] = URL.createObjectURL(b); return orderPhotoBlobs[url]; });
+  }
+  function hydrateOrderPhotos(root) {
+    var imgs = (root || document).querySelectorAll('img[data-ophoto-src]');
+    Array.prototype.forEach.call(imgs, function (img) {
+      if (img.getAttribute('src')) return;
+      orderPhotoBlobUrl(img.getAttribute('data-ophoto-src')).then(function (u) { img.src = u; },
+        function () { img.alt = 'This photo could not be loaded'; img.parentNode.classList.add('ophoto-open--err'); });
+    });
+  }
+  function paintOrderPhotos(orderId, photos, bound) {
+    var box = el('o_photos');
+    if (!box) return;
+    var holder = document.createElement('div');
+    holder.innerHTML = orderPhotosHtml(orderId, photos, bound);
+    box.parentNode.replaceChild(holder.firstChild, box);
+    hydrateOrderPhotos(el('o_photos'));
+  }
+  function orderPhotoStatus(text) {
+    var p = document.querySelector('#o_photos [data-ophoto-status]');
+    if (!p) return;
+    p.textContent = text || '';
+    p.hidden = !text;
+  }
+  /* Shrink on the phone: long edge 1600 px, JPEG 0.85, the camera's own rotation kept (the browser draws it upright).
+     A photo this phone cannot read (some HEIC from another device) is said in words, nothing is sent. */
+  function shrinkPhoto(file) {
+    return new Promise(function (resolve, reject) {
+      var src = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth, h = img.naturalHeight;
+        var k = Math.min(1, ORDER_PHOTO_EDGE / Math.max(w, h || 1));
+        var cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+        var c = document.createElement('canvas');
+        c.width = cw; c.height = ch;
+        var g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, cw, ch);
+        g.drawImage(img, 0, 0, cw, ch);
+        URL.revokeObjectURL(src);
+        c.toBlob(function (b) {
+          if (!b) { reject(new Error('This photo could not be prepared. Try another one.')); return; }
+          resolve({ blob: b, width: cw, height: ch });
+        }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(src);
+        reject(new Error('This phone cannot read that photo. Save it as a JPEG (or take a screenshot of it) and add that.'));
+      };
+      img.src = src;
+    });
+  }
+  function uploadOrderPhoto(orderId, file) {
+    if (!file) return Promise.resolve();
+    if (!/^image\//i.test(file.type || '') && !/\.(jpe?g|png|webp|gif|heic|heif)$/i.test(file.name || '')) {
+      orderPhotoStatus('That file is not a photo.');
+      return Promise.resolve();
+    }
+    if (state.online === false) { orderPhotoStatus('OFFLINE. Nothing was sent. Add it again when you are back.'); return Promise.resolve(); }
+    var addBtn = document.querySelector('#o_photos [data-act="ophoto-add"]');
+    if (addBtn) { addBtn.disabled = true; addBtn.textContent = 'Adding…'; }
+    orderPhotoStatus('Adding the photo…');
+    var caption = val('o_photo_caption');
+    return shrinkPhoto(file).then(function (shrunk) {
+      var form = new FormData();
+      form.append('photo', shrunk.blob, 'photo.jpg');
+      if (caption) form.append('caption', caption);
+      form.append('width', String(shrunk.width));
+      form.append('height', String(shrunk.height));
+      return api('/operator/orders/' + encodeURIComponent(orderId) + '/photos', { method: 'POST', form: form });
+    }).then(function (res) {
+      paintOrderPhotos(orderId, res.photos || [], true);
+      toast('Photo added. The driver gets it on his next route check.');
+    }).catch(function (err) {
+      if (addBtn && addBtn.isConnected) { addBtn.disabled = false; addBtn.textContent = 'ADD PHOTO'; }
+      orderPhotoStatus('Not added: ' + ((err && err.message) || 'try again'));
+    });
+  }
+  var ophotoArmed = { id: '', at: 0 };
+  function orderPhotoAction(act, t) {
+    var orderId = t.getAttribute('data-id');
+    var photoId = t.getAttribute('data-photo');
+    if (act === 'ophoto-add') {
+      var input = el('o_photo_file');
+      if (input) { input.value = ''; input.click(); }
+      return true;
+    }
+    if (act === 'ophoto-view') {
+      var img = t.querySelector('img');
+      if (!img || !img.getAttribute('src')) return true;
+      var box = document.createElement('div');
+      box.className = 'ophoto-zoom';
+      box.id = 'ophotoZoom';
+      box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-label', 'Photo, full screen');
+      var cap = t.getAttribute('data-caption') || '';
+      box.innerHTML = '<button type="button" class="ophoto-zoom-close">CLOSE</button>' +
+        '<img alt="' + esc(cap || 'Photo for the driver') + '" src="' + esc(img.getAttribute('src')) + '">' +
+        (cap ? '<p class="ophoto-zoom-cap">' + esc(cap) + '</p>' : '');
+      box.addEventListener('click', function () { box.remove(); });
+      document.body.appendChild(box);
+      return true;
+    }
+    if (act === 'ophoto-remove') {
+      /* Tap twice: the first tap asks, the second (within five seconds) removes. */
+      if (ophotoArmed.id !== photoId || Date.now() - ophotoArmed.at > 5000) {
+        ophotoArmed = { id: photoId, at: Date.now() };
+        t.textContent = 'TAP AGAIN TO REMOVE';
+        t.classList.add('btn--danger');
+        setTimeout(function () {
+          if (ophotoArmed.id === photoId && t.isConnected) { t.textContent = 'REMOVE'; t.classList.remove('btn--danger'); ophotoArmed = { id: '', at: 0 }; }
+        }, 5000);
+        return true;
+      }
+      ophotoArmed = { id: '', at: 0 };
+      t.textContent = 'Removing…';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/photos/' + encodeURIComponent(photoId), { method: 'DELETE' })
+        .then(function (res) {
+          paintOrderPhotos(orderId, res.photos || [], true);
+          toast('Photo removed. The driver stops seeing it on his next route check.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.textContent = 'REMOVE'; t.classList.remove('btn--danger'); }
+          orderPhotoStatus('Not removed: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    return false;
+  }
+  document.addEventListener('change', function (e) {
+    var input = e.target;
+    if (!input || input.id !== 'o_photo_file') return;
+    var box = input.closest && input.closest('#o_photos');
+    if (!box) return;
+    uploadOrderPhoto(box.getAttribute('data-order-photos'), input.files && input.files[0]);
+  });
+
   function addressDecision(orderId, decision, btn) {
     if (!orderId) return;
     var typed = btn && btn.getAttribute('data-typed');
