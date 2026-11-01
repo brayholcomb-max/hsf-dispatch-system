@@ -103,7 +103,7 @@ export const METRICS = Object.freeze({
     basis: 'Past route days on which his phone never downloaded the route.' },
   contribution_per_paid_hour: { category: 'economics', label: 'Profit per paid hour (est.)', better: 'HIGH', unit: 'stops', scored: true,
     basis: 'Revenue - $88 wood per JE - pay - $5 per five-star review, per paid hour, on days with known hours. Not true profit: ' +
-      'truck miles, fuel and Lyle’s time are not in the app.' },
+      'truck miles, fuel and the owners’ own time are not in the app.' },
   revenue_per_paid_hour: { category: 'economics', label: 'Revenue per paid hour', better: 'HIGH', unit: 'stops', scored: false,
     basis: 'Revenue on the days his paid hours are known, per paid hour.' },
   cost_per_je:         { category: 'economics', label: 'Pay per Junior', better: 'LOW', unit: 'stops', scored: false,
