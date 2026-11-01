@@ -15,6 +15,9 @@ import { onRequestPost as bridgePost } from '../../functions/api/intake/bridge.j
 import { onRequestGet as todayGet } from '../../functions/api/operator/today.js';
 import { readIntakePhone, isSheetError } from '../../functions/_lib/intake-phone.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
+import { normalizePhone, normalizeRow, sameCustomer, canonicalKeyFor } from '../../functions/_lib/canonical.mjs';
+import { phoneKey } from '../../functions/_lib/review-lineage.mjs';
+import { phoneKeyOf } from '../../functions/_lib/legacy-linkage.mjs';
 
 let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 700) : '')); } else { passes++; console.log('PASS ' + l); } };
@@ -172,6 +175,48 @@ console.log('\n== 6. a later twin with a good phone fills the blank left by a br
   const orders = w.ordersNamed('Zz Latefix');
   eq('one order', orders.length, 1);
   eq('the phone is filled from the good row', orders[0].phone, '6785550160');
+}
+
+console.log('\n== 7. a stored phone in the OLD spelling and a new ten-digit phone are one number, both directions ==');
+{
+  /* Before phone-plain-text-1 the bridge stored a phone as typed, so production holds "+1 (678) 555-0107" and
+     "678-555-0107" beside the ten digits it stores now. Every matcher HSF has must read them as one number. */
+  const SPELLINGS = ['+1 (678) 555-0107', '6785550107', '678-555-0107'];
+  for (const f of [['readIntakePhone', (p) => readIntakePhone(p).phone], ['canonical normalizePhone', normalizePhone],
+                   ['review-lineage phoneKey', phoneKey], ['legacy-linkage phoneKeyOf', phoneKeyOf]]) {
+    eq('  ' + f[0] + ' reads all three as 6785550107', SPELLINGS.map(f[1]), ['6785550107', '6785550107', '6785550107']);
+  }
+  const addr = '1758 Zzspelling Way, Cumming 30041';
+  for (const a of SPELLINGS) for (const b of SPELLINGS) {
+    ok('  sameCustomer: stored "' + a + '" and arriving "' + b + '"',
+      sameCustomer(normalizeRow({ phone: b, address: addr, customer_name: 'Zz Spelling' }),
+                   normalizeRow({ phone: a, address: addr, customer_name: 'Zz Spelling' })));
+  }
+
+  /* Through the real bridge, against an order already stored in each spelling. */
+  const w = await world();
+  const cases = [
+    ['old "+1 (...)" stored, ten digits arrive', '+1 (678) 555-0170', '6785550170', 170],
+    ['old dashed stored, "+1 (...)" arrives', '678-555-0171', '+1 (678) 555-0171', 171],
+    ['ten digits stored, dashed arrives', '6785550172', '678-555-0172', 172],
+    ['ten digits stored, "+1 (...)" arrives', '6785550173', '+1 (678) 555-0173', 173]];
+  for (const [label, stored, arriving, n] of cases) {
+    const name = 'Zz Spelling' + 'abcd'[n - 170];
+    const address = n + ' Zzfixture Ct, Cumming 30041';
+    const id = 'ord_zz_spell_' + n;
+    ins(w.raw, 'orders', { id, canonical_key: canonicalKeyFor({ phone: stored, address, customer_name: name, package: 'SOPHOMORE',
+      created_at: NOW }), customer_name: name, phone: stored, address, package: 'SOPHOMORE', service: 'STACKED',
+      amount_due_cents: 10900, order_status: 'NEW', data_mode: 'PRODUCTION', revision: 1, created_at: NOW, updated_at: NOW });
+    const res = await w.post([webhookRow({ name, phone: arriving, address: n + ' Zzfixture Ct, Cumming', zip: '30041' })]);
+    eq(label + ': the same order', res.results.map((r) => [r.decision, r.order_id]), [['DUPLICATE', id]]);
+    eq('  still ONE order for that number', w.raw.prepare('SELECT phone FROM orders').all()
+      .filter((o) => normalizePhone(o.phone) === normalizePhone(stored)).length, 1);
+    eq('  the stored spelling is not rewritten', w.order(id).phone, stored);
+  }
+
+  /* And the other half of the rule: a different number at a different address is a different delivery. */
+  const res = await w.post([webhookRow({ name: 'Zz Spellinga', phone: '+1 (678) 555-0179', address: '179 Zzfixture Ct, Cumming', zip: '30041' })]);
+  eq('a different number, different address: a new order, never merged', res.results.map((r) => r.decision), ['NEW']);
 }
 
 console.log(`\n${passes} passed, ${failures} failed`);

@@ -26,6 +26,7 @@ import { readFileSync } from 'node:fs';
 import { freshDb, ins } from './_memory-db.mjs';
 import { onRequestPost as bridgePost } from '../../functions/api/intake/bridge.js';
 import { operationalSnapshot } from '../../functions/_lib/orders.mjs';
+import { normalizePhone } from '../../functions/_lib/canonical.mjs';
 
 const ordersApi = await import('../../functions/api/operator/orders.js');
 const orderApi = await import('../../functions/api/operator/orders/[orderId].js');
@@ -69,8 +70,12 @@ function world() {
     return { status: res.status, data: j.data || j };
   };
   const order = (id) => raw.prepare('SELECT * FROM orders WHERE id = ?').get(id);
-  const count = (where, ...a) => raw.prepare('SELECT COUNT(*) AS n FROM orders WHERE ' + where).get(...a).n;
-  return { raw, db, bridge, call, order, count };
+  /* Orders for one phone NUMBER, however it is spelled on the row: since phone-plain-text-1 the bridge stores a
+     website phone as its ten digits ("555-010-0211" arrives as 5550100211), while older and by-hand orders keep the
+     spelling they were typed with. Counting on the stored string would count a spelling, not a customer. */
+  const ordersForPhone = (phone) => raw.prepare('SELECT phone FROM orders').all()
+    .filter((o) => normalizePhone(o.phone) === normalizePhone(phone)).length;
+  return { raw, db, bridge, call, order, ordersForPhone };
 }
 
 /* The website's real columns. A COMPLETE row lists the Line Items; the SPARSE twin leaves them empty and says "no"
@@ -121,7 +126,7 @@ const oldForm = (name, phone, pkg = 'Sophomore') => ({ 'Timestamp': '2026-10-16'
   eq('  the stated DUMPED replaces the default', [o1.service, o1.service_defaulted], ['DUMPED', 0]);
   eq('  priced dumped, so the service and the money agree ($106.27)', o1.amount_due_cents, SOPH_DUMPED);
   eq('  the quote is filled once', o1.quoted_amount_cents, 10627);
-  eq('  one order for one submission', w.count(`phone = '555-010-0211'`), 1);
+  eq('  one order for one submission', w.ordersForPhone('555-010-0211'), 1);
   eq('  and nothing for a person to untangle', w.raw.prepare(`SELECT MAX(review_flag) AS f FROM raw_order_sources WHERE canonical_order_id = ?`).get(s1.order_id).f, 0);
 
   const [s2] = await w.bridge('SOURCE_A', 'zz-web', [{ row_number: ++rowNo, values: sparse('Dot Twinrow', '555-010-0212') }]);
