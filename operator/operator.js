@@ -7435,6 +7435,16 @@
         ? deadBtn('TEXT ' + esc(gearFirst), 'gear-text', { route: nx.route_id })
         : deadBtn('COPY THE TEXT', 'gear-text', { route: nx.route_id }));
     }
+    if (t === 'DRIVER_ROUTE_CHANGED_TEXT') {
+      /* route-change-notice-1: ONE TEXT per driver whose route changed and whose phone does not have it yet; the words
+         are written (his name, what changed, open the app). No number on file: the words are copied instead. HSF sends
+         nothing, and nothing is recorded: the card clears when his phone downloads the change. */
+      return deadRow((nx.change_drivers || []).map(function (c) {
+        var who = esc(String(c.driver_first || 'him').toUpperCase());
+        return deadBtn(c.driver_phone ? 'TEXT ' + who : 'COPY ' + who + '\u2019S TEXT', 'route-change-text',
+          { route: c.route_id, date: nx.route_date });
+      }).join(''));
+    }
     if (t === 'DRIVER_PHONE_NOT_READY' || t === 'DRIVER_PHONE_BROKEN') {
       var d2 = isoOf(nx.for_date) || cardDayOf(nx, 'for_date');
       return deadRow(deadBtn('SEE THE PHONES', 'cycle-phones', { date: d2, driver: nx.driver_id }));
@@ -14004,7 +14014,7 @@
     'ophoto-view': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'route-change-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -14221,6 +14231,20 @@
       if (!gx || !gx.gear_text) { toast('That text is not ready. Pull to refresh.'); return; }
       if (!phoneWords(gx.driver_phone)) { copyText(gx.gear_text, 'No usable number for him. Copied instead.'); return; }
       textInGoogleVoice(gx.gear_text, gx.driver_phone, gx.driver_first || null);
+      return;
+    }
+    /* route-change-notice-1: text a driver whose route changed. Nothing is recorded: the card clears when his phone
+       downloads the change. */
+    if (act === 'route-change-text') {
+      var rcr = t.getAttribute('data-route');
+      var rcx = null;
+      ((state.todayData && state.todayData.needs_you) || []).forEach(function (n) {
+        if (n.type !== 'DRIVER_ROUTE_CHANGED_TEXT') return;
+        (n.change_drivers || []).forEach(function (c) { if (c.route_id === rcr) rcx = c; });
+      });
+      if (!rcx || !rcx.text) { toast('That text is not ready. Pull to refresh.'); return; }
+      if (!phoneWords(rcx.driver_phone)) { copyText(rcx.text, 'No usable number for him. Copied instead.'); return; }
+      textInGoogleVoice(rcx.text, rcx.driver_phone, rcx.driver_first || null);
       return;
     }
     if (act === 'nopkg-outside') return noPackageOutside(id);

@@ -46,6 +46,7 @@ import { senderPhrase } from '../../_lib/sender-identity.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
 import { locationProblems } from '../../_lib/location-permission.mjs';
 import { gearNotConfirmed } from '../../_lib/gear-check.mjs';
+import { routeChangeTexts, changeCardWords, CARD_TYPE as ROUTE_CHANGE_CARD } from '../../_lib/route-change-notice.mjs';
 import { testNowMs } from '../../_lib/send-check.mjs';
 import { addressTruthOf } from '../../_lib/address-truth.mjs';
 import { nudgeSchedule, nudgeText, agoWords, inWords, NUDGE_TYPE, NO_PACKAGE_ASKED } from '../../_lib/customer-waits.mjs';
@@ -225,6 +226,12 @@ export const onRequestGet = handler(async (context) => {
   /* release-c gear: from 7 PM, a driver on tomorrow's route (or today's) who has not confirmed his wheelbarrow and
      strap. Judged on the clock, not on the day being looked at (the test clock only where test controls are on). */
   const gearP = quiet(gearNotConfirmed(db, { now: testNowMs(context) }));
+  /* route-change-notice-1: a re-approval changed a driver's stops and his phone does not have it yet. The business
+     today and tomorrow, on the clock (the test clock only where test controls are on), with the signed-in sender. */
+  const changeNowMs = testNowMs(context);
+  const changeToday = businessToday(changeNowMs);
+  const routeChangeP = quiet(routeChangeTexts(db, { now: changeNowMs, identity,
+    dates: [changeToday, new Date(Date.parse(changeToday + 'T12:00:00Z') + 86400000).toISOString().slice(0, 10)] }));
   /* WHAT EACH DRIVER IS DOING, read once and reused — and the moment the last
      delivery was recorded, for the ones whose closeout is still open. */
   const workP = quiet(routesP.then(async ({ results: rs = [] }) => {
@@ -792,6 +799,24 @@ export const onRequestGet = handler(async (context) => {
     add(g.is_today ? 'HARD' : 'WARN', 'DRIVER_GEAR_NOT_CONFIRMED', g.headline, g.detail,
       { driver_id: g.driver_id, route_id: g.route_id, route_date: g.route_date, for_date: g.route_date,
         driver_phone: g.driver_phone, driver_first: g.driver_first, gear_text: g.text });
+  }
+
+  /* TEXT THESE DRIVERS: THEIR ROUTE CHANGED (route-change-notice-1, owner 2026-11-01). One card per day, on Lyle's AND
+     Bray's TODAY (task-ownership SHARED_TYPES), listing only drivers whose stops actually changed since the version
+     their phone has, each with his text written and one TEXT button. It clears by itself when his phone fetches the
+     change (route-change-notice.mjs). HSF sends nothing. Today's is hard; tomorrow's is a warning. */
+  {
+    const byDay = new Map();
+    for (const c of (await routeChangeP.catch(() => [])) || []) {
+      if (!byDay.has(c.route_date)) byDay.set(c.route_date, []);
+      byDay.get(c.route_date).push(c);
+    }
+    for (const [day, list] of byDay) {
+      const w = changeCardWords(list);
+      add(day === changeToday ? 'HARD' : 'WARN', ROUTE_CHANGE_CARD, w.title, w.detail,
+        { route_date: day, for_date: day, change_drivers: list,
+          recommended_action: 'Text each driver. The card clears when his phone downloads the change.' });
+    }
   }
 
   /* REORDER TEXTS DUE (ops-lane-1, owner 2026-10-05). One card, on Lyle's AND Bray's TODAY
