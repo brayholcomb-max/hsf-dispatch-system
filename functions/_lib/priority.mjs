@@ -56,6 +56,8 @@
  * comparison is always between whole SERVED SETS.
  */
 
+import { customerAmountFor } from './price-truth.mjs';
+
 /* The tiers, most protected first. Numbers only order them; nothing multiplies
    them together, which is the entire point. */
 export const TIER = {
@@ -238,11 +240,16 @@ export function classify(order, ctx = {}) {
   };
 }
 
+/* WHAT THE CUSTOMER PAYS HSF, THE ONE WAY EVERY SCREEN COUNTS IT (logistics-next-1).
+ *
+ * This read the wood alone (the override, else the due amount), so a customer who had said yes to a $35
+ * long-distance fee was worth $295 to the planner, not the $330 they pay, and the planner could leave them
+ * out in place of a cheaper delivery on that difference (production Sun 2026-11-01). It is now the customer
+ * amount from price-truth.mjs: the wood plus an ACCEPTED distance fee, $0 for a make-good. A proposed fee the
+ * customer has not answered is not money yet and is not counted. */
 export function revenueOf(order) {
   if (!order) return 0;
-  const v = order.amount_override_cents !== null && order.amount_override_cents !== undefined
-    ? order.amount_override_cents : order.amount_due_cents;
-  const n = Number(v);
+  const n = Number(customerAmountFor(order).customer_amount_cents);
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 

@@ -23,6 +23,8 @@ import { forWood } from '../standards.mjs';
 import { commitmentInterval, finishLimit, MEASURES } from '../commitments.mjs';
 import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
+import { lightOf, LIGHT } from '../sunset.mjs';
+import { whyUnplacedAll } from './why-unplaced.mjs';
 import { solve, repairFinalLoads, searchBudget, searchUnitCost } from './vendor/optimizer/solve.ts';
 import { evaluate, evaluationCount } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions, cloneSolution, pruneEmptyLoads } from './vendor/optimizer/model.ts';
@@ -116,6 +118,11 @@ export function defaultAssumptions(overrides = {}) {
     fairnessPenaltyPerHour: 9,
     preferenceValuePerHour: { STRONGLY_PREFERRED: -4, PREFERRED: -2, NORMAL: 0, USE_LESS: 5 },
     softWindowPenaltyPerMinute: 0.05,
+    /* DAYLIGHT IS SOFT (logistics-next-1). `daylight` is the day's { sunrise_min, sunset_min, dark_min } (sunset.mjs
+       daylightFor), handed in by loadInputs() for the day being planned; null plans exactly as before. A visit
+       minute outside daylight costs the soft-window rate. */
+    daylight: null,
+    afterDarkPenaltyPerMinute: 0.05,
     unassignedOrderPenalty: 400,
     minimumShiftMinutes: 120,
     shortShiftPenaltyPerMinute: 0.35,
@@ -1207,9 +1214,14 @@ export function recommendPlan(input, opts = {}) {
       const given = ensureOwnerCrew(alt.solution, allIn).solution;
       const altEval = evaluate(given, input, true);
       const before = (solution.unassigned || []).length, after = (given.unassigned || []).length;
+      /* JUDGED BY WHAT IS LEFT OUT, IN MONEY (logistics-next-1): each customer left out costs their own
+         deferPenalty (promise band + what they pay), so "fewer left out" was right on a plain day and wrong when
+         the all-in plan serves one more $39 Freshman by leaving out a $330 Junior. Kept when it leaves less
+         value out; on a tie of value, when it leaves fewer customers out (the old rule). */
+      const outBefore = Number(evaluation.unassignedPenalty) || 0, outAfter = Number(altEval.unassignedPenalty) || 0;
       crewRetry = { tried: true, idle_driver_ids: idle.map((d) => d.driverId), left_out_before: before,
         left_out_after: after, kept: false };
-      if (altEval.feasible !== false && after < before) {
+      if (altEval.feasible !== false && (outAfter < outBefore - 1e-6 || (Math.abs(outAfter - outBefore) <= 1e-6 && after < before))) {
         solution = given; evaluation = altEval; crewRetry.kept = true;
       }
     }
@@ -1374,6 +1386,8 @@ export function recommendPlan(input, opts = {}) {
       st.planned_arrival_min = t ? t.arrival : null;
       st.planned_departure_min = t ? t.departure : null;
       st.planned_arrival = t ? clockFromMinutes(t.arrival) : null;
+      /* DUSK OR DARK IS A QUESTION FOR THIS CUSTOMER (logistics-next-1): null when the day's light is unknown. */
+      st.light = t ? lightOf(t.arrival, t.departure, input.assumptions && input.assumptions.daylight) : null;
     });
 
     /* LOAD SEGMENTS (5.0H.12, Gate 2).
@@ -1509,6 +1523,8 @@ export function recommendPlan(input, opts = {}) {
   }
 
   const unassignedSeen = new Set();
+  /* WHY THEY DID NOT FIT, AND WHAT WOULD FIT THEM (logistics-next-1): asked of the final day, never changing it. */
+  const whyOut = (solution.unassigned || []).length && !opts.noWhy ? whyUnplacedAll(input, solution) : new Map();
   const unassigned = (solution.unassigned || []).map((idx) => {
     const raw = input.stops[idx];
     if (!raw) return null;
@@ -1520,6 +1536,7 @@ export function recommendPlan(input, opts = {}) {
     /* Carried through so the Operator screen can say WHY this customer and not
        another, in the customer's own terms, without re-deriving the policy. */
     const j = (opts.judgements || []).find((x) => x && x.order_id === s.orderId) || null;
+    const why = whyOut.get(s.orderId) || null;
     return {
       order_id: s.orderId,
       customer_name: s.customerName,
@@ -1527,7 +1544,11 @@ export function recommendPlan(input, opts = {}) {
       revenue_cents: j ? j.revenue_cents : null,
       tier: j ? j.tier : null,
       tier_label: j ? j.tier_label : null,
-      reasons: j ? j.reasons : []
+      /* The first reason is now WHY THEY DID NOT FIT and the fix (the Operator's "has no driver" card reads
+         reasons[0]); the priority reasons (why HSF protects them) follow, unchanged, and stay in `priority`. */
+      why_not_placed: why,
+      reasons: (why ? [why.says + (why.fix ? ' ' + why.fix.says : '')] : []).concat(j ? j.reasons : []),
+      priority_reasons: j ? j.reasons : []
     };
   }).filter(Boolean);
 
@@ -1626,6 +1647,10 @@ export function recommendPlan(input, opts = {}) {
       : [],
     assignments,
     unassigned,
+    /* WHO TO ASK ABOUT THE DARK (logistics-next-1, owner 2026-10-31): every delivery the plan puts after sunset or
+       before sunrise, with the question in the owner's words. The plan is allowed to go there (daylight is soft);
+       the Operator asks these customers before the day is sent. */
+    daylight: daylightAsks(assignments, input.assumptions && input.assumptions.daylight),
     notes: [
       (basis === 'ESTIMATED')
         ? 'CAPACITY DRAFT — MANUAL STOP ORDER REQUIRED. Who carries what, and whether it fits the day, is real. The ORDER of the stops has not been checked against a map — there is no geocoding or road data yet. Put the stops in a sensible order yourself before approving.'
@@ -1636,6 +1661,32 @@ export function recommendPlan(input, opts = {}) {
       totalReloads ? totalReloads + ' reload(s) planned — a bigger truck on that route would remove them.' : null
     ].filter(Boolean)
   };
+}
+
+/* The plan's daylight block: the day's sunrise and sunset, and one ask per delivery in dusk or dark. */
+export function daylightAsks(assignments, day) {
+  if (!day || (!Number.isFinite(day.sunset_min) && !Number.isFinite(day.sunrise_min))) return null;
+  const ask = [];
+  for (const a of assignments || []) {
+    for (const st of a.stops || []) {
+      if (st.light !== LIGHT.DUSK && st.light !== LIGHT.DARK) continue;
+      if (st.visit && st.visit.index && st.visit.index > 1) continue;
+      const who = st.customer_name || 'this customer';
+      const at = clockFromMinutes(st.planned_arrival_min);
+      const early = Number.isFinite(day.sunrise_min) && st.planned_arrival_min < day.sunrise_min;
+      ask.push({ order_id: st.order_id, customer_name: st.customer_name || null, driver_id: a.driver_id,
+        driver_name: a.driver_name || null, planned_arrival: at, planned_arrival_min: st.planned_arrival_min,
+        planned_finish: clockFromMinutes(st.planned_departure_min), light: st.light,
+        says: 'Ask ' + who + ': is it okay if we deliver ' + (early ? 'early, around ' + at + ', while it is still dark'
+          : 'around ' + at + (st.light === LIGHT.DARK ? ', after dark' : ', as it gets dark')) + '?' });
+    }
+  }
+  ask.sort((x, y) => (x.planned_arrival_min || 0) - (y.planned_arrival_min || 0));
+  return { sunrise: Number.isFinite(day.sunrise_min) ? clockFromMinutes(day.sunrise_min) : null,
+    sunset: Number.isFinite(day.sunset_min) ? clockFromMinutes(day.sunset_min) : null,
+    dark_after: Number.isFinite(day.dark_min) ? clockFromMinutes(day.dark_min) : null,
+    sunrise_min: day.sunrise_min ?? null, sunset_min: day.sunset_min ?? null, dark_min: day.dark_min ?? null,
+    hard: false, ask };
 }
 
 function pickNumber(obj, keys) {

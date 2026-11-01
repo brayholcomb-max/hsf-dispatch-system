@@ -1694,6 +1694,8 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .ev-sub.ev-promise--bad { color: #b91c1c; }
 .ev-promise--bad { color: #b91c1c; font-weight: 800; }
 .ev-count:empty { display: none; }
+/* logistics-next-1: a visit the plan puts after sunset or before sunrise; the customer is asked. */
+.ev-sub.ev-light { color: #92400e; font-weight: 700; }
 .ev-count { flex: 0 0 auto; align-self: center; padding: .125rem .5rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-weight: 800; font-size: .8125rem; letter-spacing: .04em; white-space: nowrap; }
 .ev-count--count { background: var(--ink); border-color: var(--ink); color: #fff; }
 .ev-handle { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .5rem; background: #fff; font-size: 1.25rem; line-height: 1; cursor: grab; touch-action: none; }
@@ -2926,6 +2928,8 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .ev-sub.ev-promise--bad { color: #b91c1c; }
 .ev-promise--bad { color: #b91c1c; font-weight: 800; }
 .ev-count:empty { display: none; }
+/* logistics-next-1: a visit the plan puts after sunset or before sunrise; the customer is asked. */
+.ev-sub.ev-light { color: #92400e; font-weight: 700; }
 .ev-count { flex: 0 0 auto; align-self: center; padding: .125rem .5rem; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-weight: 800; font-size: .8125rem; letter-spacing: .04em; white-space: nowrap; }
 .ev-count--count { background: var(--ink); border-color: var(--ink); color: #fff; }
 .ev-handle { flex: 0 0 auto; min-width: 2.75rem; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .5rem; background: #fff; font-size: 1.25rem; line-height: 1; cursor: grab; touch-action: none; }

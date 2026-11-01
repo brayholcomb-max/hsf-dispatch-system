@@ -18,7 +18,7 @@ import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent, searchMeter } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
-import { recommend as recommendDeferral, serveAllFeasible, laborCentsFor }
+import { recommend as recommendDeferral, serveAllFeasible, laborCentsFor, betterShortDay, pinsOnLeftOut }
   from '../../_lib/oversubscription.mjs';
 import { OBJECTIVE } from '../../_lib/priority.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
@@ -1104,12 +1104,20 @@ export const onRequestGet = handler(async (context) => {
        revenue and labour finally get a say in WHO is served. */
     objectiveUsed = OBJECTIVE.SHORTFALL;
     /* A short day still honours the owner's pins — never silently dropped. */
+    const serveAllTry = pinResult;
     pinResult = planWithPins({
       build: (extra) => buildFor(OBJECTIVE.SHORTFALL, extra),
       recommend: (inp) => recommendPlan(inp, { judgements, meter }),
       pins: routePins
     });
+    /* THE BETTER OF THE TWO ATTEMPTS (logistics-next-1, production Sun 2026-11-01). Both are real, feasible
+       days; the serve-all attempt sometimes leaves out a $0 delivery where the shortfall re-solve leaves out a
+       $330 one (the search stops in different valleys). The shortfall comparison decides which one HSF keeps:
+       promises, then stated urgency, then revenue less driver pay (priority.mjs compareSets). */
+    const pick = betterShortDay(serveAllTry.plan, pinResult.plan, judgements);
+    if (pick.plan === serveAllTry.plan) pinResult = serveAllTry;
     plan = pinResult.plan;
+    plan.short_day_attempts = pick.attempts;
 
     /* Paid minutes live on plan.objective, not on the plan itself — reading
        the wrong one left every economic figure null, so the recommendation
@@ -1194,6 +1202,11 @@ export const onRequestGet = handler(async (context) => {
     suggested_paid_minutes: pinResult.suggested && pinResult.suggested.objective
       ? pinResult.suggested.objective.paid_minutes : null
   };
+  /* A PIN ON A CUSTOMER WHO IS STILL OUT IS SAID ON THAT CUSTOMER (logistics-next-1, 10/31: "pins looked ignored").
+     A pin (the owner's, or a referral from preferred_driver_id) is honoured, or refused out loud in route_pins; the
+     refusal was only on the plan's heading, so the customer's own "has no driver" card read as if nothing had been
+     asked. Now it carries the pin and why it was not kept, beside why they do not fit. */
+  pinsOnLeftOut(plan, routePins, plan.route_pins, drivers);
 
   /* Per-driver deltas straight from the plan, so the top-three ranking is
      grounded in what the engine actually did rather than a guess. */

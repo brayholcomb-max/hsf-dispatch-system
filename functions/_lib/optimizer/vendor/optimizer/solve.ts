@@ -377,6 +377,15 @@ export function solve(input: OptInput, opts: SolveOptions = {}): SolveResult {
     }
   }
 
+  /* THE MORE VALUABLE CUSTOMER TAKES THE PLACE (logistics-next-1). See valueSwap. */
+  if (best && best.unassigned.length > 0 && VALUE_SWAP.enabled && opts.rescue !== false) {
+    const swapped = valueSwap(best, input);
+    if (swapped !== best) {
+      const s = scoreSolution(swapped, input);
+      if (s < bestScore - 1e-9) { best = swapped; bestScore = s; }
+    }
+  }
+
   let solution: Solution;
   if (best) {
     solution = best;
@@ -1611,6 +1620,74 @@ export function rescueUnassigned(start: Solution, input: OptInput, allowance: nu
     pruneEmptyLoads(trial);
     const s = scoreSolution(trial, input);
     if (s < bestScore - 1e-9) { best = trial; bestScore = s; misses = 0; } else misses++;
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// Value swap: a waiting customer worth more takes a cheaper one's place (logistics-next-1)
+// ---------------------------------------------------------------------------
+
+/* WHEN SOMEBODY MUST WAIT, IT IS THE ONE WORTH LEAST (logistics-next-1, production Sun 2026-11-01).
+ *
+ * On 11/1 the same day, asked twice with small changes, left out a $330 customer once and a $0 friend
+ * delivery the next time. The objective already prefers losing the $0 one (each customer left out costs
+ * their own deferPenalty: the promise band plus what they pay, priority.mjs); the search simply stopped in
+ * whichever valley it reached first. The walk's eject-and-refill step refills with the CHEAPEST insertion,
+ * not the most valuable customer, so it rarely makes this trade.
+ *
+ * So, on a day that leaves somebody out, one deterministic pass: for each waiting customer, most valuable
+ * first, try every served customer worth LESS (cheapest first): take that one off, put the waiting one in its
+ * best feasible slot, then try to put the one taken off back anywhere it now fits. Keep the first trade that
+ * improves the true score, and go on from there. A few thousand days scored at most (|waiting| x |served| x
+ * the slots), against the ~200k a solve spends; no randomness, so the same day gives the same plan. A day
+ * that serves everybody never comes here. Pinned or locked stops are never taken off. */
+export const VALUE_SWAP = { enabled: true };
+
+const penaltyOf = (input: OptInput, stopIndex: number): number => {
+  const st = input.stops[stopIndex];
+  const own = st && st.deferPenalty;
+  return own === null || own === undefined || !Number.isFinite(own) ? input.weights.unassignedOrderPenalty : own;
+};
+
+export function valueSwap(start: Solution, input: OptInput): Solution {
+  let best = start;
+  let bestScore = scoreSolution(best, input);
+  if (!Number.isFinite(bestScore)) return start;
+  const pinnedOrders = new Set((input.driverPins || []).map((p) => p.orderId));
+  const waiting = best.unassigned.slice().sort((a, b) => (penaltyOf(input, b) - penaltyOf(input, a)) || (a - b));
+  for (const u of waiting) {
+    if (!best.unassigned.includes(u)) continue;
+    const pu = penaltyOf(input, u);
+    const served = removable(best)
+      .filter((p) => !pinnedOrders.has(input.stops[p.stopIndex].orderId) && penaltyOf(input, p.stopIndex) < pu - 1e-9)
+      .sort((x, y) => (penaltyOf(input, x.stopIndex) - penaltyOf(input, y.stopIndex)) || (x.stopIndex - y.stopIndex));
+    for (const v of served) {
+      const trial = cloneSolution(best);
+      const load = trial.driverLoads[v.d][v.li];
+      const at = load.stops.indexOf(v.stopIndex);
+      if (at < 0) continue;
+      load.stops.splice(at, 1);
+      pruneEmptyLoads(trial);
+      trial.unassigned = trial.unassigned.filter((s) => s !== u);
+      const into = rankInsertions(trial, input, u, 1, 1);
+      if (!into.length) continue;
+      applyPlacement(trial, into[0], u, input);
+      trial.unassigned.push(v.stopIndex);
+      const back = rankInsertions(trial, input, v.stopIndex, 1, 1);
+      if (back.length && back[0].delta < 0) {
+        const again = cloneSolution(trial);
+        applyPlacement(again, back[0], v.stopIndex, input);
+        again.unassigned = again.unassigned.filter((s) => s !== v.stopIndex);
+        if (scoreSolution(again, input) < scoreSolution(trial, input) - 1e-9) {
+          trial.driverLoads = again.driverLoads; trial.unassigned = again.unassigned;
+        }
+      }
+      restoreCountFeasibility(trial, input);
+      pruneEmptyLoads(trial);
+      const s = scoreSolution(trial, input);
+      if (s < bestScore - 1e-9) { best = trial; bestScore = s; break; }
+    }
   }
   return best;
 }
