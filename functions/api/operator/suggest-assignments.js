@@ -44,6 +44,13 @@ import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { draftRouteRow } from '../../_lib/route-row.mjs';
 
+/* TODO(driver-scorecard-1, owner 2026-11-01): prefer USE FIRST drivers. The scorecard's ordering is ready as
+   plannerPreference(db) in _lib/driver-scorecard.mjs (driver_id -> { tier, composite, prefer }), and the Operator page
+   "Drivers: who's best" already shows it as a "Suggested crew" line for the next YES day. It is deliberately NOT wired in
+   here yet: this endpoint hands the optimizer the drivers and the optimizer decides the split, so a preference has to be a
+   tie-breaker INSIDE the solve (two drivers equal under every hard rule), never a filter or an order of placement. The hard
+   rules always win: a driver's stated start and end, referral pins, one worker per order, truck capacity. Wire it only with
+   the planner suites (optimizer, operator-capacity, operator-repair, logistics-next) run before and after. */
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const LABOR_RATE_CENTS_PER_HOUR = 1600;
 
