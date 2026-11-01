@@ -275,13 +275,13 @@ try {
 
   /* ---------------------------------------------------------------- TODAY's card opens it */
   await openTab('today');
-  const cardThere = await waitFor(`document.querySelector('[data-act="go-reorders"]')`, 40000);
-  ok('TODAY has the REORDERS_DUE card (PAST[1] and PAST[3] still due)', cardThere);
+  /* reorder-easy-1: REORDERS_DUE is TODAY's "Reorder texts" path, one customer per page; its reorder rows in Customer
+     messages are one tap further (REORDER TEXTS: ONE AT A TIME opens the same run). */
+  const cardThere = await waitFor(`document.querySelector('#todayBlocks [data-path="reorder"]')`, 40000);
+  ok('TODAY has the Reorder texts path (PAST[1] and PAST[3] still due)', cardThere);
   if (cardThere) {
-    await js(`(function(){ var b = document.querySelector('[data-act="go-reorders"]');
-      for (var p = b.parentNode; p && p !== document.body; p = p.parentNode) if (p.tagName === 'DETAILS') p.open = true;
-      b.click(); return 1; })()`);
-    ok('  its button opens Customer messages at the reorder rows', await waitFor(ON_REORDERS, 30000));
+    await js(`document.querySelector('#todayBlocks [data-path="reorder"]').click(); 1`);
+    ok('  it opens the reorder texts one customer per page', await waitFor(`!!document.querySelector('#todayRunPg .run[data-run="reorder"]')`, 30000));
   }
 
   /* ---------------------------------------------------------------- a 5.0H.106.1 phone's stored screen */

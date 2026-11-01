@@ -9,6 +9,9 @@
  *   GET ?view=followups       the same day-after items as TODAY's and NOW's top card: yesterday's (the newest
  *                             delivery day's) rows, then one "N older follow-ups" line (_lib/day-after-card.mjs,
  *                             followups-card-1). The same for Lyle and Bray.
+ *   GET ?view=reorder-texts   Lyle's Reorder texts (reorder-easy-1): the reorder rows Lyle can send now, today's
+ *                             batch then the rest, never a customer who ordered this season (_lib/message-queue.mjs
+ *                             reorderRun). The same rows, words and edits as the queue; nothing is sent here.
  *   POST { key, action: 'EDIT', text, draft_version }   save the owner's own words for one message
  *   POST { key, action: 'KEEP', draft_version }         keep my edit after the facts changed
  *   POST { key, action: 'REBUILD' }                     drop my edit, use the rebuilt draft
@@ -24,7 +27,7 @@ import { quietOptions } from '../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { coalescingDb } from '../../_lib/d1-coalesce.mjs';
-import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES } from '../../_lib/message-queue.mjs';
+import { messageQueue, messageHistory, recordEdit, latestEdits, DAY_AFTER_TYPES, reorderRun } from '../../_lib/message-queue.mjs';
 import { reorderView } from './repeat-revenue.js';
 import { withoutEmDash } from '../../_lib/customer-name.mjs';
 import { followUpsCard } from '../../_lib/day-after-card.mjs';
@@ -51,6 +54,11 @@ export const onRequestGet = handler(async (context) => {
   if (url.searchParams.get('view') === 'followups') {
     const card = await followUpsCard(db, actor, { today: asOf, ...quietOptions(context.env, context.request) });
     return ok({ ...card, perf: perf() });
+  }
+  if (url.searchParams.get('view') === 'reorder-texts') {
+    const rq = await messageQueue(db, actor, { today: asOf, ...quietOptions(context.env, context.request),
+      reorders: (today) => reorderView(db, actor, today, { withMetrics: false }) });
+    return ok({ ...reorderRun(rq), sending: 'HSF sends nothing. Text them from your phone, then tap I sent it.', perf: perf() });
   }
   const type = String(url.searchParams.get('type') || '').toUpperCase();
   const dayAfterOnly = type === 'DAY_AFTER';

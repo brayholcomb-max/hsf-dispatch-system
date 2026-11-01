@@ -16,7 +16,7 @@
  * The count is read from the queue table; the queue itself is kept current by repeat-revenue.mjs
  * derive(), which the event sync runs once a business day and every sync in the evening window. */
 
-import { derive, seasonOf, HOLD, readBatchSize, textedToday } from './repeat-revenue.mjs';
+import { derive, seasonOf, HOLD, readBatchSize, textedToday, notNowMark } from './repeat-revenue.mjs';
 import { businessMinutes } from './business-date.mjs';
 import { inQuiet, FRESH_MINUTES } from './notify-rules.mjs';
 
@@ -44,13 +44,14 @@ export function inEvening(rules, nowMs) {
   return m !== null && m >= w.from && m < w.to && !inQuiet(rules, nowMs);
 }
 
-/* Customers due and not yet handled by anybody (not approved-and-sent, not skipped, not on hold). */
+/* Customers due and not yet handled by anybody (not approved-and-sent, not skipped, not on hold, not passed over
+   for today with NOT NOW, reorder-easy-1). */
 export async function reordersDue(db, today) {
   const { results = [] } = await db.prepare(
     `SELECT id, created_at FROM reorder_opportunities
       WHERE season = ? AND data_mode = 'PRODUCTION' AND state IN ('ELIGIBLE','APPROVED') AND sent_at IS NULL
-        AND COALESCE(blocker, '') <> ? AND (window_closes_on IS NULL OR window_closes_on >= ?)`
-  ).bind(seasonOf(today), HOLD, today).all().catch(() => ({ results: [] }));
+        AND COALESCE(blocker, '') <> ? AND COALESCE(blocker, '') <> ? AND (window_closes_on IS NULL OR window_closes_on >= ?)`
+  ).bind(seasonOf(today), HOLD, notNowMark(today), today).all().catch(() => ({ results: [] }));
   return results;
 }
 

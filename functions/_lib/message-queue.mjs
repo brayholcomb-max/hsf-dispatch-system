@@ -289,6 +289,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         order_id: o.anchor_order_id || null,
         route_stop_id: null, reorder_id: o.id, reorder_batch: o.in_batch === false ? 'REST' : 'TODAY',
         customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
+        ...reorderFacts(o),
         delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
         bucket: dueDate < today ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
         due_date: dueDate, age_days: Math.max(0, daysBetween(dueDate, today)),
@@ -312,6 +313,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
         key: 'REORDER:' + o.id, type: 'REORDER', order_id: o.anchor_order_id || null, route_stop_id: null, reorder_id: o.id,
         reorder_batch: o.in_batch === false ? 'REST' : 'TODAY',
         customer: o.customer || null, customer_name: o.customer_name || null, phone: o.phone || null, phone_key: o.phone_key,
+        ...reorderFacts(o),
         delivery_date: null, status: STATUS.READY, stale_kind: null, stale_reason: null,
         bucket: BUCKETS.TODAY,
         urgent: false, due_date: dueDate, age_days: 0,
@@ -389,6 +391,39 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     reorders_not_asked: rr && !rr.error ? (rr.not_asked || {}) : {},
     reorder_error: rr && rr.error ? rr.error : null
   };
+}
+
+/* WHAT LYLE'S REORDER TEXTS SHOW ABOUT A CUSTOMER (reorder-easy-1): when they last ordered and what, and whether they
+   already ordered this season (they never appear there). On the row itself, because the rest of the batch travels
+   without its source. The package is null when none is recorded. */
+function reorderFacts(o) {
+  return { last_order_date: o.last_order_date || null,
+    last_package_words: o.package && o.package !== 'package not recorded' ? o.package : null,
+    ordered_this_season: !!o.ordered_this_season, trigger_model: o.trigger_model || null };
+}
+
+/* LYLE'S REORDER TEXTS, ONE CUSTOMER AT A TIME (reorder-easy-1, Lyle 2026-10-31: "it is really hard to send reorder
+   texts in the app"). The reorder rows of the queue above, nothing else: today's batch first (due follow-ups and
+   reminders, then the best new asks, the server's own order), then the rest of the season's list for KEEP GOING. Only
+   a row Lyle can send now is in it: words, a number, nothing blocking. A customer who ordered this season is NEVER in
+   it, whatever the reorder rules would allow later (owner rule 10/27, Lyle's list is last season's customers). */
+export function reorderRun(q) {
+  const isRr = (i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP';
+  const sendable = (i) => !!i.draft && !!i.phone && !i.blocked_reason && i.status === STATUS.READY;
+  const all = (q.items || []).filter(isRr).concat((q.reorders_rest || []).filter(isRr));
+  const thisSeason = all.filter((i) => i.ordered_this_season);
+  const fresh = all.filter((i) => !i.ordered_this_season);
+  const pick = (i) => ({ key: i.key, type: i.type, reorder_id: i.reorder_id, reorder_state: i.reorder_state,
+    reorder_touch: i.reorder_touch || null, order_id: i.order_id || null, customer: i.customer || null,
+    customer_name: i.customer_name || null, display_name: i.display_name || i.customer_name || null, phone: i.phone || null,
+    last_order_date: i.last_order_date || null, last_package_words: i.last_package_words || null,
+    trigger_model: i.trigger_model || null, why_due: i.why_due || null, draft: i.draft, owner_edit: i.owner_edit || null,
+    send_window: i.send_window || null, quiet_hours: !!i.quiet_hours, primary: i.primary || null });
+  const today = fresh.filter((i) => i.reorder_batch !== 'REST' && sendable(i)).map(pick);
+  const rest = fresh.filter((i) => i.reorder_batch === 'REST' && sendable(i)).map(pick);
+  return { today: q.today, items: today, rest, batch: q.reorder_batch || null,
+    left_out: { ordered_this_season: thisSeason.length, cannot_send: fresh.filter((i) => !sendable(i)).length },
+    reorder_error: q.reorder_error || null };
 }
 
 /* ONE MONEY TEXT AS A QUEUE ROW (money-texts-1). Shaped like every other row, so Customer messages, Still owed

@@ -95,7 +95,7 @@ console.log('\n== (a) the third text: the owner\'s words, the one greeting rule,
 {
   const o = { customer_name: 'ZZ Wren Pureton', title: 'Mr.' };
   eq('Lyle signs the reminder as Lyle', reminderDraftFor(o, 'OPERATOR').text,
-    'Hi Mr. Pureton, this is Lyle with High School Firewood. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you.\n\nOrder anytime at highschoolfirewood.com');
+    'Hi Mr. Pureton, this is Lyle with High School Firewood. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you. You can order anytime on our website:\n\nhighschoolfirewood.com');
   ok('Bray signs it as Bray', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. Just a friendly reminder/.test(reminderDraftFor(o, 'BRAY').text));
   ok('nobody signed in: the company, never an invented person', /this is High School Firewood\. Just a friendly reminder/.test(reminderDraftFor(o, 'ADMIN').text));
   eq('the one greeting rule: no title recorded, an ambiguous name, first name', reminderDraftFor({ customer_name: 'Jordan Smith' }, 'OPERATOR').text.split(',')[0], 'Hi Jordan');
@@ -224,7 +224,7 @@ console.log('\n== (a)+(c) the reminder in the real queue: first in the batch, re
   const q = await queue(db, D);
   const rm = (q.follow_ups || []).find((f) => f.id === 'rro_tt30');
   ok('14 days after: the reminder is drafted, signed by Lyle', !!rm && rm.touch === 'REMINDER' &&
-    /^Hi Mr\. Reminded, this is Lyle with High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\.\n\nOrder anytime at highschoolfirewood\.com$/.test(rm.draft), rm);
+    /^Hi Mr\. Reminded, this is Lyle with High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\. You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(rm.draft), rm);
   ok('  Bray reading the same queue sees it signed by Bray', /this is Bray with/.test(((await queue(db, D, BRAY)).follow_ups || []).find((f) => f.id === 'rro_tt30').draft));
   eq('a due reminder goes first in the batch, then the best new ask; the rest wait',
     [rm.in_batch, q.opportunities.filter((o) => o.in_batch).length, q.batch.in_batch, q.batch.rest], [true, 1, 2, q.opportunities.length - 1]);

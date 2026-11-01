@@ -105,6 +105,11 @@ export const POLICY = {
 
 /* The owner's HOLD: the row stays in the season, out of the queue, until released. */
 export const HOLD = 'OWNER_HOLD';
+/* NOT NOW (reorder-easy-1): Lyle passed over this customer for today. The row stays exactly as it was; it is out of
+   today's reorder texts and back tomorrow on its own (the day is part of the mark, so nothing has to clear it). */
+export const NOT_NOW = 'NOT_NOW:';
+export const notNowMark = (today) => NOT_NOW + today;
+export const notNowToday = (r, today) => !!r && r.blocker === notNowMark(today);
 export const FOLLOW_UP_KEY = (id) => 'repeat:' + id + ':follow-up';
 export const REMINDER_KEY = (id) => 'repeat:' + id + ':reminder';
 /* The day the pre-cutover history was imported: a stored date on it is the import, not the order. */
@@ -229,6 +234,8 @@ const key = (phone) => { const p = normalizePhone(phone); return p.length === 10
 const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || '').slice(0, 10)) && Number.isFinite(t(d));
 /* A stored date as a business day, or null when there is none or it is the history import's date. */
 const realDay = (d) => { if (!d) return null; const x = day(d); return isDate(x) && x !== IMPORT_DAY ? x : null; };
+/* The history import's own stamp: its UTC date or its Georgia day is IMPORT_DAY (see orderTouch). */
+export const importStamp = (d) => !!d && (String(d).slice(0, 10) === IMPORT_DAY || day(d) === IMPORT_DAY);
 const PACKAGES = new Set(['FRESHMAN', 'SOPHOMORE', 'JUNIOR', 'SENIOR', 'CUSTOM', 'MIXED']);
 export const packageOf = (p) => { const u = String(p || '').trim().toUpperCase(); return PACKAGES.has(u) ? u : 'UNKNOWN'; };
 
@@ -244,8 +251,13 @@ export function orderTouch(r) {
   const real = archived ? realDay : (d) => { if (!d) return null; const x = day(d); return isDate(x) ? x : null; };
   const delivered = real(r.stop_date) || real(r.pd_date) ||
     (completed ? real(r.planned_date) || real(r.requested_date) || real(r.occurred_date) : null);
-  /* A history row's own stamps are the import; only an app order's creation is its order date. */
-  const ordered = realDay(r.ordered_at) || (archived ? null : realDay(r.created_at));
+  /* A history row's own stamps are the import; only an app order's creation is its order date. THE IMPORT RAN ON THE
+     EVENING OF 2026-08-28 GEORGIA TIME (reorder-easy-1): its stamps are 2026-08-29 00:04 to 03:xx UTC, so their Georgia
+     day is 08-28 and realDay() let them through as a real order date. Every history customer then read as "ordered this
+     season" (season 2026-27 starts 1 July), which closed their anniversary window and put them under the this-season
+     rule. A history stamp on the import's UTC day is the import, whatever its Georgia day. */
+  const ordered = archived ? (importStamp(r.ordered_at) ? null : realDay(r.ordered_at))
+    : (realDay(r.ordered_at) || realDay(r.created_at));
   const when = delivered || ordered || realDay(r.requested_date) || realDay(r.planned_date);
   return { order_id: r.id, archived, evidence: archived ? 'HISTORY_ORDER' : revenue > 0 ? 'APP_PAID' : 'APP_ORDER',
     entry_id: r.id, name: r.customer_name, title: r.title, address: r.address || null,
@@ -604,10 +616,13 @@ export function reorderGreeting(o) {
 }
 
 /* EVERY REORDER TEXT ENDS WITH THE WEBSITE, ON ITS OWN LAST LINE (owner 2026-10-08), so a past
-   customer can order there. Exact domain, no em dash. */
+   customer can order there. Exact domain, no em dash. THE LINK IS ALONE ON THAT LINE (reorder-easy-1, owner
+   2026-10-31: "when we're sending the link to the customer, it's always at the bottom... separate text for them to
+   click on, not a link in the middle"): the words that point at it end the paragraph above, a blank line apart. */
 export const REORDER_WEBSITE = 'highschoolfirewood.com';
-export const REORDER_WEBSITE_LINE = 'Order anytime at ' + REORDER_WEBSITE;
-const withWebsite = (body) => withoutEmDash(body) + '\n\n' + REORDER_WEBSITE_LINE;
+export const REORDER_WEBSITE_LEAD = 'You can order anytime on our website:';
+export const REORDER_WEBSITE_LINE = REORDER_WEBSITE;
+const withWebsite = (body) => withoutEmDash(body + ' ' + REORDER_WEBSITE_LEAD) + '\n\n' + REORDER_WEBSITE_LINE;
 
 /* The words, rendered when read (the sender is whoever is signed in). Never guesses a name, and
    never says "your last delivery" to a contact HSF has no delivery on record for. */

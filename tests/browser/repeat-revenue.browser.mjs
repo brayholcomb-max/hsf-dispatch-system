@@ -132,7 +132,7 @@ try {
   ok('  TEXT is the one action; APPROVE FOR LATER, SKIP and HOLD behind MORE',
     card.primary === 'msgq-text' && card.skip && card.hold && card.sent &&
     !!(await chrome.eval(`!!document.querySelector('[data-rr="${card.id}"] .msgq-more [data-act="msgq-approve"]')`)), card);
-  ok('  the text ends with the website on its own last line, and the card keeps that line break', /\n\nOrder anytime at highschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
+  ok('  the text ends with the website on its own last line, and the card keeps that line break', / You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(card.text) && /pre/.test(card.wrap || ''), { text: card.text, wrap: card.wrap });
   ok('  and no separate COPY WEBSITE button (the website is in the text)', card.copySite === false, card);
   ok('  and nothing runs off a phone screen', !card.overflow, card);
   /* OWNER 10/16: Lyle could not see past customers' numbers. The number is on the card, not behind MORE or TEXT. */

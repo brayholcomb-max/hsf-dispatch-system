@@ -14,6 +14,8 @@
  *                               FOLLOW_UP_SENT   the one follow-up was sent by hand
  *                               REMINDER_SENT    the one friendly reminder was sent by hand (owner change 9)
  *                               REPLY (text, answer) | STOP (text?) | NOT_THIS_YEAR
+ *                               NOT_NOW          passed over for today only (reorder-easy-1): out of today's
+ *                                                reorder texts, back tomorrow; nothing else about the row changes
  *   POST { phone, action: 'STOP', text? }   record an opt-out for any number
  *
  * CADENCE: one initial ask, at most one follow-up (10 to 14 days after the ask) and at most one
@@ -30,7 +32,7 @@ import { normalizePhone } from '../../_lib/canonical.mjs';
 import {
   derive, rank, draftFor, followUpDraftFor, reminderDraftFor, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
   suggestedPackage, lastPurchaseMonth, lastOrderMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD,
-  FOLLOW_UP_KEY, REMINDER_KEY, batchOf, readBatchSize, textedToday
+  FOLLOW_UP_KEY, REMINDER_KEY, batchOf, readBatchSize, textedToday, notNowMark, notNowToday
 } from '../../_lib/repeat-revenue.mjs';
 import { loadTitleBook, titleForPerson } from '../../_lib/title-carryover.mjs';
 
@@ -104,6 +106,9 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
     /* Today's judgement carries every kind of evidence, the dates and the priority for the words. */
     return j ? { ...s, evidence_kinds: j.evidence_kinds, anniversary_date: s.anniversary_date || j.anniversary_date,
       last_order_date: j.last_order_date, last_delivered_date: j.last_delivered_date, past_orders: j.past_orders,
+      /* THIS SEASON (reorder-easy-1): Lyle's Reorder texts never show a customer who ordered this season; the month of
+         a this-season delivery also reaches the ELAPSED words ("Hope the wood from October..."). */
+      ordered_this_season: !!j.ordered_this_season, season_delivered_date: j.season_delivered_date || null,
       priority: j.priority, current_reason: j.state === 'SUPPRESSED' ? j.suppress_reason : null } : s;
   });
   const item = (r) => {
@@ -120,12 +125,14 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
       reason: reasonWords(r), why: whyWords(r), window_closes_on: r.window_closes_on,
       eligible_on: r.eligible_on || null, approved_by: r.approved_by || null, approved_at: r.approved_at || null,
       anchor_order_id: r.anchor_order_id || null, priority: r.priority || null, sendable: d.ok,
+      last_order_date: r.last_order_date || r.last_paid_date || null, ordered_this_season: !!r.ordered_this_season,
       draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words
     };
   };
   /* NOBODY IS TEXTED TWICE IN A DAY (owner change 9): a phone that got a reorder text or any other
      customer text today is not offered another today. It comes back tomorrow. */
-  const offered = (r) => !texted.phones.has(r.phone_key);
+  /* NOT NOW (reorder-easy-1): passed over today, offered again tomorrow. */
+  const offered = (r) => !texted.phones.has(r.phone_key) && !notNowToday(r, today);
   const live = rows.filter((r) => r.state === 'ELIGIBLE' || r.state === 'APPROVED');
   const asks = rank(live.filter((r) => r.blocker !== HOLD && offered(r)).map(item));
   const held = rank(live.filter((r) => r.blocker === HOLD).map(item));
@@ -140,6 +147,7 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
         sent_at: r.sent_at, sent_by: r.sent_by || null, follow_up_at: r.follow_up_at || null,
         opens_on: next.opens_on || null, closes_on: next.closes_on,
         last_purchase_month: lastPurchaseMonth(r), last_order_month: lastOrderMonth(r), package: packageWords(r.last_package),
+        last_order_date: r.last_order_date || r.last_paid_date || null, ordered_this_season: !!r.ordered_this_season,
         draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
     } else if (!r.response && !r.converted_order_id) waiting++;
   }
@@ -148,9 +156,12 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   const batch = batchOf(touches, asks, size, texted.reorder_sent);
   const suppressed = {};
   for (const j of judged) if (j.state === 'SUPPRESSED') suppressed[j.suppress_reason] = (suppressed[j.suppress_reason] || 0) + 1;
+  const later = (r) => notNowToday(r, today) && !texted.phones.has(r.phone_key);
+  const notNow = live.filter((r) => r.blocker !== HOLD && later(r)).length + rows.filter((r) => r.state === 'SENT_MANUALLY' && later(r)).length;
   const textedOut = live.filter((r) => r.blocker !== HOLD && !offered(r)).length +
-    rows.filter((r) => r.state === 'SENT_MANUALLY' && !offered(r)).length;
+    rows.filter((r) => r.state === 'SENT_MANUALLY' && !offered(r)).length - notNow;
   if (textedOut) suppressed.TEXTED_TODAY = textedOut;
+  if (notNow) suppressed.NOT_NOW_TODAY = notNow;
   return {
     today, season, count: batch.asks.length, opportunities: batch.asks, on_hold: held,
     follow_ups: batch.touches, waiting_on_reply: waiting,
@@ -216,6 +227,22 @@ export const onRequestPost = handler(async (context) => {
       .bind(ts, who, ts, row.id).run();
     await note(row.id, 'REORDER_APPROVED', { state: row.state }, { state: 'APPROVED' });
     return ok({ id: row.id, approved: true, note: 'Approved. Copy the text, send it from your phone, then tap I SENT IT.' });
+  }
+  /* NOT NOW (reorder-easy-1, Lyle's Reorder texts): passed over for today. Nothing is sent and nothing about the row
+     changes but the mark, which names the day, so tomorrow it is offered again by itself. A row that is not waiting on a
+     text (sent with nothing due, skipped, suppressed) has nothing to pass over. */
+  if (action === 'NOT_NOW') {
+    const judged = row.sent_at ? await derive(db, today) : null;
+    const j = judged && judged.find((x) => x.phone_key === row.phone_key);
+    const due = row.sent_at
+      ? ['FOLLOW_UP', 'REMINDER'].includes(nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today).kind)
+      : unsent;
+    if (!due) return badRequest('This one is ' + words(row.state) + ', not waiting for a text.');
+    if (row.blocker === HOLD) return badRequest('This one is on hold. Release it first.');
+    if (notNowToday(row, today)) return ok({ id: row.id, already: true, note: 'Already passed over for today.' });
+    await db.prepare(`UPDATE reorder_opportunities SET blocker = ?, updated_at = ? WHERE id = ?`).bind(notNowMark(today), ts, row.id).run();
+    await note(row.id, 'REORDER_NOT_NOW', { blocker: row.blocker || null }, { blocker: notNowMark(today) });
+    return ok({ id: row.id, not_now: true, note: 'Not today. They come back tomorrow. Nothing was sent.' });
   }
   if (action === 'HOLD' || action === 'RELEASE') {
     /* RELEASE also clears an owner hold on a row the rules now suppress (reorder-season-1): releasing it never makes it
@@ -335,5 +362,5 @@ export const onRequestPost = handler(async (context) => {
       .bind(answer, text || null, ts, ts, answer, row.id).run();
     return ok({ id: row.id, response: answer });
   }
-  return badRequest('action must be APPROVE, SKIP, HOLD, RELEASE, SENT, FOLLOW_UP_SENT, REMINDER_SENT, REPLY, STOP or NOT_THIS_YEAR');
+  return badRequest('action must be APPROVE, SKIP, HOLD, RELEASE, NOT_NOW, SENT, FOLLOW_UP_SENT, REMINDER_SENT, REPLY, STOP or NOT_THIS_YEAR');
 });
