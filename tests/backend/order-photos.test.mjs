@@ -320,7 +320,7 @@ console.log('\n== 8. the daily plan packet, export, migration, binding, labels =
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   ok('the export registers order_photos', /order_photos: 'SELECT \* FROM order_photos/.test(exp));
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0114 is the last migration (0113 is quo-send-1\'s, not on this base)', files.slice(-2), ['0112_wood_at_barn.sql', '0114_order_photos.sql']);
+  eq('0114 is the last migration, after quo-send-1\'s 0113', files.slice(-2), ['0113_quo_messaging.sql', '0114_order_photos.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0114_order_photos.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE, no ALTER)', !/\bDROP\s|\bUPDATE\s|\bALTER\s/i.test(mig));
   const toml = readFileSync(join(ROOT, 'wrangler.toml'), 'utf8').replace(/#.*$/gm, '');
