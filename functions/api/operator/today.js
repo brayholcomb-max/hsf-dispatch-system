@@ -278,7 +278,7 @@ export const onRequestGet = handler(async (context) => {
   const moneyRowsP = quiet(db.prepare(
     `SELECT s.id AS route_stop_id, s.standards_rev, s.operational_snapshot_json,
             o.package, o.service, o.amount_due_cents, o.amount_override_cents, o.customer_name,
-            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
             p.method, p.verified_amount_cents, p.custody_state,
             ${ADJUSTED_SQL} AS adjusted_cents

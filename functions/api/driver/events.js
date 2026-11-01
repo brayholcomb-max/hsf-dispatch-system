@@ -31,6 +31,7 @@ import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { routeIsBehind, writeInstant, quarantineDriverWrite, etClock } from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
 import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
+import { recordExtraWorkStatements, liveExtraWork, parseMinutes } from '../../_lib/extra-work.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -106,7 +107,8 @@ export const onRequestPost = handler(async (context) => {
               r.driver_id, r.route_date, r.practice_session_id AS route_practice_session_id,
               s.finalized_amount_cents,
               o.customer_name, o.package, o.service, o.amount_due_cents,
-              o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
+              o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+              o.extra_work_cents
          FROM route_stops s
          JOIN routes r ON r.id = s.route_id
          JOIN orders o ON o.id = s.order_id
@@ -246,6 +248,37 @@ export const onRequestPost = handler(async (context) => {
        ledger and the payment check use the same figure the customer owes. */
     let repricedCents = null;
 
+    /* EXTRA WORK BY THE HOUR, TIMED AT THE DOOR (extra-work-hourly-1, migration 0116). The phone sends the minutes with
+       the payment and again with the completion (`extra_work_minutes`, `extra_work_source` TIMER | TYPED). They are
+       recorded through the one writer (_lib/extra-work.mjs) in THIS event's batch: the line's minutes and charge, the
+       order's charge, the order's other collecting stops and (on a PAYMENT) a revenue line that already exists. This
+       stop's own amount moves here, by the same difference, unguarded, so a custom count repriced earlier in this batch
+       keeps its count AND gains the work; the COMPLETE below books its ledger line with the same difference. A replay
+       of the same minutes is unchanged and writes nothing. */
+    let extraDelta = 0;
+    if ((type === 'PAYMENT' || type === 'COMPLETE') && p.extra_work_minutes !== undefined && p.extra_work_minutes !== null &&
+        p.extra_work_minutes !== '' && parseMinutes(p.extra_work_minutes) !== null) {
+      const xw = await recordExtraWorkStatements(db, { orderId: stop.order_id, minutes: p.extra_work_minutes,
+        source: String(p.extra_work_source || '').toUpperCase() === 'TYPED' ? 'TYPED' : 'TIMER',
+        actorType: DRIVER_ACTOR, actorId: who.driverId, stopId, ts: received,
+        skipStopId: stopId, skipLedger: type === 'COMPLETE' });
+      if (xw.statements && xw.statements.length) {
+        fx.push(...xw.statements);
+        extraDelta = xw.delta_cents || 0;
+        if (extraDelta !== 0) {
+          fx.push(db.prepare(
+            `UPDATE route_stops
+                SET finalized_amount_cents = finalized_amount_cents + ?,
+                    finalized_basis = CASE WHEN status = 'COMPLETE' OR COALESCE(finalized_basis, '') LIKE 'CORRECTION:%'
+                                           THEN 'CORRECTION:extra-work' ELSE 'EXTRA_WORK:' || ? END,
+                    finalized_at = ?, updated_at = ?
+              WHERE id = ? AND finalized_amount_cents IS NOT NULL AND finalized_amount_cents + ? >= 0`
+          ).bind(extraDelta, String(p.extra_work_source || 'TIMER').toUpperCase() === 'TYPED' ? 'TYPED' : 'TIMER',
+            received, received, stopId, extraDelta));
+        }
+      }
+    }
+
     if (type === 'PAYMENT') {
       /* A NEGATIVE COLLECTION IS NOT A COLLECTION.
 
@@ -323,7 +356,8 @@ export const onRequestPost = handler(async (context) => {
         const stopRow = await db.prepare(
           `SELECT s.standards_rev, s.finalized_amount_cents, s.wood_type,
                   o.package, o.service, o.amount_due_cents,
-                  o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
+                  o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+                  o.extra_work_cents
              FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
         ).bind(stopId).first();
         if (stopRow) {
@@ -359,9 +393,10 @@ export const onRequestPost = handler(async (context) => {
           /* AN ACCEPTED LONG-DISTANCE FEE (CR1): a price worked out here (a count in
              this payload, or a legacy stop) is the wood; the customer also owes an
              accepted fee. A finalized amount already includes it. */
-          const owed = (countedNow !== null || stopRow.finalized_amount_cents === null ||
+          /* ...plus extra work timed in THIS payment (extra-work-hourly-1): read before this batch, so it is added. */
+          const owed = ((countedNow !== null || stopRow.finalized_amount_cents === null ||
                         stopRow.finalized_amount_cents === undefined)
-            ? customerAmountFor(stopRow, { product: due }).customer_amount_cents : due;
+            ? customerAmountFor(stopRow, { product: due }).customer_amount_cents : due) + extraDelta;
           if (owed && cents !== owed) {
             raisedUrgentProblem = true;
             fx.push(openProblemStatement(db, {
@@ -390,7 +425,8 @@ export const onRequestPost = handler(async (context) => {
         p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== '') {
       const stopRow = await db.prepare(
         `SELECT s.standards_rev, s.order_id, s.wood_type, o.package, o.service, o.amount_due_cents,
-                o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
+                o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+                o.extra_work_cents
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
@@ -407,7 +443,8 @@ export const onRequestPost = handler(async (context) => {
            so the sale was recorded at the old value while the money collected
            was the new one — captured revenue quietly wrong on exactly the orders
            that are hardest to check. Carried across so both use one number. */
-        repricedCents = customerAmountFor(stopRow, { product: priced.amount_due_cents }).customer_amount_cents;
+        /* + extra work timed in this same event (extra-work-hourly-1): stopRow was read before this batch. */
+        repricedCents = customerAmountFor(stopRow, { product: priced.amount_due_cents }).customer_amount_cents + extraDelta;
         /* And it becomes the one downstream figure, in the same batch. */
         fx.push(db.prepare(
           `UPDATE route_stops
@@ -508,6 +545,18 @@ export const onRequestPost = handler(async (context) => {
       /* A DELIVERED ORDER IS NOT WAITING ON A FEE (5.0H.120.6): a long-distance decision nobody settled is waived in
          this same batch ("Delivered before a fee was agreed; no fee charged"). Money is not touched. */
       if (!earlierTrip) for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts: received })) fx.push(st);
+      /* EXTRA WORK NOBODY TIMED (extra-work-hourly-1). A phone from before Driver 4.31.0 finishes the stop without the
+         minutes, which is exactly how the $39 was lost on 11/1. The completion stands; the Operator is told, in words, to
+         enter the time on the order, and the charge then shows as still owed. */
+      if (!earlierTrip && extraDelta === 0 && (p.extra_work_minutes === undefined || p.extra_work_minutes === null || p.extra_work_minutes === '')) {
+        const xwLine = await liveExtraWork(db, stop.order_id);
+        if (xwLine && (xwLine.minutes === null || xwLine.minutes === undefined)) {
+          fx.push(openProblemStatement(db, { stopId, orderId: stop.order_id, type: 'EXTRA_WORK_NOT_TIMED', severity: 'WARN',
+            message: (stop.customer_name || 'This customer') + ': the extra work (' + xwLine.description + ', $' +
+              (Number(xwLine.rate_cents_per_hour) / 100).toFixed(2).replace(/\.00$/, '') + ' an hour) was not timed, so it ' +
+              'was not collected. Enter the minutes on the order; what is left shows as still owed.' }));
+        }
+      }
 
       /* 5.0G — a finished delivery becomes a line in the revenue ledger.
 
@@ -528,11 +577,12 @@ export const onRequestPost = handler(async (context) => {
              another. `finalized_amount_cents` is what whatever last authorised
              a change wrote — approval, a correction, or this event's own custom
              count — and it is what the ledger records. */
+          /* Extra work timed in THIS event moved the stop by extraDelta in the batch; the figures read above predate it. */
           let cents = repricedCents !== null ? repricedCents
             : (typeof stop.finalized_amount_cents === 'number'
-                ? stop.finalized_amount_cents
+                ? stop.finalized_amount_cents + extraDelta
                 : ((snap && typeof snap.amount_due_cents === 'number')
-                    ? snap.amount_due_cents : null));
+                    ? snap.amount_due_cents + extraDelta : null));
           if (cents === null) {
             const std = await getStandardsByRev(db, stop.standards_rev);
             const priced = priceStop(std, {
@@ -541,7 +591,7 @@ export const onRequestPost = handler(async (context) => {
               amountOverrideCents: stop.amount_due_cents, atDoorDump: false,
               woodType: stop.wood_type || (snap && snap.wood_type) || null
             });
-            cents = customerAmountFor(stop, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0;
+            cents = (customerAmountFor(stop, { product: priced.amount_due_cents || 0 }).customer_amount_cents || 0) + extraDelta;
           }
 
           const pay = await db.prepare(

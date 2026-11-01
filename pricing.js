@@ -221,6 +221,26 @@
     });
   }
 
+  /* EXTRA WORK BY THE HOUR (extra-work-hourly-1, 2026-11-01). A customer agreed to "$315 plus $32 an hour for
+     moving the old wood out of his porch rack"; Conrad timed 1 h 13 min and the phone could only ask for $315, so the
+     $39 was never collected. The charge is rate x minutes, to the NEAREST DOLLAR, half up, in integer cents only:
+     3200 x 73 = 233600 cent-minutes; (233600 + 3000) / 6000 = 39.43 -> $39. Zero or no minutes is $0.
+     ONE implementation: the phone's payment screen, the server's books and the Operator's sheet all call this. */
+  var EXTRA_WORK_DEFAULT_RATE_CENTS = 3200;
+  function extraWorkCents(rateCentsPerHour, minutes) {
+    var r = Math.round(Number(rateCentsPerHour));
+    var m = Math.round(Number(minutes));
+    if (!isFinite(r) || !isFinite(m) || r <= 0 || m <= 0) return 0;
+    return Math.floor((r * m + 3000) / 6000) * 100;
+  }
+  /* 73 -> "1 h 13 min", 45 -> "45 min", 120 -> "2 h". */
+  function minutesWords(minutes) {
+    var m = Math.max(0, Math.round(Number(minutes) || 0));
+    var h = Math.floor(m / 60), r = m % 60;
+    if (!h) return r + ' min';
+    return h + ' h' + (r ? ' ' + r + ' min' : '');
+  }
+
   var api = {
     WOOD_TYPES: WOOD_TYPES,
     normalizeWoodType: normalizeWoodType,
@@ -243,7 +263,10 @@
     SENIOR_LOADS: SENIOR_LOADS,
     seniorPriceCents: seniorPriceCents,
     seniorTotalCount: seniorTotalCount,
-    seniorLoadCount: seniorLoadCount
+    seniorLoadCount: seniorLoadCount,
+    EXTRA_WORK_DEFAULT_RATE_CENTS: EXTRA_WORK_DEFAULT_RATE_CENTS,
+    extraWorkCents: extraWorkCents,
+    minutesWords: minutesWords
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

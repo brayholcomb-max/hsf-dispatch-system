@@ -39,6 +39,7 @@ import { driverGreetName } from '../../../_lib/customer-name.mjs';
 import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split-trips.mjs';
 import { navPointFor } from '../../../_lib/address-truth.mjs';
 import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
+import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -167,7 +168,7 @@ export const onRequestGet = handler(async (context) => {
             s.operational_snapshot_json, o.revision AS order_revision,
             s.load_index, s.load_je, s.finalized_amount_cents,
             s.planned_arrival_min, s.planned_departure_min, s.standards_rev, s.wood_type,
-            o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents,
+            o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
@@ -393,6 +394,9 @@ export const onRequestGet = handler(async (context) => {
       /* PHOTOS ON THE ORDER, READ LIVE (order-photos-1, migration 0114). Not planning content, so never frozen: a photo
          Lyle adds after the route was approved reaches the phone on its next sync. One query for the whole route. */
       const photosOf = await photosByOrder(db, stops.map((s) => s.order_id)).catch(() => new Map());
+      /* EXTRA WORK BY THE HOUR, READ LIVE (extra-work-hourly-1, migration 0116). Not frozen: a line Lyle adds after the
+         route was sent reaches the phone on its next sync, like a photo. One query for the whole route. */
+      const extraOf = await extraWorkByOrder(db, stops.map((s) => s.order_id)).catch(() => new Map());
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER (split-trips.mjs: two orders naming each other, this one at $0).
@@ -448,6 +452,16 @@ export const onRequestGet = handler(async (context) => {
            is the last place that should be inferring the price. */
         if (s.finalized_amount_cents !== null && s.finalized_amount_cents !== undefined) {
           snap.amount_due_cents = Number(s.finalized_amount_cents);
+        }
+        /* THE PHONE ADDS THE EXTRA WORK ITSELF (extra-work-hourly-1). Once timed, the order's charge is part of the frozen
+           amount (price-truth), but the phone works the charge out from ITS minutes, offline, and adds it. So the amount
+           it is handed is the package and accepted fee alone, and the line travels beside it, on the stop that collects
+           (never on an earlier trip of a split order). */
+        const laterTrip = !!(snap.visit && Number(snap.visit.count) > 1 && !snap.visit.final);
+        const xwRow = laterTrip ? null : (extraOf.get(s.order_id) || null);
+        const xwIncluded = Number(s.extra_work_cents) > 0 ? Math.round(Number(s.extra_work_cents)) : 0;
+        if (xwIncluded > 0 && !laterTrip && typeof snap.amount_due_cents === 'number' && snap.amount_due_cents >= xwIncluded) {
+          snap.amount_due_cents -= xwIncluded;
         }
 
         /* FILL MY SPACE, READ LIVE (0082). Not planning content — it moves no load, time or
@@ -603,6 +617,9 @@ export const onRequestGet = handler(async (context) => {
           /* The customer's photos of where the wood goes, oldest first. Each url is this driver's own photo endpoint
              (device token, own route only); never a bucket URL. */
           photos: photosOf.get(s.order_id) || [],
+          /* { id, description, rate_cents, estimate_minutes, minutes, minutes_source, charge_cents } or null. `minutes` is
+             what HSF already has (a phone that downloads again keeps the time); amount_due_display never includes it. */
+          extra_work: extraWorkForDriver(xwRow),
           snapshot: snap
         };
       });

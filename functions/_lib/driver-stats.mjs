@@ -161,7 +161,7 @@ async function readStops(db, from, to) {
   const { results = [] } = await db.prepare(
     `SELECT s.id, s.route_id, s.order_id, s.status, s.load_index, s.load_je, s.standards_rev, s.wood_type, s.operational_snapshot_json,
             o.customer_name, o.package, o.custom_pieces, o.time_commitment, o.amount_due_cents, o.amount_override_cents,
-            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             p.method, p.verified_amount_cents, p.route_stop_id AS payment_row
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id

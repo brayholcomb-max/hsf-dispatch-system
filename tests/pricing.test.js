@@ -148,5 +148,20 @@ eq('odd: exactly F', P.customTotalCents(3, ODD), 100);
 eq('odd: exactly S', P.customTotalCents(7, ODD), 333);
 eq('odd: exactly J', P.customTotalCents(11, ODD), 555);
 
+console.log('--- extra work by the hour (extra-work-hourly-1) ---');
+eq('11/1 customer: $32/h x 73 min = $39 (nearest dollar)', P.extraWorkCents(3200, 73), 3900);
+eq('$32/h x 60 min = $32', P.extraWorkCents(3200, 60), 3200);
+eq('$32/h x 45 min = $24', P.extraWorkCents(3200, 45), 2400);
+eq('$30/h x 1 min = $0.50 -> $1 (half up)', P.extraWorkCents(3000, 1), 100);
+eq('$29/h x 1 min = $0.48 -> $0', P.extraWorkCents(2900, 1), 0);
+eq('no minutes is $0', P.extraWorkCents(3200, 0), 0);
+eq('a negative is $0', P.extraWorkCents(3200, -5), 0);
+eq('no rate is $0', P.extraWorkCents(0, 73), 0);
+eq('integer cents (always whole dollars)', P.extraWorkCents(3333, 77) % 100, 0);
+eq('default rate $32', P.EXTRA_WORK_DEFAULT_RATE_CENTS, 3200);
+eq('73 min in words', P.minutesWords(73), '1 h 13 min');
+eq('45 min in words', P.minutesWords(45), '45 min');
+eq('120 min in words', P.minutesWords(120), '2 h');
+
 if (failures) { console.error('\n' + failures + ' FAILURE(S)'); process.exit(1); }
 console.log('\nALL PRICING TESTS PASS');

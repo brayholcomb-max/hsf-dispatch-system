@@ -33,7 +33,7 @@ export const onRequestGet = handler(async (context) => {
             s.operational_snapshot_json,
             o.id AS order_id, o.customer_name, o.package, o.service,
             o.amount_due_cents AS order_amount_cents,
-            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
             r.route_date, r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,

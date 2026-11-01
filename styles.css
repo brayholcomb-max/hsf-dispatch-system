@@ -1248,6 +1248,9 @@ html:has(.paycode) { overflow: hidden; }
 
 /* order-photos-1: the customer's photos on the stop, and a note HSF changed after the route was sent. */
 .rd-box--updated { background: var(--warn-tint); border-left: 6px solid var(--warn); }
+/* extra-work-hourly-1: the extra work by the hour, on the stop card. */
+.rd-box--extra { border-left: 6px solid var(--warn); margin-top: 12px; }
+.rd-box--extra .rd-check-row { display: block; }
 .rd-updated { display: inline-block; font-size: 13px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase;
   color: var(--warn); background: var(--warn-tint); border-radius: 6px; padding: 1px 6px; vertical-align: 1px; }
 .rd-photos { display: block; }

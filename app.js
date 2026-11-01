@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.29.1';
+  var APP_BUILD = 'Driver build 4.31.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -867,7 +867,7 @@
      correction rather than a second payment — the server keys on the stop, and
      `paymentCorrection` below is the only path that revises it. */
   function paymentMilestonePayload(s) {
-    return {
+    return withExtraWork(s, {
       method: s.result.payMethod || 'UNPAID',
       verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
         ? null : toCents(parseMoney(s.result.amountCollected)),
@@ -882,7 +882,16 @@
       at_door_dump: !!s.atDoorDump,
       /* wood-type-1: and the wood (Mexican or normal) it was counted as. */
       wood_type: stopWood(s) || null
-    };
+    });
+  }
+  /* extra-work-hourly-1: the extra work's minutes, timed here; the server books rate x minutes, as the phone did. Only on
+     a stop that HAS extra work, so a payment recorded by an older build compares equal and sends no correction. */
+  function withExtraWork(s, payload) {
+    if (!stopExtraWork(s)) return payload;
+    payload.extra_work_minutes = stopExtraMinutes(s);
+    payload.extra_work_source = stopExtraMinutes(s) !== null ? stopExtraSource(s) : null;
+    payload.extra_work_cents = stopExtraCents(s);
+    return payload;
   }
 
   function recordPaymentMilestone(s) {
@@ -1385,6 +1394,8 @@
       /* order-photos-1: the order's notes / placement changed after approval (or null), and the customer's photos. */
       liveUpdate: null,
       orderPhotos: [],
+      /* extra-work-hourly-1: the order's extra work by the hour (driver-sync extraWorkSeed), or null. */
+      extraWork: null,
       reviewStatus: '',
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
       expectedHome: '',
@@ -3615,7 +3626,7 @@
      COMPLETE update are pages again, in the same style. */
   var RD_PAGE_STEPS = {
     navigate: 1, wood: 1, door: 1, agenda: 1, absent: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1,
-    video: 1, payment: 1, nopay: 1, review: 1, referral: 1, complete: 1
+    video: 1, extrawork: 1, payment: 1, nopay: 1, review: 1, referral: 1, complete: 1
   };
   function rdPages(s) {
     return stepSequence(s).filter(function (x) { return RD_PAGE_STEPS[x]; });
@@ -3661,6 +3672,9 @@
     } else if (st === 'cleanup') {
       /* The cleanup is said on the photo page now (driver-parity-1). */
       f.step = 'photo';
+    } else if (st === 'extrawork') {
+      /* extra-work-hourly-1: Lyle removed the extra work while he was on its page: on to payment. */
+      f.step = paymentDue(s) ? 'payment' : 'nopay';
     } else {
       /* A step this stop no longer has (a photo match on a Freshman, say): the page after the count, or the count. */
       var ci = seq.indexOf('count');
@@ -3687,14 +3701,18 @@
      payment, the order shown to the customer, the last page) is stopDueCents: the approved total, an accepted
      delivery fee included. When there is a fee it is said, so "$315" is never a surprise next to a $295 Junior. */
   function rdFeeSplit(s) {
-    var due = stopDueCents(s), fee = stopSurchargeCents(s);
-    return fee > 0 && due > fee ? { due: due, wood: due - fee, fee: fee } : { due: due, wood: due, fee: 0 };
+    var due = stopDueCents(s), fee = stopSurchargeCents(s), extra = stopExtraCents(s);
+    var base = due - extra;
+    return fee > 0 && base > fee ? { due: due, wood: base - fee, fee: fee, extra: extra } : { due: due, wood: base, fee: 0, extra: extra };
   }
-  /* "$295.00 Junior + $20.00 long-distance fee", only when the total carries an accepted fee. */
+  /* "$295.00 Junior + $20.00 long-distance fee", only when the total carries an accepted fee; "+ $39.00 extra work (1 h
+     13 min)" when it carries timed extra work (extra-work-hourly-1). */
   function rdBreakdownWords(s) {
     var p = rdFeeSplit(s);
-    if (!p.fee) return '';
-    return '$' + money(fromCents(p.wood)) + ' ' + (itemsLabel(s) || pkgLabel(s)) + ' + $' + money(fromCents(p.fee)) + ' long-distance fee';
+    if (!p.fee && !p.extra) return '';
+    return '$' + money(fromCents(p.wood)) + ' ' + (itemsLabel(s) || pkgLabel(s)) +
+      (p.fee ? ' + $' + money(fromCents(p.fee)) + ' long-distance fee' : '') +
+      (p.extra ? ' + $' + money(fromCents(p.extra)) + ' extra work (' + Pricing.minutesWords(stopExtraMinutes(s)) + ')' : '');
   }
   function rdBreakdownHtml(s) {
     var w = rdBreakdownWords(s);
@@ -3702,13 +3720,17 @@
   }
   function rdOwesWords(s) {
     if (!paymentDue(s)) return '';
+    var xw = stopExtraWork(s);
+    var xwUntimed = xw && stopExtraMinutes(s) === null ? ' + ' + rateWords(xw.rateCents) + ' for the extra work' : '';
     if (s.pkg === 'CUSTOM' && !customCountFinal(s)) {
       var f0 = stopSurchargeCents(s);
-      return 'the price from the count' + (f0 > 0 ? ' plus the $' + money(fromCents(f0)) + ' delivery fee' : '');
+      return 'the price from the count' + (f0 > 0 ? ' plus the $' + money(fromCents(f0)) + ' delivery fee' : '') + xwUntimed;
     }
     var p = rdFeeSplit(s);
     if (!p.due) return '';
-    return '$' + money(fromCents(p.due)) + (p.fee ? ' ($' + money(fromCents(p.wood)) + ' wood + $' + money(fromCents(p.fee)) + ' delivery fee)' : '');
+    return '$' + money(fromCents(p.due)) + (p.fee ? ' ($' + money(fromCents(p.wood)) + ' wood + $' + money(fromCents(p.fee)) + ' delivery fee' +
+      (p.extra ? ' + $' + money(fromCents(p.extra)) + ' extra work' : '') + ')'
+      : (p.extra ? ' ($' + money(fromCents(p.wood)) + ' + $' + money(fromCents(p.extra)) + ' extra work)' : '')) + xwUntimed;
   }
   /* NOTES AND PLACEMENT AS THEY ARE NOW (order-photos-1, Driver 4.29.0; Carbridge 10/31, Kenmore 11/1). The stop's own
      notes / placement are what was approved and are never rewritten. When Lyle changed the order after the route was
@@ -3825,6 +3847,8 @@
         /* The "2-3 houses away" line is gone (owner walkthrough round 2): once the map app is open it is not read. */
         '<p class="rd-strong" data-order-first="1">Check the order before you pull up.</p>',
         rdOrderCheckHtml(s),
+        /* extra-work-hourly-1: the extra work by the hour, in sight before he walks up. */
+        extraWorkNoteHtml(s),
         /* A note on the order (a gate code, a dog) is read before he walks up, so it is here, only when there is one.
            A note Lyle changed after the route was sent is the one shown, labelled as an update (order-photos-1). */
         rdNotesBoxHtml(s),
@@ -4474,6 +4498,73 @@
     };
   }
 
+  /* THE EXTRA WORK, TIMED (extra-work-hourly-1). One page, one main button: Start the timer -> Stop the timer -> Next.
+     "Type the minutes instead" is the small way out (he forgot to start it, or timed it on his watch). The clock on
+     screen ticks; the time itself is the two stamps, so a locked phone or a closed app loses nothing. */
+  function rdExtraWorkPage(s) {
+    var x = stopExtraWork(s);
+    var f = s.flow;
+    var first = rdFirst(s);
+    if (!x) return rdNoPayPage(s);
+    var running = extraTimerRunning(s);
+    var m = stopExtraMinutes(s);
+    var typing = !!f.extraTyping;
+    var g = stepGate(s);
+    var head = [
+      stepLabelHtml(s),
+      '<h1 class="rd-h1" data-extra-page="1">Extra work</h1>',
+      '<p class="rd-big" data-extra-desc="1">' + esc(x.description) + '</p>',
+      '<p class="rd-sub" data-extra-rate="' + esc(x.rateCents) + '">' + esc(rateWords(x.rateCents)) +
+        (x.estimateMinutes ? ', about ' + esc(Pricing.minutesWords(x.estimateMinutes)) : '') + '. ' + esc(first) +
+        ' agreed to it. It is added to what they owe.</p>'
+    ];
+    var body = [], bar;
+    if (typing) {
+      body.push(field('Minutes worked', textInput('stop.' + s.id + '.flow.extraTyped', f.extraTyped,
+        { inputmode: 'numeric', placeholder: '73, or 1:13' })));
+      var tm = parseWorkMinutes(f.extraTyped);
+      body.push('<p class="rd-sub" data-extra-charge="' + (tm === null ? '' : Pricing.extraWorkCents(x.rateCents, tm)) + '">' +
+        (tm === null ? 'Type the minutes the extra work took.'
+          : esc(Pricing.minutesWords(tm) + ' at ' + rateWords(x.rateCents) + ' = $' +
+              money(fromCents(Pricing.extraWorkCents(x.rateCents, tm))).replace(/\.00$/, ''))) + '</p>');
+      bar = rdStepBar(rdTextBtn('Use the timer instead', 'xw-start', { id: s.id }),
+        rdMain('Next', rdNextAct(s), { id: s.id }, !g.ok, g.why));
+    } else if (running) {
+      body.push('<p class="rd-money" id="xwClock" data-extra-running="1" data-since="' + esc(f.extraStartedAt) + '">' +
+        esc(clockSince(f.extraStartedAt)) + '</p>');
+      body.push('<p class="rd-sub">Started at ' + esc(fmtTime12(hhmmOf(f.extraStartedAt))) + '. Stop it when the work is done.</p>');
+      bar = rdStepBar(rdTextBtn('Type the minutes instead', 'xw-type', { id: s.id }),
+        rdMain('Stop the timer', 'xw-stop', { id: s.id }));
+    } else if (m !== null) {
+      body.push('<p class="rd-money" data-extra-minutes="' + esc(m) + '">' + esc(Pricing.minutesWords(m)) + '</p>');
+      body.push('<p class="rd-sub" data-extra-charge="' + esc(stopExtraCents(s)) + '">' + esc(extraWorkWords(s)) + ', added to what ' +
+        esc(first) + ' owes.</p>');
+      bar = rdStepBar(rdTextBtn('Change the time', 'xw-type', { id: s.id }), rdMain('Next', rdNextAct(s), { id: s.id }, !g.ok, g.why));
+    } else {
+      body.push('<p class="rd-sub">Start the timer when you start the extra work.</p>');
+      bar = rdStepBar(rdTextBtn('Type the minutes instead', 'xw-type', { id: s.id }),
+        rdMain('Start the timer', 'xw-start', { id: s.id }));
+    }
+    return { html: rdPage('', head.concat(body)), actionbar: bar };
+  }
+  /* "0:12:34" since a stamp. */
+  function clockSince(at) {
+    var ms = Math.max(0, Date.now() - Number(at || Date.now()));
+    var sec = Math.floor(ms / 1000);
+    return Math.floor(sec / 3600) + ':' + pad2(Math.floor(sec / 60) % 60) + ':' + pad2(sec % 60);
+  }
+  function hhmmOf(ms) { var d = new Date(Number(ms)); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  var xwClockInterval = null;
+  function startExtraClockIfNeeded() {
+    if (xwClockInterval) { clearInterval(xwClockInterval); xwClockInterval = null; }
+    if (!el('xwClock')) return;
+    xwClockInterval = setInterval(function () {
+      var live = el('xwClock');
+      if (!live) { clearInterval(xwClockInterval); xwClockInterval = null; return; }
+      live.textContent = clockSince(live.getAttribute('data-since'));
+    }, 1000);
+  }
+
   /* D10. AN EARLIER TRIP (or a free stop) COLLECTS NOTHING. One sentence instead of NO PAYMENT in three places. */
   function rdNoPayPage(s) {
     var earlier = isEarlierTrip(s) || laterTripFollows(s);
@@ -4587,6 +4678,9 @@
         rdWoodRateHtml(s),
         rdFeeSplit(s).fee ? '<p class="rd-sub" data-fee-line="1">$' + esc(money(fromCents(rdFeeSplit(s).wood))) + ' for the wood + $' +
           esc(money(fromCents(rdFeeSplit(s).fee))) + ' delivery fee (they agreed to it)</p>' : '',
+        /* extra-work-hourly-1: the timed extra work, with the time, so the customer sees where the figure comes from. */
+        rdFeeSplit(s).extra ? '<p class="rd-sub" data-extra-line="' + esc(rdFeeSplit(s).extra) + '">+ $' +
+          esc(money(fromCents(rdFeeSplit(s).extra))) + ' extra work: ' + esc(extraWorkWords(s)) + '</p>' : '',
         s.service === 'DUMPED' ? '<p class="rd-sub" data-dumped="1">' + (s.atDoorDump
           ? 'Dumped at the door: they ordered stacking, so there is no 2.5% discount.'
           : 'Dumped: the 2.5% discount is already in this amount.') + '</p>' : '',
@@ -7349,6 +7443,9 @@
     /* A FREE DELIVERY HAS NO PAYMENT STEP AT ALL (5.0H.79): no method to choose, no gate demanding one, no
        UNPAID, nothing recorded about a payment that was never owed. What it has instead is one page saying so
        (design D10), which records nothing. */
+    /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): timed on its own page, right before payment, so the amount on the
+       payment page already carries it and the stop cannot reach the end without it. */
+    if (stopExtraWork(s)) seq.push('extrawork');
     seq.push(paymentDue(s) ? 'payment' : 'nopay');
     /* THE REVIEW IS ASKED ON THE LAST TRIP ONLY (release-c-1, owner 2026-10-16). */
     if (!laterTripFollows(s)) seq.push('review');
@@ -7561,6 +7658,8 @@
       case 'door': return { ok: f.present === true, why: 'Knock and say who you are' };
       case 'wood': return { ok: !!woodNorm(f.woodDoor), why: 'Tap the wood you are stacking' };
       case 'nopay': return { ok: true };
+      case 'extrawork': return { ok: !extraWorkNeedsTime(s),
+        why: extraTimerRunning(s) ? 'Stop the timer when the extra work is done.' : 'Time the extra work, or type the minutes.' };
       case 'absent': return {
         ok: f.infoSufficient === true && (f.expectedAbsence === true || f.absentTextSent),
         why: 'Finish the absent-customer decision'
@@ -7650,7 +7749,7 @@
       '<dl class="kvlist">' + rows.map(function (r) {
         return '<div class="kv"><dt>' + esc(r[0]) + '</dt><dd>' + esc(r[1]).replace(/\n/g, '<br>') + '</dd></div>';
       }).join('') + '</dl>' +
-      notesNotesHtml(s) + rdPhotosHtml(s, 'card') +
+      extraWorkNoteHtml(s) + notesNotesHtml(s) + rdPhotosHtml(s, 'card') +
       '<button type="button" class="btn btn--ghost btn--sm zoom-order-btn" data-zoom-order="' + esc(s.id) + '">Show full screen</button>' +
     '</div>';
   }
@@ -7882,6 +7981,7 @@
       case 'photo': body = rdPhotoPage(s); break;
       case 'final': body = rdFinalPage(s); break;
       case 'video': body = renderStepVideo(s); break;
+      case 'extrawork': body = rdExtraWorkPage(s); break;
       case 'payment': body = rdPaymentPage(s); break;
       case 'review': body = rdReviewPage(s); break;
       case 'complete': body = rdCompletePage(s); break;
@@ -8783,7 +8883,82 @@
      collect the estimate. The customer paid one figure, HSF booked another, and
      the Operator was handed a PAYMENT_MISMATCH the phone had caused. Worked
      out here, on the phone, from the local count: identical with no signal. */
+  /* EXTRA WORK BY THE HOUR (extra-work-hourly-1, Driver 4.31.0; a customer 2026-11-01: "$315 plus $32 an hour for
+     moving the old wood out of his porch rack", timed at 1 h 13 min, and the payment screen could only ask for $315).
+     Lyle puts the line on the order (what, the rate, an estimate); it arrives on the stop that collects, read live.
+     The driver times it on its own page before payment (Start / Stop, or the minutes typed), and the stop cannot be
+     finished without it. What they owe is the package + an accepted fee + rate x time to the nearest dollar, worked
+     out HERE from his own minutes (Pricing.extraWorkCents, the server's same call), so it is right with no signal.
+     The minutes go out with the payment and the completion (extra_work_minutes); the server books the same figure. */
+  function stopExtraWork(s) {
+    var x = s && s.sharedStopId && s.extraWork;
+    if (!x || !(Number(x.rateCents) > 0) || s.complimentary || !paymentDue(s) || laterTripFollows(s)) return null;
+    return x;
+  }
+  /* 73, "73", "1:13", "1h 13m" -> minutes; anything else -> null (the server's parseMinutes, same rules). */
+  function parseWorkMinutes(v) {
+    var t = String(v === null || v === undefined ? '' : v).trim().toLowerCase();
+    if (!t) return null;
+    var m = null, x;
+    if ((x = /^(\d{1,2}):(\d{1,2})$/.exec(t))) m = Number(x[1]) * 60 + Number(x[2]);
+    else if ((x = /^(\d{1,2})\s*h(?:ours?|rs?)?\s*(?:(\d{1,3})\s*m(?:in(?:utes?|s)?)?)?$/.exec(t))) m = Number(x[1]) * 60 + Number(x[2] || 0);
+    else if ((x = /^(\d{1,4})\s*(?:m|min|mins|minutes?)?$/.exec(t))) m = Number(x[1]);
+    return m !== null && m >= 0 && m <= 1440 ? m : null;
+  }
+  function extraTimerRunning(s) { return !!(s && s.flow && s.flow.extraStartedAt && !s.flow.extraStoppedAt); }
+  /* The minutes, in the order he said them: typed (the latest word), the timer, then what HSF already holds. */
+  function stopExtraMinutes(s) {
+    var x = stopExtraWork(s);
+    if (!x) return null;
+    var f = s.flow || {};
+    if (f.extraTyping) { var t = parseWorkMinutes(f.extraTyped); if (t !== null) return t; }
+    if (f.extraMinutes !== null && f.extraMinutes !== undefined && isFinite(f.extraMinutes)) return Number(f.extraMinutes);
+    if (x.minutes !== null && x.minutes !== undefined) return Number(x.minutes);
+    return null;
+  }
+  function stopExtraSource(s) {
+    var f = (s && s.flow) || {};
+    if (f.extraTyping && parseWorkMinutes(f.extraTyped) !== null) return 'TYPED';
+    if (f.extraMinutes !== null && f.extraMinutes !== undefined) return f.extraSource || 'TIMER';
+    return (s && s.extraWork && s.extraWork.minutesSource) || 'TIMER';
+  }
+  function stopExtraCents(s) {
+    var x = stopExtraWork(s);
+    var m = stopExtraMinutes(s);
+    return x && m !== null ? Pricing.extraWorkCents(x.rateCents, m) : 0;
+  }
+  /* The stop cannot finish (or get to payment) until the time is said, and a running timer is stopped. */
+  function extraWorkNeedsTime(s) {
+    if (!stopExtraWork(s)) return false;
+    if (s.flow && s.flow.extraTyping && parseWorkMinutes(s.flow.extraTyped) !== null) return false;
+    return extraTimerRunning(s) || stopExtraMinutes(s) === null;
+  }
+  function rateWords(c) { return '$' + money(fromCents(c)).replace(/\.00$/, '') + ' an hour'; }
+  /* "1 h 13 min at $32 an hour = $39" */
+  function extraWorkWords(s) {
+    var x = stopExtraWork(s), m = stopExtraMinutes(s);
+    if (!x) return '';
+    return m === null ? rateWords(x.rateCents) + ', not timed yet'
+      : Pricing.minutesWords(m) + ' at ' + rateWords(x.rateCents) + ' = $' + money(fromCents(stopExtraCents(s))).replace(/\.00$/, '');
+  }
+  /* The extra work, said on the stop card before he starts: what, the rate, the estimate, and that he times it. */
+  function extraWorkNoteHtml(s) {
+    var x = stopExtraWork(s);
+    if (!x) return '';
+    var m = stopExtraMinutes(s);
+    return '<div class="rd-box rd-box--extra" data-extra-work="' + esc(x.id) + '"><span class="rd-note-label">Extra work by the hour</span>' +
+      '<span class="rd-check-row"><b>' + esc(x.description) + '</b></span>' +
+      '<span class="rd-check-row">' + esc(rateWords(x.rateCents)) +
+        (x.estimateMinutes ? ', about ' + esc(Pricing.minutesWords(x.estimateMinutes)) : '') + '. ' +
+        (m === null ? 'Time it with the app: it is added to what they owe.' : esc('Timed: ' + extraWorkWords(s) + '.')) +
+      '</span></div>';
+  }
+
   function stopDueCents(s) {
+    return stopBaseDueCents(s) + stopExtraCents(s);
+  }
+  /* The package and an accepted fee: everything but the extra work. */
+  function stopBaseDueCents(s) {
     if (s.sharedStopId && customCountFinal(s)) {
       return s.complimentary ? 0 : customCountedWoodCents(s) + stopSurchargeCents(s);
     }
@@ -10798,6 +10973,7 @@
       window.scrollTo(0, 0);
     }
     startTimerIfNeeded();
+    startExtraClockIfNeeded();
   
     /* 5.0C: let the shared-data module paint its own panel. Never in Practice
        Mode — practice must stay completely offline and self-contained. */
@@ -10886,7 +11062,7 @@
     'shift.startRouteCustomerId', 'shift.startRouteEta', 'shift.driverName',
     'shift.calcCount', 'shift.calcOperatorTotal', 'settings.zelleRecipient',
     '.result.amountCollected', '.result.tipAmount', '.result.conversationTopic',
-    '.flow.mapsArrival', 'shift.endClock'
+    '.flow.mapsArrival', 'shift.endClock', '.flow.extraTyped'
   ];
 
   function shouldRerender(path) {
@@ -13226,6 +13402,29 @@
       });
     },
 
+    /* extra-work-hourly-1: the timer and the typed minutes. */
+    'xw-start': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.extraStartedAt = Date.now(); s.flow.extraStoppedAt = null;
+        s.flow.extraMinutes = null; s.flow.extraTyping = false; s.flow.extraTyped = '';
+      });
+    },
+    'xw-stop': function (d) {
+      withStop(d.id, function (s) {
+        if (!extraTimerRunning(s)) return;
+        var now = Date.now();
+        s.flow.extraStoppedAt = now;
+        s.flow.extraMinutes = Math.max(1, Math.round((now - Number(s.flow.extraStartedAt)) / 60000));
+        s.flow.extraSource = 'TIMER';
+      });
+    },
+    'xw-type': function (d) {
+      withStop(d.id, function (s) {
+        if (extraTimerRunning(s)) { s.flow.extraStoppedAt = Date.now(); }
+        s.flow.extraTyping = true;
+        if (!String(s.flow.extraTyped || '').trim() && stopExtraMinutes(s) !== null) s.flow.extraTyped = String(stopExtraMinutes(s));
+      });
+    },
     'pay-method': function (d) {
       /* A Venmo or Zelle pick opens its code at once (round 2). */
       withStop(d.id, function (s) { s.result.payMethod = d.v; s.flow.payCodeDone = false; });
@@ -13292,6 +13491,12 @@
         withStop(s.id, function (st) { st.flow.step = 'payment'; });
         return;
       }
+      /* No stop with extra work by the hour finishes without its time (extra-work-hourly-1): that is the $39. */
+      if (extraWorkNeedsTime(s)) {
+        toast(extraTimerRunning(s) ? 'Stop the extra-work timer first' : 'Time the extra work first');
+        withStop(s.id, function (st) { st.flow.step = 'extrawork'; });
+        return;
+      }
       var entry = obAdd('COMPLETE', buildCompleteMessage(s), { stopId: s.id, customer: s.name });
       if (!s.flow.completeMessageCreatedAt) s.flow.completeMessageCreatedAt = entry.createdAt;
       s.status = 'COMPLETE';
@@ -13331,7 +13536,7 @@
       sharedMirror('REVIEW_STATUS', s, {
         outcome: s.result.reviewOutcome || 'NOT ASKED', detail: s.result.reviewDetail || ''
       });
-      sharedMirror('COMPLETE', s, {
+      sharedMirror('COMPLETE', s, withExtraWork(s, {
         pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
         pieces: stopTotalPieces(s),
         custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
@@ -13343,7 +13548,8 @@
         service_started_at: s.flow.serviceStartedAt || null,
         completed_at: s.result.completedAt || null,
         photo_sent: !!s.flow.photoSent
-      });
+        /* extra-work-hourly-1: the same minutes again (withExtraWork), so a completion that arrives alone still books them. */
+      }));
       if (String(s.result.issue || '').trim()) {
         sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE', message: String(s.result.issue).trim() });
       }

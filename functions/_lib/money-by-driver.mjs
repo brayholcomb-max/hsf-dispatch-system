@@ -93,7 +93,7 @@ export async function moneyByDriver(db, date) {
             s.operational_snapshot_json,
             o.id AS order_id, o.customer_name, o.package, o.service,
             o.amount_due_cents, o.amount_override_cents, s.finalized_amount_cents,
-            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             r.driver_id, d.display_name AS driver_name,
             p.method, p.verified_amount_cents, p.reconciliation_status,
             p.custody_state,
