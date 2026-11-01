@@ -613,6 +613,49 @@ function cellToString(cell) {
   return s;
 }
 
+/* A CELL THE SHEET COULD NOT EVALUATE IS SENT AS WHAT WAS TYPED (phone-plain-text-1, 2026-11-01).
+
+   The website's order script appends each order the way a person types, so a phone typed
+   "+1 (678) 5550107" was stored as a formula. It does not parse, the cell reads "#ERROR!", and that is all
+   UNFORMATTED_VALUE returns: Anna's order arrived on 11/1 with "#ERROR! (Formula parse error.)" as her phone.
+   The typed text is still in the cell, as its formula. So for the rare batch that has an error cell, the same
+   rows are read once more with valueRenderOption FORMULA, and only the error cells take that text (a leading
+   "=" dropped). HSF then reads "+1 (678) 5550107" as 6785550107 like any other phone.
+
+   Still read-only: Values.get, the same scope. Anything going wrong here leaves the cells exactly as first read,
+   and the server flags an error cell it receives, so the order is never held back by this step. */
+var SHEET_ERROR_CELL = /^#(?:ERROR!|NAME\?|VALUE!|REF!|N\/A|DIV\/0!|NUM!|NULL!)/;
+
+function typedTextForErrorCells(source, firstRow, values) {
+  var hits = [];
+  for (var r = 0; r < values.length; r++) {
+    for (var c = 0; c < values[r].length; c++) {
+      if (SHEET_ERROR_CELL.test(String(values[r][c] === null || values[r][c] === undefined ? '' : values[r][c]))) {
+        hits.push([r, c]);
+      }
+    }
+  }
+  if (!hits.length) return values;
+  try {
+    var range = "'" + String(source.sheetName).replace(/'/g, "''") + "'!" + firstRow + ':' + (firstRow + values.length - 1);
+    var typed = (Sheets.Spreadsheets.Values.get(source.spreadsheetId, range, {
+      majorDimension: 'ROWS',
+      valueRenderOption: 'FORMULA'
+    }).values) || [];
+    for (var h = 0; h < hits.length; h++) {
+      var row = typed[hits[h][0]] || [];
+      var f = row[hits[h][1]];
+      if (typeof f === 'string' && f.replace(/^=/, '').trim() !== '' && !SHEET_ERROR_CELL.test(f)) {
+        values[hits[h][0]][hits[h][1]] = f.replace(/^=/, '');
+      }
+    }
+    Logger.log(source.id + ': ' + hits.length + ' error cell(s) re-read as typed text.');
+  } catch (e) {
+    Logger.log(source.id + ': could not re-read error cells (' + e + '); sent as read.');
+  }
+  return values;
+}
+
 function pollSource(source) {
   var props = PropertiesService.getScriptProperties();
   var secret = props.getProperty('HSF_BRIDGE_SECRET');
@@ -675,7 +718,8 @@ function pollSource(source) {
   var firstNew = lastSent + 1;
   var count = Math.min(BATCH_LIMIT, lastRow - lastSent);
   /* rows[] is zero-based; spreadsheet row N is rows[N - 1]. */
-  var values = grid.rows.slice(firstNew - 1, firstNew - 1 + count);
+  var values = typedTextForErrorCells(source, firstNew,
+    grid.rows.slice(firstNew - 1, firstNew - 1 + count));
 
   var rows = [];
   for (var r = 0; r < values.length; r++) {
