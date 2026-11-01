@@ -93,7 +93,7 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
 
   const { results: rows = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.amount_due_cents, o.amount_override_cents,
-            o.distance_state, o.distance_fee_cents, o.service_recovery_id, o.pricing_treatment AS order_pricing_treatment,
+            o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.service_recovery_id, o.pricing_treatment AS order_pricing_treatment,
             o.planned_date, o.requested_date,
             p.delivered_on, p.payment_state, p.payment_method, p.amount_cents AS pd_amount,
             p.driver_id AS pd_driver,

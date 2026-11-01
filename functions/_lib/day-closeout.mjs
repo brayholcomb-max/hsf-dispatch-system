@@ -240,7 +240,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     for (const r of results) doneAt.set(r.route_stop_id, r.at);
     const oq = orderIds.map(() => '?').join(',');
     const o = await db.prepare(
-      `SELECT id, service, package, distance_state, distance_fee_cents, preferred_driver_id FROM orders WHERE id IN (${oq})`).bind(...orderIds).all().catch(() => ({ results: [] }));
+      `SELECT id, service, package, distance_state, distance_fee_cents, extra_work_cents, preferred_driver_id FROM orders WHERE id IN (${oq})`).bind(...orderIds).all().catch(() => ({ results: [] }));
     for (const r of o.results || []) orderInfo.set(r.id, r);
     const it = await db.prepare(`SELECT order_id, package, quantity, custom_pieces FROM order_items WHERE order_id IN (${oq}) ORDER BY seq`).bind(...orderIds).all().catch(() => ({ results: [] }));
     for (const r of it.results || []) { if (!itemsByOrder.has(r.order_id)) itemsByOrder.set(r.order_id, []); itemsByOrder.get(r.order_id).push(r); }
@@ -262,7 +262,10 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       : (PKG[oi.package] || oi.package || 'Order');
     const fee = String(oi.distance_state || '').toUpperCase() === 'FEE_ACCEPTED' ? cents(oi.distance_fee_cents) : 0;
     const service = oi.service ? String(oi.service).toLowerCase() : null;
-    const orderWords = itemWords + (service ? ', ' + service : '') + (fee > 0 ? ', ' + textMoney(fee) + ' fee' : '');
+    /* extra-work-hourly-1: timed extra work by the hour is part of what they owed, and said ("$39 extra work"). */
+    const extra = cents(oi.extra_work_cents);
+    const orderWords = itemWords + (service ? ', ' + service : '') + (fee > 0 ? ', ' + textMoney(fee) + ' fee' : '') +
+      (extra > 0 ? ', ' + textMoney(extra) + ' extra work' : '');
     const method = String(s.method || '').toUpperCase();
     const physical = method === 'CASH' || method === 'CHECK';
     const settledHere = ['VERIFIED', 'RECONCILED'].includes(String(s.reconciliation_status || '').toUpperCase());

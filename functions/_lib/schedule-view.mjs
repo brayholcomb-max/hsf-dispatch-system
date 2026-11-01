@@ -119,7 +119,7 @@ const STOP_WORDS = { DONE: 'Done', ON_THE_WAY: 'On the way', THERE: 'There now',
 
 const ORDER_COLS = `o.id AS order_id, o.customer_name, o.address, o.package, o.service, o.fill_mode,
   o.time_commitment, o.time_window, o.amount_due_cents, o.amount_override_cents, o.distance_state,
-  o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id, o.preferred_driver_id`;
+  o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id, o.preferred_driver_id`;
 
 const LIVE_ORDER = `o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
   AND UPPER(COALESCE(o.order_status, '')) NOT IN ('CANCELED', 'CANCELLED', 'VOID')

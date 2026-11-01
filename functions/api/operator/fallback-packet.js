@@ -30,6 +30,7 @@
  */
 
 import { toldClockOfSchedule } from '../../_lib/told-barn-time.mjs';
+import { extraWorkByOrder, extraWorkView } from '../../_lib/extra-work.mjs';
 const frozenTold = (json) => { try { const p = JSON.parse(json || 'null'); return p && p.told_barn_at ? toldClockOfSchedule(p) : null; } catch { return null; } };
 import { handler, ok, badRequest, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
@@ -101,6 +102,15 @@ function woodWords(snap, pkg, service, woodType = null) {
   return [what, kind, how].filter(Boolean).join(' · ') || null;
 }
 
+/* " + $32 an hour for Move old wood out of porch rack (time it)" while untimed; " (includes $39 extra work, 1 h 13 min)"
+   once the charge is in the amount above. */
+function extraWorkWordsFor(row, includedCents) {
+  const v = extraWorkView(row);
+  if (!v) return '';
+  if (!v.timed) return ' + ' + v.rate_words + ' for ' + v.description + ' (time it)';
+  return Number(includedCents) > 0 ? ' (includes ' + money(Number(includedCents)) + ' extra work, ' + v.minutes_words + ')' : '';
+}
+
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
@@ -149,7 +159,7 @@ export const onRequestGet = handler(async (context) => {
               o.amount_due_cents, o.time_commitment, o.time_window,
               o.placement_access, o.expected_home, o.notes,
               o.payment_preference, o.id AS order_id,
-              o.amount_override_cents, o.amount_override_reason,
+              o.amount_override_cents, o.amount_override_reason, o.extra_work_cents,
               (SELECT d.display_name FROM drivers d WHERE d.id = o.preferred_driver_id) AS referred_by
          FROM route_stops s
          JOIN orders o ON o.id = s.order_id
@@ -159,6 +169,8 @@ export const onRequestGet = handler(async (context) => {
 
     const out = [];
     let driverCents = 0;
+    /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): the paper says it too, so a driver on paper times it and asks for it. */
+    const extraOf = await extraWorkByOrder(db, stops.map((s) => s.order_id)).catch(() => new Map());
     for (const s of stops) {
       let snap = {};
       try { snap = s.operational_snapshot_json ? JSON.parse(s.operational_snapshot_json) : {}; }
@@ -219,9 +231,12 @@ export const onRequestGet = handler(async (context) => {
         trip,
         amount_cents: noPay ? 0 : cents,
         /* WHAT TO DO ABOUT MONEY AT THIS DOOR, as one phrase. */
-        collect_words: noPay ? 'No payment this trip'
+        collect_words: (noPay ? 'No payment this trip'
           : (cents === null ? 'Amount not recorded'
-            : 'Collect ' + money(cents) + (s.payment_preference ? ' (' + String(s.payment_preference) + ')' : '')),
+            : 'Collect ' + money(cents) + (s.payment_preference ? ' (' + String(s.payment_preference) + ')' : ''))) +
+          extraWorkWordsFor(noPay || trip && /^Trip 1/.test(trip) ? null : extraOf.get(s.order_id), s.extra_work_cents),
+        /* { description, rate_cents, minutes, charge_cents, words } or null (extra-work-hourly-1). */
+        extra_work: noPay ? null : (extraWorkView(extraOf.get(s.order_id)) || null),
         customer_name: s.customer_name,
         phone: s.phone || null,
         address: s.address || null,

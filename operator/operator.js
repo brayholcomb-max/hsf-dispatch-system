@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.156.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.157.0';
 
   var state = {
     screen: 'today',
@@ -9157,6 +9157,8 @@
         /* PHOTOS FOR THE DRIVER (order-photos-1): beside the notes, because that is where the driver sees them. They
            save on their own (not with SAVE), so adding one never needs the rest of the form. */
         orderPhotosHtml(o.id, d.photos || [], d.photo_storage_bound) +
+        /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): beside the photos, saved on its own like them. */
+        orderExtraWorkHtml(o.id, d.extra_work || null, d.extra_work_default_rate_cents, finished) +
         /* COMPLETED IS A RECORD, NOT A WORD (Revenue Truth 2). Choosing COMPLETED here wrote no
            delivery and no money, and two real sales fell out of revenue that way. An open order
            is completed by recording the delivery below; COMPLETED stays listed only on an order
@@ -14249,6 +14251,7 @@
     }
     if (act === 'nopkg-outside') return noPackageOutside(id);
     if (act.indexOf('ophoto-') === 0 && orderPhotoAction(act, t)) return;
+    if (act.indexOf('oxw-') === 0 && orderExtraWorkAction(act, t)) return;
     if (act === 'addr-use' || act === 'addr-keep') return addressDecision(id, act === 'addr-use' ? 'USE_SUGGESTED' : 'KEEP_AS_TYPED', t);
     if (act === 'addr-backfill') return addressBackfill(t);
     if (act === 'nopkg-follow') return noPackageFollow(id);
@@ -18780,6 +18783,136 @@
     if (!box) return;
     uploadOrderPhoto(box.getAttribute('data-order-photos'), input.files && input.files[0]);
   });
+
+  /* =============================================================
+     EXTRA WORK BY THE HOUR (extra-work-hourly-1, Operator 5.0H.157.0, migration 0116)
+
+     Sun 11/1: a customer agreed to "$315 plus $32 an hour for moving the old wood out of his porch rack". The app had
+     nowhere to put the $32 an hour, the driver's payment screen said $315, and the $39 for 1 h 13 min was never
+     collected. On the order sheet, under the photos: ADD EXTRA WORK opens three fields (what, the rate, an optional
+     estimate) and SAVE EXTRA WORK. The driver sees it on the stop (also on a route already sent), times it at the door,
+     and cannot finish the stop without the time; the customer's total on his payment screen includes it. "Time worked"
+     is for a stop finished without it (an older phone): entered here, the order, the stop and the revenue line move by
+     the charge and what was not collected shows as still owed. One line per order; REMOVE takes the charge back out.
+     ============================================================= */
+  function oxwMoney(c) { return '$' + (Math.round(Number(c) || 0) / 100).toFixed(2).replace(/\.00$/, ''); }
+  function oxwMinutes(m) {
+    m = Math.max(0, Math.round(Number(m) || 0));
+    var h = Math.floor(m / 60), r = m % 60;
+    return h ? h + ' h' + (r ? ' ' + r + ' min' : '') : r + ' min';
+  }
+  function orderExtraWorkHtml(orderId, x, defaultRateCents, finished) {
+    var rate = x ? x.rate_cents : (Number(defaultRateCents) > 0 ? Number(defaultRateCents) : 3200);
+    var form = '<div class="oxw-form" data-oxw-form hidden>' +
+      fieldHtml('o_xw_desc', 'What is the extra work?', x ? x.description : '', { placeholder: 'Move old wood out of porch rack' }) +
+      '<div class="row">' +
+        fieldHtml('o_xw_rate', 'Dollars an hour', (rate / 100).toFixed(2).replace(/\.00$/, ''), { inputmode: 'decimal' }) +
+        fieldHtml('o_xw_est', 'Estimate in minutes (optional)', x && x.estimate_minutes !== null && x.estimate_minutes !== undefined
+          ? String(x.estimate_minutes) : '', { inputmode: 'numeric', placeholder: '60' }) +
+      '</div>' +
+      (x || finished ? fieldHtml('o_xw_min', 'Time worked, only if the driver could not time it (minutes, or 1:13)',
+        '', { inputmode: 'numeric', placeholder: x && x.minutes !== null && x.minutes !== undefined ? String(x.minutes) : '73' }) : '') +
+      '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="oxw-save" data-id="' + esc(orderId) +
+        '">SAVE EXTRA WORK</button><button type="button" class="btn btn--quiet btn--sm" data-act="oxw-cancel" data-id="' +
+        esc(orderId) + '">CANCEL</button></div>' +
+    '</div>';
+    return '<div class="oxw" id="o_xw" data-order-xw="' + esc(orderId) + '" data-has-line="' + (x ? '1' : '0') + '">' +
+      '<p class="oxw-h"><strong>Extra work by the hour</strong></p>' +
+      (x
+        ? '<p class="oxw-line" data-oxw-line="' + esc(x.id) + '"><strong>' + esc(x.description) + '</strong></p>' +
+          '<p class="sub" data-oxw-detail>' + esc(x.rate_words) + (x.estimate_words ? ' \u00b7 ' + esc(x.estimate_words) : '') +
+            ' \u00b7 ' + (x.timed
+              ? '<strong data-oxw-timed="' + esc(x.minutes) + '">Timed ' + esc(oxwMinutes(x.minutes)) + ' = ' + esc(oxwMoney(x.charge_cents)) +
+                  '</strong>' + (x.minutes_source === 'OPERATOR' ? ' (entered here)' : ' (by the driver)')
+              : '<span data-oxw-untimed>not timed yet: the driver times it at the door</span>') + '</p>' +
+          '<div class="rowcard-actions" data-oxw-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="oxw-edit" data-id="' +
+            esc(orderId) + '">CHANGE</button><button type="button" class="btn btn--quiet btn--sm" data-act="oxw-remove" data-id="' +
+            esc(orderId) + '">REMOVE</button></div>'
+        : '<p class="sub">Work charged by the hour on top of the order, like moving old wood out of a rack. The driver times ' +
+            'it at the door and the customer pays it with the order.</p>' +
+          '<div class="rowcard-actions" data-oxw-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="oxw-edit" data-id="' +
+            esc(orderId) + '">ADD EXTRA WORK</button></div>') +
+      form +
+      '<p class="sub" data-oxw-status hidden></p>' +
+    '</div>';
+  }
+  function paintOrderExtraWork(orderId, res) {
+    var box = el('o_xw');
+    if (!box) return;
+    var holder = document.createElement('div');
+    holder.innerHTML = orderExtraWorkHtml(orderId, res.extra_work || null, res.default_rate_cents, false);
+    box.parentNode.replaceChild(holder.firstChild, box);
+  }
+  function orderExtraWorkStatus(text) {
+    var p = document.querySelector('#o_xw [data-oxw-status]');
+    if (!p) return;
+    p.textContent = text || '';
+    p.hidden = !text;
+  }
+  var oxwArmed = { id: '', at: 0 };
+  function orderExtraWorkAction(act, t) {
+    var orderId = t.getAttribute('data-id');
+    var box = el('o_xw');
+    if (!box) return true;
+    var formBox = box.querySelector('[data-oxw-form]');
+    var buttons = box.querySelector('[data-oxw-buttons]');
+    if (act === 'oxw-edit') {
+      if (formBox) formBox.hidden = false;
+      if (buttons) buttons.hidden = true;
+      var d0 = el('o_xw_desc'); if (d0 && !d0.value) d0.focus();
+      return true;
+    }
+    if (act === 'oxw-cancel') {
+      if (formBox) formBox.hidden = true;
+      if (buttons) buttons.hidden = false;
+      orderExtraWorkStatus('');
+      return true;
+    }
+    if (act === 'oxw-save') {
+      var body = { description: val('o_xw_desc'), rate: val('o_xw_rate'), estimate_minutes: val('o_xw_est') };
+      var mins = el('o_xw_min') ? val('o_xw_min') : '';
+      if (mins) body.minutes = mins;
+      if (!body.description) { orderExtraWorkStatus('Say what the extra work is first.'); return true; }
+      if (state.online === false) { orderExtraWorkStatus('OFFLINE. Nothing was saved. Save it again when you are back.'); return true; }
+      t.disabled = true; t.textContent = 'Saving\u2026';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/extra-work', { method: 'PUT', body: body })
+        .then(function (res) {
+          paintOrderExtraWork(orderId, res);
+          var r = res.recorded;
+          toast(r && r.delta_cents
+            ? 'Extra work timed: ' + oxwMoney(r.delta_cents) + ' added to what they owe.'
+            : 'Extra work saved. The driver gets it on his next route check.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.disabled = false; t.textContent = 'SAVE EXTRA WORK'; }
+          orderExtraWorkStatus('Not saved: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    if (act === 'oxw-remove') {
+      /* Tap twice: the first tap asks, the second (within five seconds) removes. */
+      if (oxwArmed.id !== orderId || Date.now() - oxwArmed.at > 5000) {
+        oxwArmed = { id: orderId, at: Date.now() };
+        t.textContent = 'TAP AGAIN TO REMOVE';
+        t.classList.add('btn--danger');
+        setTimeout(function () {
+          if (oxwArmed.id === orderId && t.isConnected) { t.textContent = 'REMOVE'; t.classList.remove('btn--danger'); oxwArmed = { id: '', at: 0 }; }
+        }, 5000);
+        return true;
+      }
+      oxwArmed = { id: '', at: 0 };
+      t.textContent = 'Removing\u2026';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/extra-work', { method: 'DELETE' })
+        .then(function (res) {
+          paintOrderExtraWork(orderId, res);
+          toast('Extra work removed. The driver stops seeing it on his next route check.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.textContent = 'REMOVE'; t.classList.remove('btn--danger'); }
+          orderExtraWorkStatus('Not removed: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    return false;
+  }
 
   function addressDecision(orderId, decision, btn) {
     if (!orderId) return;

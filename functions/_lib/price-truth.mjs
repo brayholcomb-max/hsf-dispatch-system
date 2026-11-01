@@ -7,11 +7,13 @@
  *
  * THE RULE, read by every money surface:
  *
- *     CUSTOMER AMOUNT = PRODUCT + ACCEPTED SURCHARGE          (a make-good: $0, whatever else is on the order)
+ *     CUSTOMER AMOUNT = PRODUCT + ACCEPTED SURCHARGE + TIMED EXTRA WORK   (a make-good: $0, whatever else is on the order)
  *
  *     PRODUCT           a person's total (`amount_override_cents`) when one was set, else the priced wood (`amount_due_cents`)
  *     ACCEPTED SURCHARGE `distance_fee_cents`, ONLY while `distance_state = 'FEE_ACCEPTED'` (a re-measure resets the state
  *                       and leaves the old figure in the column, so the column alone is never trusted)
+ *     TIMED EXTRA WORK   `extra_work_cents` (0116, extra-work-hourly-1): rate x minutes to the nearest dollar, written by
+ *                       _lib/extra-work.mjs once the work is timed; 0 before
  *
  * `orders.amount_due_cents` keeps meaning the wood (0052). `route_stops.finalized_amount_cents` and the ledger's
  * `amount_cents` mean the CUSTOMER AMOUNT. The fee's share of a charge stays derivable from the order; Stage J adds a
@@ -22,7 +24,8 @@ import { newId, nowIso, auditStatement } from './db.mjs';
 import { paymentObligationFor } from './payment-obligation.mjs';
 
 export const PRICE_ORDER_COLUMNS =
-  'o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id';
+  'o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id, ' +
+  'o.extra_work_cents';
 
 const num = (v) => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -38,7 +41,8 @@ export const customerAmountSql = (alias = 'o') => {
                 OR (${p}service_recovery_id IS NOT NULL AND ${p}amount_override_cents = 0) THEN 0
            ELSE COALESCE(${p}amount_override_cents, ${p}amount_due_cents)
                 + CASE WHEN ${p}distance_state = 'FEE_ACCEPTED' AND COALESCE(${p}distance_fee_cents, 0) > 0
-                       THEN ${p}distance_fee_cents ELSE 0 END END)`;
+                       THEN ${p}distance_fee_cents ELSE 0 END
+                + CASE WHEN COALESCE(${p}extra_work_cents, 0) > 0 THEN ${p}extra_work_cents ELSE 0 END END)`;
 };
 
 /* A make-good is physical work with $0 revenue (decision 2026-09-14). */
@@ -54,6 +58,15 @@ export function acceptedSurchargeCents(order) {
   return fee !== null && fee > 0 ? Math.round(fee) : 0;
 }
 
+/* EXTRA WORK BY THE HOUR, ONCE TIMED (extra-work-hourly-1, migration 0116). `orders.extra_work_cents` is the charge the
+   driver's (or the Operator's) recorded minutes made: rate x minutes to the nearest dollar (pricing.js extraWorkCents),
+   written only by _lib/extra-work.mjs. NULL or 0 until the work is timed, so an order with extra work nobody has timed
+   yet owes the product and the fee, and the phone asks for the time before the stop can finish. */
+export function extraWorkChargeCents(order) {
+  const c = num(order && order.extra_work_cents);
+  return c !== null && c > 0 ? Math.round(c) : 0;
+}
+
 export function productCents(order) {
   if (!order) return null;
   const override = num(order.amount_override_cents);
@@ -66,10 +79,13 @@ export function customerAmountFor(order, { product } = {}) {
   const complimentary = isComplimentary(order);
   const fee = acceptedSurchargeCents(order);
   const surcharge = complimentary ? 0 : fee;
+  const extra = complimentary ? 0 : extraWorkChargeCents(order);
   return {
     product_cents: complimentary ? 0 : wood,
     surcharge_cents: surcharge,
-    customer_amount_cents: complimentary ? 0 : (wood === null ? null : wood + surcharge),
+    /* extra-work-hourly-1: the timed extra work, a third part beside the product and the fee. */
+    extra_work_cents: extra,
+    customer_amount_cents: complimentary ? 0 : (wood === null ? null : wood + surcharge + extra),
     complimentary,
     ignored_surcharge_cents: complimentary ? fee : 0
   };
@@ -107,12 +123,14 @@ export function customerTotalView(order, { product, frozenCents, pendingFeeCents
   const amt = customerAmountFor(order || {}, product === undefined ? {} : { product });
   let customer = amt.customer_amount_cents;
   let surcharge = amt.surcharge_cents;
+  let extra = amt.extra_work_cents || 0;
   let wood = amt.product_cents;
   const frozen = num(frozenCents);
   if (frozen !== null) {
     customer = frozen;
     surcharge = surcharge > 0 && frozen >= surcharge ? surcharge : 0;
-    wood = frozen - surcharge;
+    extra = extra > 0 && frozen - surcharge >= extra ? extra : 0;
+    wood = frozen - surcharge - extra;
   }
   const state = String((order && order.distance_state) || '').toUpperCase();
   const pending = !amt.complimentary && surcharge === 0 && PENDING_FEE_STATES.includes(state);
@@ -125,9 +143,15 @@ export function customerTotalView(order, { product, frozenCents, pendingFeeCents
     line = pendingFee !== null && pendingFee > 0 ? '+ ' + shortMoney(pendingFee) + ' fee if they say yes'
       : 'Long-distance fee not decided yet';
   }
+  /* extra-work-hourly-1: timed extra work is said too ("$295 Junior + $20 long-distance fee + $39 extra work"). */
+  if (extra > 0 && wood !== null) {
+    line = (line && feeState === 'ACCEPTED' ? line : shortMoney(wood) + (label ? ' ' + label : '') +
+      (line ? ' (' + line + ')' : '')) + ' + ' + shortMoney(extra) + ' extra work';
+  }
   return {
     product_cents: wood,
     surcharge_cents: surcharge,
+    extra_work_cents: extra,
     customer_amount_cents: customer,
     customer_amount_display: customer === null ? null : (customer < 0 ? '-' : '') +
       Math.floor(Math.abs(customer) / 100) + '.' + String(Math.abs(customer) % 100).padStart(2, '0'),
@@ -185,7 +209,7 @@ export async function pendingStopRefreezeStatements(db, { orderId, order, actor,
               updated_at = ?
         WHERE id = ? AND UPPER(status) NOT IN ('COMPLETE', 'CANCELED')`
     ).bind(total, 'ORDER_EDIT:' + String(reason || 'PRICE').slice(0, 40), at,
-      total, total - amount.surcharge_cents, amount.surcharge_cents, obligation, at, s.id));
+      total, total - amount.surcharge_cents - (amount.extra_work_cents || 0), amount.surcharge_cents, obligation, at, s.id));
     out.statements.push(auditStatement(db, { actorType: 'OPERATOR', actorId: actor || 'operator',
       action: 'DRIVER_AMOUNT_FOLLOWS_PRICE', entityType: 'route_stop', entityId: s.id,
       before: { amount_cents: num(s.finalized_amount_cents) },

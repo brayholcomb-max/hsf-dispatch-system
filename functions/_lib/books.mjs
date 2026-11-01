@@ -172,7 +172,7 @@ export async function booksRange(db, { from = null, to = null, today = businessT
   const orders = new Map(), items = new Map(), entries = new Map(), settles = new Map(), notes = new Map(), reviewed = new Set();
   if (orderIds.length) {
     const oq = orderIds.map(() => '?').join(',');
-    const o = await db.prepare(`SELECT id, customer_name, title, package, distance_state, distance_fee_cents FROM orders WHERE id IN (${oq})`).bind(...orderIds).all().catch(() => ({ results: [] }));
+    const o = await db.prepare(`SELECT id, customer_name, title, package, distance_state, distance_fee_cents, extra_work_cents FROM orders WHERE id IN (${oq})`).bind(...orderIds).all().catch(() => ({ results: [] }));
     for (const r of o.results || []) orders.set(r.id, r);
     const it = await db.prepare(`SELECT order_id, package, quantity, custom_pieces FROM order_items WHERE order_id IN (${oq}) ORDER BY seq`).bind(...orderIds).all().catch(() => ({ results: [] }));
     for (const r of it.results || []) { if (!items.has(r.order_id)) items.set(r.order_id, []); items.get(r.order_id).push(r); }
@@ -187,7 +187,7 @@ export async function booksRange(db, { from = null, to = null, today = businessT
   const extraOrders = [...new Set(days.flatMap((d) => d.drivers.flatMap((x) => x.review_items.map((r) => r.order_id).concat(x.referral_items.map((r) => r.order_id)))))]
     .filter((id) => id && !orders.has(id));
   if (extraOrders.length) {
-    const o = await db.prepare(`SELECT id, customer_name, title, package, distance_state, distance_fee_cents FROM orders WHERE id IN (${extraOrders.map(() => '?').join(',')})`).bind(...extraOrders).all().catch(() => ({ results: [] }));
+    const o = await db.prepare(`SELECT id, customer_name, title, package, distance_state, distance_fee_cents, extra_work_cents FROM orders WHERE id IN (${extraOrders.map(() => '?').join(',')})`).bind(...extraOrders).all().catch(() => ({ results: [] }));
     for (const r of o.results || []) orders.set(r.id, r);
   }
   if (stopIds.length) {
@@ -238,6 +238,8 @@ export async function booksRange(db, { from = null, to = null, today = businessT
       else if (c.state === 'NOT_PAID') details.push(c.method && c.method !== 'UNPAID' && c.method !== 'UNRECORDED' ? how + ', not paid yet' : 'not paid yet');
       else if (c.state === 'PART_PAID') details.push(how + ', part paid');
       else details.push(how);
+      /* extra-work-hourly-1: the timed extra work by the hour is part of what was due; said, so the row reads true. */
+      if (cents(o.extra_work_cents) > 0) details.push('includes $' + sheetMoney(o.extra_work_cents) + ' extra work by the hour');
       if (held > 0) details.push('$' + sheetMoney(held) + ' tip (came to our ' + methodWord(c.method) + ')');
       const kept = Math.max(0, cents(c.tip_cents) - held);
       if (kept > 0) details.push('$' + sheetMoney(kept) + ' tip (he kept it)');

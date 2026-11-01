@@ -108,6 +108,16 @@ export function orderPhotosSeed(remoteStop) {
     .map((p) => ({ id: String(p.photo_id), caption: p.caption ? String(p.caption) : '', url: String(p.url),
       w: Number(p.width) > 0 ? Number(p.width) : null, h: Number(p.height) > 0 ? Number(p.height) : null }));
 }
+/* EXTRA WORK BY THE HOUR ON THIS STOP (extra-work-hourly-1, Driver 4.31.0): { id, description, rateCents, estimateMinutes,
+   minutes, minutesSource } or null. `minutes` is what HSF already holds (a re-download keeps the time); the phone's own
+   timer or typed minutes win over it. The stop's amountDue never includes the charge: the phone adds it (stopDueCents). */
+export function extraWorkSeed(remoteStop) {
+  const x = remoteStop && remoteStop.extra_work;
+  if (!x || typeof x !== 'object' || !x.id || !(Number(x.rate_cents) > 0)) return null;
+  const n = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+  return { id: String(x.id), description: String(x.description || 'Extra work'), rateCents: Math.round(Number(x.rate_cents)),
+    estimateMinutes: n(x.estimate_minutes), minutes: n(x.minutes), minutesSource: x.minutes_source ? String(x.minutes_source) : null };
+}
 /* LIVE FACTS ON A HELD ROUTE (order-photos-1). Like refreshStopNav: not a change to the route, so it never asks the
    driver anything and touches started and finished stops too (it is information, not his work). Every held stop of
    the same route takes the server's current note update and photo list. A stop whose details the server withheld is
@@ -147,6 +157,10 @@ export function refreshStopLive(localStops, remote) {
       out.changed += 1;
     }
     if (JSON.stringify(photos) !== photosBefore) { ls.orderPhotos = photos; out.changed += 1; }
+    /* extra-work-hourly-1: a line Lyle added, changed or removed after the route was sent. Information, never his work:
+       the minutes he timed live in the stop's flow and are not touched. */
+    const xw = extraWorkSeed(rs);
+    if (JSON.stringify(xw) !== JSON.stringify(ls.extraWork || null)) { ls.extraWork = xw; out.changed += 1; }
   }
   return out;
 }
@@ -333,7 +347,9 @@ export function stopSeedFromSnapshot(remoteStop) {
     /* order-photos-1: the order's notes / placement when they changed after approval, and the customer's photos. Read
        live by the server; refreshed on every sync by refreshStopLive, started stops included. */
     liveUpdate: liveUpdateSeed(remoteStop),
-    orderPhotos: orderPhotosSeed(remoteStop)
+    orderPhotos: orderPhotosSeed(remoteStop),
+    /* extra-work-hourly-1: the order's extra work by the hour, on the stop that collects; timed at the door. */
+    extraWork: extraWorkSeed(remoteStop)
   };
 }
 

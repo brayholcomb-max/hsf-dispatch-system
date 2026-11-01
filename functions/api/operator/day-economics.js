@@ -63,7 +63,7 @@ export const onRequestGet = handler(async (context) => {
   const { results: orders = [] } = await db.prepare(
     `SELECT o.id, o.customer_name, o.package, o.custom_pieces, o.service,
             o.order_status, o.amount_due_cents, o.preferred_driver_id,
-            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
+            o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             o.time_commitment, o.wood_type,
             COALESCE(o.planned_date, o.requested_date) AS effective_date
        FROM orders o

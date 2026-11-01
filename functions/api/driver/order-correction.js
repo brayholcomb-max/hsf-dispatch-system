@@ -65,7 +65,7 @@ export const onRequestPost = handler(async (context) => {
     `SELECT s.id, s.order_id, s.status, s.route_id, s.standards_rev, s.wood_type,
             r.driver_id, r.status AS route_status, r.route_date,
             o.revision, o.customer_name, o.service, o.amount_override_cents,
-            o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id
+            o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
