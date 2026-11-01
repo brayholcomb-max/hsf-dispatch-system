@@ -70,8 +70,6 @@ const LAST_SEASON = addDays(TODAY, -358);
 const WADE = customer('Wade', 'Hollister' + tag, 'Mr.', LAST_SEASON);
 const RAY = customer('Ray', 'Dunmore' + tag, 'Mr.', addDays(TODAY, -355));
 const PAUL = customer('Paul', 'Kesterson' + tag, 'Mr.', addDays(TODAY, -352));
-/* One more, kept for the 320 / 200% measurement, so the suite never depends on what earlier suites left behind. */
-const GLEN = customer('Glen', 'Ashworth' + tag, 'Mr.', addDays(TODAY, -349));
 /* Ms. Prewett ordered last season AND this season (a Freshman bundle more than 30 days ago, burned through): the reorder
    rules could ask her again; Lyle's Reorder texts never do. */
 const thisSeasonDay = seasonOf(addDays(TODAY, -35)) === seasonOf(TODAY) ? addDays(TODAY, -35) : TODAY;
@@ -80,6 +78,10 @@ sql(`INSERT INTO orders (id, canonical_key, customer_name, title, phone, address
       amount_due_cents, created_at, updated_at, data_mode)
      VALUES (${lit(CARLA.oid + '_b')}, ${lit('rezkb' + stamp)}, ${lit(CARLA.name)}, 'Ms.', ${lit(CARLA.phone)}, '44 Reorder Ridge Rd, Cumming',
              'FRESHMAN', 'STACKED', 'COMPLETED', ${lit(thisSeasonDay)}, ${lit(thisSeasonDay)}, 3900, ${lit(thisSeasonDay + 'T15:00:00.000Z')}, ${lit(thisSeasonDay + 'T15:00:00.000Z')}, 'PRODUCTION');`);
+/* One more, kept for the 320 / 200% measurement, so the suite never depends on what else is due (a last-season order
+   inside the reorder window, like the three above), whatever the dev seed or the hour leaves. Made after
+   Ms. Prewett so the fixture numbering (her 44 Reorder Ridge Rd) is unchanged. */
+const GLEN = customer('Glen', 'Ashworth' + tag, 'Mr.', addDays(TODAY, -356));
 /* Today's batch is wide enough that this run's customers are in it, whatever else the dev seed holds. */
 const wide = await call('/api/operator/settings', { body: { key: 'reorder', value: { daily_batch: 200 } } });
 eq('the daily batch is the owner\'s setting', wide.status, 200);
@@ -216,8 +218,10 @@ try {
   await js(`(function(){ var s=document.getElementById('opSheet'); if (s) s.remove(); return 1; })()`);
 
   console.log('\n== phone width and large text ==');
-  const other = (await call('/api/operator/messages?view=reorder-texts')).data.items.find((i) => i.order_id === GLEN.oid) ||
-    (await call('/api/operator/messages?view=reorder-texts')).data.items[0] || null;
+  /* Mr. Ashworth may be in today's batch or in the rest (a batch made earlier today by another suite keeps its size);
+     the path opens either, as it opened Mr. Hollister. */
+  const rv = (await call('/api/operator/messages?view=reorder-texts')).data;
+  const other = rv.items.concat(rv.rest || []).find((i) => i.order_id === GLEN.oid) || rv.items[0] || null;
   if (other) {
     await chrome.setViewport(320, 760);
     await js(`window.__hsfOpenPath('reorder', ${JSON.stringify(other.order_id)}); 1`);
