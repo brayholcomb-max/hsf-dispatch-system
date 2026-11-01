@@ -5436,6 +5436,16 @@
       mainHtml = canText
         ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>'
         : '<button type="button" class="btn-main" data-act="order-edit" data-id="' + esc(it.order_id) + '">Open the order</button>';
+    } else if (r.kind === 'lead') {
+      /* A REFERRAL LEAD (referral-followup-1): the friend a customer sent us, the number, who sent them, the first text. */
+      var leadPhone = !!phoneWords(it.phone);
+      canText = leadPhone && !!draft;
+      html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
+        '<p class="run-line" id="leadFrom">' + esc(it.referred_by ? 'Referred by ' + it.referred_by : 'Referred by a customer') + '</p>' +
+        ccFactsHtml({ phone: it.phone, loaded: true });
+      second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
+        '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>';
+      mainHtml = canText ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>' : '';
     } else if (r.kind === 'reorder') {
       /* A PAST CUSTOMER TO ASK AGAIN (reorder-easy-1): who, when they last ordered and what, the number, the words. ONE
          button texts them (Messages opens with the words filled in when Help says Messages; otherwise the words are
@@ -5457,16 +5467,6 @@
             '. It is too early or too late to text a customer; Copy text keeps the words.</p>' +
           '<button type="button" class="btn-main" data-act="run-next">Next customer</button>'
         : (canText ? '<button type="button" class="btn-main" data-act="run-text" id="rrText">Text ' + esc(first) + '</button>' : '');
-    } else if (r.kind === 'lead') {
-      /* A REFERRAL LEAD (referral-followup-1): the friend a customer sent us, the number, who sent them, the first text. */
-      var leadPhone = !!phoneWords(it.phone);
-      canText = leadPhone && !!draft;
-      html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
-        '<p class="run-line" id="leadFrom">' + esc(it.referred_by ? 'Referred by ' + it.referred_by : 'Referred by a customer') + '</p>' +
-        ccFactsHtml({ phone: it.phone, loaded: true });
-      second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
-        '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>';
-      mainHtml = canText ? '<button type="button" class="btn-main" data-act="run-text">Text ' + esc(first) + '</button>' : '';
     } else {
       /* THE CUSTOMER CARD IS THE PAGE (follow-up-card-1, owner 2026-10-19): the phone, the facts, the step, the words. */
       var dd = ccDetails()[it.order_id] || null;
