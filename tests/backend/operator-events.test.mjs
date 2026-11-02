@@ -50,6 +50,8 @@ await raiseMany(db, [{ type: 'ACKNOWLEDGE', entityType: 'order', entityId: 'ord_
 await sync();
 eq('one NEW_ORDER event, active, needing a person', active('NEW_ORDER').map((e) => [e.severity, e.action_required]), [['ATTENTION', 1]]);
 ok('  its line names no internal type', /^New order/.test(active('NEW_ORDER')[0].summary), active('NEW_ORDER')[0].summary);
+/* new-order-push-1 (Lyle, 2026-11-02): a new order is the one push Lyle's phone gets. */
+eq('  and it is a push: NEW_ORDER, one state per order', active('NEW_ORDER').map((e) => [e.push_category, e.state_key]), [['NEW_ORDER', 'NEWORDER:ord_1']]);
 
 console.log('\n== 2. the same truth re-derived is not a new event ==');
 {
@@ -88,18 +90,20 @@ ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'ht
   const noKey = await dispatchPending(db, {}, { now: new Date(clock).toISOString(), fetchImpl });
   /* notify-lyle-1: FAIL HONESTLY. Nothing is claimed or sent, but the ledger says why — naming the
      one secret — so "why did Lyle's phone not buzz?" has an answer in the table. */
+  /* Two alerts are due: the new order (Lyle's) and the shortage (Bray's). */
   eq('no signing key here: nothing sent, nothing claimed, and the answer names the missing secret',
-     [noKey.length, noKey[0] && noKey[0].error, noKey[0] && noKey[0].missing, noKey[0] && noKey[0].delivered],
-     [1, 'NOT_CONFIGURED', 'HSF_VAPID_PRIVATE_KEY', 0]);
-  eq('  the ledger records it as not sent (no round used), so a sender with the key still claims it',
+     [noKey.map((x) => x.category).sort(), noKey.every((x) => x.error === 'NOT_CONFIGURED' && x.missing === 'HSF_VAPID_PRIVATE_KEY' && x.delivered === 0)],
+     [['DRIVER_REQUIRED', 'NEW_ORDER'], true]);
+  eq('  the ledger records each as not sent (no round used), so a sender with the key still claims it',
      raw.prepare(`SELECT delivered, rounds, attempted, last_attempt_at, substr(last_error, 1, 14) AS e FROM notification_sends`).all()
        .map((x) => [x.delivered, x.rounds, x.attempted, x.last_attempt_at, x.e]),
-     [[0, 0, 0, null, 'NOT_CONFIGURED']]);
+     [[0, 0, 0, null, 'NOT_CONFIGURED'], [0, 0, 0, null, 'NOT_CONFIGURED']]);
   const r = await pushNow();
-  eq('once the phones are subscribed, the fresh shortage buzzes Bray — once', [r.length, pushes.length], [1, 1]);
-  ok('  to Bray’s phone, not Lyle’s (he asks the drivers)', /bray$/.test(pushes[0]), pushes);
+  eq('once the phones are subscribed, the fresh shortage and the new order each buzz once', [r.map((x) => x.category).sort(), pushes.length], [['DRIVER_REQUIRED', 'NEW_ORDER'], 2]);
+  eq('  the shortage to Bray’s phone (he asks the drivers), the new order to Lyle’s, nothing else to Lyle',
+     r.map((x) => [x.category, x.to]).sort(), [['DRIVER_REQUIRED', ['BRAY']], ['NEW_ORDER', ['OPERATOR']]]);
   const again = await pushNow();
-  eq('  the same state again: no second buzz', [again.length, pushes.length], [0, 1]);
+  eq('  the same state again: no second buzz', [again.length, pushes.length], [0, 2]);
   const lock = await latestPushFor(db, 'https://web.push.apple.com/bray', { now: clock });
   ok('  the lock screen says what happened and the one thing to do, never a phone, address or amount',
      /^A driver is needed /.test(lock.title) && /Tap to see who is free/.test(lock.body) && !/Pat|Smith|\$|\d{3}-/.test(lock.title + lock.body), lock);
@@ -122,7 +126,7 @@ await sync();
   const e = raw.prepare(`SELECT * FROM operator_events WHERE state_key = ?`).all('STAFFING:' + soon);
   eq('the same shortage coming back reopens its own row — no stack', e.map((x) => !!x.resolved_at), [false]);
   const r = await pushNow();
-  eq('  and does not buzz again', [r.length, pushes.length], [0, 1]);
+  eq('  and does not buzz again', [r.length, pushes.length], [0, 2]);
 }
 
 console.log('\n== 5–6. a repair that needs approval is actionable, and closes when approved ==');

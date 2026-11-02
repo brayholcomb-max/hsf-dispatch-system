@@ -8,8 +8,9 @@
  *   SEND A TEST goes through the real server to a STUB PUSH SERVICE run by this suite — or, when
  *     the server has no signing key, is refused naming HSF_VAPID_PRIVATE_KEY (and the screen says
  *     so before anybody taps)
- *   a driver's complaint report reaches Lyle's phone through the same path (or is recorded as not
- *     sent, with the reason) and the lock-screen link opens that exact card's target: the order
+ *   a new order reaches Lyle's phone through the same path (or is recorded as not sent, with the reason) and
+ *     opens its confirmation; a driver's complaint is Bray's buzz since new-order-push-1 (Lyle hears new orders
+ *     only, 2026-11-02), and its card's link opens that exact card's target: the order
  *     (ops-lane-1: the truck-notice endpoint this used is not on live, so its kinds are dormant;
  *     the complaint path is live Driver 4.20.0's own event)
  *   the evening reorder reminder's link (#reorders) lands on the reorder rows of the shared customer
@@ -148,7 +149,7 @@ console.log('\n== SEND A TEST ==');
   }
 }
 
-console.log('\n== a driver’s complaint reaches Lyle, and the tap opens that card’s order ==');
+console.log('\n== a new order reaches Lyle; a driver’s complaint is a card (Bray’s buzz), and its link opens that card’s order ==');
 {
   const [DAY] = await emptyDays(async (p) => (await call(p)).data, { seed: 7533, count: 1 });
   const d = await call('/api/operator/drivers', { body: { display_name: 'ZZ Notifycomplaint ' + RUN, phone: '(555) 019-' + RUN.slice(-4),
@@ -157,6 +158,7 @@ console.log('\n== a driver’s complaint reaches Lyle, and the tap opens that ca
   await call('/api/operator/trucks', { body: { driver_id: driverId, truck_type: 'PICKUP', truck_size: 'THREE_QUARTER',
     stacking_method: 'STACKED', capacity_evidence: 'OBSERVED', capacity_juniors: 4, evidence_note: 'notify-lyle fixture. Not a real measurement.' } });
   await call('/api/operator/availability', { body: { date: DAY, driver_id: driverId, response: 'YES' } });
+  const beforeOrder = hits.length;
   const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'nj-' + RUN, customer_name: 'ZZ Nj Complainer ' + RUN,
     phone: '(555) 018-' + RUN.slice(-4), address: '12 Invented Notify Rd, Cumming, GA 30040', service: 'STACKED', requested_date: DAY,
     payment_preference: 'CASH', expected_home: 'YES', source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
@@ -177,31 +179,34 @@ console.log('\n== a driver’s complaint reaches Lyle, and the tap opens that ca
     ((await call('/api/operator/today')).data.needs_you || []).find((n) => (n.card_keys || []).some((k) => /^exc:/.test(k)) && n.order_id === orderId);
   const excKey = card && (card.card_keys || []).find((k) => /^exc:/.test(k));
   ok('  it is a card on TODAY carrying the key a push names', !!excKey, card);
-  /* The send happens after the response, throttled; nudge the sync the way any screen open does. */
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears new orders only. The order this section made is the push
+     that reaches him; the complaint is Bray's buzz (and a card on Lyle's TODAY). The send happens after the response,
+     throttled; nudge the sync the way any screen open does. */
   let landed = false, recorded = null;
   for (let i = 0; i < 6 && !landed; i++) {
     await wait(i ? 16500 : 2500);
-    if (hasKey) landed = hits.slice(before).some((h) => h.path === '/push/lyle-' + RUN);
+    if (hasKey) landed = hits.slice(beforeOrder).some((h) => h.path === '/push/lyle-' + RUN);
     else {
       const r = (await call('/api/operator/notify-rules')).data;
-      recorded = (r.recent_sends || []).find((x) => x.category === 'CUSTOMER_COMPLAINT' && /NOT_CONFIGURED/.test(String(x.last_error)));
+      recorded = (r.recent_sends || []).find((x) => x.category === 'NEW_ORDER' && /NOT_CONFIGURED/.test(String(x.last_error)));
       landed = !!recorded;
     }
     if (!landed) await call('/api/operator/events?limit=1');
   }
   if (hasKey) {
-    ok('Lyle’s phone was buzzed (a signed POST to his endpoint), without anybody opening TODAY', landed, hits.slice(before));
-  } else {
-    ok('with no key nothing is sent, and the ledger records exactly why (NOT_CONFIGURED, the key named)', landed && /HSF_VAPID_PRIVATE_KEY/.test(recorded.last_error), recorded);
-  }
-  let url = '/operator/#card=' + encodeURIComponent(excKey || 'exc:none') + '&open=today';
-  if (hasKey) {
+    ok('Lyle’s phone was buzzed for the new order (a signed POST to his endpoint), without anybody opening TODAY', landed, hits.slice(beforeOrder));
     const lock = await fetch(API + '/api/push/latest', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ endpoint: ENDPOINT }) }).then((r) => r.json());
-    ok('  the lock screen names the kind, never the customer', /customer reported a problem/.test(lock.body || '') && !/Complainer|ZZ/.test(lock.body || ''), lock);
-    ok('  and links to that exact card', lock.url === url, { got: lock.url, want: url });
-    url = lock.url || url;
+    ok('  the lock screen says it is a new order, and opens that order’s confirmation', lock.kind === 'NEW_ORDER' && /^New order: /.test(lock.title || '') &&
+       (lock.url || '').indexOf('#to=today&open=ack&order=' + orderId) !== -1, lock);
+    ok('  never an address on it', !/Invented|Notify Rd|Cumming/.test((lock.title || '') + (lock.body || '')), lock);
+  } else {
+    ok('with no key nothing is sent, and the ledger records exactly why for the new order (NOT_CONFIGURED, the key named)', landed && /HSF_VAPID_PRIVATE_KEY/.test(recorded.last_error), recorded);
   }
+  const rules = (await call('/api/operator/notify-rules')).data;
+  const complaintKind = (rules.kinds || []).find((k) => k.category === 'CUSTOMER_COMPLAINT');
+  ok('  the complaint buzzes Bray, never Lyle', complaintKind && complaintKind.goes_to.join() === 'BRAY', complaintKind);
+  const url = '/operator/#card=' + encodeURIComponent(excKey || 'exc:none') + '&open=today';
   await js(`(function(){window.__hsfLastFocus=null;location.hash=${JSON.stringify(url.replace(/^\/operator\//, ''))};return 1;})()`);
   ok('TODAY opens and finds the card', await waitFor(`window.__hsfLastFocus && window.__hsfLastFocus.found === true`, 30000),
      await js(`window.__hsfLastFocus`));
@@ -236,6 +241,8 @@ console.log('\n== the owner’s rules, from the same screen ==');
   ok('every kind is listed with who it goes to', await waitFor(`document.querySelectorAll('#notifRules .notif-kind').length >= 10`, 20000));
   const t = await js(`document.getElementById('notifRules').innerText`);
   ok('  and the screen says only Lyle and Bray can ever be notified', /never a customer or a driver/i.test(t), t.slice(0, 200));
+  ok('  and, first, that Lyle\u2019s phone gets new orders only (new-order-push-1)', /Lyle\u2019s phone gets new orders only\. Every other alert goes to Bray\./.test(
+     await js(`(document.querySelector('#notifRules [data-lyle-only]')||{}).innerText||''`)), t.slice(0, 200));
   await js(`(function(){var li=document.querySelector('#notifRules .notif-kind[data-cat="PROMISE_TIGHT"]');li.querySelector('[data-nk="on"]').checked=false;
     document.getElementById('notifRulesSave').click();return 1;})()`);
   ok('  a change saves', await waitFor(`(document.getElementById('notifRulesMsg')||{}).textContent==='Saved.'`, 20000));

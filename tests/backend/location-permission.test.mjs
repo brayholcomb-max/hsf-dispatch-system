@@ -204,8 +204,9 @@ console.log('\n== 4-7. who is asked about, TODAY, the push, NOW ==');
 
   /* THE PUSH */
   const kind = NOTIFY_KINDS.find((k) => k.category === 'DRIVER_LOCATION_OFF');
-  ok('the kind exists and goes to Lyle AND Bray by default', !!kind &&
-     recipientsFor(defaultRules(), 'DRIVER_LOCATION_OFF', 'OPERATOR').join() === 'OPERATOR,BRAY');
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears new orders only, so a "both" kind buzzes Bray alone. */
+  ok('the kind exists and buzzes Bray by default (Lyle hears new orders only)', !!kind &&
+     recipientsFor(defaultRules(), 'DRIVER_LOCATION_OFF', 'OPERATOR').join() === 'BRAY');
   hits.length = 0;
   await syncOperatorEvents(db, env, { throttle: false });
   const evs = () => raw.prepare(`SELECT state_key, level, resolved_at, summary FROM operator_events
@@ -215,9 +216,9 @@ console.log('\n== 4-7. who is asked about, TODAY, the push, NOW ==');
   const sends = () => raw.prepare(`SELECT subject_id, delivered FROM notification_sends WHERE category = 'DRIVER_LOCATION_OFF'
     ORDER BY subject_id`).all().map((r) => [r.subject_id, r.delivered]);
   /* (The fixture day also has order sync off, which buzzes Bray on its own: counted by category, not by hit.) */
-  eq('  each was delivered to two phones, Lyle\u2019s and Bray\u2019s, once per route', sends(), [['rte_a', 2], ['rte_d', 2]]);
-  ok('  Lyle\u2019s phone was buzzed for both, and no driver\u2019s phone ever', hits.filter((h) => /lyle/.test(h)).length === 2 &&
-     !hits.some((h) => /drv/.test(h)), hits);
+  eq('  each was delivered to Bray\u2019s phone, once per route', sends(), [['rte_a', 1], ['rte_d', 1]]);
+  ok('  Bray\u2019s phone was buzzed for both; never Lyle\u2019s, never a driver\u2019s', hits.filter((h) => /bray/.test(h)).length >= 2 &&
+     !hits.some((h) => /lyle|drv/.test(h)), hits);
 
   hits.length = 0;
   await syncOperatorEvents(db, env, { throttle: false });

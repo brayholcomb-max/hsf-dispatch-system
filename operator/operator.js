@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.159.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.160.0';
 
   var state = {
     screen: 'today',
@@ -20520,6 +20520,8 @@
         var whoWords = { OWNER: 'Whoever the card is for', OPERATOR: 'Lyle', BRAY: 'Bray', BOTH: 'Lyle and Bray' };
         var q = (d.rules && d.rules.quiet) || {};
         box.innerHTML =
+          /* new-order-push-1 (Lyle, 2026-11-02): said first, in plain words, because it overrides every "Send to" below. */
+          (d.lyle_line ? '<p class="notif-lyle" data-lyle-only="1"><strong>' + esc(d.lyle_line) + '</strong></p>' : '') +
           '<p class="sub">Each kind goes to whoever it lands on in TODAY unless you choose otherwise. Only ' +
             'Lyle and Bray can get these — never a customer or a driver.</p>' +
           '<ul class="list small notif-kinds">' + (d.kinds || []).map(function (k) {
@@ -20527,6 +20529,7 @@
               '<label class="chk"><input type="checkbox" data-nk="on"' + (k.on ? ' checked' : '') + '> ' +
                 '<strong>' + esc(k.label) + '</strong></label>' +
               '<span class="sub">Lands on ' + esc(k.card_owner_name) + '’s TODAY. Says: “' + esc(k.says) + '”</span>' +
+              ((k.goes_to_names || []).length ? '<span class="sub" data-goes-to="1">Buzzes: ' + esc(k.goes_to_names.join(' and ')) + '</span>' : '') +
               '<label class="fld fld--inline"><span>Send to</span><select data-nk="to">' +
                 (d.to_choices || []).map(function (c) {
                   return '<option value="' + esc(c) + '"' + (c === k.to ? ' selected' : '') + '>' +

@@ -327,10 +327,11 @@ console.log('\n== 5. NOTIFICATION: one alert per order past 45, a constant sente
 
   const far = w.order('far', { name: 'Casey Secretname' }); await far.measure(51, 28);
   const pushed = await run();
-  eq('measured at 51 minutes: one push, LONG_DISTANCE_QUOTE_NEEDED, to Lyle only', [pushed.length, pushed[0] && pushed[0].category, mine().length], [1, 'LONG_DISTANCE_QUOTE_NEEDED', 1]);
-  ok('  to Lyle\'s phone, not Bray\'s', hits.some((h) => h.url === 'https://push.test/lyle') && !hits.some((h) => h.url === 'https://push.test/bray'));
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears new orders only; the fee push (Lyle's card) buzzes Bray. */
+  eq('measured at 51 minutes: one push, LONG_DISTANCE_QUOTE_NEEDED, to Bray only', [pushed.length, pushed[0] && pushed[0].category, pushed[0] && pushed[0].to, mine().length], [1, 'LONG_DISTANCE_QUOTE_NEEDED', ['BRAY'], 1]);
+  ok('  to Bray\'s phone', hits.some((h) => h.url === 'https://push.test/bray'));
   const obl = w.raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().id;
-  const lock = await latestPushFor(w.db, 'https://push.test/lyle');
+  const lock = await latestPushFor(w.db, 'https://push.test/bray');
   eq('  the lock screen names the customer by first name (no title on file and an unisex first name), the drive and the fee', [lock.title, lock.body],
      ['Fee needed: Casey\u2019s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
   ok('  with no surname', !/Secretname/.test(JSON.stringify(lock)));

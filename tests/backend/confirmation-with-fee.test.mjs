@@ -79,6 +79,7 @@ let seq = 0;
 function world() {
   const { raw, db } = freshDb();
   ins(raw, 'push_subscriptions', { id: 'sub_lyle', identity: 'OPERATOR', endpoint: 'https://push.test/lyle', p256dh: 'x', auth: 'y', active: 1, created_at: NOW, categories_json: null });
+  ins(raw, 'push_subscriptions', { id: 'sub_bray', identity: 'BRAY', endpoint: 'https://push.test/bray', p256dh: 'x', auth: 'y', active: 1, created_at: NOW, categories_json: null });
   const env = { ...ENVBASE, HSF_DB: db };
   const jobs = [];
   const context = { env, waitUntil: (p) => { jobs.push(p); } };
@@ -364,8 +365,14 @@ console.log('\n== 5. the fee alert opens the confirmation while it is unsent =='
   await w.measure(id, 51);
   await syncOperatorEvents(w.db, w.env, { throttle: false });
   await dispatchPending(w.db, w.env, {});
-  const lock = await latestPushFor(w.db, 'https://push.test/lyle');
-  eq('the fee push to Lyle, urgent, with the fee in it', [lock.title, lock.body], ['Fee needed: Mr. Fixture’s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears the new order, and only that; the fee push is Bray's. Both
+     open the same confirmation, which carries the fee. */
+  const lockJ = await latestPushFor(w.db, 'https://push.test/lyle');
+  eq('Lyle\u2019s phone: the new order, opening its confirmation', [lockJ.title, lockJ.target.open, lockJ.target.order_id],
+     ['New order: Mr. Fixture', 'ack', id]);
+  ok('  and nothing else is handed to Lyle\u2019s phone', (await latestPushFor(w.db, 'https://push.test/lyle')) === null);
+  const lock = await latestPushFor(w.db, 'https://push.test/bray');
+  eq('the fee push to Bray, urgent, with the fee in it', [lock.title, lock.body], ['Fee needed: Mr. Fixture’s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
   eq('  its target is the CONFIRMATION (an unsent one carries the fee)', [lock.target.screen, lock.target.open, lock.target.order_id, lock.target.target_type], ['today', 'ack', id, 'order']);
   ok('  and the address says so', lock.url.indexOf('#to=today&open=ack&order=' + id) !== -1, lock.url);
 
@@ -375,7 +382,7 @@ console.log('\n== 5. the fee alert opens the confirmation while it is unsent =='
   await w.measure(acked, 55);
   await syncOperatorEvents(w.db, w.env, { throttle: false });
   await dispatchPending(w.db, w.env, {});
-  const lock2 = await latestPushFor(w.db, 'https://push.test/lyle');
+  const lock2 = await latestPushFor(w.db, 'https://push.test/bray');
   eq('an order acknowledged before the fee was known keeps the separate fee text: the alert opens the fee sheet',
     [lock2.target.open, lock2.target.order_id], ['fee', acked]);
 }

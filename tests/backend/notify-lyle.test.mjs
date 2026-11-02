@@ -117,15 +117,18 @@ console.log('\n== 1. the catalogue: what can buzz, and who it can ever reach =='
   ok('every kind has words (a title and a body)', cats.every((c) => isPushKind(c) && PUSH[c]), cats.filter((c) => !PUSH[c]));
   ok('  and the words carry a first name at most: never a phone number or an address (the fee kinds name the fee the owner asked for)',
      cats.every((c) => !/\d{3}[-. ]\d{4}|\b\d+ \w+ (Rd|St|Ave|Road|Street)\b|customer_name|driver_name/.test(pushSentence(c, { delivery_date: today }))));
+  /* new-order-push-1 (Lyle, 2026-11-02): "The absolute only time I get a notification ... is from the new order comes
+     in." Lyle's phone hears NEW_ORDER and nothing else; every other kind that was his goes to Bray, whatever is saved. */
+  eq('  Lyle is told about a NEW_ORDER by default, and only Lyle', recipientsFor(defaultRules(), 'NEW_ORDER', 'OPERATOR'), ['OPERATOR']);
   for (const want of ['ROUTE_NOT_STARTED', 'PROMISE_MISS', 'CUSTOMER_COMPLAINT', 'LONG_DISTANCE_UNPRICED',
-    'CUSTOMER_ISSUE_OPEN']) {
-    ok('  Lyle is told about ' + want + ' by default', recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
+    'CUSTOMER_ISSUE_OPEN', 'REVIEW_LOW', 'DAY_AFTER_READY']) {
+    ok('  ' + want + ' (Lyle\u2019s card) buzzes Bray, never Lyle', recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'BRAY');
   }
-  /* owner rule 2026-10-11: Bray asks the drivers, so a short day and a driver who dropped out are his. */
-  /* lyle-texts-1 (owner 2026-11-02): the customer texts are Lyle's, so the day-after and low-review pushes are his. */
-  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY']) {
-    ok('  Lyle is told about ' + want + ' by default (he sends the customer texts)',
-       recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
+  {
+    const saved = defaultRules();
+    for (const c of Object.keys(saved.kinds)) if (saved.kinds[c].to !== 'DRIVER') saved.kinds[c].to = 'BOTH';
+    ok('  a rule saved as "Lyle and Bray" still never reaches Lyle for anything but a new order',
+       NOTIFY_KINDS.every((k) => recipientsFor(saved, k.category, k.owner).includes('OPERATOR') === (k.category === 'NEW_ORDER')));
   }
   for (const want of ['DRIVER_DROPPED', 'DRIVER_REQUIRED']) {
     ok('  Bray is told about ' + want + ' by default (he asks the drivers)',
@@ -195,8 +198,8 @@ console.log('\n== 3. a driver who has not left: LATE buzzes, NO_SHOW buzzes agai
   eq('  at 10:00 for a 9:35 leave: LATE, 25 minutes', late.map((x) => [x.level, x.minutes_late, x.planned_leave_words]), [['LATE', 25, '9:35 AM']]);
   await syncOperatorEvents(db, ENV, { now: at(10, 0), today, throttle: false, push: false });
   const r1 = await dispatchPending(db, ENV, { now: at(10, 0), fetchImpl: s.fetchImpl });
-  eq('  one ROUTE_NOT_STARTED push, to Lyle', [r1.map((x) => x.category), s.hits.map((h) => h.url)],
-     [['ROUTE_NOT_STARTED'], ['https://push.test/lyle']]);
+  eq('  one ROUTE_NOT_STARTED push, to Bray (Lyle hears new orders only, 2026-11-02)', [r1.map((x) => x.category), s.hits.map((h) => h.url)],
+     [['ROUTE_NOT_STARTED'], ['https://push.test/bray']]);
   await syncOperatorEvents(db, ENV, { now: at(10, 10), today, throttle: false, push: false });
   eq('  ten minutes later, still LATE: no second buzz', (await dispatchPending(db, ENV, { now: at(10, 10), fetchImpl: s.fetchImpl })).length, 0);
   await syncOperatorEvents(db, ENV, { now: at(10, 25), today, throttle: false, push: false });
@@ -204,17 +207,19 @@ console.log('\n== 3. a driver who has not left: LATE buzzes, NO_SHOW buzzes agai
   eq('  at 45+ minutes it ESCALATES to a no-show: one more buzz', [r2.map((x) => x.category), s.hits.length], [['ROUTE_NO_SHOW'], 2]);
   await syncOperatorEvents(db, ENV, { now: at(10, 40), today, throttle: false, push: false });
   eq('  and the no-show re-derived does not buzz again', (await dispatchPending(db, ENV, { now: at(10, 40), fetchImpl: s.fetchImpl })).length, 0);
-  const lock = await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 41) });
+  const lock = await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 10, 41) });
   /* Each push is handed out ONCE, oldest first: the first fetch is the LATE alert, the second the NO_SHOW. */
   const lateRow = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'ROUTE_NOT_STARTED'`).get().id;
   const noShowRow = raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'ROUTE_NO_SHOW'`).get().id;
   const urlFor = (id) => '/operator/#to=now&date=' + today + '&driver=drv_r1&card=' + encodeURIComponent('late:r1') + '&task=' + encodeURIComponent('late:r1') + '&ev=' + id;
   eq('  the first push opens that driver on NOW (status and a call button) with its OWN alert id', [lock.url, lock.title, lock.body],
      [urlFor(lateRow), 'Driver hasn\u2019t left the barn', 'He was due to leave at 9:35 AM. Tap to see where he is.']);
-  const lock2 = await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 41) });
+  const lock2 = await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 10, 41) });
   eq('  the second push is the no-show, with ITS OWN id, and says who plainly', [lock2.url, lock2.title, lock2.body],
      [urlFor(noShowRow), 'Driver hasn\u2019t started his route', 'It is 45 minutes past the planned start. Tap to call Driver.']);
   eq('  and a third fetch, with no push behind it, is handed nothing (never the newest again)',
+     await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 10, 42) }), null);
+  eq('  Lyle\u2019s phone is handed nothing about a late driver (new orders only, 2026-11-02)',
      await latestPushFor(db, 'https://push.test/lyle', { now: eastern(today, 10, 42) }), null);
   ins(raw, 'route_departures', { id: 'dep1', route_id: 'r1', driver_id: 'drv_r1', delivery_date: today,
     departed_at: at(10, 41), created_at: at(10, 41), updated_at: at(10, 41) });
@@ -241,14 +246,15 @@ console.log('\n== 4. the owner split, a complaint, a payment, and a fee undecide
   await syncOperatorEvents(db, ENV, { now: new Date().toISOString(), today, throttle: false, push: false });
   const r = await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl });
   const by = Object.fromEntries(r.map((x) => [x.category, x.to]));
-  eq('a complaint buzzes Lyle; a payment mismatch buzzes Bray', [by.CUSTOMER_COMPLAINT, by.PAYMENT_MISMATCH], [['OPERATOR'], ['BRAY']]);
+  eq('a complaint and a payment mismatch both buzz Bray (Lyle hears new orders only, 2026-11-02)', [by.CUSTOMER_COMPLAINT, by.PAYMENT_MISMATCH], [['BRAY'], ['BRAY']]);
   ok('  the driver-identity row is never buzzed', !s.hits.some((h) => /driver$/.test(h.url)), s.hits.map((h) => h.url));
-  const lj = await latestPushFor(db, 'https://push.test/lyle'), lb = await latestPushFor(db, 'https://push.test/bray');
+  const lb1 = await latestPushFor(db, 'https://push.test/bray'), lb2 = await latestPushFor(db, 'https://push.test/bray');
   const evOf = (cat) => raw.prepare(`SELECT id FROM operator_events WHERE push_category = ?`).get(cat).id;
-  eq('  each phone’s lock screen shows its own alert, and opens its place',
-     [lj.title, lj.url, lb.title, lb.url],
-     ['ZZ reported a problem', '/operator/#to=today&open=order&order=ord_r3&card=exc%3Aexc_c&task=exc%3Aexc_c&ev=' + evOf('CUSTOMER_COMPLAINT'),
-      'ZZ\u2019s payment doesn\u2019t match', '/operator/#to=money&date=' + date + '&order=ord_r3&card=exc%3Aexc_p&task=exc%3Aexc_p&ev=' + evOf('PAYMENT_MISMATCH')]);
+  const shown = [lb1, lb2].filter(Boolean).map((x) => [x.title, x.url]).sort();
+  eq('  each alert is shown once on Bray\u2019s lock screen, and opens its place', shown,
+     [['ZZ reported a problem', '/operator/#to=today&open=order&order=ord_r3&card=exc%3Aexc_c&task=exc%3Aexc_c&ev=' + evOf('CUSTOMER_COMPLAINT')],
+      ['ZZ\u2019s payment doesn\u2019t match', '/operator/#to=money&date=' + date + '&order=ord_r3&card=exc%3Aexc_p&task=exc%3Aexc_p&ev=' + evOf('PAYMENT_MISMATCH')]].sort());
+  eq('  Lyle\u2019s phone is handed nothing', await latestPushFor(db, 'https://push.test/lyle'), null);
   eq('  the driver-identity row asks and is told nothing', await latestPushFor(db, 'https://push.test/driver'), null);
 
   /* A fee nobody decided: quiet while the day is a draft, a buzz the moment the day is sent. */
@@ -259,9 +265,9 @@ console.log('\n== 4. the owner split, a complaint, a payment, and a fee undecide
      (await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl })).map((x) => x.category), []);
   raw.prepare(`UPDATE routes SET status = 'APPROVED' WHERE id = 'r3'`).run();
   await syncOperatorEvents(db, ENV, { now: new Date().toISOString(), today, throttle: false, push: false });
-  eq('  the same fee once the day is sent: one buzz to Lyle',
+  eq('  the same fee once the day is sent: one buzz, to Bray',
      (await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl })).map((x) => [x.category, x.to]),
-     [['LONG_DISTANCE_UNPRICED', ['OPERATOR']]]);
+     [['LONG_DISTANCE_UNPRICED', ['BRAY']]]);
 
   /* TODAY draws the keys those pushes name. */
   const body = await (await todayGet({ request: new Request('https://x/api/operator/today?date=' + date, { headers: { Authorization: 'Bearer t' } }),
@@ -286,7 +292,7 @@ console.log('\n== 5. the owner’s rules: off, both, and a phone that named its 
   const r = await dispatchPending(db, ENV, { now: new Date().toISOString(), fetchImpl: s.fetchImpl });
   eq('a kind the owner switched off sends nothing and writes nothing', [r.map((x) => x.category),
     raw.prepare(`SELECT COUNT(*) AS n FROM notification_sends WHERE category = 'REPAIR_APPROVAL'`).get().n], [['DRIVER_REQUIRED'], 0]);
-  eq('  a kind sent to BOTH reaches Lyle’s and Bray’s phones', s.hits.map((h) => h.url).sort(), ['https://push.test/bray', 'https://push.test/lyle']);
+  eq('  a kind sent to BOTH still reaches only Bray: Lyle\u2019s phone hears new orders only (2026-11-02)', s.hits.map((h) => h.url).sort(), ['https://push.test/bray']);
   const stored = await readRules(db);
   eq('  the rules were saved as a patch: everything else kept its default',
      [stored.kinds.DRIVER_DROPPED.on, stored.kinds.DRIVER_DROPPED.to, stored.kinds.DRIVER_REQUIRED.to, stored.updated_by],

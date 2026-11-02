@@ -12,7 +12,7 @@
 import { handler, ok, badRequest, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { audit, nowIso } from '../../_lib/db.mjs';
-import { readRules, writeRules, NOTIFY_KINDS, TO_CHOICES, inQuiet, quietEndAfter, recipientsFor,
+import { readRules, writeRules, NOTIFY_KINDS, TO_CHOICES, inQuiet, quietEndAfter, recipientsFor, LYLE_ONLY_KINDS, lyleHears,
   sendingReadiness, DRIVER_NOTIFY_KINDS } from '../../_lib/notify-rules.mjs';
 import { driverWords } from '../../_lib/driver-notify.mjs';
 import { addDays } from '../../_lib/business-date.mjs';
@@ -32,11 +32,14 @@ async function view(context, db, identity) {
     identity,
     rules,
     to_choices: TO_CHOICES,
+    /* new-order-push-1 (Lyle, 2026-11-02): his phone hears new orders and nothing else. Said once, at the top of the screen. */
+    lyle_hears: [...LYLE_ONLY_KINDS],
+    lyle_line: 'Lyle\u2019s phone gets new orders only. Every other alert goes to Bray.',
     kinds: NOTIFY_KINDS.map((k) => {
       const r = rules.kinds[k.category];
       const to = recipientsFor(rules, k.category, k.owner);
       return { category: k.category, label: k.label, card_owner: k.owner, card_owner_name: k.shared ? 'Lyle and Bray' : WHO[k.owner],
-        urgent: k.urgent, on: r.on, to: r.to, through_quiet: r.through_quiet,
+        urgent: k.urgent, on: r.on, to: r.to, through_quiet: r.through_quiet, lyle_may_hear: lyleHears(k.category),
         goes_to: to, goes_to_names: to.map((x) => WHO[x]),
         says: pushSentence(k.category, { delivery_date: '2026-10-10' }) };
     }),

@@ -38,7 +38,8 @@
 import { customerSalutation } from './customer-name.mjs';
 import { businessToday, businessDate, addDays, businessClock } from './business-date.mjs';
 import { cardKeyFor } from './notify-rules.mjs';
-import { foldedFeeOrders } from './ack-context.mjs';
+import { foldedFeeOrders, prefetchItems, packageWordsFor } from './ack-context.mjs';
+import { hasNoPackage } from './no-package.mjs';
 import { PROBLEMS as LOCATION_PROBLEMS } from './location-permission.mjs';
 
 const LOCATION_PUSH = Object.fromEntries(Object.entries(LOCATION_PROBLEMS).map(([k, v]) => [k, v.push]));
@@ -103,6 +104,17 @@ const openStopsOf = (ev) => (/(\d+) deliver/.exec(String(ev.summary || '')) || [
 const finishMeasured = (ev) => /\bfinish/i.test(String(ev.summary || '').split(': ').slice(1).join(': '));
 
 export const WORDS = {
+  /* new-order-push-1 (Lyle, 2026-11-02): the one push Lyle's phone gets. Who ordered, what, and for when, so the lock
+     screen alone says what it is; the tap opens that order's confirmation, ready to send. Never an address or an amount. */
+  NEW_ORDER: (ev, f) => {
+    const day = ISO_DAY.test(String(f.requestedDate || '')) ? dayWords(f.requestedDate, f.today) : null;
+    const what = f.packageWords || null;
+    const said = what ? what + (day ? ' for ' + day : ', no day picked yet') : (day ? 'For ' + day : 'No day picked yet');
+    return {
+      title: 'New order: ' + f.who,
+      body: f.noPackage ? (day ? 'For ' + day + '. ' : '') + 'No package picked. Tap to open the order.'
+        : said.charAt(0).toUpperCase() + said.slice(1) + '. Tap to send the confirmation.' };
+  },
   DRIVER_REQUIRED: (ev, f) => ({
     title: 'A driver is needed ' + dayWords(ev.delivery_date, f.today),
     body: 'Nobody is lined up to drive yet. Tap to see who is free.' }),
@@ -268,7 +280,7 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
   const orderIds = [
     ...stops.map((r) => r.order_id), ...excs.map((r) => r.order_id),
     ...obls.filter((o) => o.entity_type === 'order').map((o) => o.entity_id),
-    ...evs.filter((e) => e.source === 'FEE_QUOTE' || e.source === 'DISTANCE').map((e) => e.subject_id),
+    ...evs.filter((e) => e.source === 'FEE_QUOTE' || e.source === 'DISTANCE' || e.source === 'ORDER').map((e) => e.subject_id),
     ...recs.map((r) => r.original_order_id)
   ];
   const reviewIds = obls.filter((o) => o.type === 'REVIEW_SERVICE_FOLLOW_UP').map((o) => o.entity_id);
@@ -276,7 +288,7 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
     .map((o) => String(o.entity_id).split('|')[1] || String(o.entity_id).split(':')[0]);
   const availDrivers = evs.filter((e) => e.source === 'AVAILABILITY' || e.source === 'OUTREACH').map((e) => e.subject_id);
   const [orders, reviews, drivers] = await Promise.all([
-    rowsIn(db, `SELECT id, customer_name, title FROM orders WHERE id IN (?)`, orderIds),
+    rowsIn(db, `SELECT id, customer_name, title, package, service, requested_date, planned_date FROM orders WHERE id IN (?)`, orderIds),
     rowsIn(db, `SELECT re.id, re.reviewer_name, o.customer_name, o.title
                   FROM review_events re LEFT JOIN review_matches m ON m.review_event_id = re.id
                   LEFT JOIN orders o ON o.id = m.order_id WHERE re.id IN (?)`, reviewIds),
@@ -304,7 +316,7 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
     } else if (ev.source === 'RECOVERY') {
       const r = recBy.get(ev.subject_id);
       if (r) { f.recovery = r; f.order_id = r.original_order_id; order = orderBy.get(r.original_order_id) || null; }
-    } else if (ev.source === 'FEE_QUOTE' || ev.source === 'DISTANCE') {
+    } else if (ev.source === 'FEE_QUOTE' || ev.source === 'DISTANCE' || ev.source === 'ORDER') {
       order = orderBy.get(ev.subject_id) || null; f.order_id = ev.subject_id;
     } else if (obl && obl.entity_type === 'order') {
       order = orderBy.get(obl.entity_id) || null; f.order_id = obl.entity_id;
@@ -327,7 +339,22 @@ export async function loadFacts(db, events, { now = Date.now() } = {}) {
       if (m[1]) f.minutes = m[1];
       if (fee[1]) f.feeText = fee[1];
     }
+    if (ev.event_type === 'NEW_ORDER' && order) {
+      f.requestedDate = order.planned_date || order.requested_date || null;
+      f.noPackage = hasNoPackage(order);
+      f.newOrder = order;
+    }
     out.set(keyOf(ev), f);
+  }
+  /* WHAT A NEW ORDER IS FOR (new-order-push-1): its package in the confirmation's own words ("a Junior and a Sophomore"),
+     in one read for every new-order alert at once. */
+  const newOrders = evs.filter((e) => e.event_type === 'NEW_ORDER').map((e) => out.get(keyOf(e))).filter((f) => f && f.newOrder);
+  if (newOrders.length) {
+    const items = await prefetchItems(db, newOrders.map((f) => f.newOrder.id)).catch(() => new Map());
+    for (const f of newOrders) {
+      f.packageWords = await packageWordsFor(db, f.newOrder, items).catch(() => null);
+      delete f.newOrder;
+    }
   }
   /* WHICH FEE ALERTS ARE ABOUT AN ORDER WHOSE CONFIRMATION IS STILL UNSENT AND CARRIES THE FEE (operator-release-b-3). */
   const feeFacts = evs.filter((e) => e.event_type === 'LONG_DISTANCE_FEE_DECISION').map((e) => out.get(keyOf(e))).filter((f) => f && f.order_id);
@@ -378,8 +405,11 @@ function rawTarget(ev, f) {
     : { screen: 'today', ...extra, ...base });
   switch (ev.event_type) {
     case 'NEW_ORDER': {
+      /* new-order-push-1: the confirmation, ready to send (the same place a fee alert opens while it is unsent). An order
+         with no package has no confirmation yet: the order itself opens. */
       const order_id = f.order_id || (ev.subject_type === 'order' ? ev.subject_id : undefined);
-      return order_id ? { screen: 'orders', open: 'order', order_id, ...base } : { screen: 'orders', ...base };
+      if (!order_id) return { screen: 'orders', ...base };
+      return f.noPackage ? { screen: 'orders', open: 'order', order_id, ...base } : { screen: 'today', open: 'ack', order_id, ...base };
     }
     case 'DRIVER_REQUIRED': case 'STAFFING_SHORT': case 'STAFFING_GETTING_TIGHT':
       return dayOr('avail');
@@ -540,6 +570,13 @@ export async function handledLine(db, ev, f = {}, { now = Date.now() } = {}) {
       if (f.obl.evidence_ref === 'MANUAL_RESOLVE') return done('this was marked done', f.obl.completed_by, f.obl.completed_at);
       if (f.obl.evidence_ref === 'MANUAL_DONT_ASK_AGAIN') return done('this was set aside and will not be asked again', f.obl.completed_by, f.obl.completed_at);
       return done(OBLIGATION_DONE[f.obl.type] || 'this was taken care of', f.obl.completed_by, f.obl.completed_at);
+    }
+    if (ev.event_type === 'NEW_ORDER' && (f.order_id || ev.subject_id)) {
+      /* new-order-push-1: the order is handled once its confirmation went out. */
+      const c = await db.prepare(`SELECT actor_id, occurred_at FROM communication_events
+                                   WHERE order_id = ? AND type = 'ACK_SENT' AND status = 'SENT' ORDER BY occurred_at LIMIT 1`)
+        .bind(String(f.order_id || ev.subject_id)).first().catch(() => null);
+      if (c) return done(f.who + '\u2019s order was confirmed', c.actor_id, c.occurred_at);
     }
     if (ev.source === 'DISTANCE') {
       const o = await db.prepare(`SELECT distance_state, order_status FROM orders WHERE id = ?`).bind(ev.subject_id).first().catch(() => null);

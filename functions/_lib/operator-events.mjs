@@ -41,7 +41,7 @@ import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, level
 import { clockWords } from './delivery-window.mjs';
 import { closeDeliveredRecoveries } from './service-recovery-close.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from './web-push.mjs';
-import { readRules, decide, recipientsFor, cardKeyFor } from './notify-rules.mjs';
+import { readRules, decide, recipientsFor, cardKeyFor, lyleHears } from './notify-rules.mjs';
 import { snoozedTasks, SUPPRESS_PREFIX, suppressKey } from './task-actions.mjs';
 import { PUSH_KINDS, isPushKind, notificationFor, loadFacts, targetFor, notifyUrl, shortDay } from './notify-target.mjs';
 import { routesNotStarted } from './route-not-started.mjs';
@@ -79,7 +79,8 @@ export function pushSentence(category, ev = {}) {
   if (!isPushKind(category)) return null;
   const n = notificationFor({ push_category: category, event_type: ev.event_type || category, delivery_date: ev.delivery_date || null,
     summary: ev.summary || '', count: ev.count, subject_id: ev.subject_id || 'sample' },
-    { who: 'Mr. Smith', driverFirst: 'Silas', minutes: '51', feeText: '$20', today: ev.today || undefined, excType: ev.excType });
+    { who: 'Mr. Smith', driverFirst: 'Silas', minutes: '51', feeText: '$20', today: ev.today || undefined, excType: ev.excType,
+      packageWords: 'a Junior', requestedDate: ev.delivery_date || null });
   return n ? n.title + '. ' + n.body : null;
 }
 const ownerFor = (cardType) => ownerOf({ type: cardType }).owner;
@@ -109,7 +110,7 @@ function obligationEvent(o, today, ctx = {}) {
   switch (t) {
     case 'ACKNOWLEDGE':
       return { ...base, event_type: 'NEW_ORDER', severity: 'ATTENTION', action_required: 1, open_screen: 'orders',
-        summary: 'New order — ' + tidySummary(String(o.summary || '').replace(/^Acknowledge\s+/i, '')) };
+        summary: 'New order — ' + tidySummary(String(o.summary || '').replace(/^Acknowledge\s+/i, '')), push_category: 'NEW_ORDER' };
     case 'DAY_STAFFING': {
       const tight = /GETTING TIGHT/i.test(String(o.summary || ''));
       const required = u === 'HIGH' || u === 'CRITICAL';
@@ -194,7 +195,7 @@ async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, gearRows, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, gearRows, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows, newOrderRows, ackSentRows] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
@@ -277,8 +278,23 @@ async function deriveDesired(db, { today, now }) {
         WHERE o.distance_state = 'UNCHECKED' AND o.order_status NOT IN ('CANCELED', 'VOID', 'COMPLETED')
           AND o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND COALESCE(o.pre_cutover, 0) = 0
           AND TRIM(COALESCE(o.address, '')) <> '' AND COALESCE(o.planned_date, o.requested_date, '9999') >= ?
-          AND COALESCE(d.created_at, o.created_at) >= ?`, today, new Date(Date.parse(now) - 2 * 86400000).toISOString())
+          AND COALESCE(d.created_at, o.created_at) >= ?`, today, new Date(Date.parse(now) - 2 * 86400000).toISOString()),
+    /* A NEW ORDER STILL OWED ITS CONFIRMATION (new-order-push-1), straight from the order, by the rule the ACKNOWLEDGE
+       obligation uses (obligations.mjs `unacked`), so it is known on the notifier's fifteen-minute pass even when nobody
+       has opened TODAY to raise the obligation. A twin from the other sheet is merged into the same order at intake,
+       so it is never a second row here. */
+    q(`SELECT o.id, o.customer_name, o.created_at FROM orders o
+        WHERE o.order_status = 'NEW' AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
+          AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM communication_events c
+                           WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`),
+    /* A confirmation already sent whose ACKNOWLEDGE card TODAY has not closed yet: the new order is not news any more. */
+    q(`SELECT DISTINCT c.order_id FROM communication_events c JOIN operator_obligations b
+         ON b.type = 'ACKNOWLEDGE' AND b.entity_type = 'order' AND b.entity_id = c.order_id AND b.completed_at IS NULL
+        WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`)
   ]);
+  const newOrderAt = new Map(newOrderRows.map((r) => [r.id, r.created_at]));
+  const ackSent = new Set(ackSentRows.map((r) => r.order_id));
   const ldNeedsText = new Set(ldTextRows.map((r) => r.obligation_id));
   const ldSent = new Map(ldSentRows.map((r) => [r.obligation_id, r.route_date]));
   const ldUnmeasured = new Set(ldUnmeasuredRows.map((r) => r.obligation_id));
@@ -289,14 +305,31 @@ async function deriveDesired(db, { today, now }) {
     active.set(ev.state_key, { ...ev, dedupe_key: ev.state_key + '#' + lvl });
   };
   for (const o of obls) {
+    if (o.type === 'ACKNOWLEDGE' && ackSent.has(o.entity_id)) continue;
     const ev = obligationEvent(o, today, { ldSent, ldNeedsText, ldUnmeasured });
     if (!ev) continue;
     /* A staffing card is one state per day, whatever its level; everything else is its own
        obligation. The obligation id is the identity: a new one after a close is a new state. */
     ev.state_key = o.type === 'DAY_STAFFING' ? 'STAFFING:' + o.entity_id : 'OBL:' + o.id;
     ev.occurred_at = o.created_at;
+    /* ONE STATE PER NEW ORDER (new-order-push-1), whether TODAY's obligation or the order itself said it first: the same
+       key, level and words either way, so the row the notifier wrote is the row TODAY keeps, and news from when the
+       order arrived. */
+    if (o.type === 'ACKNOWLEDGE') {
+      ev.state_key = 'NEWORDER:' + o.entity_id;
+      ev.occurred_at = newOrderAt.get(o.entity_id) || o.created_at;
+      /* No level: an order that has waited past the grace hours is the same news, never a second buzz. */
+      ev.level = 'ON';
+    }
     ev.task_suppress = suppressKey(o.type, o.entity_type, o.entity_id);
     put(ev);
+  }
+  for (const r of newOrderRows) {
+    if (active.has('NEWORDER:' + r.id)) continue;
+    put({ source: 'ORDER', event_type: 'NEW_ORDER', severity: 'ATTENTION', action_required: 1, level: 'ON',
+      subject_type: 'order', subject_id: r.id, owner: ownerFor('OBLIGATION_ACKNOWLEDGE'), open_screen: 'orders',
+      summary: 'New order — ' + tidySummary(r.customer_name || 'a new order'), occurred_at: r.created_at,
+      state_key: 'NEWORDER:' + r.id, task_suppress: suppressKey('ACKNOWLEDGE', 'order', r.id), push_category: 'NEW_ORDER' });
   }
   for (const r of dropped) {
     if (!Number(r.open_stops)) continue;
@@ -880,6 +913,9 @@ export async function dispatchPushes(db, env, events, { now = nowIso(), fetchImp
        subscribed since gets whatever the owner's rules send to its person. */
     const subs = all.filter((x) => {
       if (!x.categories_json) return true;
+      /* A new order is the alert Lyle asked for by name (new-order-push-1, 2026-11-02): a list a phone froze before it
+         existed does not keep it from him. */
+      if (ev.push_category === 'NEW_ORDER') return true;
       /* A low review used to buzz as CUSTOMER_COMPLAINT: a phone that named that kind still hears it. */
       try { const l = JSON.parse(x.categories_json); return l.indexOf(ev.push_category) !== -1 || (ev.push_category === 'REVIEW_LOW' && l.indexOf('CUSTOMER_COMPLAINT') !== -1); } catch { return true; }
     });
@@ -1013,7 +1049,9 @@ export async function latestPushFor(db, endpoint, { withinMinutes = 60, now = Da
     .bind(new Date(floor).toISOString()).all().catch(() => ({ results: [] }));
   /* The alerts that went to THIS person — by the owner's rules, or (if the rules changed since)
      because the card is theirs. */
-  const mine = pushed.filter((r) => recipientsFor(rules, r.push_category, r.owner).includes(sub.identity) || r.owner === sub.identity);
+  /* Lyle's phone is only ever handed a new order (new-order-push-1, 2026-11-02): a card of his that buzzed Bray is not his push. */
+  const mine = pushed.filter((r) => recipientsFor(rules, r.push_category, r.owner).includes(sub.identity) ||
+    (r.owner === sub.identity && (sub.identity !== 'OPERATOR' || lyleHears(r.push_category))));
   /* A TEST from MORE -> Notifications joins the same line, in the order it was sent. */
   const t = await db.prepare(`SELECT value_json FROM operator_settings WHERE key = 'push_test_last'`).first().catch(() => null);
   let test = null; try { test = t ? JSON.parse(t.value_json) : null; } catch { test = null; }

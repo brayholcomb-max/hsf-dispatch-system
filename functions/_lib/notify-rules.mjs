@@ -36,6 +36,12 @@ export const TO_CHOICES = ['OWNER', 'OPERATOR', 'BRAY', 'BOTH'];
    so this and TODAY can never disagree. `urgent` kinds buzz even in quiet hours by default: a
    driver who has not left, or who dropped out, cannot wait until seven in the morning. */
 export const NOTIFY_KINDS = [
+  /* new-order-push-1 (Lyle, through Bray, 2026-11-02): "The absolute only time I get a notification on my phone through
+     the Operator app is from the new order comes in." One push per order, the moment it arrives (held through quiet
+     hours, then sent at the end of them), opening that order's confirmation. It is the ONLY kind Lyle's phone gets:
+     see LYLE_ONLY_KINDS and recipientsFor below. */
+  { category: 'NEW_ORDER', owner: 'OPERATOR', urgent: false,
+    label: 'A new order came in (one push per order, opening its confirmation)' },
   { category: 'DRIVER_DROPPED', owner: 'BRAY', urgent: true,
     label: 'A driver dropped out with deliveries left' },
   { category: 'ROUTE_NOT_STARTED', owner: 'OPERATOR', urgent: true,
@@ -234,18 +240,28 @@ export function quietEndAfter(rules, fromMs) {
 export const FRESH_MINUTES = 30;
 
 /* Who a kind goes to, for an event whose card belongs to `owner`. Only ever OPERATOR and/or BRAY. */
+/* WHAT LYLE'S PHONE HEARS (new-order-push-1, Lyle through Bray, 2026-11-02): new orders, and nothing else. "I am already
+   ignoring the notifications on the Operator app because when I click on the notification, I can't tell what the
+   notification is." Every other kind that would have reached Lyle goes to Bray instead, whatever a saved rule says,
+   so nothing that matters goes unheard and Lyle's phone buzzes only for what he asked for. */
+export const LYLE_ONLY_KINDS = new Set(['NEW_ORDER']);
+export const lyleHears = (category) => LYLE_ONLY_KINDS.has(String(category || ''));
+
 export function recipientsFor(rules, category, owner) {
   /* A driver kind never reaches Lyle or Bray (and is never sent by the Operator push loop). */
   if (DRIVER_KIND.has(String(category || ''))) return [];
   const k = rules && rules.kinds && rules.kinds[category];
   if (!k || !k.on) return [];
   const own = owner === IDENTITIES.BRAY ? IDENTITIES.BRAY : IDENTITIES.LYLE;
+  let to;
   switch (k.to) {
-    case 'OPERATOR': return [IDENTITIES.LYLE];
-    case 'BRAY': return [IDENTITIES.BRAY];
-    case 'BOTH': return [IDENTITIES.LYLE, IDENTITIES.BRAY];
-    default: return [own];
+    case 'OPERATOR': to = [IDENTITIES.LYLE]; break;
+    case 'BRAY': to = [IDENTITIES.BRAY]; break;
+    case 'BOTH': to = [IDENTITIES.LYLE, IDENTITIES.BRAY]; break;
+    default: to = [own];
   }
+  if (lyleHears(category)) return to;
+  return [...new Set(to.map((w) => (w === IDENTITIES.LYLE ? IDENTITIES.BRAY : w)))];
 }
 
 /* THE ONE DECISION, for one push-worthy event at one moment:

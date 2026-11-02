@@ -79,7 +79,7 @@ async function quietNow(db) {
   await writeRules(db, { quiet: { on: true, start: hhmm(Date.now() - 3600000), end: hhmm(Date.now() + 3600000) } }, { actor: 'TEST' });
 }
 
-console.log('\n== 1. an order comes in far away: ONE urgent push to LYLE, the moment it is known, through quiet hours ==');
+console.log('\n== 1. an order comes in far away: ONE urgent push to BRAY (Lyle hears new orders only), the moment it is known, through quiet hours ==');
 {
   const w = await world();
   await quietNow(w.db);
@@ -87,8 +87,8 @@ console.log('\n== 1. an order comes in far away: ONE urgent push to LYLE, the mo
   const id = w.order('Colin Fixture');
   const s = await w.arrive(id, 51);
   eq('the intake says what it found: 51 minutes, a decision to make, the customer not told', [s.state, s.minutes, s.needs_decision, s.customer_told], ['AWAITING_DISTANCE_FEE_APPROVAL', 51, true, false]);
-  eq('ONE push, to Lyle’s phone only (never Bray, never a driver)', lyleOnly(before), ['https://push.test/lyle']);
-  const lock = await latestPushFor(w.db, 'https://push.test/lyle');
+  eq('ONE push, to Bray’s phone only (Lyle hears new orders only, 2026-11-02; never a driver)', lyleOnly(before), ['https://push.test/bray']);
+  const lock = await latestPushFor(w.db, 'https://push.test/bray');
   eq('  titled and worded as the owner asked', [lock.title, lock.body],
      ['Fee needed: Mr. Fixture’s order', '51 minutes away. Text them the $20 fee before we plan the day. Tap to open it.']);
   const obl = w.raw.prepare(`SELECT id FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED'`).get().id;
@@ -138,7 +138,7 @@ console.log('\n== 3. no push for a local order; a titled customer is named with 
   eq('44 minutes is local: nothing is raised, nothing is pushed', [s.state, feeSent(w.raw).length], ['LOCAL', 0]);
   const titled = w.order('Pat Smith', { title: 'Mr.' });
   await w.arrive(titled, 60);
-  const lock = await latestPushFor(w.db, 'https://push.test/lyle');
+  const lock = await latestPushFor(w.db, 'https://push.test/bray');
   eq('a customer with a RECORDED title is named with it', lock.title, 'Fee needed: Mr. Smith’s order');
   const { notificationFor } = await import('../../functions/_lib/notify-target.mjs');
   const tooFar = notificationFor({ id: 'oev_x', event_type: 'LONG_DISTANCE_FEE_DECISION', push_category: 'LONG_DISTANCE_QUOTE_NEEDED', source: 'OBLIGATION', subject_type: 'order', subject_id: 'o' },
@@ -155,8 +155,8 @@ console.log('\n== 4. the map is off, or cannot find the address: said, not silen
   const id = w.order('Dave Brown');
   const s = await w.arrive(id, null);
   eq('the map is off: the order is not measured', s.state, 'UNCHECKED');
-  eq('ONE push, to Lyle, even in quiet hours', [feeSent(w.raw).length, lyleOnly(before)[0]], [1, 'https://push.test/lyle']);
-  const lock = await latestPushFor(w.db, 'https://push.test/lyle');
+  eq('ONE push, to Bray, even in quiet hours', [feeSent(w.raw).length, lyleOnly(before)[0]], [1, 'https://push.test/bray']);
+  const lock = await latestPushFor(w.db, 'https://push.test/bray');
   eq('  "Can’t measure the drive for Mr. Brown’s order. Check the address."', [lock.title, lock.body],
      ['Can’t measure the drive for Mr. Brown’s order', 'Check the address. Tap to open the order.']);
   eq('  it opens that order (to check the address), not a fee sheet', [lock.target.screen, lock.target.open, lock.target.order_id], ['today', 'order', id]);
@@ -166,7 +166,7 @@ console.log('\n== 4. the map is off, or cannot find the address: said, not silen
   w.raw.prepare(`UPDATE orders SET address = '77 Found Rd, Ball Ground, GA 30107' WHERE id = ?`).run(id);
   const s2 = await w.arrive(id, 52);
   eq('the address is fixed and measured: now it IS a fee, one more push (a material change), and it names the fee',
-     [s2.state, feeSent(w.raw).length, (await latestPushFor(w.db, 'https://push.test/lyle')).title], ['AWAITING_DISTANCE_FEE_APPROVAL', 2, 'Fee needed: Mr. Brown’s order']);
+     [s2.state, feeSent(w.raw).length, (await latestPushFor(w.db, 'https://push.test/bray')).title], ['AWAITING_DISTANCE_FEE_APPROVAL', 2, 'Fee needed: Mr. Brown’s order']);
   const st = await (await import('../../functions/_lib/notify-target.mjs')).alertStatus(w.db, (w.raw.prepare(`SELECT id FROM operator_events WHERE push_category = 'LONG_DISTANCE_UNMEASURED'`).get() || {}).id);
   ok('  and the earlier "can’t measure" alert says it was measured when tapped', !st || st.open === false, st);
 
@@ -176,10 +176,10 @@ console.log('\n== 4. the map is off, or cannot find the address: said, not silen
   const mark = wire.length;
   await raiseDistanceObligations(w.db);
   await syncOperatorEvents(w.db, w.env, { throttle: false });
-  const l2 = await latestPushFor(w.db, 'https://push.test/lyle');
-  eq('an address the map cannot find: one push, the same words, opening the order', [lyleOnly(mark).filter((u) => /lyle/.test(u)), l2.title, l2.target.open, l2.target.order_id], [['https://push.test/lyle'], 'Can’t measure the drive for Gina’s order', 'order', id2]);
+  const l2 = await latestPushFor(w.db, 'https://push.test/bray');
+  eq('an address the map cannot find: one push, the same words, opening the order', [lyleOnly(mark).filter((u) => /bray/.test(u)), l2.title, l2.target.open, l2.target.order_id], [['https://push.test/bray'], 'Can’t measure the drive for Gina’s order', 'order', id2]);
   await syncOperatorEvents(w.db, w.env, { throttle: false });
-  eq('  and read again, no second push', lyleOnly(mark).filter((u) => /lyle/.test(u)).length, 1);
+  eq('  and read again, no second push', lyleOnly(mark).filter((u) => /bray/.test(u)).length, 1);
 }
 
 console.log('\n== 5. the intake endpoints run it, and the Worker still only syncs ==');

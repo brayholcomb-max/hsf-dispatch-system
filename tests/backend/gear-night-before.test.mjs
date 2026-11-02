@@ -139,8 +139,9 @@ console.log('\n== (b) the alert: Lyle and Bray, once per driver per day, clears 
   globalThis.__realFetch = globalThis.__realFetch || globalThis.fetch;
   globalThis.fetch = async (url) => { hits.push(String(url)); return { status: 201 }; };
   const kind = NOTIFY_KINDS.find((k) => k.category === 'DRIVER_GEAR_NOT_CONFIRMED');
-  ok('the kind exists, can push, and goes to Lyle AND Bray by default', !!kind && isPushKind('DRIVER_GEAR_NOT_CONFIRMED') &&
-     recipientsFor(defaultRules(), 'DRIVER_GEAR_NOT_CONFIRMED', 'OPERATOR').join() === 'OPERATOR,BRAY');
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears new orders only, so a "both" kind buzzes Bray alone. */
+  ok('the kind exists, can push, and buzzes Bray by default (Lyle hears new orders only)', !!kind && isPushKind('DRIVER_GEAR_NOT_CONFIRMED') &&
+     recipientsFor(defaultRules(), 'DRIVER_GEAR_NOT_CONFIRMED', 'OPERATOR').join() === 'BRAY');
   const evs = () => raw.prepare(`SELECT state_key, resolved_at FROM operator_events WHERE event_type = 'DRIVER_GEAR_NOT_CONFIRMED'
     ORDER BY state_key, created_at`).all();
   const open = () => evs().filter((e) => !e.resolved_at).map((e) => e.state_key);
@@ -152,8 +153,8 @@ console.log('\n== (b) the alert: Lyle and Bray, once per driver per day, clears 
   hits.length = 0;
   await syncOperatorEvents(db, ENV, { now: AFTER, throttle: false });
   eq('a sync after 7 PM: one open alert per driver for the day', open(), ['GEAR:rte_bowman', 'GEAR:rte_cole']);
-  eq('  each delivered to two phones (Lyle’s and Bray’s), once per route', sends(), [['rte_bowman', 2], ['rte_cole', 2]]);
-  ok('  no driver’s phone is ever buzzed', hits.length > 0 && !hits.some((h) => /drv/.test(h)), hits);
+  eq('  each delivered to Bray’s phone, once per route', sends(), [['rte_bowman', 1], ['rte_cole', 1]]);
+  ok('  no driver’s phone is ever buzzed, nor Lyle’s', hits.length > 0 && !hits.some((h) => /drv|lyle/.test(h)), hits);
 
   hits.length = 0;
   await syncOperatorEvents(db, ENV, { now: LATER, throttle: false });

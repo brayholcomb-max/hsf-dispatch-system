@@ -65,7 +65,7 @@ function delivered(raw, name) {
 const NAMES = ['Nancy Fields', 'Dave Brown', 'Carol Smith', 'Evan Park', 'Gina Ruiz', 'Hal Moore'];
 const MORNING = eastern(today, 8, 5);
 
-console.log('\n== 1. six follow-ups are ready: ONE push to Lyle, at 8 AM Eastern, never one per customer ==');
+console.log('\n== 1. six follow-ups are ready: ONE push to Bray (Lyle hears new orders only), at 8 AM Eastern, never one per customer ==');
 {
   const { raw, db } = world();
   await writeRules(db, { quiet: { on: false } }, { actor: 'TEST' });
@@ -78,8 +78,8 @@ console.log('\n== 1. six follow-ups are ready: ONE push to Lyle, at 8 AM Eastern
   eq('at 7:30 AM (quiet hours just ended, the morning has not begun): nothing', [before.skipped, s.hits.length], ['OUTSIDE_MORNING', 0]);
   const r = await dayAfterAggregate(db, ENV, { now: iso(MORNING), fetchImpl: s.fetchImpl });
   eq('at 8:05 AM: one aggregate, six customers', [r.raised, r.count, r.pushed.length], [true, 6, 1]);
-  eq('  sent to Lyle’s phone ONLY (the owner of the day-after work), once', s.hits, ['https://push.test/lyle']);
-  const lock = await latestPushFor(db, 'https://push.test/lyle', { now: MORNING + 1000 });
+  eq('  sent to Bray’s phone ONLY (Lyle’s phone hears new orders only, 2026-11-02), once', s.hits, ['https://push.test/bray']);
+  const lock = await latestPushFor(db, 'https://push.test/bray', { now: MORNING + 1000 });
   eq('  the lock screen says the count and the one thing to do', [lock.title, lock.body],
      ['6 customer follow-ups are ready', 'Tap to start with the first customer.']);
   ok('  and it names no customer (it is the aggregate, not the first one)', !NAMES.some((n) => lock.title.includes(n.split(' ')[0]) || lock.body.includes(n.split(' ')[0])));
@@ -89,9 +89,9 @@ console.log('\n== 1. six follow-ups are ready: ONE push to Lyle, at 8 AM Eastern
   const again = await dayAfterAggregate(db, ENV, { now: iso(MORNING + 15 * 60000), fetchImpl: s.fetchImpl });
   eq('a second pass the same morning: nothing more', [again.skipped, s.hits.length], ['ALREADY_RAISED', 1]);
   for (let i = 0; i < 3; i++) await syncOperatorEvents(db, ENV, { now: iso(MORNING + (20 + i) * 60000), today, throttle: false });
-  eq('  the ordinary syncs of the day send nothing for the follow-ups either: still ONE push, to Lyle', s.hits, ['https://push.test/lyle']);
-  const bray = await latestPushFor(db, 'https://push.test/bray', { now: MORNING + 2000 });
-  eq('  Bray’s phone is told nothing about the day-after texts', bray, null);
+  eq('  the ordinary syncs of the day send nothing for the follow-ups either: still ONE push, to Bray', s.hits, ['https://push.test/bray']);
+  const lyle = await latestPushFor(db, 'https://push.test/lyle', { now: MORNING + 2000 });
+  eq('  Lyle’s phone is told nothing about the day-after texts (new orders only)', lyle, null);
   ok('  the aggregate is one active feed row for Lyle, opening the queue; Bray’s feed does not carry it',
      (await eventFeed(db, { identity: 'OPERATOR' })).filter((e) => e.event_type === 'DAY_AFTER_READY' && e.active && e.target.open === 'dayafter').length === 1 &&
      (await eventFeed(db, { identity: 'BRAY' })).filter((e) => e.event_type === 'DAY_AFTER_READY').length === 0);
@@ -117,7 +117,7 @@ console.log('\n== 2. when there is nothing to say, nothing is sent ==');
   delivered(raw, 'Nancy Fields');
   eq('after the morning is over (12:30 PM): no push for a morning that has passed', (await dayAfterAggregate(db, ENV, { now: iso(eastern(today, 12, 30)), fetchImpl: s.fetchImpl })).skipped, 'OUTSIDE_MORNING');
   const one = await dayAfterAggregate(db, ENV, { now: iso(MORNING), fetchImpl: s.fetchImpl });
-  eq('one follow-up reads naturally', [one.raised, (await latestPushFor(db, 'https://push.test/lyle', { now: MORNING + 1000 })).title], [true, '1 customer follow-up is ready']);
+  eq('one follow-up reads naturally', [one.raised, (await latestPushFor(db, 'https://push.test/bray', { now: MORNING + 1000 })).title], [true, '1 customer follow-up is ready']);
   eq('the window is 8:00 AM to noon Eastern', [DAY_AFTER_WINDOW.from / 60, DAY_AFTER_WINDOW.to / 60], [8, 12]);
 }
 
@@ -137,8 +137,8 @@ console.log('\n== 3. it lives in the notifier Worker’s existing scheduled pass
   const r2 = await notifierRun({ DB: db, ...ENV }, { now: MORNING + 15 * 60000 });
   eq('  the next 15-minute pass does not raise it again', [r2.day_after.raised, r2.day_after.skipped], [false, 'ALREADY_RAISED']);
   globalThis.fetch = realFetch;
-  eq('  and the ledger holds ONE delivered push for the morning, sent to Lyle only',
-     [raw.prepare(`SELECT COUNT(*) AS n FROM notification_sends WHERE category = 'DAY_AFTER_READY' AND delivered > 0`).get().n, wire], [1, ['https://push.test/lyle']]);
+  eq('  and the ledger holds ONE delivered push for the morning, sent to Bray only',
+     [raw.prepare(`SELECT COUNT(*) AS n FROM notification_sends WHERE category = 'DAY_AFTER_READY' AND delivered > 0`).get().n, wire], [1, ['https://push.test/bray']]);
   const src = readFileSync(join(ROOT, 'workers/notifier/index.mjs'), 'utf8');
   ok('  the schedule is untouched (every 15 minutes) and the Worker needs a redeploy to carry this',
      /\*\/15 \* \* \* \*/.test(readFileSync(join(ROOT, 'workers/notifier/wrangler.toml'), 'utf8')) && /dayAfterAggregate/.test(src));
@@ -159,8 +159,8 @@ console.log('\n== 4. a customer who has an issue gets their OWN push, opening th
   const s = stub();
   await syncOperatorEvents(db, ENV, { now: NOW, today, throttle: false, push: false });
   const sent = await dispatchPending(db, ENV, { now: NOW, fetchImpl: s.fetchImpl });
-  eq('the issue is pushed once, to Lyle (who owns service recovery), not Bray', [sent.map((x) => [x.category, x.to]), s.hits], [[['CUSTOMER_ISSUE_OPEN', ['OPERATOR']]], ['https://push.test/lyle']]);
-  const lock = await latestPushFor(db, 'https://push.test/lyle', { now: Date.now() + 1000 });
+  eq('the issue is pushed once, to Bray (Lyle hears new orders only, 2026-11-02)', [sent.map((x) => [x.category, x.to]), s.hits], [[['CUSTOMER_ISSUE_OPEN', ['BRAY']]], ['https://push.test/bray']]);
+  const lock = await latestPushFor(db, 'https://push.test/bray', { now: Date.now() + 1000 });
   eq('  it names the customer (a recorded title and surname) and the one thing to do', [lock.title, lock.body],
      ['Mr. Titled has an issue', 'It was raised from the day-after text. Tap to open their case.']);
   ok('  and opens THAT customer’s case, not the queue', /^\/operator\/#to=today&open=recovery&item=rec_1&card=[^&]*&task=[^&]*&ev=oev_/.test(lock.url) || /^\/operator\/#to=today&open=recovery&item=rec_1&ev=oev_/.test(lock.url), lock.url);

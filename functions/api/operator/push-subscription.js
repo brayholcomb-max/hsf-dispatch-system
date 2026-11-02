@@ -34,7 +34,9 @@ const CATEGORIES = [
   /* release-c location */
   'DRIVER_LOCATION_OFF',
   /* release-c gear */
-  'DRIVER_GEAR_NOT_CONFIRMED'
+  'DRIVER_GEAR_NOT_CONFIRMED',
+  /* new-order-push-1: the one alert Lyle's phone gets */
+  'NEW_ORDER'
 ];
 
 export const onRequestPost = handler(async (context) => {

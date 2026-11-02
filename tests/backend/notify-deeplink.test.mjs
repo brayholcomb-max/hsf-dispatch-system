@@ -185,7 +185,10 @@ const CASES = [
   ['SYSTEM_FAILURE', { event_type: 'SYSTEM_FAILURE', push_category: 'SYSTEM_FAILURE', source: 'OBLIGATION', subject_type: 'source', subject_id: 'ORDER_SYNC', obligation_id: 'obl_5' }, {}, 'more', 'sources'],
   ['COMMITTED_DRIVER_CHANGED', { event_type: 'COMMITTED_DRIVER_CHANGED', push_category: 'COMMITTED_DRIVER_CHANGED', source: 'OBLIGATION', subject_type: 'driver_day', subject_id: D + '|drv_s', delivery_date: D, obligation_id: 'obl_6' }, { driver_id: 'drv_s', driverFirst: 'Silas' }, 'routes', 'outreach'],
   /* feed-only kinds */
-  ['NEW_ORDER (feed)', { event_type: 'NEW_ORDER', source: 'OBLIGATION', subject_type: 'order', subject_id: 'ord_n', obligation_id: 'obl_7' }, { order_id: 'ord_n' }, 'orders', 'order'],
+  /* new-order-push-1 (2026-11-02): a new order is a push now, Lyle's only one; it opens the confirmation, ready to send. */
+  ['NEW_ORDER', { event_type: 'NEW_ORDER', push_category: 'NEW_ORDER', source: 'OBLIGATION', subject_type: 'order', subject_id: 'ord_n', obligation_id: 'obl_7' }, { order_id: 'ord_n', who: 'Mr. Pensworth', packageWords: 'a Sophomore' }, 'today', 'ack'],
+  ['NEW_ORDER (from the order, before TODAY raised it)', { event_type: 'NEW_ORDER', push_category: 'NEW_ORDER', source: 'ORDER', subject_type: 'order', subject_id: 'ord_n' }, { order_id: 'ord_n' }, 'today', 'ack'],
+  ['NEW_ORDER (no package picked)', { event_type: 'NEW_ORDER', push_category: 'NEW_ORDER', source: 'ORDER', subject_type: 'order', subject_id: 'ord_n' }, { order_id: 'ord_n', noPackage: true }, 'orders', 'order'],
   ['DRIVER_AVAILABILITY_CHANGED (feed)', { event_type: 'DRIVER_AVAILABILITY_CHANGED', source: 'AVAILABILITY', subject_type: 'driver', subject_id: 'drv_s', delivery_date: D }, { driver_id: 'drv_s' }, 'routes', 'avail'],
   ['ROUTE_REPAIR_APPLIED (feed)', { event_type: 'ROUTE_REPAIR_APPLIED', source: 'REPAIR', subject_type: 'delivery_date', subject_id: D, delivery_date: D }, {}, 'routes', 'plan'],
   ['ROUTE_NEEDS_APPROVAL (feed)', { event_type: 'ROUTE_NEEDS_APPROVAL', source: 'OBLIGATION', subject_type: 'route', subject_id: 'rte_1', delivery_date: D, obligation_id: 'obl_8' }, {}, 'routes', 'plan'],

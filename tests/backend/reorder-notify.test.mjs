@@ -87,7 +87,8 @@ const syncAt = async (db, ms, env = ENV) => {
 
 console.log('\n== 1. the kind: to Lyle AND Bray by default, a count, never a customer ==');
 {
-  eq('REORDER_DUE goes to both by default', recipientsFor(defaultRules(), 'REORDER_DUE', 'OPERATOR'), ['OPERATOR', 'BRAY']);
+  /* new-order-push-1 (Lyle, 2026-11-02): Lyle's phone hears new orders only, so the shared reminder buzzes Bray; it is still on both TODAYs. */
+  eq('REORDER_DUE buzzes Bray by default (Lyle hears new orders only)', recipientsFor(defaultRules(), 'REORDER_DUE', 'OPERATOR'), ['BRAY']);
   eq('  and is held in quiet hours (not urgent)', defaultRules().kinds.REORDER_DUE.through_quiet, false);
   eq('the lock-screen words carry a count', pushSentence('REORDER_DUE', { summary: '8 past customers are due for a reorder text' }),
      '8 past customers can reorder. Tap to look over the reorder texts and send them.');
@@ -108,17 +109,16 @@ let W2;
   eq('in the morning: no reminder (evening only)', [morning.r.length, morning.hits.length], [0, 0]);
   eq('  but the queue holds 3 due', (await reordersDue(db, today)).length, 3);
   const ev = await syncAt(db, eastern(today, 17, 5));
-  eq('at 5:05 pm: one REORDER_DUE push, to Lyle and to Bray, never the driver row',
+  eq('at 5:05 pm: one REORDER_DUE push, to Bray, never Lyle (new orders only) or the driver row',
      [ev.r.map((x) => [x.category, x.to]), ev.hits.slice().sort()],
-     [[['REORDER_DUE', ['OPERATOR', 'BRAY']]], ['https://push.test/bray', 'https://push.test/operator']]);
+     [[['REORDER_DUE', ['BRAY']]], ['https://push.test/bray']]);
   const lockJ = await latestPushFor(db, 'https://push.test/operator', { now: eastern(today, 17, 6) });
   const lockB = await latestPushFor(db, 'https://push.test/bray', { now: eastern(today, 17, 6) });
-  eq('both lock screens: the count, and a tap opens ORDERS at the reorder list',
-     [lockJ && lockJ.title, lockJ && lockJ.url.replace(/&ev=.*/, ''), lockB && lockB.title, lockB && lockB.url.replace(/&ev=.*/, '')],
-     ['3 past customers can reorder', '/operator/#to=messages&open=reorder&task=queue%3Areorders',
-      '3 past customers can reorder', '/operator/#to=messages&open=reorder&task=queue%3Areorders']);
-  eq('  and it is ONE alert for both of them: the same row id on Lyle\u2019s phone and on Bray\u2019s', lockJ.notification_id === lockB.notification_id && /^oev_/.test(lockJ.notification_id), true);
-  ok('  no customer name or phone on a lock screen', !/ZZ|Rrdue|555/.test(lockJ.body + lockB.body), [lockJ.body]);
+  eq('Bray\u2019s lock screen: the count, and a tap opens ORDERS at the reorder list; Lyle\u2019s phone is handed nothing',
+     [lockJ, lockB && lockB.title, lockB && lockB.url.replace(/&ev=.*/, '')],
+     [null, '3 past customers can reorder', '/operator/#to=messages&open=reorder&task=queue%3Areorders']);
+  ok('  it carries its own alert row id', /^oev_/.test(lockB.notification_id), lockB.notification_id);
+  ok('  no customer name or phone on a lock screen', !/ZZ|Rrdue|555/.test(lockB.body), [lockB.body]);
   eq('  the driver-identity row asks and is told nothing', await latestPushFor(db, 'https://push.test/driver'), null);
   const again = await syncAt(db, eastern(today, 18, 30));
   eq('the same evening, synced again: no second reminder', again.hits.length, 0);
@@ -157,8 +157,8 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   const next = await syncOperatorEvents(db, ENV, { now: iso(eastern(tomorrow, 17, 10)), today: tomorrow, throttle: false, push: false })
     .then(async () => { const s = stub(); const r = await dispatchPending(db, ENV, { now: iso(eastern(tomorrow, 17, 10)), fetchImpl: s.fetchImpl }); return { r, hits: s.hits }; });
   eq('the next evening: the handled customers bring no second reminder (only the one new since last night)',
-     [next.r.map((x) => x.category), next.hits.length], [['REORDER_DUE'], 2]);
-  const lock = await latestPushFor(db, 'https://push.test/operator', { now: eastern(tomorrow, 17, 11) });
+     [next.r.map((x) => x.category), next.hits.length], [['REORDER_DUE'], 1]);
+  const lock = await latestPushFor(db, 'https://push.test/bray', { now: eastern(tomorrow, 17, 11) });
   eq('  and it counts the 2 still due, not the 4 of last night', lock && lock.title, '2 past customers can reorder');
   const after = await syncOperatorEvents(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), today: addDays(today, 2), throttle: false, push: false })
     .then(async () => { const s = stub(); await dispatchPending(db, ENV, { now: iso(eastern(addDays(today, 2), 17, 10)), fetchImpl: s.fetchImpl }); return s.hits; });
@@ -174,7 +174,7 @@ console.log('\n== 4. never in quiet hours, never released the next morning ==');
   eq('quiet hours from 5 pm: the evening window is closed, nothing is sent', q.hits.length, 0);
   await writeRules(db, { quiet: { on: true, start: '21:00', end: '07:00' } }, { actor: 'TEST' });
   const late = await syncAt(db, eastern(today, 20, 20));
-  eq('with quiet hours back at 9 pm, at 8:20 pm it goes', late.hits.length, 2);
+  eq('with quiet hours back at 9 pm, at 8:20 pm it goes', late.hits.length, 1);
   const { raw: raw3, db: db3 } = await world();
   due(raw3, 6);
   eq('  at 8:45 pm (inside half an hour of quiet hours) it is not raised at all',
