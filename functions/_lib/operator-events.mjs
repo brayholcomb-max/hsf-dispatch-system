@@ -34,6 +34,7 @@
  */
 import { newId, nowIso } from './db.mjs';
 import { ownerOf } from './task-ownership.mjs';
+import { unackedNewOrders, acksSentOpenCards } from './new-order-ack.mjs';
 import { businessToday, addDays } from './business-date.mjs';
 import { liveProgress } from './reprediction.mjs';
 import { closeSlack, dayBeforePromiseSlack, worseSlack, nextLevel, rankOf, levelWords, customerUpdateDraft, updateAlreadySent,
@@ -279,19 +280,11 @@ async function deriveDesired(db, { today, now }) {
           AND o.archived_at IS NULL AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND COALESCE(o.pre_cutover, 0) = 0
           AND TRIM(COALESCE(o.address, '')) <> '' AND COALESCE(o.planned_date, o.requested_date, '9999') >= ?
           AND COALESCE(d.created_at, o.created_at) >= ?`, today, new Date(Date.parse(now) - 2 * 86400000).toISOString()),
-    /* A NEW ORDER STILL OWED ITS CONFIRMATION (new-order-push-1), straight from the order, by the rule the ACKNOWLEDGE
-       obligation uses (obligations.mjs `unacked`), so it is known on the notifier's fifteen-minute pass even when nobody
-       has opened TODAY to raise the obligation. A twin from the other sheet is merged into the same order at intake,
-       so it is never a second row here. */
-    q(`SELECT o.id, o.customer_name, o.created_at FROM orders o
-        WHERE o.order_status = 'NEW' AND o.archived_at IS NULL AND COALESCE(o.pre_cutover, 0) = 0
-          AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
-          AND NOT EXISTS (SELECT 1 FROM communication_events c
-                           WHERE c.order_id = o.id AND c.type = 'ACK_SENT' AND c.status = 'SENT')`),
-    /* A confirmation already sent whose ACKNOWLEDGE card TODAY has not closed yet: the new order is not news any more. */
-    q(`SELECT DISTINCT c.order_id FROM communication_events c JOIN operator_obligations b
-         ON b.type = 'ACKNOWLEDGE' AND b.entity_type = 'order' AND b.entity_id = c.order_id AND b.completed_at IS NULL
-        WHERE c.type = 'ACK_SENT' AND c.status = 'SENT'`)
+    /* A NEW ORDER STILL OWED ITS CONFIRMATION, and confirmations sent whose card TODAY has not closed
+       (new-order-push-1): read in new-order-ack.mjs, so this engine reads message history only for
+       CUSTOMER_UPDATE_SENT (promise-risk.test.mjs). */
+    unackedNewOrders(db),
+    acksSentOpenCards(db)
   ]);
   const newOrderAt = new Map(newOrderRows.map((r) => [r.id, r.created_at]));
   const ackSent = new Set(ackSentRows.map((r) => r.order_id));
