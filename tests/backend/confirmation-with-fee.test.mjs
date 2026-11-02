@@ -112,13 +112,13 @@ function world() {
 }
 
 /* ============================================================================ 1. OWNERSHIP */
-console.log('\n== 1. the confirmation is Lyle’s; the rest of customer texting stays Bray’s ==');
+console.log('\n== 1. the confirmation is Lyle’s, and since lyle-texts-1 the rest of customer texting is too ==');
 {
   eq('CUSTOMER_MESSAGE_ACK is Lyle’s', ownerOf({ type: 'CUSTOMER_MESSAGE_ACK' }).owner, 'OPERATOR');
   eq('the obligation behind it is Lyle’s', ownerOf({ type: 'OBLIGATION_ACKNOWLEDGE' }).owner, 'OPERATOR');
   eq('  and it is in the operations area, not asks-and-texts', [areaOf('CUSTOMER_MESSAGE_ACK'), areaOf('OBLIGATION_ACKNOWLEDGE')], ['OPERATIONS', 'OPERATIONS']);
   for (const t of ['CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE']) {
-    eq(t + ' stays Bray’s', ownerOf({ type: t }).owner, 'BRAY');
+    eq(t + ' is Lyle’s (lyle-texts-1)', ownerOf({ type: t }).owner, 'OPERATOR');
   }
   eq('the ORDERS stage of the day card is Lyle’s', stageOwner('ORDERS'), 'OPERATOR');
   const w = world();

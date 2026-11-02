@@ -136,8 +136,8 @@ eq('it is labelled a draft', card.heading, 'SUGGESTED DRAFT');
 eq('with the check-before-sending caution', card.caution,
   'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.');
 ok('and says HSF does not send it', /HSF does not send this/.test(card.how_it_is_sent));
-ok('naming where Harlan actually sends it from',
-  /Google Voice/.test(card.how_it_is_sent) && !/Messages/.test(card.how_it_is_sent));
+ok('naming who sends it and where: Lyle, from Quo (lyle-texts-1)',
+  /Lyle sends it from Quo/.test(card.how_it_is_sent) && !/Messages/.test(card.how_it_is_sent));
 eq('the action is the human-observed one', card.action, 'I SENT THIS TEXT');
 eq('the destination phone is shown', card.phone, order.phone);
 ok('with the order summary for checking against', !!card.package && !!card.service);

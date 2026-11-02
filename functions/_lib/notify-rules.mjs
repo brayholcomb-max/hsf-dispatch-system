@@ -53,14 +53,15 @@ export const NOTIFY_KINDS = [
   /* notify-deeplink-1: a low review used to buzz as a "complaint". Same trigger, same person (the
      back office owns review follow-ups), its own words. A rule saved for CUSTOMER_COMPLAINT before
      the split still applies to it (normalizeRules). */
-  { category: 'REVIEW_LOW', owner: 'BRAY', urgent: false,
+  { category: 'REVIEW_LOW', owner: 'OPERATOR', urgent: false,
     label: 'A customer left a low review' },
   /* notify-deeplink-1 (owner-approved 2026-10-11): a customer raised an issue from the day-after text. Its
      own push, naming the customer, opening their case. The routine day-after texts never buzz one by
      one: they are the single morning aggregate below. */
   { category: 'CUSTOMER_ISSUE_OPEN', owner: 'OPERATOR', urgent: false,
     label: 'A customer has an issue (raised from a day-after text)' },
-  { category: 'DAY_AFTER_READY', owner: 'BRAY', urgent: false,
+  /* lyle-texts-1 (owner 2026-11-02): the customer texts are Lyle's, so the morning push and the low-review push are his. */
+  { category: 'DAY_AFTER_READY', owner: 'OPERATOR', urgent: false,
     label: 'The day-after texts are ready (one push each morning, never one per customer)' },
   /* TIME-DEPENDENT, SO URGENT (owner 2026-10-11): a customer must hear about a long-distance fee BEFORE the
      plan is sent, so these buzz through quiet hours (always_urgent: the quiet-hours switch does not apply to

@@ -1,7 +1,7 @@
 /* THE DAY-AFTER MORNING AGGREGATE (notify-deeplink-1, owner-approved 2026-10-11).
  *
  * The routine day-after texts never buzz one by one. Each Eastern morning, at most ONCE, the owner of the
- * work (Bray: task-ownership OBLIGATION_CUSTOMER_FOLLOW_UP) gets one push:
+ * work (Lyle since lyle-texts-1; was Bray: task-ownership OBLIGATION_CUSTOMER_FOLLOW_UP) gets one push:
  *
  *   "6 customer follow-ups are ready"  ->  tapping opens his day-after queue at his first ranked customer.
  *
@@ -29,10 +29,10 @@ export async function dayAfterAggregate(db, env, { now = new Date().toISOString(
   const state = DAY_AFTER_STATE + today;
   const have = await db.prepare(`SELECT id FROM operator_events WHERE state_key = ?`).bind(state).first().catch(() => null);
   if (have) return { skipped: 'ALREADY_RAISED' };
-  const q = await messageQueue(db, { identity: 'BRAY' }, { today, dayAfterOnly: true }).catch(() => null);
+  const owner = ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner;
+  const q = await messageQueue(db, { identity: owner }, { today, dayAfterOnly: true }).catch(() => null);
   const n = q ? q.items.filter((i) => DAY_AFTER_TYPES.has(i.type)).length : 0;
   if (!n) return { skipped: 'NOTHING_READY' };
-  const owner = ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner;
   await recordEvent(db, {
     source: 'DAY_AFTER', event_type: 'DAY_AFTER_READY', severity: 'ATTENTION', action_required: 1,
     subject_type: 'queue', subject_id: today, delivery_date: null, owner, open_screen: 'today', level: 'READY',

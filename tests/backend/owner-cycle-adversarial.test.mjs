@@ -385,7 +385,7 @@ async function main() {
 
   /* ================================================================== 6. CUSTOMER TEXTS SENT */
   console.log('\n==== 6. CUSTOMER TEXTS SENT ====');
-  s = await stage('CUSTOMER TEXTS, two days out', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS LATER', owner: BRAY, state: 'LATER' });
+  s = await stage('CUSTOMER TEXTS, two days out', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS LATER', owner: LYLE, state: 'LATER' });
   ok('  sent routes are the authority: drivers and routes done', ['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'ROUTES_READY'].every((x) => s.j.done.includes(x)), s.j.done);
   await oneAnswer('CUSTOMER TEXTS LATER', s.j, s.jt);
 
@@ -399,7 +399,7 @@ async function main() {
     stop_count_local: n, truck_matches: 1, unsent_events: 0, dead_events: 0, route_ready: 1, route_on_server: 'ROUTE' } });
 
   setClock(at(-1, '18:00'));
-  s = await stage('CUSTOMER TEXTS SENT', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS 3 READY', owner: BRAY, action: { label: 'REVIEW', act: 'texts-open' } });
+  s = await stage('CUSTOMER TEXTS SENT', { stage: 'CUSTOMER_TEXTS_SENT', head: 'CUSTOMER TEXTS 3 READY', owner: LYLE, action: { label: 'REVIEW', act: 'texts-open' } });
   await oneAnswer('CUSTOMER TEXTS', s.j, s.jt);
   const dayBefore = ((await call('/api/operator/messages-due')).data.due || []).filter((m) => /^DAY_BEFORE/.test(String(m.kind || '')) && m.delivery_date === D);
   eq('three day-before texts, none needing a decision', [dayBefore.length, dayBefore.filter((m) => m.needs_review).length], [3, 0]);

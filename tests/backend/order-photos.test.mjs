@@ -335,7 +335,7 @@ console.log('\n== 8. the daily plan packet, export, migration, binding, labels =
   ok('the service worker keeps the photo cache across app updates', /k === CACHE \|\| k === ORDER_PHOTO_CACHE/.test(sw) && /ORDER_PHOTO_CACHE = 'hsf-order-photos'/.test(sw));
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('driver-shared: a customer off the route takes his photos with him; unpair deletes them all', /takes his photos with him/.test(shared) && /caches\.delete\(PHOTO_CACHE\)/.test(shared));
-  ok('Operator 5.0H.158.0 (rc-1103 follows), driver-scorecard-1', /OPERATOR_BUILD = 'Operator 5\.0H\.158\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Operator 5.0H.159.0 (rc-1103 follows), driver-scorecard-1, lyle-texts-1', /OPERATOR_BUILD = 'Operator 5\.0H\.159\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   ok('Driver 4.31.0 / hsf-driver-v108 (wood-160-1 follows)', /Driver build 4\.31\.0 \/ hsf-driver-v108/.test(sw) && /HSF_CACHE = 'hsf-driver-v108'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
     /APP_BUILD = 'Driver build 4\.31\.0'/.test(app));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');

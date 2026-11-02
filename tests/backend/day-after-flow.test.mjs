@@ -499,9 +499,9 @@ console.log('\n== states: SKIPPED, SNOOZED (until tomorrow), NOT NOW, and the wi
 /* =================================================================== the owner and the ranking */
 console.log('\n== the owner: one follow-ups card for Bray AND Lyle, on top, never cut (followups-card-1) ==');
 {
-  eq('the day-after obligation (the morning push) stays in Bray\'s area', ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner, OWNERS.BRAY);
-  eq('   and so are the review and thank-you kinds', ['OBLIGATION_THANK_REVIEWER', 'OBLIGATION_MATCH_REVIEWER', 'OBLIGATION_REVIEW_SERVICE_FOLLOW_UP']
-    .map((t) => ownerOf({ type: t }).owner), [OWNERS.BRAY, OWNERS.BRAY, OWNERS.BRAY]);
+  eq('the day-after obligation (the morning push) is Lyle\'s (lyle-texts-1: he texts customers)', ownerOf({ type: 'OBLIGATION_CUSTOMER_FOLLOW_UP' }).owner, OWNERS.LYLE);
+  eq('   and so are thanking a reviewer and answering a poor review; matching a reviewer stays Bray\'s', ['OBLIGATION_THANK_REVIEWER', 'OBLIGATION_MATCH_REVIEWER', 'OBLIGATION_REVIEW_SERVICE_FOLLOW_UP']
+    .map((t) => ownerOf({ type: t }).owner), [OWNERS.LYLE, OWNERS.BRAY, OWNERS.LYLE]);
   const T = businessToday(), Y = addDays(T, -1);
   const { raw, db } = world();
   delivery(raw, { name: 'Nancy Fields', day: Y, completeAt: Y + 'T18:00:00.000Z' });

@@ -122,8 +122,13 @@ console.log('\n== 1. the catalogue: what can buzz, and who it can ever reach =='
     ok('  Lyle is told about ' + want + ' by default', recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
   }
   /* owner rule 2026-10-11: Bray asks the drivers, so a short day and a driver who dropped out are his. */
-  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY', 'DRIVER_DROPPED', 'DRIVER_REQUIRED']) {
-    ok('  Bray is told about ' + want + ' by default (the back office owns the day-after and review follow-ups)',
+  /* lyle-texts-1 (owner 2026-11-02): the customer texts are Lyle's, so the day-after and low-review pushes are his. */
+  for (const want of ['REVIEW_LOW', 'DAY_AFTER_READY']) {
+    ok('  Lyle is told about ' + want + ' by default (he sends the customer texts)',
+       recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'OPERATOR');
+  }
+  for (const want of ['DRIVER_DROPPED', 'DRIVER_REQUIRED']) {
+    ok('  Bray is told about ' + want + ' by default (he asks the drivers)',
        recipientsFor(defaultRules(), want, NOTIFY_KINDS.find((k) => k.category === want).owner).join() === 'BRAY');
   }
   eq('  a payment that does not match is Bray’s (the money split), not Lyle’s',

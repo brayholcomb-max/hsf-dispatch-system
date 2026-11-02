@@ -102,8 +102,8 @@ const noFind0 = (c) => !/FIND 0\b/.test(JSON.stringify(c));
   eq('TEXTS: two days out, day-before texts are LATER: not done, no button, and it says when',
     [later.stage, later.state, later.action, later.done.includes('CUSTOMER_TEXTS_SENT')], ['CUSTOMER_TEXTS_SENT', 'LATER', null, false]);
   ok('  "none owed" on D-2 is never read as sent', /day before/.test(later.concern.says), later.concern);
-  /* The day-before customer texts are Bray's (customer texting, task-ownership.mjs). */
-  const due = cyc(ready(FRI, { texts: { known: true, owed: 3 } }), BRAY);
+  /* The day-before customer texts are Lyle's (lyle-texts-1, task-ownership.mjs; Bray's from 2026-10-11). */
+  const due = cyc(ready(FRI, { texts: { known: true, owed: 3 } }), LYLE);
   eq('  the day before: CUSTOMER TEXTS 3 READY [REVIEW]', [due.stage, due.concern.head, due.action.act, due.action.date], ['CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open', FRI]);
   const unk = cyc(ready(FRI, { texts: { known: false, owed: 0 } }), LYLE);
   eq('  unreadable texts are UNKNOWN, not sent', [unk.stage, unk.state], ['CUSTOMER_TEXTS_SENT', 'UNKNOWN']);
@@ -357,19 +357,20 @@ async function partC() {
     setClock(at(-1, '18:00'));
     let j = await today(LYLE_T), b = await today(BRAY_T);
     let jc = cardOf(j), bc = cardOf(b);
-    /* Customer texting is Bray's (owner rule 2026-10-11), so the texts stage is his and Lyle waits on him. */
-    eq('Fri 6 PM, Bray: the card is tomorrow, and the texts are the stage, with the button',
-      [bc && bc.date, bc && bc.stage, bc && bc.concern.head, bc && bc.action && bc.action.act],
+    /* Customer texting is Lyle's (lyle-texts-1, owner 2026-11-02; Bray's from 2026-10-11), so the texts stage is his and
+       Bray waits on him. */
+    eq('Fri 6 PM, Lyle: the card is tomorrow, and the texts are the stage, with the button',
+      [jc && jc.date, jc && jc.stage, jc && jc.concern.head, jc && jc.action && jc.action.act],
       [D, 'CUSTOMER_TEXTS_SENT', 'CUSTOMER TEXTS 3 READY', 'texts-open']);
-    eq('  Lyle sees the same day and stage, waiting on Bray, with no button',
-      [jc && jc.stage, jc && jc.waiting_on, jc && jc.action], ['CUSTOMER_TEXTS_SENT', 'BRAY', null]);
-    /* The day-before customer texts are Bray's cards (owner rule 2026-10-11, task-ownership.mjs): they are in HIS list now. */
-    const dayBefore = (b.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
-    ok('  the three day-before cards (Bray’s list now) fold under the day card, still in the list',
+    eq('  Bray sees the same day and stage, waiting on Lyle, with no button',
+      [bc && bc.stage, bc && bc.waiting_on, bc && bc.action], ['CUSTOMER_TEXTS_SENT', 'LYLE', null]);
+    /* The day-before customer texts are Lyle's cards (lyle-texts-1, task-ownership.mjs): they are in HIS list. */
+    const dayBefore = (j.needs_you || []).filter((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE');
+    ok('  the three day-before cards (Lyle’s list) fold under the day card, still in the list',
       dayBefore.length === 3 && dayBefore.every((n) => n.folded_under === 'DAY_CARD' && n.cycle_day === D), dayBefore.map((n) => n.folded_under));
-    ok('  and the badge counts them once', Number(b.action_count) <= (b.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
-      { badge: b.action_count, folded: bc && bc.folded });
-    ok('  and none of them is on Lyle’s list', !(j.needs_you || []).some((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE'));
+    ok('  and the badge counts them once', Number(j.action_count) <= (j.needs_you || []).filter((n) => n.severity !== 'INFO' && n.folded_under !== 'DAY_CARD').length + 1,
+      { badge: j.action_count, folded: jc && jc.folded });
+    ok('  and none of them is on Bray’s list', !(b.needs_you || []).some((n) => n.type === 'CUSTOMER_MESSAGE_DAY_BEFORE'));
 
     const dueList = (await call(mdue.onRequestGet, LYLE_T, '/api/operator/messages-due')).data.due || [];
     for (const m of dueList.filter((x) => /^DAY_BEFORE/.test(String(x.kind || '')))) {

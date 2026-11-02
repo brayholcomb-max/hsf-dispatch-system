@@ -433,9 +433,9 @@ console.log('\n== 8. the dead kinds are gone ==');
        !PUSH[k] && !PUSH_KINDS.includes(k) && !NOTIFY_KINDS.some((x) => x.category === k) && !EVENT_WORDS[k] &&
        !new RegExp("'" + k + "'").test(readFileSync(join(ROOT, 'functions/api/operator/push-subscription.js'), 'utf8')));
   }
-  eq('a low review is its own kind, split out of CUSTOMER_COMPLAINT, with a back-office owner',
+  eq('a low review is its own kind, split out of CUSTOMER_COMPLAINT, owned by Lyle (lyle-texts-1: he answers customers)',
      [kindOf({ push_category: 'REVIEW_LOW' }), kindOf({ push_category: 'CUSTOMER_COMPLAINT', event_type: 'CUSTOMER_ISSUE' }), kindOf({ push_category: 'CUSTOMER_COMPLAINT', event_type: 'CUSTOMER_COMPLAINT' }),
-      NOTIFY_KINDS.find((k) => k.category === 'REVIEW_LOW').owner], ['REVIEW_LOW', 'REVIEW_LOW', 'CUSTOMER_COMPLAINT', 'BRAY']);
+      NOTIFY_KINDS.find((k) => k.category === 'REVIEW_LOW').owner], ['REVIEW_LOW', 'REVIEW_LOW', 'CUSTOMER_COMPLAINT', 'OPERATOR']);
   const { normalizeRules } = await import('../../functions/_lib/notify-rules.mjs');
   const inherited = normalizeRules({ kinds: { CUSTOMER_COMPLAINT: { on: false } } });
   eq('  a rule saved for CUSTOMER_COMPLAINT before the split still governs low reviews', [inherited.kinds.CUSTOMER_COMPLAINT.on, inherited.kinds.REVIEW_LOW.on], [false, false]);

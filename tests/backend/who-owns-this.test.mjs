@@ -124,8 +124,8 @@ ok('  he is told cash is still with a driver', bTypes.has('CASH_WITH_DRIVER'), [
 ok('  and he is NOT asked to confirm the new order (that is Lyle’s)',
    !bTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...bTypes]);
-ok('  every OTHER customer text stays off Lyle’s list (the day-before and the changed-time texts are Bray’s)',
-   !jTypes.has('CUSTOMER_MESSAGE_DAY_BEFORE') && !jTypes.has('CUSTOMER_MESSAGE_UPDATE'), [...jTypes]);
+ok('  and no customer text is on Bray’s list (lyle-texts-1: every customer text is Lyle’s)',
+   !bTypes.has('CUSTOMER_MESSAGE_DAY_BEFORE') && !bTypes.has('CUSTOMER_MESSAGE_UPDATE'), [...bTypes]);
 
 console.log('\n== nothing disappears; it is reassigned ==');
 {
@@ -193,13 +193,18 @@ console.log('\n== an unknown card is Lyle’s, not nobody’s ==');
   eq('  owned by Lyle', m.ownerOf({ type: 'SOMETHING_NOBODY_MAPPED' }).owner, 'OPERATOR');
 }
 
-console.log('\n== customer texting and asking drivers are Bray’s; the day card reads the SAME map (operator-release-b-1) ==');
+console.log('\n== customer texts are Lyle’s (lyle-texts-1), asking drivers is Bray’s; the day card reads the SAME map (operator-release-b-1) ==');
 {
   const m = await import('../../functions/_lib/task-ownership.mjs');
   const fs = await import('node:fs');
-  for (const t of ['CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE']) {
-    eq('  ' + t + ' (a customer text) is Bray’s', m.ownerOf({ type: t }).owner, 'BRAY');
+  /* lyle-texts-1 (owner 2026-11-02): Lyle texts customers and prospects; these were Bray's from 2026-10-11. */
+  for (const t of ['CUSTOMER_MESSAGE_UPDATE', 'CUSTOMER_MESSAGE_DAY_BEFORE', 'CUSTOMER_TIMES_WAITING', 'OBLIGATION_DAY_BEFORE',
+    'OBLIGATION_CUSTOMER_FOLLOW_UP', 'OBLIGATION_THANK_REVIEWER', 'OBLIGATION_REVIEW_SERVICE_FOLLOW_UP']) {
+    eq('  ' + t + ' (a customer text) is Lyle’s', m.ownerOf({ type: t }).owner, 'OPERATOR');
   }
+  ok('  an unpaid reminder is on both lists (the text is Lyle’s, the money Bray’s)', m.SHARED_TYPES.has('OBLIGATION_FOLLOW_UP_UNPAID') &&
+    m.isMine({ type: 'OBLIGATION_FOLLOW_UP_UNPAID' }, 'OPERATOR') && m.isMine({ type: 'OBLIGATION_FOLLOW_UP_UNPAID' }, 'BRAY'));
+  eq('  matching a reviewer to an order stays Bray’s bookkeeping', m.ownerOf({ type: 'OBLIGATION_MATCH_REVIEWER' }).owner, 'BRAY');
   /* operator-release-b-3 (owner 2026-10-12): Lyle sends the order confirmation, which for a far order carries the long-distance fee. */
   for (const t of ['CUSTOMER_MESSAGE_ACK', 'OBLIGATION_ACKNOWLEDGE']) {
     eq('  ' + t + ' (the order confirmation) is Lyle’s', m.ownerOf({ type: t }).owner, 'OPERATOR');
@@ -212,7 +217,7 @@ console.log('\n== customer texting and asking drivers are Bray’s; the day card
   const dc = await import('../../functions/_lib/day-cycle.mjs');
   /* ONE MAP: every stage's owner is the owner of the card type that does its work. */
   for (const st of dc.STAGES) eq('  stage ' + st + ' is owned like its card (' + m.STAGE_CARD_TYPE[st] + ')', dc.STAGE_OWNER[st], m.stageOwner(st));
-  eq('  the four stages that still said Lyle are Bray’s', JSON.stringify(['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'CUSTOMER_TEXTS_SENT'].map((x) => dc.STAGE_OWNER[x])), JSON.stringify(['BRAY', 'BRAY', 'BRAY', 'BRAY']));
+  eq('  the driver stages are Bray’s, the customer texts Lyle’s', JSON.stringify(['DRIVERS_NEEDED', 'DRIVERS_CONTACTED', 'DRIVERS_CONFIRMED', 'CUSTOMER_TEXTS_SENT'].map((x) => dc.STAGE_OWNER[x])), JSON.stringify(['BRAY', 'BRAY', 'BRAY', 'OPERATOR']));
   const src = fs.readFileSync(new URL('../../functions/_lib/day-cycle.mjs', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
   ok('  day-cycle keeps no owner table of its own', !/STAGE_OWNER\s*=\s*\{/.test(src) && /stageOwner\(/.test(src));
 }

@@ -358,8 +358,8 @@ export async function acknowledgmentCard(db, order0, actor = null) {
 
     heading: 'SUGGESTED DRAFT',
     caution: 'CHECK THE CUSTOMER, ORDER, AND WORDING BEFORE SENDING.',
-    how_it_is_sent: 'HSF does not send this. Harlan sends it from Google Voice, ' +
-      'then taps I SENT THIS TEXT.',
+    how_it_is_sent: 'HSF does not send this by itself. Lyle sends it from Quo, ' +
+        'then taps I SENT THIS TEXT (SEND WITH QUO records it for him).',
     variants: reachable ? acknowledgmentVariants(order, actor) : [],
     default_variant: 'RECOMMENDED',
     /* WHAT THIS CONFIRMATION ALSO DOES (owner 2026-10-12): carries the long-distance fee, or asks for the address.
