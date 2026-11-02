@@ -92,17 +92,14 @@ const tap = async (sel, what) => {
   await sleep(1000); // the app disables a tapped button for 0.9 s
   return hit;
 };
-const flowNow = async () => js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (!c) return ''; return (c.getAttribute('data-flow') || (c.querySelector('.cycle-kicker') || {}).innerText || ''); })()`);
-
-try {
-  await chrome.setViewport(390, 844);
-  await chrome.goto(API + '/operator/'); await sleep(1500);
+/* One phone per person: signing in again as the other owner is how the day passes from Bray to Lyle and back. */
+const enrolAs = async (who) => {
   await js(`(function(){ try { localStorage.clear(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/operator/'); await sleep(1500);
   await js(`(function(){var e=document.getElementById('enrollCard');
     if(e&&!e.hidden){var t=document.getElementById('bootstrapToggle');if(t)t.click();
-      var s=document.getElementById('identitySel');if(s)s.value='BRAY';  /* the day-before customer texts are Bray's (owner 2026-10-11) */
-      document.getElementById('deviceLabel').value='FT '+Date.now();
+      var s=document.getElementById('identitySel');if(s)s.value=${JSON.stringify(who)};
+      document.getElementById('deviceLabel').value='FT '+${JSON.stringify(who)}+' '+Date.now();
       document.getElementById('secretInput').value=${JSON.stringify(OP)};document.getElementById('enrollBtn').click();}
     return 1;})()`);
   await sleep(3500);
@@ -110,6 +107,13 @@ try {
   await js(`(function(){ window.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('a[href^="sms:"]'); if (a) { window.__sms = (window.__sms || 0) + 1; e.preventDefault(); } }, true); return 1; })()`);
   await js(`(function(){ var t = document.querySelector('.tab[data-screen="today"]'); if (t) t.click(); return 1; })()`);
   await waitFor(`document.querySelector('#main .card--cycle')`, 30000);
+};
+const flowNow = async () => js(`(function(){ var c = document.querySelector('#main .card--cycle'); if (!c) return ''; return (c.getAttribute('data-flow') || (c.querySelector('.cycle-kicker') || {}).innerText || ''); })()`);
+
+try {
+  await chrome.setViewport(390, 844);
+  await chrome.goto(API + '/operator/'); await sleep(1500);
+  await enrolAs('BRAY');  /* the plan and the driver texts are Bray's; the customer texts are Lyle's (lyle-texts-1, 2026-11-02) */
 
   console.log('\n== READY TO SEND ==');
   phase = 'READY TO SEND';
@@ -142,6 +146,10 @@ try {
 
   console.log('\n== CUSTOMER TEXTS ==');
   phase = 'CUSTOMER TEXTS';
+  const fb = await js(`(function(){ var c = document.querySelector('#main .card--cycle'); return c ? c.innerText : ''; })()`);
+  ok('on Bray\'s phone the customer texts say they wait on Lyle', /Waiting on Lyle/i.test(fb), fb);
+  await enrolAs('OPERATOR');
+  await waitFor(`/CUSTOMER TEXTS/.test((document.querySelector('#main .card--cycle')||{}).innerText || '')`, 40000);
   const f1 = await flowNow();
   ok('the day card moved on to CUSTOMER TEXTS', /CUSTOMER TEXTS/.test(f1), f1);
   await tap('#main .card--cycle [data-main="1"]', 'the card: REVIEW');
@@ -169,7 +177,7 @@ try {
     if (!(await js(`!!document.getElementById('msgSheet')`)) && !(await js(`!!document.querySelector('.msgq-row .msgq-sms')`))) break;
   }
   ok('every customer text was recorded as sent (' + customers + ' sheets)', customers >= 1);
-  await tap('.tab[data-screen="today"]', 'back to TODAY');
+  await enrolAs('BRAY');
   await waitFor(`/DRIVER & LYLE TEXTS/.test((document.querySelector('#main .card--cycle')||{}).innerText || '')`, 40000);
 
   console.log('\n== DRIVER & LYLE TEXTS ==');

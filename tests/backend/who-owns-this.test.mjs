@@ -93,7 +93,10 @@ eq('his screen loads', jt.status, 200);
 eq('  and knows who is looking at it', jt.data.viewer_identity, 'OPERATOR');
 const jTypes = new Set((jt.data.needs_you || []).map((n) => n.type));
 const jAreas = new Set((jt.data.needs_you || []).map((n) => n.area));
-ok('  every item on it is operations', [...jAreas].every((a) => a === 'OPERATIONS'),
+/* lyle-texts-1: an unpaid reminder (FINANCIAL_BACK_OFFICE) is shared with Lyle, so a shared item may carry
+   another area; everything Lyle owns alone is operations. */
+const jOwnAreas = new Set((jt.data.needs_you || []).filter((n) => !n.shared_owners).map((n) => n.area));
+ok('  every item on it is operations (or shared with Bray)', [...jOwnAreas].every((a) => a === 'OPERATIONS'),
    [...jAreas]);
 ok('  he IS asked to confirm the new order (the confirmation is Lyle’s, owner 2026-10-12; Release B had moved it to Bray)', jTypes.has('CUSTOMER_MESSAGE_ACK'),
    [...jTypes].slice(0, 12));
