@@ -204,10 +204,10 @@ console.log('\n== PART S: one send ==');
   ok('  Lyle’s words sent by Bray refused (the sign-off follows who is signed in)', wrong.status === 409 && wrong.err.code === 'WRONG_SENDER', wrong.body);
   const moved = await send(LYLE, h0, { draft_version: 'v00000000' });
   ok('  a phone holding old facts is refused and shown the new words', moved.status === 409 && moved.err.code === 'FACTS_CHANGED' && moved.err.draft === h0.draft, moved.body);
-  headerNow = TODAY + 'T10:30:00.000Z'; /* 6:30 AM in Georgia */
+  headerNow = TODAY + 'T10:30:00.000Z'; /* 6:30 AM in Georgia in summer, 5:30 AM in winter: early either way */
   const early = await send(LYLE, h0);
   ok('  6:30 AM: outside 8 AM to 9 PM, refused, override offered', early.status === 409 && early.err.code === 'OUTSIDE_HOURS' && early.err.can_override, early.body);
-  headerNow = TODAY + 'T02:00:00.000Z'; /* 10 PM the night before */
+  headerNow = TODAY + 'T03:00:00.000Z'; /* the night before: 11 PM in summer, 10 PM in winter (02:00Z is 9 PM EST, inside the hours) */
   ok('  10 PM: refused too', (await send(LYLE, h0)).err.code === 'OUTSIDE_HOURS');
   const over = await send(LYLE, h0, { override_hours: true });
   ok('  the owner overrides: sent, and the override is on the record', over.status === 200 && over.body.sent &&
