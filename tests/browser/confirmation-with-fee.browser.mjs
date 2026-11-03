@@ -151,7 +151,7 @@ try {
     const farPg = await answerPage(FAR.id);
     ok(tag + ' the far order\u2019s page is its confirmation, and it says the text also tells them the $20 fee',
       !!farPg && farPg.fee === 'FEE' && /\$20 long-distance fee/.test(farPg.feeText) && /records the fee as texted/.test(farPg.feeText), farPg);
-    ok(tag + '   the words on the page carry the fee sentence and the total', !!farPg && /\$20 long-distance delivery fee, so your total would be \$315/.test(farPg.text) && !/—/.test(farPg.text), farPg && farPg.text);
+    ok(tag + '   the words on the page carry the fee sentence and the total', !!farPg && /\$20 long-distance fee and your total would be \$315/.test(farPg.text) && !/—/.test(farPg.text), farPg && farPg.text);
     ok(tag + '   ONE main button, Text Thaddeus', !!farPg && farPg.main === 'Text Thaddeus', farPg && farPg.main);
     ok(tag + '   inside the screen', !!farPg && farPg.docW <= farPg.W + 1, farPg);
     await chrome.screenshot('cwf-today-' + tag);
@@ -167,9 +167,10 @@ try {
     const opened = await openAckSheet(FAR.id);
     ok(tag + ' the confirmation\u2019s send sheet opens (as an alert or the day card opens it)', opened === 'OK', opened);
     const sh = await waitFor(sheetInfo, 40);
-    /* operator-walkthrough-fixes-1: the day is named, and the day-before line follows the fee (walkthrough finding 14). */
-    ok(tag + ' the box holds the finished text with the day, the owner’s fee sentence and the total, then the day-before line',
-      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! Your delivery is on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\. Because your address is more than a 45-minute drive from us, delivery to you has a \$20 long-distance delivery fee, so your total would be \$315\. Does that work for you\? Just reply YES and we will get you on the schedule\. We'll text you the day before with your driver and arrival window/.test(sh.text) && !/—/.test(sh.text), sh && sh.text);
+    /* fee-text-1 (owner rule 2026-11-03): the first text to a far order is only the fee question: the drive from Ball Ground,
+       the fee and the total, "Does that work for you? Thank you!". The day and the day-before line follow their yes. */
+    ok(tag + ' the box holds the finished text: thanks, the storage and the drive, the fee and the total, one question',
+      !!sh && /^Hi Thaddeus, this is Lyle with High School Firewood\. Thank you so much for your order of a Junior! Our firewood storage is in Ball Ground, which is about a [^.]+ drive from your home\. Delivery is free within 45 minutes, so there is a \$20 long-distance fee and your total would be \$315\. Does that work for you\? Thank you!$/.test(sh.text) && !/—|day before|prefer cash/.test(sh.text), sh && sh.text);
     ok(tag + '   a note above it says this text also tells them the fee and that sending it records the fee',
       !!sh && sh.note === 'FEE' && /ALSO TELLS THEM THE LONG-DISTANCE FEE: \$20 \(total \$315\)/.test(sh.noteText) && /records the fee as texted/.test(sh.noteText), sh && sh.noteText);
     ok(tag + '   I SENT THIS TEXT is there', !!sh && sh.sentLabel === 'I SENT THIS TEXT', sh);
@@ -205,7 +206,7 @@ try {
     await js(`(function(){ location.hash = ${JSON.stringify(url.slice(url.indexOf('#')))}; return 1; })()`);
     const sheetOpen = await waitFor(sheetInfo, 40);
     ok('the address of the fee alert (open=ack) opens the CONFIRMATION sheet for that order, with the fee in the box',
-      !!sheetOpen && /\$20 long-distance delivery fee/.test(sheetOpen.text) && sheetOpen.note === 'FEE', sheetOpen && sheetOpen.text);
+      !!sheetOpen && /\$20 long-distance fee/.test(sheetOpen.text) && sheetOpen.note === 'FEE', sheetOpen && sheetOpen.text);
     await js(`document.getElementById('msgClose').click()`);
     await wait(300);
   }

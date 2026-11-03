@@ -222,27 +222,51 @@ export function feePresentation({ state, feeCents = null, subtotalCents = null, 
   return { fee_line, total_line };
 }
 
-/* THE MESSAGE, WORD FOR WORD AS THE OWNER WROTE IT. Nothing is added to it and
-   nothing is softened: a sentence a person is going to send to a customer is
-   the owner's to write, not the software's. */
-export function customerMessage({ surchargeCents, totalCents }) {
-  if (surchargeCents === null || surchargeCents === undefined ||
-      totalCents === null || totalCents === undefined) return null;
-  return 'Thanks for your order. Your address is more than a ' + FREE_MINUTES + '-minute drive from us, ' +
-    'so delivery has a ' + money(surchargeCents) + ' long-distance fee, making your total ' +
-    money(totalCents) + '. Would you like us to continue?';
+/* THE FIRST FEE TEXT SAYS THE DRIVE FROM OUR STORAGE, THEN ASKS ONE QUESTION (fee-text-1, OWNER RULE 2026-11-03).
+
+   The owner saw customers measure the drive with our Google Business link, which shows a Cumming address. They
+   think they are close, so a fee looks wrong to them. The wood is stored in Ball Ground and the fee is measured from
+   there (BARN_ADDRESS above). So the FIRST text that raises a fee, wherever it is built, says:
+
+     Our firewood storage is in Ball Ground, which is about a 46-minute drive from your home. Delivery is free within
+     45 minutes, so there is a $20 long-distance fee and your total would be $315. Does that work for you? Thank you!
+
+   It asks ONLY "Does that work for you?" and ends "Thank you!". The day-before line and the cash line are left out:
+   they belong in the follow-up once the customer agrees (acknowledgment.mjs). A customer never reads "barn". The
+   approved texts that were sent (Ms. Jullingham, 11/3; the planned Mr. Brown first contact) are the wording. */
+export const STORAGE_TOWN = 'Ball Ground';
+export const FEE_QUESTION = 'Does that work for you?';
+export const FEE_THANKS = 'Thank you!';
+
+/* THE DRIVE IN PLAIN WORDS, from the measured one-way road minutes (order_distance_quotes.road_minutes).
+     under an hour     the minute itself, rounded to a whole minute       46 -> "about a 46-minute drive"
+     an hour           exactly 60 once rounded                           60 -> "about an hour's drive"
+     past an hour      rounded to the NEAREST 5 minutes (2.5 rounds up)  79, 80 -> "about a 1 hour and 20 minute drive"
+                                                                         92 -> "about a 1 hour and 30 minute drive"
+                       a whole number of hours reads as hours            120 -> "about a 2-hour drive"
+                                                                         125 -> "about a 2 hour and 5 minute drive"
+   Past an hour the minutes are a range anyway (traffic, the map's own estimate), so five-minute steps say what is
+   true without pretending to the minute; 61 and 62 read as "an hour". Null when the minutes are unknown. */
+export function driveWords(minutes) {
+  const m0 = Number(minutes);
+  if (minutes === null || minutes === undefined || minutes === '' || !Number.isFinite(m0) || m0 <= 0) return null;
+  let m = Math.round(m0);
+  if (m > 60) m = Math.round(m / 5) * 5;
+  if (m < 60) return 'about a ' + m + '-minute drive';
+  if (m === 60) return 'about an hour\'s drive';
+  const h = Math.floor(m / 60), r = m % 60;
+  if (!r) return 'about a ' + h + '-hour drive';
+  /* "a 2 hour and 5 minute drive": a measure in front of a noun stays singular, as in the owner's own text. */
+  return 'about a ' + h + ' hour and ' + r + ' minute drive';
 }
 
-/* THE SAME WORDS, ADDRESSED AND SIGNED (OS1, owner rule 2026-09-25). Every customer contact says
-   "Mr. <last name>" and who is writing. The owner's sentence is unchanged; it is greeted and
-   introduced the way every other HSF text is. No last name, no draft: the sheet says CUSTOMER
-   LAST NAME NEEDED instead (never an invented surname, never a first name). */
-export function customerFeeText({ surchargeCents, totalCents, customerName, title = null, actor = null }) {
-  const body = customerMessage({ surchargeCents, totalCents });
-  if (!body) return null;
-  const who = salutationOrNull(customerName, { title });
-  if (!who) return null;
-  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
+/* "Our firewood storage is in Ball Ground, which is about a 46-minute drive from your home." When the minutes are not
+   known (a fee is only ever offered on a measured drive, so this is a caller that passed none) it still says where the
+   wood is, and that the drive is past the free area. */
+export function storageSentence(minutes) {
+  const w = driveWords(minutes);
+  return 'Our firewood storage is in ' + STORAGE_TOWN + ', which is ' +
+    (w || 'more than a ' + FREE_MINUTES + '-minute drive') + ' from your home.';
 }
 
 /* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
@@ -250,33 +274,65 @@ export function feeSaid(c) {
   return Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c);
 }
 
-/* THE FEE SENTENCE, ONE COPY (operator-release-b-3). The sentence the fee sheet's text carries after the
-   greeting and the sender, word for word, and the sentence the order confirmation carries: the same
-   figure in the same words, so a customer who is told the fee in the confirmation is told exactly what the
-   fee text would have told them. `total` is null when the wood has no price yet, and then no total is said. */
-export function feeQuoteSentence({ feeCents, totalCents = null }) {
+/* THE FEE SENTENCE, ONE COPY (operator-release-b-3, worded by fee-text-1). The confirmation that carries a fee and
+   the fee sheet's own text both say it, word for word, so a customer told the fee in the confirmation is told exactly
+   what the fee text would have told them. `totalCents` is null when the wood has no price yet, and then no total is
+   said. `minutes` is the measured one-way drive. It ends at the fee: the question and the thanks are added by the
+   caller (feeAskTail), so the confirmation and the fee text close the same way. */
+export function feeQuoteSentence({ feeCents, totalCents = null, minutes = null }) {
   if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
   const totalPart = totalCents === null || totalCents === undefined
-    ? '' : ', so your total would be ' + feeSaid(totalCents);
-  return 'Because your address is more than a ' + FREE_MINUTES + '-minute drive from us, delivery to you has a ' + feeSaid(feeCents) +
-    ' long-distance delivery fee' + totalPart + '. Does that work for you? ' +
-    'Just reply YES and we will get you on the schedule.';
+    ? '' : ' and your total would be ' + feeSaid(totalCents);
+  return storageSentence(minutes) + ' Delivery is free within ' + FREE_MINUTES + ' minutes, so there is a ' +
+    feeSaid(feeCents) + ' long-distance fee' + totalPart + '.';
 }
-/* The sentence as it appears inside any text (for the copy check and for "did the sent text carry the fee"). */
-export const FEE_SENTENCE_RE = /Because your address is more than a \d+-minute drive from (?:us|our barn), [^?]*\? Just reply YES and we will get you on the schedule\./;
+/* The one question and the thanks that end every first fee text. */
+export const feeAskTail = () => FEE_QUESTION + ' ' + FEE_THANKS;
 
-/* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1). The fee in it is the POLICY's figure (or the
-   quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
-   customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer
-   reads "Hi Colin"; no usable name at all is LAST NAME NEEDED (null), never an invented one.
-   `total` is null when the wood has no price yet, and then the text says no total rather than
-   inventing one. */
-export function feeQuoteText({ feeCents, totalCents = null, customerName, title = null, actor = null }) {
-  const sentence = feeQuoteSentence({ feeCents, totalCents });
+/* The fee sentence as it appears inside any text (the copy check strips it before looking for ruled-out words; it says
+   "work for you" on purpose). The older wording (before 11/3) is matched too, so a text saved or sent in it still reads
+   as the owner's own sentence. */
+export const FEE_SENTENCE_RE = new RegExp(
+  '(?:Our firewood storage is in ' + STORAGE_TOWN + ', which is [^.!?]*? from your home\\. Delivery is free within \\d+ minutes, ' +
+    'so there is a \\$[\\d,]+(?:\\.\\d{2})? long-distance fee(?: and your total would be \\$[\\d,]+(?:\\.\\d{2})?)?\\.' +
+    '(?: Does that work for you\\?)?' +
+  '|Because your address is more than a \\d+-minute drive from (?:us|our barn), [^?]*\\? Just reply YES and we will get you on the schedule\\.)');
+
+/* THE OLD UNADDRESSED SENTENCE, NOW THE SAME WORDS (fee-text-1). distance.js's decision sheet hands Bray a message to
+   copy (`customer_message`); it used to be a separate "Thanks for your order. Your address is more than a 45-minute
+   drive from us..." sentence. It is now the fee sentence above with the one question and the thanks, so every first
+   fee text says the drive from Ball Ground. Null without a fee or a total, as before. */
+export function customerMessage({ surchargeCents, totalCents, minutes = null }) {
+  if (surchargeCents === null || surchargeCents === undefined ||
+      totalCents === null || totalCents === undefined) return null;
+  return feeQuoteSentence({ feeCents: surchargeCents, totalCents, minutes }) + ' ' + feeAskTail();
+}
+
+/* THE SAME WORDS, ADDRESSED AND SIGNED (OS1, owner rule 2026-09-25). Greeted by the customerSalutation rule and
+   introduced by whoever is signed in. No usable name, no draft: the sheet says CUSTOMER LAST NAME NEEDED instead. */
+export function customerFeeText({ surchargeCents, totalCents, customerName, title = null, actor = null, minutes = null }) {
+  const body = customerMessage({ surchargeCents, totalCents, minutes });
+  if (!body) return null;
+  const who = salutationOrNull(customerName, { title });
+  if (!who) return null;
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
+}
+
+/* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1, worded by fee-text-1). The fee in it is the POLICY's figure (or
+   the quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
+   customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer reads "Hi Colin";
+   no usable name at all is LAST NAME NEEDED (null), never an invented one. `total` is null when the wood has no price
+   yet, and then the text says no total rather than inventing one. `minutes` is the measured drive from Ball Ground.
+
+     Hi Ms. Jullingham, this is <sender> with High School Firewood. Our firewood storage is in Ball Ground, which is about a
+     1 hour and 20 minute drive from your home. Delivery is free within 45 minutes, so there is a $70 long-distance fee
+     and your total would be $179. Does that work for you? Thank you! */
+export function feeQuoteText({ feeCents, totalCents = null, customerName, title = null, actor = null, minutes = null }) {
+  const sentence = feeQuoteSentence({ feeCents, totalCents, minutes });
   if (!sentence) return null;
   const who = salutationOrNull(customerName, { title });
   if (!who) return null;
-  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + sentence);
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + sentence + ' ' + feeAskTail());
 }
 
 /* ---------------------------------------------------------------------------

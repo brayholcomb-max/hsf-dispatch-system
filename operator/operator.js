@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.163.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.164.0';
 
   var state = {
     screen: 'today',
@@ -1431,7 +1431,7 @@
      Collapsed: it is a record to look up, not a thing to do. `texts` is the server's own communication
      history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
   var SENT_KIND_WORDS = {
-    ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
+    ACK_SENT: 'Confirmation', ACK_FOLLOW_UP_SENT: 'Confirmation (fee agreed)', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
     FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Share ask',
     CUSTOMER_UPDATE_SENT: 'Customer update',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
@@ -3283,7 +3283,8 @@
   function quoKeyOf(it, kind) {
     if (kind === 'follow') return (runFollowStep(it) || it.type) + ':' + it.order_id;
     if (it.key) return it.key;
-    if (it.kind === 'ACKNOWLEDGMENT' || it.type === 'ACK_SENT') return 'ACK:' + it.order_id;
+    /* fee-text-1: the confirmation after a fee was agreed is its own queue message. */
+    if (it.kind === 'ACKNOWLEDGMENT' || it.type === 'ACK_SENT') return 'ACK:' + it.order_id + (it.ack_follow_up ? ':AGREED' : '');
     return (it.kind === 'DAY_BEFORE_UPDATE' ? 'DAY_BEFORE_UPDATE:' : 'DAY_BEFORE:') + (it.route_stop_id || it.order_id);
   }
   function quoPartsHtml(parts) {
@@ -5444,7 +5445,7 @@
     var mine = (state.todayMsgNeeds || []).filter(function (n) { return n.type === 'CUSTOMER_MESSAGE_ACK'; });
     if (!mine.length) return [];
     if (!state.dueRows) return mine.map(function (n) { return { order_id: n.order_id, type: n.message_type, kind: 'ACKNOWLEDGMENT',
-      customer_first_name: String(n.title || '').split('—')[1] || '' }; });
+      ack_follow_up: !!n.ack_follow_up, customer_first_name: String(n.title || '').split('—')[1] || '' }; });
     return state.dueRows.filter(function (r) { return r.kind === 'ACKNOWLEDGMENT'; });
   }
   function fuHint(fu) {
@@ -6339,7 +6340,7 @@
 
   /* ---- O7: texts already sent ---- */
   var SENT_ROW_WORDS = {
-    ACK_SENT: 'Order text', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
+    ACK_SENT: 'Order text', ACK_FOLLOW_UP_SENT: 'Order text (fee agreed)', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
     FOLLOW_UP_SENT: 'Follow-up text', REVIEW_REQUEST_SENT: 'Review request', THANK_YOU_SENT: 'Thank-you',
     REFERRAL_ASK_SENT: 'Share ask',
     REORDER_ASK_SENT: 'Reorder text', REORDER_FOLLOW_UP_SENT: 'Reorder follow-up', REORDER_REMINDER_SENT: 'Reorder reminder',
@@ -22440,7 +22441,7 @@
       /* "DAY-BEFORE UPDATE" WAS WRONG FOR A FIRST MESSAGE (5.0H.67). Nothing is
          being updated — this is the first thing the customer hears about
          tomorrow, and calling it an update reads as though they already know. */
-      '<h2>' + (isAck ? 'Acknowledge the order'
+      '<h2>' + (isAck ? (row.ack_follow_up ? 'Confirm the order' : 'Acknowledge the order')
                       : (isUpdate ? (isCancel ? 'Tell them it is off' : 'Tell them it changed')
                                   : 'Tomorrow\u2019s delivery')) + '</h2>' +
       msgQueuePositionHtml() +
@@ -22500,7 +22501,14 @@
               ? ' (total ' + esc(feeWordsClient(row.ack_fee.total_cents)) + ')' : '') + '</strong><br>' +
             esc(row.ack_fee.minutes ? row.ack_fee.minutes + ' min one way' : 'Outside the normal area') +
             (row.ack_fee.trips > 1 ? ' \u00b7 ' + row.ack_fee.trips + ' trips' : '') +
-            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order.</div>'
+            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order. ' +
+            'Once they say yes, the confirmation with the day, the day-before text and cash comes next.</div>'
+        : '') +
+      /* THE SECOND TEXT AFTER A YES (fee-text-1, owner 2026-11-03). The first text only asked about the fee; this is the
+         normal confirmation: the day, the day-before text and cash. */
+      (isAck && row.ack_follow_up
+        ? '<div class="note-inline" data-ack-follow-up><strong>THEY SAID YES TO THE LONG-DISTANCE FEE</strong><br>' +
+            'Their first text only asked about the fee. This one confirms the order: the day, the day-before text and cash.</div>'
         : '') +
       (isAck && row.ack_fee && row.ack_fee.kind === 'ADDRESS'
         ? '<div class="note-inline note-inline--warn" data-ack-fee="ADDRESS"><strong>THIS TEXT ASKS THEM TO CONFIRM THEIR ADDRESS</strong><br>' +

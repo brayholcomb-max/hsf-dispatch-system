@@ -12,6 +12,18 @@ name = "sop"
 compatibility_date = "2026-08-01"
 pages_build_output_dir = "deploy"
 
+# CPU PER REQUEST (fee-text-1, 2026-11-03). On Workers Paid a request may use 30 s of CPU by default; past that
+# Cloudflare kills it with error 1102 "Worker exceeded resource limits". A Saturday draft (GET /api/operator/plan,
+# ~13 orders, 5 drivers) takes ~32 s, and route-pins / route-insert re-plan the same day, so they die there too.
+# Pages Functions take the same [limits] block as Workers (developers.cloudflare.com/pages/functions/
+# wrangler-configuration/#limits); cpu_ms may be up to 300000 and only applies to the Standard usage model (this
+# project's deployments are Standard since the 2026-09-18 redeploy) and only when deployed, never in local
+# `pages dev`. 120 s is four times today's worst request: room for a bigger Saturday without letting a runaway
+# request bill five minutes. It takes effect with the next `wrangler pages deploy` of this file. It does NOT raise
+# memory: the 128 MB per isolate is fixed, so a 1102 that says "Exceeded Memory" is not cured by this.
+[limits]
+cpu_ms = 120000
+
 # D1: the shared operator/driver database (Pass 5.0A).
 # Local development uses a local SQLite copy under .wrangler/state — the same
 # binding name, so no code changes between local and deployed.

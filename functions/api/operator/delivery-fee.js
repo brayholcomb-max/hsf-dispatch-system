@@ -97,7 +97,7 @@ export const onRequestPost = handler(async (context) => {
     return ok({ order_id: orderId, fee_cents: resolved.fee, expected_trips: resolved.trips,
       overridden: !!resolved.overridden,
       fee_text: feeQuoteText({ feeCents: resolved.fee, totalCents: known ? totalWithFee(order, quoteSubtotal(order, dq), resolved.fee) : null,
-        customerName: order.customer_name, title: order.title, actor: actor && actor.identity }) });
+        minutes: dq.road_minutes, customerName: order.customer_name, title: order.title, actor: actor && actor.identity }) });
   }
 
   /* ---------------------------------------------------------------- the text was sent */

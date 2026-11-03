@@ -187,7 +187,7 @@ try {
     ok(tag + ' TEXT QUILLAN opens the sheet', opened === 'OK', opened);
     const sh = await waitFor(async () => { const s = await sheetState(); return s.open && s.msg ? s : null; });
     ok(tag + ' the sheet holds the drafted text with the policy fee and total',
-      !!sh && /^Hi (Mr\. Zzfee\w+|[A-Z][a-z]+), this is /.test(sh.msg) && !/^Hi M[rs]\. /.test(sh.msg.replace(/^Hi Mr\. Zzfee\w+/, 'X')) && /\$20 long-distance delivery fee, so your total would be \$315\b/.test(sh.msg) && /reply YES/.test(sh.msg) && !/—/.test(sh.msg), sh && sh.msg);
+      !!sh && /^Hi (Mr\. Zzfee\w+|[A-Z][a-z]+), this is /.test(sh.msg) && !/^Hi M[rs]\. /.test(sh.msg.replace(/^Hi Mr\. Zzfee\w+/, 'X')) && /Our firewood storage is in Ball Ground, which is about a [^.]+ drive from your home\. Delivery is free within 45 minutes, so there is a \$20 long-distance fee and your total would be \$315\. Does that work for you\? Thank you!$/.test(sh.msg) && !/—/.test(sh.msg), sh && sh.msg);
     ok(tag + '   COPY and OPEN GOOGLE VOICE are there', !!sh && sh.hasCopy && sh.hasMessages, sh);
     ok(tag + '   I SENT IT is the one primary action', !!sh && sh.okLabel === 'I SENT IT' && sh.okIsPrimary && sh.primaries === 1, sh);
     ok(tag + '   "Different fee (Bray)" is a quiet link, and there is no price dropdown', !!sh && sh.hasDifferent && !sh.dropdown, sh);

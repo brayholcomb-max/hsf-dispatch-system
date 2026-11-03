@@ -136,15 +136,14 @@ try {
     const sugg = (await api('/api/operator/messages-due')).data.due.find((d) => d.order_id === FAR.id);
     ok('the far order\'s confirmation: exactly one draft', !!sugg && sugg.variants.length === 1, sugg && sugg.variants);
     const t = sugg && sugg.suggested_text;
-    /* operator-walkthrough-fixes-1 (walkthrough 2026-10-22, finding 14): the confirmation names the delivery day, and the fee
-       version keeps the day-before line after the fee sentence (tests/backend/customer-waiting.test.mjs pins the same shape). */
-    const dayLine = ('Your delivery is on ' + ackDayWords(DAY) + '.').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    ok('  thanks at the start and the end; the package named (not DUMPED); the day; the fee sentence; the day-before line; the ask for a time',
-      new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. Thank you so much for your order of a Junior! " + dayLine +
-        " Because your address is more than a 45-minute drive from us, delivery to you has a \\$20 long-distance delivery fee, so your total would be \\$\\d+(\\.\\d\\d)?\\. Does that work for you\\? Just reply YES and we will get you on the schedule\\. " +
-        "We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\\. " +
-        /* cash-first-1 (owner 2026-10-27): we prefer cash, on its own line before the final thanks. */
-        "What's the earliest and latest time that works for you\\?\n\nWe prefer cash, paid to your driver once it's delivered\\.\n\nThanks again for choosing High School Firewood!$").test(t || ''), t);
+    /* fee-text-1 (owner rule 2026-11-03): the first text to a far order is only the fee question; the day, the day-before
+       line, the time question and cash come in the confirmation after their yes (tests/backend/customer-waiting.test.mjs
+       pins the same shape). It names no day. */
+    ok('  thanks at the start; the package named (not DUMPED); the storage and the drive; the fee and the total; one question; thanks',
+      new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. Thank you so much for your order of a Junior! " +
+        "Our firewood storage is in Ball Ground, which is about a [^.]+ drive from your home\\. " +
+        "Delivery is free within 45 minutes, so there is a \\$20 long-distance fee and your total would be \\$\\d+(\\.\\d\\d)?\\. " +
+        "Does that work for you\\? Thank you!$").test(t || '') && !(t || '').includes('Your delivery is on ' + ackDayWords(DAY)), t);
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);
@@ -170,10 +169,11 @@ try {
     const rows = await waitFor(async () => { const r = await waitRows(); return r.length >= 2 ? r : null; }, 40);
     if (!rows) await dump(tag + ' no rows');
     const far = rows && rows.find((r) => r.id === FAR.id), loc = rows && rows.find((r) => r.id === LOCAL.id);
-    ok(tag + ' the WAITING ON CUSTOMERS filter lists the far customer: who, what, when it went out', !!far && /Waiting on: Fee answer \(\$20\) and Time window/.test(far.text) && /sent just now|sent \d+ (minutes?|hours?) ago/.test(far.text), [far, lastDump]);
+    /* fee-text-1: the far customer's first text asked only the fee, so only the fee is waited on. */
+    ok(tag + ' the WAITING ON CUSTOMERS filter lists the far customer: who, what (the fee only), when it went out', !!far && /Waiting on: Fee answer \(\$20\)/.test(far.text) && !/Time window/.test(far.text) && /sent just now|sent \d+ (minutes?|hours?) ago/.test(far.text), [far, lastDump]);
     ok(tag + '   and the local customer whose confirmation asked for a time', !!loc && /Waiting on: Time window/.test(loc.text), loc);
     ok(tag + '   each row is ONE status line: no sent words, no draft, in the list (the order sheet holds the history)',
-      !!far && !!loc && [far, loc].every((r) => !/Thank you|Hi Mr|Because your address|Just reply|Would .* work/.test(r.text)) && (await js(`document.querySelectorAll('#main .wait-row .wait-fu, #main .wait-row blockquote, #main .wait-row textarea').length`)) === 0, [far && far.text, loc && loc.text]);
+      !!far && !!loc && [far, loc].every((r) => !/Thank you|Hi Mr|Because your address|Our firewood storage|Just reply|Would .* work|Does that work/.test(r.text)) && (await js(`document.querySelectorAll('#main .wait-row .wait-fu, #main .wait-row blockquote, #main .wait-row textarea').length`)) === 0, [far && far.text, loc && loc.text]);
     ok(tag + '   no FOLLOW UP yet (it is too soon)', !!far && !!loc && !far.buttons.includes('FOLLOW UP') && !loc.buttons.includes('FOLLOW UP'), [far && far.buttons, loc && loc.buttons]);
     ok(tag + '   the chip carries the count', (await js(`document.getElementById('msgqWaitChip').innerText`)).indexOf('WAITING ON CUSTOMERS · ') === 0);
     const g = await geo();

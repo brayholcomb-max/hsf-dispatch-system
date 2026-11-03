@@ -387,7 +387,7 @@ export const onRequestGet = handler(async (context) => {
          the total when the wood is priced. First-name greeting by the existing salutation rule and
          the signed-in sender. Nothing is sent from here: the sheet copies it or opens Messages. */
       fee_text: textFee === null ? null : feeQuoteText({
-        feeCents: textFee, totalCents: textTotal,
+        feeCents: textFee, totalCents: textTotal, minutes: r.road_minutes,
         customerName: r.customer_name, title: r.title, actor: actor && actor.identity }),
       last_outcome: last ? last.outcome : null,
       fee_quote: sent ? {
@@ -399,7 +399,7 @@ export const onRequestGet = handler(async (context) => {
          not know the surname: the sheet says so instead of offering an unaddressed text. */
       customer_message: customerFeeText({
         surchargeCents: r.proposed_fee_cents,
-        totalCents: knownTotal,
+        totalCents: knownTotal, minutes: r.road_minutes,
         customerName: r.customer_name, title: r.title, actor: actor && actor.identity
       }),
       last_name_needed: !salutationOrNull(r.customer_name, { title: r.title }),
@@ -512,6 +512,7 @@ export const onRequestPost = handler(async (context) => {
         /* No known price, no total in the text (PL-3). */
         totalCents: quote.total_cents === undefined || !priceKnown ? null
           : totalWithFee(order, subtotal, quote.surcharge_cents),
+        minutes: quote.minutes,
         customerName: order.customer_name, title: order.title, actor: actor && actor.identity
       }),
       last_name_needed: !who,

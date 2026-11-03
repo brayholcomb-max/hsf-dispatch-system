@@ -177,7 +177,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   /* ---- what messages-due already owes: acknowledgments, day-before texts, plan changes ---- */
   for (const m of due) {
     const kind = m.kind === 'ACKNOWLEDGMENT' ? 'ACK' : m.kind;
-    const key = kind === 'ACK' ? 'ACK:' + m.order_id : kind + ':' + (m.route_stop_id || m.order_id);
+    /* The confirmation after a fee was agreed (fee-text-1) is its own message: an edit saved on the fee question must never
+       become its draft. */
+    const key = kind === 'ACK' ? 'ACK:' + m.order_id + (m.ack_follow_up ? ':AGREED' : '') : kind + ':' + (m.route_stop_id || m.order_id);
     const g = salutationForOrder({ customer_name: m.customer_name, title: m.customer_title });
     const isUpdate = kind === 'DAY_BEFORE_UPDATE';
     const version = draftVersion(kind === 'ACK'
@@ -185,6 +187,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
           /* A confirmation that carries the fee (or asks for the address) is a different text: a saved edit of the plain
              one, or of an older figure, is stale for it. Appended only when present, so every other draft keeps its version. */
           .concat(m.ack_fee ? [m.ack_fee.kind, m.ack_fee.fee_cents, m.ack_fee.total_cents] : [])
+          .concat(m.ack_follow_up ? ['AGREED'] : [])
       : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]
           /* The kind of update changes the words (time, day, off): a saved edit of one is stale for another. Appended only
              to updates, so every other draft keeps the version it already has. */
@@ -202,8 +205,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       bucket: m.due_status === 'OVERDUE' ? BUCKETS.OVERDUE : BUCKETS.TODAY,
       urgent: isUpdate,
       /* The order's GEORGIA day, never its UTC date (an 8:30 PM order is tomorrow in UTC). */
-      due_date: kind === 'ACK' ? geoDay(m.created_at, today) : today,
-      why_due: kind === 'ACK' ? 'New order, not acknowledged yet'
+      due_date: kind === 'ACK' && !m.ack_follow_up ? geoDay(m.created_at, today) : today,
+      why_due: kind === 'ACK' ? (m.ack_follow_up ? 'They said yes to the fee: send the confirmation' : 'New order, not acknowledged yet')
         : (isUpdate ? 'Plan changed after the day-before text: ' + (m.change_summary || '')
           : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : queueDayWords(m.delivery_date)) +
             (m.send_by ? ', send before ' + twelveHour(m.send_by) : '')),
@@ -552,7 +555,7 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
       `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
-          AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
+          AND c.type IN ('ACK_SENT','ACK_FOLLOW_UP_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
                          'REVIEW_REQUEST_SENT','THANK_YOU_SENT','REFERRAL_ASK_SENT',
                          'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT',
                          ${MONEY_SENT_TYPES.map((t) => "'" + t + "'").join(',')})

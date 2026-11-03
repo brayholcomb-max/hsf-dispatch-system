@@ -599,7 +599,8 @@ export const onRequestGet = handler(async (context) => {
         : (m.kind === 'DAY_BEFORE_UPDATE' ? 'CUSTOMER_MESSAGE_UPDATE'
                                           : 'CUSTOMER_MESSAGE_DAY_BEFORE'),
       (m.kind === 'ACKNOWLEDGMENT'
-        ? 'ACKNOWLEDGE ORDER — ' + m.customer_first_name
+        /* fee-text-1: after a YES to the fee, the second text confirms the order (the day, the day-before text, cash). */
+        ? (m.ack_follow_up ? 'CONFIRM ORDER — ' : 'ACKNOWLEDGE ORDER — ') + m.customer_first_name
         /* 5.0H.67 — a correction reads differently from a first message, because
            the customer already holds one that is now wrong. */
         : (m.kind === 'DAY_BEFORE_UPDATE'
@@ -613,6 +614,7 @@ export const onRequestGet = handler(async (context) => {
        m.delivery_date ? shortDate(m.delivery_date) : null,
        m.window || null,
        /* What this confirmation also does (owner 2026-10-12): tells them the long-distance fee, or asks for the address. */
+       m.kind === 'ACKNOWLEDGMENT' && m.ack_follow_up ? 'FEE AGREED · THE DAY, THE DAY-BEFORE TEXT AND CASH' : null,
        m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE'
          ? 'WITH THE $' + (m.ack_fee.fee_cents % 100 === 0 ? m.ack_fee.fee_cents / 100 : (m.ack_fee.fee_cents / 100).toFixed(2)) + ' LONG-DISTANCE FEE'
          : (m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'ADDRESS' ? 'ASKS THEM TO CONFIRM THE ADDRESS' : null)
@@ -636,6 +638,7 @@ export const onRequestGet = handler(async (context) => {
         needs_review: !!m.needs_review,
         change_summary: m.change_summary || null,
         ack_fee: m.ack_fee || null,
+        ack_follow_up: !!m.ack_follow_up,
         suggested_text: m.suggested_text
       });
   }
