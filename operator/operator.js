@@ -1159,7 +1159,7 @@
      One small map of every open order a driver referred, read from /api/operator/referrals and shown as a
      sticker wherever the order appears. The sticker is the whole point: a referral that is easy to miss is
      one that gets forgotten. */
-  var referrals = {}, referralsAt = 0, referralsBusy = false;
+  var referrals = {}, referralsAt = 0, referralsBusy = false, paintSeq = 0;
   function refBadge(orderId) {
     var r = orderId ? referrals[orderId] : null;
     return r ? '<span class="ref-sticker">Referred by ' + esc(String(r.first_name || r.driver_name || '')) + '</span>' : '';
@@ -1168,12 +1168,22 @@
     if (referralsBusy || !state.token) return null;
     if (!force && Date.now() - referralsAt < 20000) return null;
     referralsBusy = true;
+    /* render() asks before it paints, so the paint this answer belongs to is the next one. */
+    var forPaint = paintSeq + 1, askedAt = Date.now();
     return api('/operator/referrals').then(function (d) {
       var next = {};
       ((d && d.referrals) || []).forEach(function (r) { next[r.order_id] = r; });
       var changed = JSON.stringify(next) !== JSON.stringify(referrals);
       referrals = next; referralsAt = Date.now(); referralsBusy = false;
-      if (changed) render();
+      /* A LATE ANSWER NEVER REPAINTS UNDER SOMEBODY (gate 11/3 round 2: on a loaded machine the answer landed after the
+         screen had moved on, and the repaint emptied Still owed mid-load, detached the TODAY card being snoozed and
+         dropped the card an alert had marked; a slow phone does the same to Lyle). Repaint only the screen the answer
+         was asked for, while nothing else has been painted, touched, opened or typed into since. Otherwise the new
+         stickers simply appear on the next paint (`referrals` is already updated). */
+      if (!changed || paintSeq !== forPaint || lastUserInputAt > askedAt || overlayOpen()) return;
+      var a = document.activeElement;
+      if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+      render();
     }).catch(function () { referralsBusy = false; referralsAt = Date.now(); });
   }
 
@@ -1192,6 +1202,7 @@
       state.screenTopResets = (state.screenTopResets || 0) + 1;
     }
     var out = renderScreen();
+    paintSeq += 1;
     paintedScreen = state.screen;
     paintAlertNote();
     runAlertAfterRender();
