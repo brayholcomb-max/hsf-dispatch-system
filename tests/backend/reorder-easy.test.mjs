@@ -211,7 +211,7 @@ raw.prepare(`INSERT INTO communication_events (id, order_id, type, channel, body
 const va = await runView();
 const wAns = (va.answers || []).find((w) => w.id === whit.reorder_id);
 ok('a customer texted with no answer recorded is on the answers list, with his name and number', !!wAns && wAns.display_name === 'Dale Whitlock' && wAns.phone === phone(7), va.answers);
-eq('  with his next follow-up (a week after 10/27, at a good time)', wAns && wAns.next_follow_up && wAns.next_follow_up.words, 'Tuesday, Nov 3, 5 to 7 PM');
+eq('  with no next follow-up: one text, then done (owner 2026-11-03)', wAns && wAns.next_follow_up, null);
 ok('  and nothing to send him today (4 days after the text)', !va.items.concat(va.rest).some((i) => i.reorder_id === whit.reorder_id));
 const said = await act({ id: whit.reorder_id, action: 'REPLY', answer: 'NOT_NOW', text: '' });
 ok('DOESN\'T WANT MORE on the answers list records it', said.status === 200 && said.data.response === 'NOT_NOW' &&
@@ -227,44 +227,38 @@ for (const d of ['2026-11-10', '2026-12-15']) {
   const vv = await runView(d);
   ok('  ' + d + ': Mr. Dunaway (Doesn\'t want more before any text) never comes back either', !vv.items.concat(vv.rest).some((i) => i.key === dunaway.key));
 }
-console.log('\n== (g) one follow-up a week until they answer (owner 2026-10-31) ==');
+console.log('\n== (g) one text, then done: no follow-up, no reminder, ever (owner 2026-11-03, Lyle) ==');
 {
   /* Mr. Kessler was texted on 10/31 (above). The record carries the real clock; it is placed on its day. */
   raw.prepare(`UPDATE communication_events SET occurred_at = '2026-10-31T16:00:00.000Z' WHERE idempotency_key = ?`).run('repeat:' + kessler.reorder_id);
   raw.prepare(`UPDATE reorder_opportunities SET sent_at = '2026-10-31T16:00:00.000Z' WHERE id = ?`).run(kessler.reorder_id);
   const has = (v) => v.items.concat(v.rest).find((i) => i.reorder_id === kessler.reorder_id) || null;
-  for (const d of ['2026-11-01', '2026-11-04', '2026-11-06']) ok('  ' + d + ': nothing inside the week', !has(await runView(d)));
-  const f1 = has(await runView('2026-11-07'));
-  ok('Saturday 11/7 (seven days, the best time): follow-up 1, the follow-up words, the good time said', !!f1 && f1.type === 'REORDER_FOLLOW_UP' &&
-    f1.follow_up_number === 1 && f1.key === 'REORDER_FOLLOW_UP:' + kessler.reorder_id && f1.best_words === 'Saturday, Nov 7, 9 to 11 AM' &&
-    /Just following up on my earlier text/.test(f1.draft) && /\n\nhighschoolfirewood\.com$/.test(f1.draft), f1);
-  const s1 = await act({ id: kessler.reorder_id, action: 'FOLLOW_UP_SENT', text: f1.draft }, '2026-11-07');
-  ok('  I sent it records follow-up 1', s1.status === 200 && s1.data.follow_up_sent === true && s1.data.number === 1, s1);
-  raw.prepare(`UPDATE communication_events SET occurred_at = '2026-11-07T15:00:00.000Z' WHERE idempotency_key = ?`).run('repeat:' + kessler.reorder_id + ':follow-up');
-  const s1b = await act({ id: kessler.reorder_id, action: 'FOLLOW_UP_SENT', text: f1.draft }, '2026-11-07');
-  ok('  a second tap records nothing', s1b.status === 200 && s1b.data.already === true &&
-    Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE 'repeat:${kessler.reorder_id}%'`)) === 2, s1b);
-  for (const d of ['2026-11-08', '2026-11-13']) ok('  ' + d + ': nothing inside the week', !has(await runView(d)));
-  const f2 = has(await runView('2026-11-14'));
-  ok('Saturday 11/14: follow-up 2, the friendly reminder words, its own key', !!f2 && f2.follow_up_number === 2 &&
-    f2.key === 'REORDER_FOLLOW_UP:' + kessler.reorder_id + ':2' && /Just a friendly reminder/.test(f2.draft), f2);
-  const nn = await act({ id: kessler.reorder_id, action: 'NOT_NOW' }, '2026-11-14');
-  ok('  Not now on a follow-up: recorded, nothing sent', nn.status === 200 && nn.data.not_now === true);
-  ok('  gone for 11/14, and not back on Sunday or Monday', !has(await runView('2026-11-14')) && !has(await runView('2026-11-15')) && !has(await runView('2026-11-16')));
-  const f2b = has(await runView('2026-11-17'));
-  ok('  back at the next good time, Tuesday 11/17 5 to 7 PM, still follow-up 2', !!f2b && f2b.follow_up_number === 2 && f2b.best_words === 'Tuesday, Nov 17, 5 to 7 PM', f2b);
-  const early = await act({ id: kessler.reorder_id, action: 'FOLLOW_UP_SENT' }, '2026-11-12');
-  ok('  never two reorder texts inside 7 days: a tap before the week is up records nothing', early.data.already === true &&
-    Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE 'repeat:${kessler.reorder_id}%'`)) === 2, early);
+  const texts = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE 'repeat:${kessler.reorder_id}%'`));
+  /* 11/7 and 11/14 were the old weekly follow-up days (Saturday 9-11 AM), 11/17 the Tuesday after a Not now. */
+  for (const d of ['2026-11-01', '2026-11-07', '2026-11-14', '2026-11-17', '2026-12-19']) {
+    const vv = await runView(d);
+    const q = await queueRr(d);
+    ok('  ' + d + ': nothing to send him on Reorder texts or Customer messages, no REORDER_FOLLOW_UP anywhere', !has(vv) &&
+      !vv.items.concat(vv.rest).some((i) => i.type === 'REORDER_FOLLOW_UP') &&
+      !(q.items || []).concat(q.reorders_rest || []).some((i) => i.type === 'REORDER_FOLLOW_UP' || i.reorder_id === kessler.reorder_id));
+    ok('  ' + d + ': he waits on an answer, with no next follow-up', ((vv.answers || []).find((w) => w.id === kessler.reorder_id) || {}).next_follow_up === null);
+  }
+  const s1 = await act({ id: kessler.reorder_id, action: 'FOLLOW_UP_SENT', text: 'Hi Mr. Kessler, just following up on my earlier text' }, '2026-11-07');
+  ok('I sent the follow-up is refused on the old follow-up day: nothing was offered, nothing is recorded', s1.status === 400 && texts() === 1, s1);
+  const s2 = await act({ id: kessler.reorder_id, action: 'REMINDER_SENT' }, '2026-11-14');
+  ok('  the old friendly reminder the same', s2.status === 400 && texts() === 1, s2);
+  eq('  Not now on him has nothing to pass over', (await act({ id: kessler.reorder_id, action: 'NOT_NOW' }, '2026-11-14')).status, 400);
   await act({ id: kessler.reorder_id, action: 'REPLY', answer: 'NOT_NOW', text: 'no thanks' }, '2026-11-17');
-  for (const d of ['2026-11-21', '2026-12-19']) ok('  "no thanks" ends them: nothing on ' + d, !has(await runView(d)));
+  ok('  "no thanks" is still recorded, and takes him off the answers list', !((await runView('2026-11-21')).answers || []).some((w) => w.id === kessler.reorder_id));
+  eq('  one text for him all season, the ask', texts(), 1);
 }
+ok('the screen says there is no follow-up text', (va.timing || {}).follow_ups === 'One text each. There is no follow-up text.', va.timing);
 ok('the screen carries when to send', /^Best times: Saturday 9 to 11 AM, or Tuesday and Thursday 5 to 7 PM\.$/.test((va.timing || {}).best || ''), va.timing);
 
 console.log('\n== (e) the Operator client ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('the build says 5.0H.162.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.162\.0'/.test(op));
+  ok('the build says 5.0H.163.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.163\.0'/.test(op));
   ok('TODAY has a Reorder texts path, read from ?view=reorder-texts', /id: 'reorder', title: 'Reorder texts'/.test(op) && /\/operator\/messages\?view=reorder-texts/.test(op));
   ok('  REORDERS_DUE is that path, not a card in Other things as well', /REORDERS_DUE: 'reorder'/.test(op));
   ok('  the reorder page shows the last order date, never the package (owner 10/31)', /function rrLastWords/.test(op) &&

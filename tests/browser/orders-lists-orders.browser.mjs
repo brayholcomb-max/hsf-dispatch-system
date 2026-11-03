@@ -20,8 +20,8 @@
  *   #reorders, TODAY's REORDERS_DUE card, and a 5.0H.106.1 phone that stored 'reorders' as its last
  *     screen all open Customer messages at the reorder rows (TODAY lit, never ORDERS)
  *   every past customer is there with TEXT, and APPROVE FOR LATER / SKIP / HOLD / STOP TEXTING behind
- *     MORE; APPROVE, I SENT IT, HOLD + RELEASE and SKIP work from there; the follow-up row offers TEXT,
- *     I SENT IT, THEY REPLIED and STOP TEXTING
+ *     MORE; APPROVE, I SENT IT, HOLD + RELEASE and SKIP work from there; a customer texted 11 days ago
+ *     gets no follow-up row (one text, then done: owner 2026-11-03, Lyle)
  *   at 320px and 200% text nothing scrolls sideways
  *
  *   node tests/browser/orders-lists-orders.browser.mjs        (API=http://127.0.0.1:8788)
@@ -251,25 +251,17 @@ try {
   ok('SKIP takes a customer off for the season', await waitFor(`!${rowOf(PAST[2])}`, 20000));
   eq('  stored', sql(`SELECT state FROM reorder_opportunities WHERE id = ${lit(PAST[2].rr)}`), 'SKIPPED');
 
-  /* the follow-up: asked 11 days ago, no reply, no order */
+  /* ONE TEXT, THEN DONE (owner 2026-11-03, Lyle): asked 11 days ago (past the old weekly follow-up), no reply, no order.
+     Nothing more is ever offered for them. */
   sql(`UPDATE reorder_opportunities SET sent_at = ${lit(shift(today, -11) + 'T16:00:00.000Z')} WHERE id = ${lit(PAST[0].rr)}`);
   /* OWNER CHANGE 9: nobody gets two texts in one day, so the ask's own record moves back with it. */
   sql(`UPDATE communication_events SET occurred_at = ${lit(shift(today, -11) + 'T16:00:00.000Z')} WHERE idempotency_key = ${lit('repeat:' + PAST[0].rr)}`);
   await openTab('today'); await wait(800);
   await js(`(function(){ location.hash = ''; location.hash = 'reorders'; return 1; })()`);
-  const fu = `document.querySelector('#msgqList [data-msgq="REORDER_FOLLOW_UP:${PAST[0].rr}"]')`;
-  ok('a follow-up due shows among the reorder rows', await waitFor(fu, 30000));
-  ok('  with TEXT, I SENT IT, THEY REPLIED and STOP TEXTING',
-    await js(`!!(${fu}.querySelector('[data-act="msgq-text"]') && ${fu}.querySelector('[data-act="msgq-sent"]') && ` +
-      `${fu}.querySelector('[data-act="rr-reply"]') && ${fu}.querySelector('[data-rr="STOP"]'))`));
-  await js(`${fu}.querySelector('[data-act="rr-reply"]').click()`);
-  ok('  THEY REPLIED opens the reply sheet', await waitFor(`document.getElementById('rr_text')`, 15000));
-  await js(`(function(){ var b = document.querySelector('#opSheet [data-sheet-cancel]'); if (b) b.click(); return 1; })()`);
-  await wait(500);
-  await js(`${fu}.querySelector('[data-act="msgq-sent"]').click()`);
-  await waitFor(`document.querySelector('.float-panel [data-yes]')`, 10000);
-  await js(`document.querySelector('.float-panel [data-yes]').click()`);
-  ok('  I SENT IT records the follow-up', await waitFor(`!${fu}`, 20000));
+  ok('the reorder rows open (PAST[1] and PAST[3] still due)', await waitFor(`${rowOf(PAST[1])} || ${rowOf(PAST[3])}`, 30000));
+  ok('  no follow-up row for the customer texted 11 days ago, nor any other',
+    await js(`!document.querySelector('#msgqList [data-type="REORDER_FOLLOW_UP"]') && !document.querySelector('[data-rr-follow]') && !${rowOf(PAST[0])}`));
+  eq('  and nothing more is recorded for them', sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key LIKE ${lit('repeat:' + PAST[0].rr + '%')}`), '1');
   ok('  and the screen is still Customer messages', await js(`!!document.querySelector('#main .msgq-head') && !document.getElementById('orderList')`));
   await shot('reorders-after-actions-390');
 

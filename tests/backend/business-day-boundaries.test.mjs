@@ -392,8 +392,10 @@ console.log('\n== Operator bizDayOf (operator.js) on the same edges ==');
   for (const [label, utc, day] of B) eq('bizDayOf ' + label, bizDayOf(utc), day);
   eq('bizDayOf keeps a bare date', bizDayOf('2026-10-03'), '2026-10-03');
   eq('bizDayOf of nothing is empty', bizDayOf(null), '');
-  ok('the reorder row and the truck note use it, not a UTC slice',
-    /Asked ' \+ esc\(bizDayOf\(o\.sent_at\)\)/.test(src) && /' on ' \+ esc\(bizDayOf\(p\.entered_at\)\)/.test(src));
+  /* The reorder follow-up row that said "Asked <day>" is gone (one text, then done, owner 2026-11-03); no reorder
+     sent_at is ever sliced to a UTC day in its place. */
+  ok('the truck note uses it, and no reorder send day is a UTC slice',
+    /' on ' \+ esc\(bizDayOf\(p\.entered_at\)\)/.test(src) && !/\bo\.sent_at\)?\.slice\(0, ?10\)/.test(src) && !/data-rr-follow=/.test(src));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

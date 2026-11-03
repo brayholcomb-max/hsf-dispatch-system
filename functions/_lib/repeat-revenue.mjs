@@ -66,16 +66,18 @@
  *
  * DAILY BATCH (owner change 9). Lyle works POLICY.daily_batch (25) a day by default; the owner sets
  * it in operator_settings key 'reorder' { daily_batch } (1 to 200, Customer messages > CHANGE).
- * Every reorder text already marked sent today counts against it. Follow-ups and reminders that are
- * due go first (their windows close; a new ask keeps all season), then new asks in priority order.
- * Today's batch is the first (batch - sent today) of that list; the rest sit behind SHOW THE REST.
+ * Every reorder text already marked sent today counts against it. New asks in priority order (there
+ * are no follow-ups or reminders any more, below). Today's batch is the first (batch - sent today) of
+ * that list; the rest sit behind SHOW THE REST.
  *
- * APPROVAL AND CADENCE. Per phone per season: ONE initial ask, at most ONE follow-up 10 to 14 days
- * later, and at most ONE friendly reminder 14 to 21 days after the follow-up (owner change 9), each
- * only while there is no reply, no order and no reason not to ask. The limit is held by the database,
- * not by the screen: one opportunity row per (phone, season) and one communication_events row per
- * idempotency key ('repeat:<id>', 'repeat:<id>:follow-up', 'repeat:<id>:reminder'), so a fourth
- * message can never be recorded, and nextMessage() drafts nothing after the third. */
+ * APPROVAL AND CADENCE: ONE TEXT, THEN DONE (OWNER 2026-11-03, Lyle: "I just wanted to do one and then
+ * it's done"). Per phone per season: ONE initial ask and nothing after it, no follow-up and no
+ * friendly reminder, whether or not they answer. The 10/16 three-text cadence and the 10/31 weekly
+ * follow-ups are gone: nextMessage() drafts nothing once the ask is sent, so no follow-up card,
+ * notification or push can exist, and FOLLOW_UP_SENT / REMINDER_SENT are refused like any text that
+ * is not due. The limit is held by the database too: one opportunity row per (phone, season) and one
+ * communication_events row per idempotency key ('repeat:<id>'). Follow-ups recorded before 11/3
+ * ('repeat:<id>:follow-up', ':follow-up:<n>', ':reminder') are still read, for the season's counts. */
 
 import { newId, nowIso, dollarStringFromCents } from './db.mjs';
 import { normalizePhone } from './canonical.mjs';
@@ -92,11 +94,11 @@ export const POLICY = {
   burn_season: ['10-15', '02-28'],
   min_days_since_delivery: 21,
   attribution_days: 45,
-  /* OWNER 2026-10-31 (reorder-easy-1): ONE FOLLOW-UP EVERY WEEK, at a good time, until they answer. Any answer (yes, no,
-     stop), an order, Doesn't want more or a stop ends them; the season's end does too. Replaces the 10/16 cadence (one
-     follow-up 10-14 days after the ask, one reminder 14-21 days after that, three texts a season). */
-  follow_up_every_days: 7,
-  max_messages_per_season: null,
+  /* OWNER 2026-11-03 (Lyle, reorder-one-text-1): ONE TEXT PER CUSTOMER PER SEASON, THEN DONE. "I do not have time to do
+     the first one much less a follow up." No follow-up and no friendly reminder, ever. Replaces the 10/31 weekly
+     follow-ups (follow_up_every_days 7, until they answer) and the 10/16 three-text cadence before them. */
+  follow_ups: 'NONE',
+  max_messages_per_season: 1,
   daily_batch: 25,
   daily_batch_range: [1, 200],
   offer: 'NONE'
@@ -697,7 +699,8 @@ export function draftFor(o, actor) {
   return { ok: true, text: withWebsite(g.greeting + ', ' + senderPhrase(actor) + ' ' + middle) };
 }
 
-/* The one follow-up. Same greeting and sender rule, no discount, no pressure. */
+/* The old follow-up words (10/16 to 11/2). OWNER 2026-11-03: never drafted any more (nextMessage() offers no follow-up);
+   kept only as the record of what earlier follow-ups said. */
 export function followUpDraftFor(o, actor) {
   const g = reorderGreeting(o);
   if (!g) return { ok: false, blocker: NAME_REQUIRED, words: LAST_NAME_NEEDED_WORDS };
@@ -705,7 +708,7 @@ export function followUpDraftFor(o, actor) {
     ' Just following up on my earlier text in case you would like another firewood delivery this season. No problem at all if not.') };
 }
 
-/* THE ONE FRIENDLY REMINDER (owner change 9, 2026-10-16), the third and last text of a season. The
+/* THE OLD FRIENDLY REMINDER (owner change 9, 2026-10-16; never drafted since OWNER 2026-11-03, one text then done). The
    owner's words: "Hey, friendly reminder: firewood season, we usually run out. Wanted to follow up
    with you." Same greeting and sender rule as every reorder text, no discount, no offer. */
 export function reminderDraftFor(o, actor) {
@@ -715,15 +718,16 @@ export function reminderDraftFor(o, actor) {
     ' Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you.') };
 }
 
-/* THE N-TH WEEKLY FOLLOW-UP'S WORDS: the follow-up first, the friendly reminder after that (owner words both). */
+/* THE N-TH WEEKLY FOLLOW-UP'S WORDS (10/31 to 11/2): the follow-up first, the friendly reminder after that. Unused since
+   OWNER 2026-11-03 (one text, then done). */
 export function weeklyDraftFor(o, actor, n = 1) {
   return Number(n) > 1 ? reminderDraftFor(o, actor) : followUpDraftFor(o, actor);
 }
 
-/* WHAT MAY BE DRAFTED NEXT for one opportunity: the initial ask, the one follow-up, the one
-   reminder, or nothing. Pure. `o` carries the row plus follow_up_at and reminder_at (from their
-   communication_events rows) and current_reason (today's suppression for the phone, if any). The
-   count is the rule: after three messages in a season nothing is ever drafted again. */
+/* WHAT MAY BE DRAFTED NEXT for one opportunity: the initial ask, or nothing. Pure. `o` carries the row and
+   current_reason (today's suppression for the phone, if any). ONE TEXT, THEN DONE (OWNER 2026-11-03, Lyle): once the
+   ask is sent nothing is ever drafted again this season, never a FOLLOW_UP and never a REMINDER. A reply, an order or a
+   suppression still says so first (the why is the honest one); otherwise the why is ONE_TEXT_ONLY. */
 export function nextMessage(o, today, policy = POLICY) {
   if (!o.sent_at) {
     return o.state === 'ELIGIBLE' || o.state === 'APPROVED' ? { kind: 'INITIAL' } : { kind: null, why: o.state };
@@ -734,18 +738,7 @@ export function nextMessage(o, today, policy = POLICY) {
   if (o.current_reason && o.current_reason !== 'ASKED_THIS_SEASON') return { kind: null, why: o.current_reason };
   const sentOn = businessDate(Date.parse(o.sent_at));
   if (seasonOf(sentOn) !== seasonOf(today)) return { kind: null, why: 'SEASON_OVER' };
-  /* EVERY WEEK UNTIL THEY ANSWER (owner 2026-10-31): seven days after the last reorder text of any kind, at the next good
-     time. NOT NOW on a follow-up moves it to the next good time after that day, never sooner than the seven days. */
-  const lastIso = [o.last_text_at, o.reminder_at, o.follow_up_at, o.sent_at].filter(Boolean).sort().pop();
-  const last = businessDate(Date.parse(lastIso));
-  const due = addDays(last, policy.follow_up_every_days);
-  const nn = /^NOT_NOW:(\d{4}-\d{2}-\d{2})$/.exec(String(o.blocker || ''));
-  const from = nn && addDays(nn[1], 1) > due ? addDays(nn[1], 1) : due;
-  const slot = bestSlot(from);
-  if (seasonOf(slot.date) !== seasonOf(sentOn)) return { kind: null, why: 'SEASON_OVER' };
-  const number = Number(o.follow_ups_sent || 0) + 1;
-  if (today < slot.date) return { kind: null, why: 'NOT_YET', opens_on: slot.date, best: slot, number, due_on: due };
-  return { kind: 'FOLLOW_UP', opens_on: slot.date, closes_on: null, best: slot, number, due_on: due };
+  return { kind: null, why: 'ONE_TEXT_ONLY', max_messages_per_season: policy.max_messages_per_season };
 }
 
 /* Rows a person has not acted on yet. HOLD is an ELIGIBLE row the owner parked (blocker). */

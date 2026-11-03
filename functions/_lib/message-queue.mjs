@@ -12,8 +12,8 @@
  *   ACK / DAY_BEFORE / DAY_BEFORE_UPDATE   messages.mjs customerMessagesDue (route, snapshot)
  *   FOLLOW_UP / REVIEW_REQUEST / THANK_YOU customer-follow-up.mjs followUpQueue (the day-after: one item
  *                                          per delivery, always its single next step)
- *   REORDER / REORDER_FOLLOW_UP            repeat-revenue.js reorderView (reorder_opportunities); a
- *                                          REORDER_FOLLOW_UP with reorder_touch REMINDER is the third text
+ *   REORDER                                repeat-revenue.js reorderView (reorder_opportunities). No
+ *                                          REORDER_FOLLOW_UP since OWNER 2026-11-03 (one text, then done)
  *   WAITING ON APPROVED PLAN               orders due tomorrow (and the next days) with no approved stop
  *   SENT / SKIPPED                         communication_events (and reorder_opportunities.state)
  *   SUPPRESSED                             contact_consent_events (STOP, wrong number, not interested)
@@ -280,9 +280,9 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   if (rr && !rr.error) {
     /* TODAY'S BATCH (owner change 9): the server ranks and marks in_batch; a row outside today's
        batch is kept apart (reorders_rest, behind SHOW THE REST) so it never counts as owed today. */
+    /* NO REORDER FOLLOW-UPS (OWNER 2026-11-03, Lyle: one text, then done). reorderView's follow_ups is always empty now,
+       so this loop adds nothing; it stays only so an old row shape reads the same. It was the weekly follow-up (10/31). */
     for (const o of rr.follow_ups || []) {
-      /* ONE FOLLOW-UP A WEEK UNTIL THEY ANSWER (owner 2026-10-31): due from its good time (Saturday 9-11 AM, else Tuesday
-         or Thursday 5-7 PM), each week's its own key so an edit to one week's words never carries into the next. */
       const dueDate = String(o.opens_on || today).slice(0, 10);
       const n = Number(o.number || 1);
       rrItems.push({
@@ -411,7 +411,8 @@ function reorderFacts(o) {
 /* WHEN TO SEND THEM (coordinator 10/31, the hint on Lyle's Reorder texts): the best hours, said once. The app's own
    quiet hours (quiet-hours.mjs, before 8:00 AM or after 8:30 PM) still decide whether Text is offered at all. */
 export const REORDER_TIMING = { best: 'Best times: Saturday 9 to 11 AM, or Tuesday and Thursday 5 to 7 PM.',
-  follow_ups: 'If they do not answer, a follow-up comes up once a week at a good time until they do.',
+  /* OWNER 2026-11-03 (Lyle): one text per customer, then done. Said once on the card, so nobody waits for a follow-up. */
+  follow_ups: 'One text each. There is no follow-up text.',
   slots: [{ day: 6, from: '09:00', to: '11:00' }, { day: 2, from: '17:00', to: '19:00' }, { day: 4, from: '17:00', to: '19:00' }] };
 
 export function reorderRun(q) {

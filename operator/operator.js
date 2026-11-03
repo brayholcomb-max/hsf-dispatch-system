@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.162.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.163.0';
 
   var state = {
     screen: 'today',
@@ -8243,7 +8243,7 @@
      last purchase month and package, the suggested package (same as last), why they are eligible
      in words, and the drafted text. The owner taps APPROVE, SKIP or HOLD. Only an approved row
      shows COPY TEXT and I SENT IT: HSF sends nothing, Bray sends from his own phone. After the ask
-     there is at most ONE follow-up, 10 to 14 days later, only with no reply and no order. */
+     there is nothing more: ONE TEXT, THEN DONE (OWNER 2026-11-03, Lyle), so there is no follow-up row here. */
   function reorderRowHtml(o, mode) {
     var who = o.customer
       ? '<strong>' + esc(o.customer) + '</strong>'
@@ -8255,23 +8255,6 @@
         '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--sm" data-act="rr-release" data-id="' + esc(o.id) + '">RELEASE</button>' +
           '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-skip" data-id="' + esc(o.id) + '">SKIP</button>' +
-        '</div></div>';
-    }
-    if (mode === 'follow') {
-      return '<div class="rowcard" data-rr-follow="' + esc(o.id) + '">' + head +
-        '<p class="rowcard-meta">Asked ' + esc(bizDayOf(o.sent_at)) + ', no reply and no order yet. ' +
-          'One follow-up is allowed, until ' + esc(o.closes_on || '') + '. Then no more texts this season.</p>' +
-        (o.draft
-          ? '<p class="rr-draft" id="rrText_' + esc(o.id) + '" style="margin:8px 0;padding:10px;border-radius:8px;background:var(--paper-2,#f4f1ec);white-space:pre-wrap">' +
-              esc(o.draft) + '</p>' +
-            '<div class="rowcard-actions">' +
-              '<button type="button" class="btn btn--sm btn--primary" data-act="rr-copy" data-id="' + esc(o.id) + '">COPY TEXT</button>' +
-              '<button type="button" class="btn btn--sm" data-act="rr-follow-sent" data-id="' + esc(o.id) + '">I SENT THE FOLLOW-UP</button>' +
-            '</div>'
-          : '') +
-        '<div class="rowcard-actions">' +
-          '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-reply" data-id="' + esc(o.id) + '">THEY REPLIED</button>' +
-          '<button type="button" class="btn btn--sm btn--quiet" data-act="rr-stop" data-id="' + esc(o.id) + '">STOP TEXTING</button>' +
         '</div></div>';
     }
     var approved = o.state === 'APPROVED';
@@ -14951,7 +14934,6 @@
     if (act === 'rr-hold') return reorderAction(id, { action: 'HOLD' }, 'On hold');
     if (act === 'rr-release') return reorderAction(id, { action: 'RELEASE' }, 'Back in the queue');
     if (act === 'rr-sent') return reorderAction(id, { action: 'SENT' }, 'Marked sent');
-    if (act === 'rr-follow-sent') return reorderAction(id, { action: 'FOLLOW_UP_SENT' }, 'Follow-up marked sent. No more texts this season');
     if (act === 'rr-skip') return reorderAction(id, { action: 'SKIP' }, 'Skipped for this season');
     if (act === 'rr-stop') return reorderAction(id, { action: 'STOP' }, 'They will not be texted again');
     if (act === 'rr-reply') return openReorderReplySheet(id);

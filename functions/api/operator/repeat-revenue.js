@@ -6,33 +6,34 @@
  *   GET                         the owner's approval queue (ELIGIBLE and APPROVED rows, ranked,
  *                               with the customer as "Mr. <last name>", last purchase month,
  *                               package, suggested package, the reason in words and the draft),
- *                               rows on HOLD, follow-ups due, what is coming up, why others are not
- *                               asked, and the season's measurement (counts and reorder revenue)
+ *                               rows on HOLD, the customers texted and waiting on an answer, why
+ *                               others are not asked, and the season's measurement (counts and
+ *                               reorder revenue). follow_ups is always [] (one text, then done)
  *   GET ?view=measurement       the same measurement per opportunity (no names, no phones)
  *   POST { id, action }         APPROVE | SKIP (reason?) | HOLD | RELEASE
  *                               SENT             the approved initial ask was sent by hand
- *                               FOLLOW_UP_SENT   this week's follow-up was sent by hand (owner 10/31: one a week until
- *                                                they answer; REMINDER_SENT, the old third text, records the same)
+ *                               FOLLOW_UP_SENT   REFUSED since OWNER 2026-11-03 (one text, then done): no follow-up
+ *                                                is ever offered, so none is recorded (REMINDER_SENT the same)
  *                               REPLY (text, answer) | STOP (text?) | NOT_THIS_YEAR
  *                               NOT_NOW          passed over for today only (reorder-easy-1): out of today's
  *                                                reorder texts, back tomorrow; nothing else about the row changes
  *   POST { phone, action: 'STOP', text? }   record an opt-out for any number
  *
- * CADENCE (owner 2026-10-31, reorder-easy-1): one initial ask, then ONE FOLLOW-UP A WEEK at a good time (Saturday 9-11 AM,
- * else Tuesday or Thursday 5-7 PM) until they answer, order, say no or stop, or the season ends. Never two reorder texts
- * inside seven days. The database holds one opportunity per phone and season and one message row per idempotency key
- * ('repeat:<id>', 'repeat:<id>:follow-up', 'repeat:<id>:follow-up:<n>'). The GET carries TODAY'S BATCH (owner change 9): every row has
- * in_batch, and `batch` says the owner's daily number, how many went today and how many wait. */
+ * CADENCE: ONE TEXT, THEN DONE (OWNER 2026-11-03, Lyle: "I just wanted to do one and then it's done"). One initial ask per
+ * customer per season and nothing after it: no weekly follow-up (10/31) and no friendly reminder (10/16). The database
+ * holds one opportunity per phone and season and one message row per idempotency key ('repeat:<id>'). The GET carries
+ * TODAY'S BATCH (owner change 9): every row has in_batch, and `batch` says the owner's daily number, how many went today
+ * and how many wait. */
 
 import { handler, ok, badRequest, notFound, readJson, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, dollarStringFromCents, audit } from '../../_lib/db.mjs';
-import { businessToday, businessDate, daysBetween as businessDaysBetween } from '../../_lib/business-date.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 import { normalizePhone } from '../../_lib/canonical.mjs';
 import {
-  derive, rank, draftFor, weeklyDraftFor, touchFacts, withTouchFacts, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
+  derive, rank, draftFor, touchFacts, withTouchFacts, nextMessage, whyWords, reasonWords, reorderGreeting, packageWords,
   suggestedPackage, lastPurchaseMonth, lastOrderMonth, metrics, measurement, funnelOf, seasonOf, optOutFrom, POLICY, HOLD,
-  FOLLOW_UP_KEY, batchOf, readBatchSize, textedToday, notNowMark, notNowToday
+  batchOf, readBatchSize, textedToday, notNowMark, notNowToday
 } from '../../_lib/repeat-revenue.mjs';
 import { loadTitleBook, titleForPerson } from '../../_lib/title-carryover.mjs';
 
@@ -136,41 +137,32 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
   const live = rows.filter((r) => r.state === 'ELIGIBLE' || r.state === 'APPROVED');
   const asks = rank(live.filter((r) => r.blocker !== HOLD && offered(r)).map(item));
   const held = rank(live.filter((r) => r.blocker === HOLD).map(item));
+  /* ONE TEXT, THEN DONE (OWNER 2026-11-03, Lyle): a texted customer is never offered another reorder text this season, so
+     there are no follow-up or reminder rows (nextMessage() drafts nothing after the ask). follow_ups stays in the
+     response, always empty, for any client that still reads it. */
   const touches = [];
   const waitingList = [];
   let waiting = 0;
   for (const r of rows.filter((x) => x.state === 'SENT_MANUALLY')) {
-    const next = nextMessage(r, today);
-    if (next.kind === 'FOLLOW_UP' && offered(r)) {
-      const d = weeklyDraftFor(r, actor, next.number), g = reorderGreeting(r);
-      touches.push({ id: r.id, touch: 'FOLLOW_UP', number: next.number, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
-        phone_key: r.phone_key, anchor_order_id: r.anchor_order_id || null, trigger_model: r.trigger_model,
-        sent_at: r.sent_at, sent_by: r.sent_by || null, follow_up_at: r.follow_up_at || null, last_text_at: r.last_text_at || r.sent_at,
-        opens_on: next.opens_on || null, closes_on: next.closes_on, best: next.best || null,
-        last_purchase_month: lastPurchaseMonth(r), last_order_month: lastOrderMonth(r), package: packageWords(r.last_package),
-        last_order_date: r.last_order_date || r.last_paid_date || null, ordered_this_season: !!r.ordered_this_season,
-      canceled_this_season: !!r.canceled_this_season,
-        draft: d.ok ? d.text : null, blocker: d.ok ? null : d.words });
-    } else if (!r.response && !r.converted_order_id) {
-      waiting++;
-      /* TEXTED, NO ANSWER RECORDED (reorder-easy-1, audit 10/31: customers who answered "no" or "not this year" were never
-         recorded). Lyle records the answer from Reorder texts; a recorded answer ends the texts for the season. */
-      const g = reorderGreeting(r);
-      waitingList.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
-        anchor_order_id: r.anchor_order_id || null, sent_at: r.sent_at, follow_up_at: r.follow_up_at || null,
-        reminder_at: r.reminder_at || null, last_text_at: r.last_text_at || r.sent_at, ordered_this_season: !!r.ordered_this_season,
-        next_follow_up: next.why === 'NOT_YET' && next.best ? next.best : null });
-    }
+    if (r.response || r.converted_order_id) continue;
+    waiting++;
+    /* TEXTED, NO ANSWER RECORDED (reorder-easy-1, audit 10/31: customers who answered "no" or "not this year" were never
+       recorded). Lyle records the answer from Reorder texts when they do answer; nothing more is sent either way. */
+    const g = reorderGreeting(r);
+    waitingList.push({ id: r.id, customer: g ? g.who : null, customer_name: r.customer_name, phone: r.phone,
+      anchor_order_id: r.anchor_order_id || null, sent_at: r.sent_at, follow_up_at: r.follow_up_at || null,
+      reminder_at: r.reminder_at || null, last_text_at: r.last_text_at || r.sent_at, ordered_this_season: !!r.ordered_this_season,
+      next_follow_up: null });
   }
-  /* TODAY'S BATCH: due follow-ups and reminders first, then the best new asks, up to the owner's
-     daily number less every reorder text already marked sent today. The rest wait behind MORE. */
+  /* TODAY'S BATCH: the best new asks, up to the owner's daily number less every reorder text already marked sent today.
+     The rest wait behind MORE. */
   const batch = batchOf(touches, asks, size, texted.reorder_sent);
   const suppressed = {};
   for (const j of judged) if (j.state === 'SUPPRESSED') suppressed[j.suppress_reason] = (suppressed[j.suppress_reason] || 0) + 1;
   const later = (r) => notNowToday(r, today) && !texted.phones.has(r.phone_key);
-  const notNow = live.filter((r) => r.blocker !== HOLD && later(r)).length + rows.filter((r) => r.state === 'SENT_MANUALLY' && later(r)).length;
-  const textedOut = live.filter((r) => r.blocker !== HOLD && !offered(r)).length +
-    rows.filter((r) => r.state === 'SENT_MANUALLY' && !offered(r)).length - notNow;
+  /* Only rows that could have been offered today count here: a texted customer is never offered again (one text). */
+  const notNow = live.filter((r) => r.blocker !== HOLD && later(r)).length;
+  const textedOut = live.filter((r) => r.blocker !== HOLD && !offered(r)).length - notNow;
   if (textedOut) suppressed.TEXTED_TODAY = textedOut;
   if (notNow) suppressed.NOT_NOW_TODAY = notNow;
   return {
@@ -183,8 +175,7 @@ export async function reorderView(db, actor, today, { withMetrics = true } = {})
     contacts: judged.length,
     metrics: withMetrics ? await metrics(db, season) : null,
     policy: { timing: POLICY.timing_mode, offer: POLICY.offer, approval: 'OWNER APPROVES EACH DRAFT',
-      cadence: 'one ask, then one follow-up every ' + POLICY.follow_up_every_days +
-        ' days at a good time (Saturday 9-11 AM, else Tuesday or Thursday 5-7 PM) until they answer, order or stop, this season',
+      cadence: 'one text per customer this season, then done: no follow-up and no reminder (owner 2026-11-03)',
       sending: 'MANUAL: nothing is sent by HSF' }
   };
 }
@@ -241,14 +232,10 @@ export const onRequestPost = handler(async (context) => {
   }
   /* NOT NOW (reorder-easy-1, Lyle's Reorder texts): passed over for today. Nothing is sent and nothing about the row
      changes but the mark, which names the day, so tomorrow it is offered again by itself. A row that is not waiting on a
-     text (sent with nothing due, skipped, suppressed) has nothing to pass over. */
+     text (sent, skipped, suppressed) has nothing to pass over: once the ask is sent nothing more is ever due (one text,
+     OWNER 2026-11-03). */
   if (action === 'NOT_NOW') {
-    const judged = row.sent_at ? await derive(db, today) : null;
-    const j = judged && judged.find((x) => x.phone_key === row.phone_key);
-    const due = row.sent_at
-      ? ['FOLLOW_UP', 'REMINDER'].includes(nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today).kind)
-      : unsent;
-    if (!due) return badRequest('This one is ' + words(row.state) + ', not waiting for a text.');
+    if (!unsent) return badRequest('This one is ' + words(row.state) + ', not waiting for a text.');
     if (row.blocker === HOLD) return badRequest('This one is on hold. Release it first.');
     if (notNowToday(row, today)) return ok({ id: row.id, already: true, note: 'Already passed over for today.' });
     await db.prepare(`UPDATE reorder_opportunities SET blocker = ?, updated_at = ? WHERE id = ?`).bind(notNowMark(today), ts, row.id).run();
@@ -294,35 +281,17 @@ export const onRequestPost = handler(async (context) => {
     return ok({ id: row.id, sent: true, note: 'Marked sent. If they order in the next 45 days it counts as a reorder.' });
   }
 
-  /* THIS WEEK'S FOLLOW-UP (owner 2026-10-31): one a week until they answer. REMINDER_SENT (the 10/16 third text) is the
-     same thing now. Its own key per follow-up, so a double tap records one, and never two inside seven days. */
+  /* NO FOLLOW-UP, NO REMINDER (OWNER 2026-11-03, Lyle: "do not want to send the ones that say 'just following up on my
+     earlier text'"). One text per customer per season, then done: nextMessage() never offers a follow-up, so recording one
+     is refused like any other text that is not due, and nothing is written. */
   if (action === 'FOLLOW_UP_SENT' || action === 'REMINDER_SENT') {
     const judged = await derive(db, today);
     const j = judged.find((x) => x.phone_key === row.phone_key);
     const next = nextMessage({ ...row, current_reason: j && j.state === 'SUPPRESSED' ? j.suppress_reason : null }, today);
-    if (next.kind !== 'FOLLOW_UP') {
-      const lastDay = row.last_text_at ? businessDate(Date.parse(row.last_text_at)) : null;
-      /* A second tap (even across midnight) inside the week of a follow-up: already recorded, nothing more. */
-      if (next.why === 'NOT_YET' && Number(row.follow_ups_sent || 0) > 0 && lastDay && businessDaysBetween(lastDay, today) < POLICY.follow_up_every_days) {
-        return ok({ id: row.id, already: true, note: 'This week\'s follow-up is already recorded.' });
-      }
-      const why = { NOT_YET: 'The next follow-up is ' + (next.best ? next.best.words : next.opens_on) + '. Never two reorder texts inside a week.',
-        REPLIED: 'They already answered.', ORDERED: 'They already ordered.', SEASON_OVER: 'The season is over; no more texts.' };
-      return badRequest(why[next.why] || 'No follow-up for this one (' + words(next.why) + ').');
-    }
-    const d = weeklyDraftFor(row, actor, next.number);
-    if (!d.ok) return badRequest(d.words);
-    const commId = newId('com');
-    const res = await db.prepare(`INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status,
-                    occurred_at, created_at, idempotency_key)
-                  VALUES (?, ?, 'REORDER_FOLLOW_UP_SENT', 'SMS', ?, 'OPERATOR', ?, 'SENT', ?, ?, ?)
-                  ON CONFLICT DO NOTHING`)
-      .bind(commId, row.anchor_order_id, String(body.text || d.text), who, ts, ts, FOLLOW_UP_KEY(row.id, next.number)).run();
-    if (!(res.meta && res.meta.changes)) return ok({ id: row.id, already: true, note: 'This week\'s follow-up is already recorded.' });
-    await db.prepare(`UPDATE reorder_opportunities SET updated_at = ? WHERE id = ?`).bind(ts, row.id).run();
-    await note(row.id, 'REORDER_FOLLOW_UP_SENT', null, { sent_at: ts, comm_id: commId, number: next.number });
-    return ok({ id: row.id, follow_up_sent: true, number: next.number,
-      note: 'Follow-up marked sent. The next one comes up in a week if they do not answer.' });
+    const why = { ONE_TEXT_ONLY: 'One reorder text per customer this season, then done. No follow-up is sent.',
+      REPLIED: 'They already answered.', ORDERED: 'They already ordered.', SEASON_OVER: 'The season is over; no more texts.' };
+    return badRequest(why[next.why] || (next.kind === 'INITIAL' ? 'This one has not been asked yet; there is no follow-up.'
+      : 'No follow-up for this one (' + words(next.why) + ').'));
   }
 
   if (action === 'NOT_THIS_YEAR') {

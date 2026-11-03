@@ -11,8 +11,8 @@
  *                     unpaid, canceled and free evidence never qualify; every suppression still
  *                     blocks a linked customer; an app-paid + linked customer is ONE opportunity
  *   APPROVAL          APPROVE / SKIP / HOLD / RELEASE; I SENT IT only after APPROVE
- *   CADENCE           one ask, then one follow-up a week at a good time until they answer (owner 2026-10-31);
- *                     a third message can never be drafted or recorded
+ *   CADENCE           one text, then done (OWNER 2026-11-03, Lyle): one ask per customer per season and
+ *                     nothing after it; a follow-up or reminder can never be drafted, offered or recorded
  *   MEASUREMENT       eligible, approved, sent, replied, ordered, delivered, paid and reorder revenue
  *                     per opportunity (no names, no phones) and in aggregate on the GET
  *
@@ -137,25 +137,22 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   eq('  surname_missing, no title: the first name', salutationFor({ name_from: 'IDENTITY', customer_name: 'Wren Other', surname_missing: 1 }).salutation, 'Wren');
 }
 
-console.log('\n== cadence: one ask, then one follow-up a week at a good time until they answer (owner 2026-10-31, pure) ==');
+console.log('\n== cadence: one text, then done (owner 2026-11-03, Lyle, pure) ==');
 {
   const base = { state: 'SENT_MANUALLY', sent_at: '2033-10-20T15:00:00.000Z', follow_up_at: null, response: null, converted_order_id: null };
   eq('unsent and eligible: the initial ask', nextMessage({ state: 'ELIGIBLE' }, '2033-10-20').kind, 'INITIAL');
-  /* Asked Thursday 10/20: a week is Thursday 10/27; the good time is Saturday 10/29, 9 to 11 AM. */
-  eq('inside the week, and before the good time: nothing', ['2033-10-25', '2033-10-28'].map((d) => nextMessage(base, d).why), ['NOT_YET', 'NOT_YET']);
-  eq('at the good time: follow-up 1', [nextMessage(base, '2033-10-29').kind, nextMessage(base, '2033-10-29').number, nextMessage(base, '2033-10-29').best.words],
-    ['FOLLOW_UP', 1, 'Saturday, Oct 29, 9 to 11 AM']);
-  eq('  and it stays due until it is sent (no window closes)', nextMessage(base, '2033-11-20').kind, 'FOLLOW_UP');
-  eq('they replied: no follow-up', nextMessage({ ...base, response: 'OTHER' }, '2033-10-31').why, 'REPLIED');
-  eq('they ordered: no follow-up', nextMessage({ ...base, converted_order_id: 'ord_x' }, '2033-10-31').why, 'ORDERED');
-  eq('an order is open for them: no follow-up', nextMessage({ ...base, current_reason: 'HAS_OPEN_ORDER' }, '2033-10-31').why, 'HAS_OPEN_ORDER');
+  eq('  approved: still the initial ask', nextMessage({ state: 'APPROVED' }, '2033-10-20').kind, 'INITIAL');
+  /* Asked Thursday 10/20. 10/29 and 11/8 were the old weekly follow-up days; nothing is ever due now. */
+  const days = ['2033-10-25', '2033-10-28', '2033-10-29', '2033-11-08', '2033-11-20', '2034-03-01'];
+  eq('after the ask, nothing, any day of the season: ONE_TEXT_ONLY', days.map((d) => [nextMessage(base, d).kind, nextMessage(base, d).why]),
+    days.map(() => [null, 'ONE_TEXT_ONLY']));
+  eq('they replied: nothing', nextMessage({ ...base, response: 'OTHER' }, '2033-10-31').why, 'REPLIED');
+  eq('they ordered: nothing', nextMessage({ ...base, converted_order_id: 'ord_x' }, '2033-10-31').why, 'ORDERED');
+  eq('an order is open for them: nothing', nextMessage({ ...base, current_reason: 'HAS_OPEN_ORDER' }, '2033-10-31').why, 'HAS_OPEN_ORDER');
   const one = { ...base, follow_up_at: '2033-10-31T15:00:00.000Z', follow_ups_sent: 1 };
-  eq('a follow-up on Monday 10/31: the next one Tuesday 11/8, 5 to 7 PM, never inside the week',
-    [nextMessage(one, '2033-10-31').why, nextMessage(one, '2033-11-07').why, nextMessage(one, '2033-11-08').kind, nextMessage(one, '2033-11-08').number],
-    ['NOT_YET', 'NOT_YET', 'FOLLOW_UP', 2]);
   const two = { ...one, last_text_at: '2033-11-14T15:00:00.000Z', follow_ups_sent: 2 };
-  eq('and a week after that, a third (until they answer)', [nextMessage(two, '2033-11-20').why, nextMessage(two, '2033-11-22').number], ['NOT_YET', 3]);
-  eq('the policy: every 7 days, no fixed count', [POLICY.follow_up_every_days, POLICY.max_messages_per_season], [7, null]);
+  eq('a follow-up recorded before 11/3 starts nothing either', [nextMessage(one, '2033-11-08').kind, nextMessage(two, '2033-11-22').kind], [null, null]);
+  eq('the policy: one text a season, no follow-ups, no weekly interval', [POLICY.max_messages_per_season, POLICY.follow_ups, POLICY.follow_up_every_days], [1, 'NONE', undefined]);
 }
 
 console.log('\n== one phone is one contact, however it bought (pure) ==');
@@ -203,9 +200,9 @@ console.log('\n== timing (owner 2026-10-05): due 14 days before the anniversary 
   eq('  money owed', judge(owed, '2033-10-08')[0].suppress_reason, 'BALANCE_OWED');
   const out = P({ orders: [app('o8', '(970) 555-0206', '2032-10-20', '2032-10-23')], consent: [{ phone_key: '9705550206', action: 'OPT_OUT' }] });
   eq('  opted out', judge(out, '2033-10-08')[0].suppress_reason, 'OPTED_OUT');
-  eq('  never two texts inside a week', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z', follow_up_at: '2033-10-19T15:00:00Z', reminder_at: '2033-11-03T15:00:00Z', follow_ups_sent: 2 }, '2033-11-05').why, 'NOT_YET');
-  eq('  the first follow-up opens a week after the ask (Saturday 10/8 -> Saturday 10/15)', [nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-14').why,
-    nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-15').kind], ['NOT_YET', 'FOLLOW_UP']);
+  eq('  once asked, never a second text (one text, then done)', nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z', follow_up_at: '2033-10-19T15:00:00Z', reminder_at: '2033-11-03T15:00:00Z', follow_ups_sent: 2 }, '2033-11-05').why, 'ONE_TEXT_ONLY');
+  eq('  no follow-up a week after the ask (Saturday 10/8 -> Saturday 10/15 was the old rule)', [nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-14').kind,
+    nextMessage({ state: 'SENT_MANUALLY', sent_at: '2033-10-08T15:00:00Z' }, '2033-10-15').kind], [null, null]);
 }
 
 console.log('\n== delivered this season (reorder-season-1, owner 2026-10-27): never "it has been a little while" (pure) ==');
@@ -506,71 +503,60 @@ const again = await act(a.id, 'SENT');
 eq('a second tap is not a second send', [again.data.already, sentCount()], [true, s0 + 1]);
 ok('  and they leave the queue', !find(await queue(), A));
 
-console.log('\n== cadence: the first follow-up a week later, at a good time ==');
+console.log('\n== cadence: one text, then done (owner 2026-11-03, Lyle) ==');
 const lf = find(q1, LN('follow'));
 await act(lf.id, 'APPROVE');
 await act(lf.id, 'SENT');
 const s1 = sentCount();
 /* The ask was sent on 2033-10-20 (the fixture season), not today. */
 sql(`UPDATE reorder_opportunities SET sent_at = '2033-10-20T15:00:00.000Z' WHERE id = ${lit(lf.id)}`);
-const msgs = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key IN ('repeat:${lf.id}', 'repeat:${lf.id}:follow-up')`));
-ok('5 days later: no follow-up offered', !((await queue('2033-10-25')).follow_ups || []).some((o) => o.id === lf.id));
-eq('  and none can be recorded', [(await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-25')).status, sentCount()], [400, s1]);
-const q10 = await queue('2033-10-31');
-const fu = (q10.follow_ups || []).find((o) => o.id === lf.id);
-ok('Monday 10/31 (due since Saturday 10/29), no reply, no order: the follow-up is drafted', !!fu && /^Hi Lee, this is .*High School Firewood\. Just following up/.test(fu.draft), fu);
-ok('  it is not a new opportunity and not back in the approval queue', !find(q10, LN('follow')) && rowsFor(36) === 1);
-const fs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-31');
-eq('I SENT THE FOLLOW-UP records it', [fs1.data.follow_up_sent, msgs()], [true, 2]);
-/* The follow-up was sent on 2033-10-31 (the fixture season). */
-sql(`UPDATE communication_events SET occurred_at = '2033-10-31T15:00:00.000Z' WHERE idempotency_key = 'repeat:${lf.id}:follow-up'`);
-const fs2 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-11-01');
-eq('a second follow-up tap records nothing', [fs2.data.already, msgs()], [true, 2]);
-const s3 = await act(lf.id, 'SENT', {}, '2033-11-01');
-eq('  nor does another I SENT IT', [s3.data.already, msgs()], [true, 2]);
-for (const d of ['2033-11-01', '2033-11-03', '2033-11-07']) {
-  const q = await queue(d);
-  ok('nothing inside the week, on ' + d, !(q.follow_ups || []).some((o) => o.id === lf.id) && !(q.opportunities || []).some((o) => o.id === lf.id) &&
-    !(q.on_hold || []).some((o) => o.id === lf.id));
-}
-eq('  one opportunity for the phone this season, two messages so far', [rowsFor(36), msgs()], [1, 2]);
-
-console.log('\n== owner 2026-10-31: a follow-up every week until they answer ==');
 const allMsgs = () => Number(sql(`SELECT COUNT(*) FROM communication_events WHERE idempotency_key = 'repeat:${lf.id}' OR idempotency_key LIKE 'repeat:${lf.id}:%'`));
-eq('Monday 11/7, a week after, before the good time: nothing can be recorded', (await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-11-07')).status, 400);
-const q14 = await queue('2033-11-08');
-const rm = (q14.follow_ups || []).find((o) => o.id === lf.id);
-ok('Tuesday 11/8, no reply, no order: follow-up 2, the friendly reminder words', !!rm && rm.touch === 'FOLLOW_UP' && rm.number === 2 &&
-  /^Hi Lee, this is .*High School Firewood\. Just a friendly reminder that it is firewood season and we usually run out, so I wanted to follow up with you\. You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(rm.draft), rm);
-ok('  and it is in today\'s batch', rm && rm.in_batch === true, rm);
-const rs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-11-08');
-eq('I SENT IT records follow-up 2', [rs1.data.follow_up_sent, rs1.data.number, allMsgs()], [true, 2, 3]);
-eq('  with its own key and type', sql(`SELECT type FROM communication_events WHERE idempotency_key = 'repeat:${lf.id}:follow-up:2'`), 'REORDER_FOLLOW_UP_SENT');
-sql(`UPDATE communication_events SET occurred_at = '2033-11-08T22:00:00.000Z' WHERE idempotency_key = 'repeat:${lf.id}:follow-up:2'`);
-const rs2 = await act(lf.id, 'REMINDER_SENT', {}, '2033-11-09');
-eq('a second tap the next day (the old REMINDER_SENT too) records nothing', [rs2.data.already, allMsgs()], [true, 3]);
-for (const d of ['2033-11-09', '2033-11-14']) {
+/* 10/29, 10/31 and 11/8 were the old weekly follow-up days. */
+for (const d of ['2033-10-25', '2033-10-29', '2033-10-31', '2033-11-08', '2033-11-15', '2033-12-20']) {
   const q = await queue(d);
-  ok('nothing inside the week, on ' + d, !(q.follow_ups || []).some((o) => o.id === lf.id) && !(q.opportunities || []).some((o) => o.id === lf.id));
+  ok('no follow-up offered on ' + d + ', and they are not back in the approval queue', !(q.follow_ups || []).some((o) => o.id === lf.id) &&
+    !(q.opportunities || []).some((o) => o.id === lf.id) && !(q.on_hold || []).some((o) => o.id === lf.id));
+  ok('  they wait on an answer, with no next follow-up (' + d + ')', ((q.waiting_list || []).find((w) => w.id === lf.id) || {}).next_follow_up === null);
 }
-ok('Tuesday 11/15, still no answer: follow-up 3', (((await queue('2033-11-15')).follow_ups || []).find((o) => o.id === lf.id) || {}).number === 3);
+eq('the GET\'s follow_ups is always empty now', (await queue('2033-10-31')).follow_ups, []);
+const fs1 = await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-10-31');
+eq('I SENT THE FOLLOW-UP is refused: none was offered, nothing is recorded', [fs1.status, fs1.data && fs1.data.error && fs1.data.error.message, sentCount(), allMsgs()],
+  [400, 'One reorder text per customer this season, then done. No follow-up is sent.', s1, 1]);
+const rs1 = await act(lf.id, 'REMINDER_SENT', {}, '2033-11-08');
+eq('  the old REMINDER_SENT the same', [rs1.status, allMsgs()], [400, 1]);
+eq('  NOT NOW on a texted customer has nothing to pass over', (await act(lf.id, 'NOT_NOW', {}, '2033-11-08')).status, 400);
+const s3 = await act(lf.id, 'SENT', {}, '2033-11-01');
+eq('  nor does another I SENT IT record a second text', [s3.data.already, allMsgs()], [true, 1]);
+eq('  one opportunity for the phone this season, one message', [rowsFor(36), allMsgs()], [1, 1]);
+let dup1 = '';
+try { sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
+           VALUES ('com_zz1_${stamp}', 'REORDER_ASK_SENT', 'SMS', 'x', 'OPERATOR', 'TEST', 'SENT', '2033-11-02', '2033-11-02', 'repeat:${lf.id}')`); }
+catch (e) { dup1 = String(e.stderr || e.message); }
+ok('  the database itself refuses a second ask row', /UNIQUE/.test(dup1), dup1);
+
+console.log('\n== follow-ups recorded before 11/3 stay history: counted, never continued ==');
+/* Two follow-ups recorded under the 10/31 weekly rule (placed by hand, as production has them), the second with the
+   friendly reminder words. They are measurement; they start nothing. */
+sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
+     VALUES ('com_zzh1_${stamp}', 'REORDER_FOLLOW_UP_SENT', 'SMS', 'Hi Lee, just following up', 'OPERATOR', 'OPERATOR', 'SENT', '2033-10-31T15:00:00.000Z', '2033-10-31T15:00:00.000Z', 'repeat:${lf.id}:follow-up'),
+            ('com_zzh2_${stamp}', 'REORDER_FOLLOW_UP_SENT', 'SMS', 'Hi Lee, just a friendly reminder', 'OPERATOR', 'OPERATOR', 'SENT', '2033-11-08T22:00:00.000Z', '2033-11-08T22:00:00.000Z', 'repeat:${lf.id}:follow-up:2')`);
+for (const d of ['2033-11-15', '2033-11-22']) {
+  const q = await queue(d);
+  ok('a week after the old follow-up 2, nothing on ' + d, !(q.follow_ups || []).some((o) => o.id === lf.id) && !(q.opportunities || []).some((o) => o.id === lf.id));
+}
+eq('  and follow-up 3 is refused', [(await act(lf.id, 'FOLLOW_UP_SENT', {}, '2033-11-15')).status, allMsgs()], [400, 3]);
 let dup4 = '';
 try { sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
            VALUES ('com_zz4_${stamp}', 'REORDER_FOLLOW_UP_SENT', 'SMS', 'x', 'OPERATOR', 'TEST', 'SENT', '2033-11-16', '2033-11-16', 'repeat:${lf.id}:follow-up:2')`); }
 catch (e) { dup4 = String(e.stderr || e.message); }
-ok('  the database itself refuses a second row for the same week', /UNIQUE/.test(dup4), dup4);
-eq('  one opportunity, three messages so far', [rowsFor(36), allMsgs()], [1, 3]);
-let dup = '';
-try { sql(`INSERT INTO communication_events (id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
-           VALUES ('com_zz3_${stamp}', 'REORDER_FOLLOW_UP_SENT', 'SMS', 'x', 'OPERATOR', 'TEST', 'SENT', '2033-11-02', '2033-11-02', 'repeat:${lf.id}:follow-up')`); }
-catch (e) { dup = String(e.stderr || e.message); }
-ok('  the database itself refuses a second follow-up row', /UNIQUE/.test(dup), dup);
+ok('  the database still refuses a second row for an old key', /UNIQUE/.test(dup4), dup4);
+eq('  one opportunity, three messages on record (the ask and two old follow-ups)', [rowsFor(36), allMsgs()], [1, 3]);
 
 const lp = find(q1, LN('lapse'));
 await act(lp.id, 'APPROVE');
 await act(lp.id, 'SENT');
 sql(`UPDATE reorder_opportunities SET sent_at = '2033-10-20T15:00:00.000Z' WHERE id = ${lit(lp.id)}`);
-ok('16 days later with no follow-up sent: still due (no window closes; owner 2026-10-31)', ((await queue('2033-11-05')).follow_ups || []).some((o) => o.id === lp.id));
+ok('16 days later: no follow-up (one text, then done)', !((await queue('2033-11-05')).follow_ups || []).some((o) => o.id === lp.id));
 await act(lp.id, 'REPLY', { text: 'we are all set for now', answer: 'OTHER' });
 ok('a customer who replied is never followed up', !((await queue('2033-10-31')).follow_ups || []).some((o) => o.id === lp.id));
 
@@ -597,7 +583,7 @@ eq('the asked-and-reordered customer: eligible, approved, sent, ordered, deliver
   ma && [!!ma.eligible_at, !!ma.approved_at, !!ma.sent_at, ma.messages_sent, ma.ordered, ma.converted_order_id, ma.delivered, ma.paid, ma.reorder_revenue_cents],
   [true, true, true, 1, true, re.data.order_id, true, true, reorderPrice]);
 const mf = (m.opportunities || []).find((o) => o.id === lf.id);
-eq('the customer followed up twice: three messages, no reply, no order', mf && [mf.messages_sent, !!mf.follow_up_at, mf.replied, mf.ordered], [3, true, false, false]);
+eq('the customer with two pre-11/3 follow-ups: three messages, no reply, no order', mf && [mf.messages_sent, !!mf.follow_up_at, mf.replied, mf.ordered], [3, true, false, false]);
 eq('  follow-up 2 (the friendly reminder words) counts as reminded, from its own record',
   mf && mf.reminder_at, sql(`SELECT occurred_at FROM communication_events WHERE idempotency_key = 'repeat:${lf.id}:follow-up:2'`));
 const ml = (m.opportunities || []).find((o) => o.id === lp.id);
@@ -624,7 +610,7 @@ eq('  the opportunity says why', sql(`SELECT state || '|' || suppress_reason FRO
 console.log('\n== STOP by number ==');
 const byPhone = await req('/api/operator/repeat-revenue', { body: { phone: phone(7), action: 'STOP' } });
 eq('a number can be opted out directly', byPhone.data.opted_out, true);
-eq('nothing in this whole suite was sent except three I SENT IT taps, one follow-up and one reminder', sentCount(), s0 + 5);
+eq('nothing in this whole suite was recorded except three I SENT IT taps (and two old follow-ups placed by hand as history)', sentCount(), s0 + 5);
 eq('the evidence tables were only read', sql(`SELECT COUNT(*) FROM purchase_evidence_links WHERE import_batch = '${BATCH}' AND updated_at != created_at`), '0');
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);
