@@ -12,7 +12,7 @@
  *   node tests/backend/delivery-fee-policy.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
-import { DEFAULT_POLICY, normalizePolicy, validatePolicyPatch, readPolicy, writePolicy, tripsFor, orderJe,
+import { DEFAULT_POLICY, normalizePolicy, validatePolicyPatch, readPolicy, writePolicy, tripsFor, tripsForLines, orderJe,
   recommendDeliveryFee, estimatedIncrementalCostCents, roundToNearest } from '../../functions/_lib/delivery-fee-policy.mjs';
 import { distanceQuote } from '../../functions/_lib/long-distance.mjs';
 import { getActiveStandards } from '../../functions/_lib/standards.mjs';
@@ -91,7 +91,8 @@ console.log('\n== 5. the repo\'s package to junior-equivalent rule gives the tri
   const je = (lines) => orderJe(lines, std);
   eq('Junior x1 is 1 trip', tripsFor(je([{ package: 'JUNIOR', quantity: 1 }])), 1);
   eq('Junior x2 is 2 trips', tripsFor(je([{ package: 'JUNIOR', quantity: 2 }])), 2);
-  eq('Senior is 3 Junior-size loads: 3 trips', tripsFor(je([{ package: 'SENIOR', quantity: 1 }])), 3);
+  eq('Senior is 3.1 Juniors in 3 deliveries: 3 trips (senior-3-1)', tripsForLines([{ package: 'SENIOR', quantity: 1 }], std), 3);
+  eq('  a Senior and a Junior are 4 trips', tripsForLines([{ package: 'SENIOR', quantity: 1 }, { package: 'JUNIOR', quantity: 1 }], std), 4);
   eq('Sophomore is one trip', tripsFor(je([{ package: 'SOPHOMORE', quantity: 1 }])), 1);
   eq('Freshman is one trip', tripsFor(je([{ package: 'FRESHMAN', quantity: 1 }])), 1);
   eq('Fill My Space, 275 pieces counted, is 2 trips', tripsFor(je([{ package: 'CUSTOM', quantity: 1, custom_pieces: 275 }])), 2);
@@ -184,7 +185,7 @@ console.log('\n== 9. Senior: free to 45; past 45 it is three trips and the packa
   eq('  the fee is $40 x 2.5 = $100', far.quote.surcharge_cents, 10000);
   const row = raw.prepare(`SELECT * FROM order_distance_quotes WHERE order_id = 'ord_sen' ORDER BY quote_version DESC LIMIT 1`).get();
   eq('  stored with its trips, junior-equivalents and the policy it was made under',
-    [row.expected_trips, row.order_je, row.policy_version, row.proposed_fee_cents], [3, 3, (await readPolicy(db)).policy_version, 10000]);
+    [row.expected_trips, row.order_je, row.policy_version, row.proposed_fee_cents], [3, 3.1, (await readPolicy(db)).policy_version, 10000]);
   ok('  the policy snapshot is on the quote', JSON.parse(row.policy_json).per_minute_cents === 200);
   const o0 = raw.prepare('SELECT amount_due_cents FROM orders WHERE id = ?').get('ord_sen');
   const dq = row;

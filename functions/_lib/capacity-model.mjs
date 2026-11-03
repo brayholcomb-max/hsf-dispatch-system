@@ -357,7 +357,8 @@ export function railBoxCuftTwoTier({ floor_length_in, between_wheelhouses_in,
 export const PHYSICAL_PACKAGE_JE = {
   JUNIOR: 1,
   SOPHOMORE: 1 / 3,
-  SENIOR: 3,
+  /* A little more than three Juniors (senior-3-1, owner 2026-11-02); pricing.js seniorJe() is the authority. */
+  SENIOR: 3.1,
   /* 20 of 210 at the standard in force when this was pinned. Kept as the
      arithmetic rather than a rounded decimal so the origin stays readable. */
   FRESHMAN: 20 / 210

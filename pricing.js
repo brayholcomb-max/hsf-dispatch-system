@@ -146,21 +146,31 @@
      It was derived as 3 × the Junior price, so a $295 Junior made every Senior $885 while the
      website and the owner sell it at $1,199 ("three loads held in your name through March").
      The price is now one constant and nothing about the Junior can move it. What a Senior IS
-     is three Junior-size deliveries: the customer owes the whole $1,199 once, at the first
+     is three deliveries of a little more than a Junior each (3.1 Juniors in all, below): the customer owes the whole $1,199 once, at the first
      load, and loads two and three are deliveries owed, never another charge (senior-loads.mjs
      on money-authority-3; until that ships, a later load is entered as a Junior with a $0 override).
      `packages` is still accepted so no caller has to change shape; it is ignored on purpose. */
   var SENIOR_PRICE_CENTS = 119900;
   var SENIOR_LOADS = 3;
+  /* A SENIOR IS A LITTLE MORE THAN THREE JUNIORS (senior-3-1, owner 2026-11-02: "senior should be
+     3.1 juniors"). Its size is 3.1 Junior-equivalents of truck, brought in SENIOR_LOADS deliveries,
+     so each delivery is a little more than a Junior (3.1 / 3). The size is data: a standards
+     revision may carry packages.SENIOR_JE (saveStandards' senior_junior_equivalents); a revision
+     without it, and every caller that passes no packages, gets the owner's 3.1. */
+  var SENIOR_JUNIOR_EQUIVALENTS = 3.1;
+  function seniorJe(packages) {
+    var v = Number(packages && packages.SENIOR_JE);
+    return isFinite(v) && v >= 1 && v <= 6 ? v : SENIOR_JUNIOR_EQUIVALENTS;
+  }
   function seniorPriceCents(packages) {
     return SENIOR_PRICE_CENTS;
   }
-  /* Pieces across all three loads; one delivery is one Junior (seniorLoadCount). */
+  /* Pieces across all deliveries (3.1 Juniors of this wood); one delivery is seniorLoadCount. */
   function seniorTotalCount(packages) {
-    return SENIOR_LOADS * packages.JUNIOR.count;
+    return Math.round(seniorJe(packages) * packages.JUNIOR.count);
   }
   function seniorLoadCount(packages) {
-    return packages.JUNIOR.count;
+    return Math.round(seniorJe(packages) / SENIOR_LOADS * packages.JUNIOR.count);
   }
 
   /* TWO KINDS OF WOOD, ONE PRICE LIST (wood-type-1, owner 2026-10-24).
@@ -261,6 +271,8 @@
     betterValue: betterValue,
     SENIOR_PRICE_CENTS: SENIOR_PRICE_CENTS,
     SENIOR_LOADS: SENIOR_LOADS,
+    SENIOR_JUNIOR_EQUIVALENTS: SENIOR_JUNIOR_EQUIVALENTS,
+    seniorJe: seniorJe,
     seniorPriceCents: seniorPriceCents,
     seniorTotalCount: seniorTotalCount,
     seniorLoadCount: seniorLoadCount,

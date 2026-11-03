@@ -155,10 +155,12 @@ export function deriveStandards(std) {
     pkg('SOPHOMORE', p.SOPHOMORE.count, toCents(p.SOPHOMORE.price)),
     pkg('JUNIOR', p.JUNIOR.count, toCents(p.JUNIOR.price)),
     /* A fixed package price, never derived from the Junior (pricing-authority-1). The count is
-       the three Junior-size deliveries together; each delivery is one Junior. */
+       all the deliveries together: a little more than three Juniors (3.1, senior-3-1, owner
+       2026-11-02), brought in three deliveries of a little more than a Junior each. */
     { ...pkg('SENIOR', seniorCount, seniorPriceCents),
-      derived_from: 'Fixed package price · ' + Pricing.SENIOR_LOADS + ' Junior-size deliveries',
-      loads: Pricing.SENIOR_LOADS, load_count: Pricing.seniorLoadCount(p) }
+      derived_from: 'Fixed package price · ' + Pricing.seniorJe(p) + ' Juniors in ' + Pricing.SENIOR_LOADS + ' deliveries',
+      loads: Pricing.SENIOR_LOADS, load_count: Pricing.seniorLoadCount(p),
+      junior_equivalents: Pricing.seniorJe(p) }
   ];
 
   /* Custom-order pricing: the segment boundaries and per-piece rates move
@@ -232,6 +234,7 @@ export function deriveStandards(std) {
       dump_discount_percent: round2(std.dumpDiscount * 100),
       better_value_percent: Math.round(std.betterValueThreshold * 100),
       senior_sections: std.seniorSections,
+      senior_junior_equivalents: Pricing.seniorJe(p),
       recheck_tolerance_percent: Math.round(std.recheckTolerance * 100)
     },
     /* everything below is DERIVED — never entered, never stored */
@@ -240,6 +243,7 @@ export function deriveStandards(std) {
       senior: {
         sections: std.seniorSections,
         loads: Pricing.SENIOR_LOADS,
+        junior_equivalents: Pricing.seniorJe(p),
         load_count: Pricing.seniorLoadCount(p),
         price_fixed: true,
         total_count: seniorCount,
@@ -407,6 +411,14 @@ export async function saveStandards(db, input, actor) {
   const bvBp = Math.round(pct(input.better_value_percent, current.betterValueThreshold * 100) * 100);
   const recheckBp = Math.round(pct(input.recheck_tolerance_percent, current.recheckTolerance * 100) * 100);
   const sections = Math.round(pct(input.senior_sections, current.seniorSections));
+  /* THE SENIOR'S SIZE (senior-3-1): Junior-equivalents, one decimal, carried forward in the
+     packages like the counts. A revision that never set it reads the owner's 3.1 (pricing.js). */
+  if (input.senior_junior_equivalents !== undefined && input.senior_junior_equivalents !== null &&
+      input.senior_junior_equivalents !== '') {
+    const je = Math.round(Number(input.senior_junior_equivalents) * 10) / 10;
+    if (!isFinite(je) || je < 1 || je > 6) throw new Error('Senior size must be between 1 and 6 Juniors');
+    packages.SENIOR_JE = je;
+  }
 
   const nextRevRow = await db.prepare(`SELECT MAX(rev) AS m FROM standards_revisions`).first();
   const rev = Number((nextRevRow && nextRevRow.m) || 0) + 1;

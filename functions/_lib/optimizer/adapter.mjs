@@ -18,6 +18,7 @@
 import { planningCapacityOf } from '../trucks.mjs';
 import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
+import Pricing from '../../../pricing.js';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { forWood } from '../standards.mjs';
 import { commitmentInterval, finishLimit, MEASURES } from '../commitments.mjs';
@@ -177,7 +178,7 @@ export function defaultAssumptions(overrides = {}) {
      JUNIOR     1.000  physical, by definition
      SOPHOMORE  0.333  physical — one third of a Junior, which is what 70
                        against 210 has always meant in volume terms
-     SENIOR     3.000  physical — three Junior sections
+     SENIOR     3.100  physical — a little more than three Juniors (senior-3-1)
      FRESHMAN   piece-derived, because the SOP says the exact count controls
      CUSTOM     piece-derived, because the final count is the whole agreement
 
@@ -190,9 +191,10 @@ export function juniorEquivalent(pkg, standards, customPieces = null) {
   const key = String(pkg || '').toUpperCase();
 
   /* Physical packages first: their size is not a function of how the wood was
-     split, so the standards are not consulted at all. SENIOR still honours an
-     explicitly configured section count, which is a real business lever. */
-  if (key === 'SENIOR') return standards.seniorSections || PHYSICAL_PACKAGE_JE.SENIOR;
+     split, so the standards are not consulted at all. SENIOR honours the size a
+     revision carries (packages.SENIOR_JE), else the owner's 3.1 (senior-3-1). It no
+     longer reads seniorSections: that is how many deliveries, not how big. */
+  if (key === 'SENIOR') return Pricing.seniorJe(p);
   if (PHYSICAL_PACKAGE_JE[key] !== undefined) return PHYSICAL_PACKAGE_JE[key];
 
   /* Piece-derived packages: the count is the point, so it divides. */

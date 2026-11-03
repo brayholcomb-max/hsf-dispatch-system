@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.31.0';
+  var APP_BUILD = 'Driver build 4.32.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -294,7 +294,7 @@
       'Freshman ' + p.FRESHMAN.count + ' pc / $' + esc(money(p.FRESHMAN.price)) +
       ' · Sophomore ~' + p.SOPHOMORE.count + ' pc / $' + esc(money(p.SOPHOMORE.price)) +
       ' · Junior ~' + p.JUNIOR.count + ' pc / $' + esc(money(p.JUNIOR.price)) +
-      ' · Senior = 3 Junior loads (' + Pricing.seniorTotalCount(p) + ' pc / $' + esc(money(fromCents(seniorPriceCentsNow()))) + ')' +
+      ' · Senior = a little more than 3 Juniors in 3 deliveries (' + Pricing.seniorTotalCount(p) + ' pc / $' + esc(money(fromCents(seniorPriceCentsNow()))) + ')' +
       '</div>';
   }
 
@@ -3229,7 +3229,7 @@
             field('Junior pieces', textInput('settings.packages.JUNIOR.count', s.packages.JUNIOR.count, { type: 'number', inputmode: 'numeric' })) +
             field('Junior price $', textInput('settings.packages.JUNIOR.price', s.packages.JUNIOR.price, { inputmode: 'decimal' })) +
           '</div>' +
-          '<div class="note small"><strong>Senior is a fixed price:</strong> three Junior loads, never 3 × the Junior price — currently ' +
+          '<div class="note small"><strong>Senior is a fixed price:</strong> a little more than three Juniors in three deliveries, never 3 × the Junior price — currently ' +
             Pricing.seniorTotalCount(s.packages) + ' pieces / $' + esc(money(fromCents(seniorPriceCentsNow()))) + '.</div>' +
           '<div class="note note--info small">Stops already in progress keep the standard they started with; the driver is offered the update explicitly.</div>' +
         '</div>' +

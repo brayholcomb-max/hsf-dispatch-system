@@ -83,8 +83,8 @@ console.log('\n== mixed orders add up, because the wood does ==');
 
   /* And it goes through the SAME function the loading model uses, so the wood
      forecast and the truck packing can never disagree about a package. */
-  eq('a Senior is three Junior sections, as the trucks are told',
-     jeForOrder({ package: 'SENIOR', items: null }, STD), 3);
+  eq('a Senior is 3.1 Junior sections (senior-3-1), as the trucks are told',
+     jeForOrder({ package: 'SENIOR', items: null }, STD), 3.1);
 }
 
 /* ======================================================================

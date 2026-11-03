@@ -6,7 +6,7 @@
    re-exports every name here, so nothing that imported them from there changes. */
 import { getActiveStandards } from './standards.mjs';
 import { readItems } from './order-items.mjs';
-import { readPolicy, normalizePolicy, orderJe, tripsFor, recommendDeliveryFee } from './delivery-fee-policy.mjs';
+import { readPolicy, normalizePolicy, orderJe, tripsForLines, recommendDeliveryFee } from './delivery-fee-policy.mjs';
 
 /* HOW MANY TRUCK LOADS THIS ORDER IS, from its lines and the policy's trip capacity. Fails soft to
    one trip: a fee must never be withheld because a lookup failed. */
@@ -17,7 +17,7 @@ export async function tripsForOrder(db, order, policy) {
     const lines = items.length ? items
       : [{ package: order.package, quantity: 1, custom_pieces: order.custom_pieces }];
     const je = orderJe(lines, std);
-    return { je, trips: tripsFor(je, policy.trip_capacity_je) };
+    return { je, trips: tripsForLines(lines, std, policy.trip_capacity_je) };
   } catch { return { je: null, trips: 1 }; }
 }
 

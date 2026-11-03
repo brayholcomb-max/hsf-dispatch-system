@@ -40,8 +40,9 @@ const CURRENT = { FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, pr
 const CHANGED = { FRESHMAN: { count: 24, price: 49 }, SOPHOMORE: { count: 80, price: 129 }, JUNIOR: { count: 200, price: 305 } };
 eq('Senior at the $295 Junior is $1,199.00, not $885', Pricing.seniorPriceCents(CURRENT), 119900);
 eq('Senior at a $305 Junior is still $1,199.00', Pricing.seniorPriceCents(CHANGED), 119900);
-eq('Senior pieces across its three loads are still 3 x Junior', Pricing.seniorTotalCount(CURRENT), 630);
-eq('one Senior load is one Junior of wood', Pricing.seniorLoadCount(CURRENT), 210);
+/* senior-3-1 (owner 2026-11-02): a Senior is a little more than three Juniors, 3.1 of them, in three deliveries. */
+eq('Senior pieces across its three deliveries are 3.1 x Junior', Pricing.seniorTotalCount(CURRENT), 651);
+eq('one Senior delivery is a little more than a Junior of wood (3.1 / 3)', Pricing.seniorLoadCount(CURRENT), 217);
 eq('the constant is exported for the one that reads it', Pricing.SENIOR_PRICE_CENTS, 119900);
 
 console.log('\n== the Driver app holds no second formula ==');

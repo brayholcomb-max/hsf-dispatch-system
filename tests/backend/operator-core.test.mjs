@@ -111,7 +111,7 @@ let baseRev;
   eq('baseline holds the shipped Junior price', st.inputs.JUNIOR.price, 295);
 
   const senior = st.derived.senior;
-  eq('Senior count across its three loads is 3 × Junior', senior.total_count, 630);
+  eq('Senior count across its three deliveries is 3.1 × Junior (senior-3-1)', senior.total_count, 651);
   /* livefix-2: a fixed $1,199, never derived from the Junior price. */
   eq('Senior price is the fixed $1,199', senior.price_display, '1199.00');
   const soph = st.derived.packages.find((p) => p.key === 'SOPHOMORE');
@@ -144,7 +144,7 @@ let baseRev;
   const afterCustom20 = after.derived.custom_curve.find((c) => c.count === 24);
   ok('custom rate at the Freshman boundary changed with the count',
     !!afterCustom20 && afterCustom20.total_display === '39.00', afterCustom20);
-  ok('Senior stays 3 Junior loads and $1,199 (untouched by a Freshman change)', after.derived.senior.total_count === 630 && after.derived.senior.price_cents === 119900);
+  ok('Senior stays 3.1 Juniors and $1,199 (untouched by a Freshman change)', after.derived.senior.total_count === 651 && after.derived.senior.price_cents === 119900);
 }
 
 /* Change Sophomore + Junior counts and prices → Senior and custom must move. */
@@ -157,7 +157,7 @@ let newRev;
   eq('another revision created', save.status, 200);
   newRev = save.data.standards.rev;
   const st = save.data.standards;
-  eq('Senior count follows the new Junior count', st.derived.senior.total_count, 660);
+  eq('Senior count follows the new Junior count (3.1 x 220)', st.derived.senior.total_count, 682);
   /* livefix-2: Senior is a fixed $1,199; a new Junior price must NOT move it. */
   eq('Senior price does NOT follow the new Junior price', st.derived.senior.price_display, '1199.00');
   const jun = st.derived.packages.find((p) => p.key === 'JUNIOR');

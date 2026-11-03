@@ -307,8 +307,8 @@ const std = (jc) => ({ packages: { JUNIOR: { count: jc }, SOPHOMORE: { count: 70
                                    FRESHMAN: { count: 20 } } });
 eq('a Junior is one Junior at 210 pieces', juniorEquivalent('JUNIOR', std(210)), 1);
 eq('and still one Junior at 190', juniorEquivalent('JUNIOR', std(190)), 1);
-eq('a Senior is three Juniors', juniorEquivalent('SENIOR', std(210)), 3);
-eq('and still three at 190', juniorEquivalent('SENIOR', std(190)), 3);
+eq('a Senior is a little more than three Juniors (3.1, senior-3-1)', juniorEquivalent('SENIOR', std(210)), 3.1);
+eq('and still 3.1 at 190', juniorEquivalent('SENIOR', std(190)), 3.1);
 
 near('a Sophomore is a third of a Junior', juniorEquivalent('SOPHOMORE', std(210)), 1 / 3, 0.0001);
 eq('and does NOT change when the saw does — the SOP calls it a volume',

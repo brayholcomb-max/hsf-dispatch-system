@@ -8,7 +8,7 @@
  * PAST THE FREE LIMIT:
  *
  *     base  = max($20, $2 x (minutes - 45)), to the NEAREST $5     50 min $20, 60 $30, 70 $50, 90 $90
- *     trips = ceil(order junior-equivalents / trip capacity)        Senior 3, Sophomore 1, FMS by count
+ *     trips = ceil(order junior-equivalents / trip capacity)        Senior 3 (its deliveries), Sophomore 1, FMS by count
  *     fee   = base x (1 + 0.75 x (trips - 1)), to the NEAREST $5    $40 base: 1 trip $40, 2 $70, 3 $100
  *
  * There is no maximum distance. Past 90 minutes the figure is still shown, with "custom quote
@@ -31,6 +31,7 @@
  * labelled an estimate wherever it is shown. */
 
 import { juniorEquivalent } from './optimizer/adapter.mjs';
+import Pricing from '../../pricing.js';
 
 export const POLICY_KEY = 'delivery_fee_policy';
 
@@ -128,7 +129,7 @@ export function tripsFor(je, capacity = DEFAULT_POLICY.trip_capacity_je) {
 }
 
 /* Junior-equivalents of an order from its lines, by the repo's one package-to-JE rule
-   (optimizer/adapter.mjs juniorEquivalent): Senior 3, Junior 1, Sophomore 1/3, Freshman 20/210, and
+   (optimizer/adapter.mjs juniorEquivalent): Senior 3.1, Junior 1, Sophomore 1/3, Freshman 20/210, and
    a CUSTOM line (Fill My Space is one) by its piece count. `lines` are { package, quantity,
    custom_pieces }. */
 export function orderJe(lines, standards) {
@@ -139,6 +140,19 @@ export function orderJe(lines, standards) {
     je += q * juniorEquivalent(l.package, standards, l.custom_pieces);
   }
   return Math.round(je * 10000) / 10000;
+}
+
+/* TRIPS FROM AN ORDER'S LINES (senior-3-1). A Senior is a little more than three Juniors (3.1 JE) but it
+   is brought in Pricing.SENIOR_LOADS deliveries, never a fourth trip for the extra tenth: each Senior
+   line is that many trips, and everything else on the order is trips by its junior-equivalents as before. */
+export function tripsForLines(lines, standards, capacity = DEFAULT_POLICY.trip_capacity_je) {
+  const list = Array.isArray(lines) ? lines.filter((l) => l && l.package) : [];
+  const senior = list.filter((l) => String(l.package).toUpperCase() === 'SENIOR')
+    .reduce((n, l) => n + Math.max(1, Number(l.quantity) || 1), 0);
+  const rest = list.filter((l) => String(l.package).toUpperCase() !== 'SENIOR');
+  const seniorTrips = senior * Pricing.SENIOR_LOADS;
+  if (!rest.length) return Math.max(1, seniorTrips);
+  return seniorTrips + tripsFor(orderJe(rest, standards), capacity);
 }
 
 /* THE ESTIMATED INCREMENTAL COST, an Operator-side figure and an ESTIMATE: the driver's paid time
