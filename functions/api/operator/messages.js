@@ -71,7 +71,9 @@ export const onRequestGet = handler(async (context) => {
     reorders: (today) => reorderView(db, actor, today, { withMetrics: false })
   });
   const items = type === 'REORDER' ? q.items.filter((i) => i.type === 'REORDER' || i.type === 'REORDER_FOLLOW_UP')
-    : (dayAfterOnly ? q.items.filter((i) => DAY_AFTER_TYPES.has(i.type)) : q.items);
+    : (dayAfterOnly ? q.items.filter((i) => DAY_AFTER_TYPES.has(i.type))
+      /* senior-remaining-1: TODAY's Senior card lands on its rows. */
+      : (type === 'SENIOR_REMAINING' ? q.items.filter((i) => i.type === 'SENIOR_REMAINING') : q.items));
   return ok({ ...q, items, filtered_to: type || null, generated_at: new Date().toISOString(),
     sending: 'HSF sends nothing. Copy or TEXT, send it from your phone, then tap I SENT IT.',
     perf: perf() });

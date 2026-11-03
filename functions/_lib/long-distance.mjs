@@ -222,23 +222,28 @@ export function feePresentation({ state, feeCents = null, subtotalCents = null, 
   return { fee_line, total_line };
 }
 
-/* THE FIRST FEE TEXT SAYS THE DRIVE FROM OUR STORAGE, THEN ASKS ONE QUESTION (fee-text-1, OWNER RULE 2026-11-03).
+/* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
+export function feeSaid(c) {
+  return Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c);
+}
 
-   The owner saw customers measure the drive with our Google Business link, which shows a Cumming address. They
-   think they are close, so a fee looks wrong to them. The wood is stored in Ball Ground and the fee is measured from
-   there (BARN_ADDRESS above). So the FIRST text that raises a fee, wherever it is built, says:
+/* THE FEE SENTENCE, ONE COPY, IN LYLE'S WORDS WITH THE REAL DRIVE (operator-release-b-3; worded by fee-text-1,
+   OWNER/LYLE 2026-11-03).
 
-     Our firewood storage is in Ball Ground, which is about a 46-minute drive from your home. Delivery is free within
-     45 minutes, so there is a $20 long-distance fee and your total would be $315. Does that work for you? Thank you!
+   Customers measure the drive with our Google Business link, which shows a Cumming address, think they are close, and
+   a fee surprises them. The wood is stored in Ball Ground and the fee is measured from there (BARN_ADDRESS above), so
+   the sentence says how long the drive from there really is. A customer never reads "barn".
 
-   It asks ONLY "Does that work for you?" and ends "Thank you!". The day-before line and the cash line are left out:
-   they belong in the follow-up once the customer agrees (acknowledgment.mjs). A customer never reads "barn". The
-   approved texts that were sent (Ms. Jullingham, 11/3; the planned Mr. Brown first contact) are the wording. */
+     Your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free within
+     45 minutes, so delivery to you has a $20 long-distance delivery fee, and your total would be $315. Does that work
+     for you? Just reply YES and we will get you on the schedule.
+
+   The fee sheet's own text and the order confirmation that carries a fee (acknowledgment.mjs, "Second, your address
+   ...") both say it, word for word, so the two can never differ. `totalCents` is null when the wood has no price yet,
+   and then no total is said. `minutes` is the measured one-way road minutes (order_distance_quotes.road_minutes). */
 export const STORAGE_TOWN = 'Ball Ground';
-export const FEE_QUESTION = 'Does that work for you?';
-export const FEE_THANKS = 'Thank you!';
 
-/* THE DRIVE IN PLAIN WORDS, from the measured one-way road minutes (order_distance_quotes.road_minutes).
+/* THE DRIVE IN PLAIN WORDS, from the measured one-way road minutes.
      under an hour     the minute itself, rounded to a whole minute       46 -> "about a 46-minute drive"
      an hour           exactly 60 once rounded                           60 -> "about an hour's drive"
      past an hour      rounded to the NEAREST 5 minutes (2.5 rounds up)  79, 80 -> "about a 1 hour and 20 minute drive"
@@ -256,56 +261,40 @@ export function driveWords(minutes) {
   if (m === 60) return 'about an hour\'s drive';
   const h = Math.floor(m / 60), r = m % 60;
   if (!r) return 'about a ' + h + '-hour drive';
-  /* "a 2 hour and 5 minute drive": a measure in front of a noun stays singular, as in the owner's own text. */
+  /* "a 2 hour and 5 minute drive": a measure in front of a noun stays singular. */
   return 'about a ' + h + ' hour and ' + r + ' minute drive';
 }
 
-/* "Our firewood storage is in Ball Ground, which is about a 46-minute drive from your home." When the minutes are not
-   known (a fee is only ever offered on a measured drive, so this is a caller that passed none) it still says where the
-   wood is, and that the drive is past the free area. */
-export function storageSentence(minutes) {
-  const w = driveWords(minutes);
-  return 'Our firewood storage is in ' + STORAGE_TOWN + ', which is ' +
-    (w || 'more than a ' + FREE_MINUTES + '-minute drive') + ' from your home.';
-}
-
-/* Whole dollars read like a person wrote them ("$20", not "$20.00"); cents only when there are some. */
-export function feeSaid(c) {
-  return Math.round(Number(c)) % 100 === 0 ? '$' + Math.round(Number(c)) / 100 : money(c);
-}
-
-/* THE FEE SENTENCE, ONE COPY (operator-release-b-3, worded by fee-text-1). The confirmation that carries a fee and
-   the fee sheet's own text both say it, word for word, so a customer told the fee in the confirmation is told exactly
-   what the fee text would have told them. `totalCents` is null when the wood has no price yet, and then no total is
-   said. `minutes` is the measured one-way drive. It ends at the fee: the question and the thanks are added by the
-   caller (feeAskTail), so the confirmation and the fee text close the same way. */
 export function feeQuoteSentence({ feeCents, totalCents = null, minutes = null }) {
   if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
   const totalPart = totalCents === null || totalCents === undefined
-    ? '' : ' and your total would be ' + feeSaid(totalCents);
-  return storageSentence(minutes) + ' Delivery is free within ' + FREE_MINUTES + ' minutes, so there is a ' +
-    feeSaid(feeCents) + ' long-distance fee' + totalPart + '.';
+    ? '' : ', and your total would be ' + feeSaid(totalCents);
+  /* A fee is only offered on a measured drive; a caller that passed no minutes still says where the wood is and that
+     the drive is past the free area. */
+  const drive = driveWords(minutes) || 'more than a ' + FREE_MINUTES + '-minute drive';
+  return 'Your address is ' + drive + ' from where we store your firewood in ' + STORAGE_TOWN + '. ' +
+    'Delivery is free within ' + FREE_MINUTES + ' minutes, so delivery to you has a ' + feeSaid(feeCents) +
+    ' long-distance delivery fee' + totalPart + '. Does that work for you? Just reply YES and we will get you on the schedule.';
 }
-/* The one question and the thanks that end every first fee text. */
-export const feeAskTail = () => FEE_QUESTION + ' ' + FEE_THANKS;
-
-/* The fee sentence as it appears inside any text (the copy check strips it before looking for ruled-out words; it says
-   "work for you" on purpose). The older wording (before 11/3) is matched too, so a text saved or sent in it still reads
-   as the owner's own sentence. */
+/* The sentence as it appears inside any text (for the copy check and for "did the sent text carry the fee"). It may start
+   lower case ("Second, your address ..." in the confirmation). The older wordings still match, so a text saved or sent
+   in them reads as the owner's own sentence: "Because your address is more than a 45-minute drive from us, ..." (to
+   11/3) and the short 11/3 storage question ("Our firewood storage is in Ball Ground, which is ..."). */
 export const FEE_SENTENCE_RE = new RegExp(
-  '(?:Our firewood storage is in ' + STORAGE_TOWN + ', which is [^.!?]*? from your home\\. Delivery is free within \\d+ minutes, ' +
+  '(?:[Yy]our address is [^.!?]*? drive from where we store your firewood in ' + STORAGE_TOWN + '\\. ' +
+    'Delivery is free within \\d+ minutes, so delivery to you has a [^?]*\\? Just reply YES and we will get you on the schedule\\.' +
+  '|[Bb]ecause your address is more than a \\d+-minute drive from (?:us|our barn), [^?]*\\? Just reply YES and we will get you on the schedule\\.' +
+  '|Our firewood storage is in ' + STORAGE_TOWN + ', which is [^.!?]*? from your home\\. Delivery is free within \\d+ minutes, ' +
     'so there is a \\$[\\d,]+(?:\\.\\d{2})? long-distance fee(?: and your total would be \\$[\\d,]+(?:\\.\\d{2})?)?\\.' +
-    '(?: Does that work for you\\?)?' +
-  '|Because your address is more than a \\d+-minute drive from (?:us|our barn), [^?]*\\? Just reply YES and we will get you on the schedule\\.)');
+    '(?: Does that work for you\\?)?)');
 
-/* THE OLD UNADDRESSED SENTENCE, NOW THE SAME WORDS (fee-text-1). distance.js's decision sheet hands Bray a message to
-   copy (`customer_message`); it used to be a separate "Thanks for your order. Your address is more than a 45-minute
-   drive from us..." sentence. It is now the fee sentence above with the one question and the thanks, so every first
-   fee text says the drive from Ball Ground. Null without a fee or a total, as before. */
+/* THE DECISION SHEET'S MESSAGE (distance.js `customer_message`), unaddressed. It used to be a separate "Thanks for your
+   order. Your address is more than a 45-minute drive from us..." sentence; since fee-text-1 it is the fee sentence above,
+   so every door that raises a fee says the same words. Null without a fee or a total, as before. */
 export function customerMessage({ surchargeCents, totalCents, minutes = null }) {
   if (surchargeCents === null || surchargeCents === undefined ||
       totalCents === null || totalCents === undefined) return null;
-  return feeQuoteSentence({ feeCents: surchargeCents, totalCents, minutes }) + ' ' + feeAskTail();
+  return feeQuoteSentence({ feeCents: surchargeCents, totalCents, minutes });
 }
 
 /* THE SAME WORDS, ADDRESSED AND SIGNED (OS1, owner rule 2026-09-25). Greeted by the customerSalutation rule and
@@ -318,21 +307,20 @@ export function customerFeeText({ surchargeCents, totalCents, customerName, titl
   return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + body);
 }
 
-/* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1, worded by fee-text-1). The fee in it is the POLICY's figure (or
-   the quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
-   customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer reads "Hi Colin";
-   no usable name at all is LAST NAME NEEDED (null), never an invented one. `total` is null when the wood has no price
-   yet, and then the text says no total rather than inventing one. `minutes` is the measured drive from Ball Ground.
-
-     Hi Ms. Jullingham, this is <sender> with High School Firewood. Our firewood storage is in Ball Ground, which is about a
-     1 hour and 20 minute drive from your home. Delivery is free within 45 minutes, so there is a $70 long-distance fee
-     and your total would be $179. Does that work for you? Thank you! */
+/* THE FEE TEXT LYLE SENDS (delivery-fee-economics-1). The fee in it is the POLICY's figure (or the
+   quoted one Bray changed with a reason); Lyle does not price anything. Greeting by the existing
+   customerSalutation rule, signed by whoever is signed in, no em dash. A first-name-only customer
+   reads "Hi Colin"; no usable name at all is LAST NAME NEEDED (null), never an invented one.
+   `total` is null when the wood has no price yet, and then the text says no total rather than
+   inventing one. This is the text for an order whose confirmation already went WITHOUT a fee (a far
+   order that was not measured yet, or a fee changed later): the greeting and the fee sentence. A new
+   order's fee rides its confirmation instead (acknowledgment.mjs). `minutes` is the measured drive from Ball Ground. */
 export function feeQuoteText({ feeCents, totalCents = null, customerName, title = null, actor = null, minutes = null }) {
   const sentence = feeQuoteSentence({ feeCents, totalCents, minutes });
   if (!sentence) return null;
   const who = salutationOrNull(customerName, { title });
   if (!who) return null;
-  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + sentence + ' ' + feeAskTail());
+  return withoutEmDash('Hi ' + who + ', ' + senderPhrase(actor) + ' ' + sentence);
 }
 
 /* ---------------------------------------------------------------------------

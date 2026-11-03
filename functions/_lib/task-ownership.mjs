@@ -136,6 +136,8 @@ const AREA_BY_TYPE = {
   /* senior-loads-1 (owner 2026-11-02): a Senior's deliveries still owed ("Josh does have two more"). The customer
      and his day are Lyle's. */
   SENIOR_LOADS_LEFT: AREAS.OPERATIONS,
+  /* senior-remaining-1 (owner 2026-11-03): the day-after text that says what is left of a Senior. A customer text: Lyle's. */
+  SENIOR_REMAINING_TEXT: AREAS.OPERATIONS,
   PROBLEM_COMPLAINT: AREAS.OPERATIONS,
   PROBLEM_DAMAGE: AREAS.OPERATIONS,
   /* A CUSTOMER'S PROMISE AT RISK ON THE DAY (OCP1). The customer and the day are Lyle's. */

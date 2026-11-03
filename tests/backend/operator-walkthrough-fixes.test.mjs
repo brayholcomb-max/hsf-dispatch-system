@@ -126,22 +126,19 @@ console.log('\n== 6. two measured trucks: the question is which one ==');
   eq('a driver with no measured truck still needs his truck added', [none.concern.code, none.action && none.action.act], ['TRUCK_UNKNOWN', 'fix-truck']);
 }
 
-console.log('\n== 14. the confirmation names the day and keeps the day-before line (a far order\u2019s first text: the fee question only) ==');
+console.log('\n== 14. the confirmation names the day and always keeps the day-before line ==');
 {
   const o = { id: 'o1', customer_name: 'Harold Jennings', package: 'JUNIOR', requested_date: '2026-10-31', planned_date: null, time_window: '' };
   const day = 'Your delivery is on ' + ackDayWords('2026-10-31') + '.';
   eq('the day in words', ackDayWords('2026-10-31'), 'Saturday, October 31');
-  const plain = acknowledgmentText(o), fee = acknowledgmentText({ ...o, ack_ctx: { kind: 'FEE', fee_cents: 2000, total_cents: 31500, minutes: 46, package_words: 'a Junior' } }),
+  const plain = acknowledgmentText(o), fee = acknowledgmentText({ ...o, ack_ctx: { kind: 'FEE', fee_cents: 2000, total_cents: 31500, package_words: 'a Junior' } }),
     addr = acknowledgmentText({ ...o, ack_ctx: { kind: 'ADDRESS' } });
-  for (const [k, t] of [['plain', plain], ['address', addr]]) {
+  for (const [k, t] of [['plain', plain], ['fee', fee], ['address', addr]]) {
     ok(k + ': names the day', t.includes(day), t);
     ok(k + ': keeps "We\'ll text you the day before", once', (t.match(/We'll text you the day before/g) || []).length === 1, t);
     ok(k + ': no time window, no em dash, nothing the checker refuses', !/between \d|—/.test(t) && acknowledgmentCopyProblems(t).length === 0, acknowledgmentCopyProblems(t));
   }
-  /* fee-text-1 (OWNER RULE 2026-11-03) supersedes finding 14 for a far order's FIRST text: it is only the fee question.
-     The day and the day-before line go in the confirmation after their yes (fee-text-drive-first.test.mjs). */
-  ok('the fee version is the fee question only: no day, no day-before line, clean', !fee.includes(day) &&
-    !/day before/.test(fee) && fee.endsWith('Does that work for you? Thank you!') && acknowledgmentCopyProblems(fee).length === 0, fee);
+  ok('the fee version says the fee, then the day-before line', fee.indexOf('long-distance delivery fee') < fee.indexOf('We\'ll text you the day before'), fee);
   ok('the checker still refuses a weekday anywhere else', acknowledgmentCopyProblems('See you Saturday!').length > 0);
   const noDay = acknowledgmentText({ ...o, requested_date: null });
   ok('an order with no day asks for one and names none', /What day works best/.test(noDay) && !/Your delivery is on/.test(noDay), noDay);

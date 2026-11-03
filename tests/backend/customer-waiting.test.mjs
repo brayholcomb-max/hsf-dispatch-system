@@ -114,19 +114,21 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const far = w.order('Silas McFarrow', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }] });
   await w.measure(far, 51);
   const c = await w.ack(far);
-  /* fee-text-1 (OWNER RULE 2026-11-03): the first text to a far order is ONLY the fee question. The day, the day-before line,
-     the time question and cash come in the confirmation after their yes (fee-text-drive-first.test.mjs). This supersedes
-     walkthrough finding 14 (10/22) for far orders only: the customer still hears the day-before line, one text later. */
-  eq('a far order: thanks, where the wood is stored and the drive, the fee and the total, ONE question, thanks', c.suggested_text,
-    'Hi Mr. McFarrow, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' +
-    'Our firewood storage is in Ball Ground, which is about a 51-minute drive from your home. ' +
-    'Delivery is free within 45 minutes, so there is a $35 long-distance fee and your total would be $330. ' +
-    'Does that work for you? Thank you!');
-  ok('  no day-before line, no time question, no day, no cash line in the first fee text', !/day before|earliest and latest|Your delivery is on|prefer cash/.test(c.suggested_text), c.suggested_text);
+  /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's shape, in paragraphs. It asks only about the fee: no
+     earliest/latest question (Lyle's template has none; the window comes in the day-before text). */
+  eq('a far order with no promised time: First the thanks and the day, Second the fee (with YES), the day-before line, cash, the final thanks', c.suggested_text,
+    'Hi Mr. McFarrow, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + '\n\n' +
+    'Second, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $330. ' +
+    'Does that work for you? Just reply YES and we will get you on the schedule.\n\n' +
+    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of.\n\n' +
+    'We prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
+  /* walkthrough 2026-10-22, finding 14: the fee version used to drop the day-before line; the owner wants it in every one. */
+  ok('  the fee confirmation keeps the day-before line, once', (c.suggested_text.match(/We'll text you the day before/g) || []).length === 1, c.suggested_text);
+  ok('  and names the delivery day, never a time window', c.suggested_text.includes(DAY_LINE()) && !/between \d/.test(c.suggested_text));
   const farTimed = w.order('Silas McFarrow', { extra: { time_commitment: '9:00 AM-11:00 AM' } });
   await w.measure(farTimed, 51);
   const d = await w.ack(farTimed);
-  ok('  a far order with a promised time: the same one question, thanks at the end', !/earliest and latest/.test(d.suggested_text) && d.suggested_text.endsWith('Does that work for you? Thank you!'), d.suggested_text);
+  ok('  a far order with a promised time: no ask, and still thanks at the end', !/earliest and latest/.test(d.suggested_text) && d.suggested_text.endsWith(ACK_THANKS_END), d.suggested_text);
 
   const unmapped = w.order('Ada Lovelace', {});
   await w.measure(unmapped, null);
@@ -266,20 +268,15 @@ console.log('\n== C. the waiting box: who is in it, when they leave, who sees it
   eq('before anything is sent, nobody is in the box', (await w.box()).rows.length, 0);
   await w.sendAck(far);
   const r = await w.rowOf(far, Date.now());
-  /* fee-text-1: the first text to a far order asks only the fee, so only the fee is waited on. */
-  eq('the fee confirmation put them in: ONE row, waiting on the fee answer only (it asked nothing else)', [r.kind, r.kinds, r.what], ['FEE', ['FEE'], 'Fee answer ($35)']);
+  /* fee-text-1: the fee confirmation asks only about the fee (Lyle's shape), so only the fee is waited on. */
+  eq('the fee confirmation put them in: ONE row, waiting on the fee answer (the one thing it asked)', [r.kind, r.kinds, r.what], ['FEE', ['FEE'], 'Fee answer ($35)']);
   eq('  name, what, when', [r.display_name, r.asked_ago], ['Mr. McFarrow', 'just now']);
   eq('  both owners see the same box', JSON.stringify((await w.box(Date.now(), 'BRAY')).rows.map((x) => [x.key, x.what])), JSON.stringify((await w.box(Date.now(), 'OPERATOR')).rows.map((x) => [x.key, x.what])));
   eq('  no follow-up yet (it is brand new)', r.follow_up.state, 'NOT_YET');
-  /* the fee flow's own answer clears it; their YES makes the confirmation owed, and that one asks the time */
-  const outcome = await w.call({ onRequestPost: feePost }, 'POST', '/api/operator/delivery-fee', { action: 'OUTCOME', order_id: far, outcome: 'ACCEPTED' });
-  eq('the fee flow records their yes: the fee wait is over', [outcome.status, await w.rowOf(far, Date.now())], [200, null]);
-  const fu = await w.sendAck(far);
-  ok('  the confirmation that follows the yes asks the earliest and latest time', fu.r.status === 200 && fu.m.ack_follow_up === true && /earliest and latest/.test(fu.m.suggested_text), fu);
-  const r1 = await w.rowOf(far, Date.now());
-  eq('  only the time window is left to wait on', r1 && r1.kinds, ['TIME_WINDOW']);
-  w.raw.prepare(`UPDATE orders SET time_window = '9:00 AM-11:00 AM', time_commitment = '9:00 AM-11:00 AM' WHERE id = ?`).run(far);
-  eq('  entering the window on the order clears it for both owners', [await w.rowOf(far, Date.now(), 'BRAY'), await w.rowOf(far, Date.now(), 'OPERATOR')], [null, null]);
+  /* the fee flow's own answer clears it */
+  const outcome = await w.call({ onRequestPost: feePost }, 'POST', '/api/operator/delivery-fee', { action: 'OUTCOME', order_id: far, outcome: 'NO_ANSWER' });
+  eq('the fee flow records "no answer": the fee wait is over (nobody is waiting on an answer any more)', outcome.status, 200);
+  eq('  nothing is left to wait on, for either owner', [await w.rowOf(far, Date.now(), 'BRAY'), await w.rowOf(far, Date.now(), 'OPERATOR')], [null, null]);
 
   /* TIME WINDOW from a plain confirmation that asked */
   const plain = w.order('Martha Rimm');
@@ -370,7 +367,7 @@ console.log('\n== C2. the follow-up rules (the numbers) ==');
     eq('the order sheet\u2019s "Texts already sent" has the fee confirmation and both follow-ups', kinds.slice().sort(), ['ACK_SENT', 'WAIT_NUDGE_FEE_SENT', 'WAIT_NUDGE_FEE_SENT']);
     const rowNow = await w.rowOf(far1, Date.now() + 500 * HOUR);
     ok('the waiting box row carries no sent words at all: it is a status, never the text (what, when, follow-up state)',
-      !/Thank|Hi Mr|Because your address|Just reply/.test(JSON.stringify({ ...rowNow, follow_up: { ...rowNow.follow_up, draft: null } })), rowNow);
+      !/Thank|Hi Mr|[Yy]our address is|Just reply/.test(JSON.stringify({ ...rowNow, follow_up: { ...rowNow.follow_up, draft: null } })), rowNow);
     await w.call(waitingApi, 'POST', '/api/operator/waiting', { action: 'RESOLVE', order_id: far1, kind: 'FEE', note: 'phoned' });
     const again = await w.call({ onRequestGet: orderApi.onRequestGet }, 'GET', '/api/operator/orders/' + far1, null, LYLE_T, { orderId: far1 });
     ok('a "they answered another way" note is not listed as a sent text', !((again.data || {}).sent_texts || []).some((t) => t.type === 'WAIT_RESOLVED'));

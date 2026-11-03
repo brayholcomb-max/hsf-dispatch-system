@@ -192,8 +192,8 @@ console.log('\n== OS1 review L4: the measure action\'s text is addressed like ev
   eq('measuring answers', m.status, 200);
   const text = String((m.data && m.data.customer_message) || '');
   ok('  the text greets Mr. + last name', /^Hi Mr\. Cedarby,/.test(text), text);
-  /* fee-text-1 (owner rule 2026-11-03): the drive from Ball Ground, the fee and the total, one question, thanks. */
-  ok('  keeps the owner\'s sentence', /Our firewood storage is in Ball Ground, which is about a 55-minute drive from your home\. Delivery is free within 45 minutes, so there is a \$\d+ long-distance fee and your total would be \$\d+\. Does that work for you\? Thank you!$/.test(text), text);
+  /* fee-text-1 (OWNER/LYLE 2026-11-03): the decision sheet's message is the fee sentence in Lyle's words. */
+  ok('  keeps the owner\'s sentence', /Your address is about a 55-minute drive from where we store your firewood in Ball Ground\. Delivery is free within 45 minutes, so delivery to you has a \$\d+ long-distance delivery fee, and your total would be \$\d+\. Does that work for you\? Just reply YES and we will get you on the schedule\.$/.test(text), text);
   ok('  and has no em dash', !/\u2014/.test(text), text);
   const bare = await call('/api/operator/orders', { headers: { 'X-HSF-Test-Road-Minutes': '55', 'X-HSF-Test-Road-Miles': '38' },
     body: { source_type: 'MANUAL', source_key: 'far-' + stamp + '-L4b', customer_name: 'Cedarby', phone: phone(),

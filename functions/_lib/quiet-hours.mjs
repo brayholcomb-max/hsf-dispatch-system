@@ -16,7 +16,9 @@ export const SEND_AFTER_WORDS = 'Send after 8:00 AM';
 
 /* The queue types quiet hours cover: the day-after steps, the reorder asks and the money texts. */
 export const QUIET_TYPES = new Set(['FOLLOW_UP', 'REVIEW_REQUEST', 'THANK_YOU', 'REFERRAL_ASK', 'REORDER', 'REORDER_FOLLOW_UP',
-  'UNPAID_AFTER_DELIVERY', 'UNPAID_FOLLOW_UP', 'BALANCE_DUE', 'PAYMENT_THANKS', 'REVIEW_LINK']);
+  'UNPAID_AFTER_DELIVERY', 'UNPAID_FOLLOW_UP', 'BALANCE_DUE', 'PAYMENT_THANKS', 'REVIEW_LINK',
+  /* senior-remaining-1: what is left of a Senior, the day after a delivery. */
+  'SENIOR_REMAINING']);
 
 /* True when a customer text must wait: before 8:00 AM or after 8:30 PM in Georgia. 8:00 and 8:30 themselves are fine. */
 export function isQuietHours(now = Date.now()) {

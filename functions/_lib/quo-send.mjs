@@ -34,7 +34,9 @@ export const SENT_TYPE = {
   ACK: 'ACK_SENT', DAY_BEFORE: 'DAY_BEFORE_SENT', DAY_BEFORE_UPDATE: 'DAY_BEFORE_UPDATE_SENT',
   FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT', REFERRAL_ASK: 'REFERRAL_ASK_SENT',
   UNPAID_AFTER_DELIVERY: 'UNPAID_AFTER_DELIVERY_SENT', UNPAID_FOLLOW_UP: 'UNPAID_FOLLOW_UP_SENT', BALANCE_DUE: 'BALANCE_DUE_SENT',
-  PAYMENT_THANKS: 'PAYMENT_THANKS_SENT', REVIEW_LINK: 'REVIEW_LINK_TEXT_SENT'
+  PAYMENT_THANKS: 'PAYMENT_THANKS_SENT', REVIEW_LINK: 'REVIEW_LINK_TEXT_SENT',
+  /* senior-remaining-1 */
+  SENIOR_REMAINING: 'SENIOR_REMAINING_SENT'
 };
 /* A PENDING row older than this is treated as UNKNOWN: the request that wrote it is long gone. */
 const PENDING_STALE_MS = 2 * 60 * 1000;
@@ -116,7 +118,7 @@ async function callInner(fn, context, path, body) {
 export async function recordAsSent(context, db, it, text) {
   const t = it.type;
   let r;
-  if (MONEY_TYPES.has(t)) {
+  if (MONEY_TYPES.has(t) || t === 'SENIOR_REMAINING') {
     r = await callInner(duePost, context, '/api/operator/messages-due', { order_id: it.order_id, type: SENT_TYPE[t], body_text: text,
       revenue_id: it.revenue_id || null, route_stop_id: it.route_stop_id || null, channel: 'SMS' });
   } else if (DAY_AFTER_TYPES.has(t)) {

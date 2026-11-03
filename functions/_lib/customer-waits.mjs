@@ -16,8 +16,6 @@
 
      DAY          (intake-hardening-1) the confirmation asked which day works (ACK_ASK_DAY: the order had no day) and the order still
                   has none. Setting a requested or planned day on the order clears it.
-     (fee-text-1) TIME_WINDOW and DAY also read the confirmation sent AFTER a fee was agreed (ACK_FOLLOW_UP_SENT): the first
-                  text to a far order only asks about the fee, so the follow-up is the one that asks the day and the time.
      ADDRESS also covers an address with no town or ZIP (canonical.mjs addressNeedsTown) whose confirmation asked for it: it stays
                   until the address on the order says its town, whatever the map made of it.
 
@@ -192,7 +190,7 @@ export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
             WHERE p.answer IS NULL AND p.data_mode = 'PRODUCTION' AND ${OPEN}`),
     q(db, `SELECT o.*, c.id AS w_id, c.occurred_at AS w_at, c.actor_id AS w_by
              FROM communication_events c JOIN orders o ON o.id = c.order_id
-            WHERE c.type IN ('ACK_SENT', 'ACK_FOLLOW_UP_SENT') AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%earliest and latest%'
+            WHERE c.type = 'ACK_SENT' AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%earliest and latest%'
               AND ${NO_WINDOW} AND ${OPEN}`),
     q(db, `SELECT o.*, p.id AS w_id, p.proposed_at AS w_at, p.proposed_by AS w_by
              FROM new_day_proposals p JOIN orders o ON o.id = p.order_id
@@ -212,7 +210,7 @@ export async function waitingBox(db, actor = null, { now = Date.now() } = {}) {
               AND c.id = (SELECT c2.id FROM communication_events c2 WHERE c2.order_id = o.id AND c2.type = '${NO_PACKAGE_ASKED}' AND c2.status = 'SENT' ORDER BY c2.occurred_at LIMIT 1)`),
     q(db, `SELECT o.*, c.id AS w_id, c.occurred_at AS w_at, c.actor_id AS w_by
              FROM communication_events c JOIN orders o ON o.id = c.order_id
-            WHERE c.type IN ('ACK_SENT', 'ACK_FOLLOW_UP_SENT') AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%What day works best for your delivery%'
+            WHERE c.type = 'ACK_SENT' AND c.status = 'SENT' AND c.channel = 'SMS' AND c.body_text LIKE '%What day works best for your delivery%'
               AND ${NO_DAY} AND ${OPEN}`)
   ]);
 

@@ -1431,9 +1431,9 @@
      Collapsed: it is a record to look up, not a thing to do. `texts` is the server's own communication
      history for the order (detail endpoint, `sent_texts`); nothing is derived here. */
   var SENT_KIND_WORDS = {
-    ACK_SENT: 'Confirmation', ACK_FOLLOW_UP_SENT: 'Confirmation (fee agreed)', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
+    ACK_SENT: 'Confirmation', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Day-before update',
     FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Share ask',
-    CUSTOMER_UPDATE_SENT: 'Customer update',
+    CUSTOMER_UPDATE_SENT: 'Customer update', SENIOR_REMAINING_SENT: 'Senior: what is left',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
     WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
     WAIT_NUDGE_ADDRESS_SENT: 'Follow-up (address)', WAIT_NUDGE_PACKAGE_SENT: 'Follow-up (package)',
@@ -2620,10 +2620,12 @@
     FOLLOW_UP: 'DAY-AFTER CHECK-IN', REVIEW_REQUEST: 'REVIEW REQUEST', THANK_YOU: 'THANK-YOU', REFERRAL_ASK: 'ASK THEM TO SHARE',
     REORDER: 'REORDER', REORDER_FOLLOW_UP: 'REORDER FOLLOW-UP',
     UNPAID_AFTER_DELIVERY: 'PAYMENT TEXT', UNPAID_FOLLOW_UP: 'PAYMENT REMINDER', BALANCE_DUE: 'BALANCE DUE',
-    PAYMENT_THANKS: 'PAYMENT THANKS', REVIEW_LINK: 'REVIEW LINK' };
-  /* THE MONEY TEXTS (money-texts-1): I SENT IT records the *_SENT type through messages-due. */
+    PAYMENT_THANKS: 'PAYMENT THANKS', REVIEW_LINK: 'REVIEW LINK', SENIOR_REMAINING: 'SENIOR: WHAT IS LEFT' };
+  /* THE MONEY TEXTS (money-texts-1): I SENT IT records the *_SENT type through messages-due. The Senior "what is left"
+     text (senior-remaining-1) is recorded the same way, so it rides the same map. */
   var MSGQ_MONEY = { UNPAID_AFTER_DELIVERY: 'UNPAID_AFTER_DELIVERY_SENT', UNPAID_FOLLOW_UP: 'UNPAID_FOLLOW_UP_SENT',
-    BALANCE_DUE: 'BALANCE_DUE_SENT', PAYMENT_THANKS: 'PAYMENT_THANKS_SENT', REVIEW_LINK: 'REVIEW_LINK_TEXT_SENT' };
+    BALANCE_DUE: 'BALANCE_DUE_SENT', PAYMENT_THANKS: 'PAYMENT_THANKS_SENT', REVIEW_LINK: 'REVIEW_LINK_TEXT_SENT',
+    SENIOR_REMAINING: 'SENIOR_REMAINING_SENT' };
   /* The three day-after steps: one row per delivery, always its single next step (day-after-1). */
   var MSGQ_DAY_AFTER = { FOLLOW_UP: 'FOLLOW_UP_SENT', REVIEW_REQUEST: 'REVIEW_REQUEST_SENT', THANK_YOU: 'THANK_YOU_SENT',
     REFERRAL_ASK: 'REFERRAL_ASK_SENT' };
@@ -3283,8 +3285,7 @@
   function quoKeyOf(it, kind) {
     if (kind === 'follow') return (runFollowStep(it) || it.type) + ':' + it.order_id;
     if (it.key) return it.key;
-    /* fee-text-1: the confirmation after a fee was agreed is its own queue message. */
-    if (it.kind === 'ACKNOWLEDGMENT' || it.type === 'ACK_SENT') return 'ACK:' + it.order_id + (it.ack_follow_up ? ':AGREED' : '');
+    if (it.kind === 'ACKNOWLEDGMENT' || it.type === 'ACK_SENT') return 'ACK:' + it.order_id;
     return (it.kind === 'DAY_BEFORE_UPDATE' ? 'DAY_BEFORE_UPDATE:' : 'DAY_BEFORE:') + (it.route_stop_id || it.order_id);
   }
   function quoPartsHtml(parts) {
@@ -5445,7 +5446,7 @@
     var mine = (state.todayMsgNeeds || []).filter(function (n) { return n.type === 'CUSTOMER_MESSAGE_ACK'; });
     if (!mine.length) return [];
     if (!state.dueRows) return mine.map(function (n) { return { order_id: n.order_id, type: n.message_type, kind: 'ACKNOWLEDGMENT',
-      ack_follow_up: !!n.ack_follow_up, customer_first_name: String(n.title || '').split('—')[1] || '' }; });
+      customer_first_name: String(n.title || '').split('—')[1] || '' }; });
     return state.dueRows.filter(function (r) { return r.kind === 'ACKNOWLEDGMENT'; });
   }
   function fuHint(fu) {
@@ -6340,13 +6341,13 @@
 
   /* ---- O7: texts already sent ---- */
   var SENT_ROW_WORDS = {
-    ACK_SENT: 'Order text', ACK_FOLLOW_UP_SENT: 'Order text (fee agreed)', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
+    ACK_SENT: 'Order text', DAY_BEFORE_SENT: 'Day-before text', DAY_BEFORE_UPDATE_SENT: 'Update text',
     FOLLOW_UP_SENT: 'Follow-up text', REVIEW_REQUEST_SENT: 'Review request', THANK_YOU_SENT: 'Thank-you',
     REFERRAL_ASK_SENT: 'Share ask',
     REORDER_ASK_SENT: 'Reorder text', REORDER_FOLLOW_UP_SENT: 'Reorder follow-up', REORDER_REMINDER_SENT: 'Reorder reminder',
     CUSTOMER_UPDATE_SENT: 'Update text', FOLLOW_UP_SKIPPED: 'Skipped',
     UNPAID_AFTER_DELIVERY_SENT: 'Payment text', UNPAID_FOLLOW_UP_SENT: 'Payment reminder', BALANCE_DUE_SENT: 'Balance due',
-    PAYMENT_THANKS_SENT: 'Payment thanks', REVIEW_LINK_TEXT_SENT: 'Review link'
+    PAYMENT_THANKS_SENT: 'Payment thanks', REVIEW_LINK_TEXT_SENT: 'Review link', SENIOR_REMAINING_SENT: 'Senior: what is left'
   };
   /* ONE ROW PER PERSON PER DAY, newest day first, full names, no times, no "ADMIN" (O7). */
   function sentDays(h) {
@@ -7656,6 +7657,8 @@
     if (a === 'go-money') return deadRow(deadBtn(word('OPEN THE MONEY SCREEN'), 'go-money', {}));
     /* A SENIOR WHOSE LATER DELIVERIES ARE NOT SET UP YET (senior-loads-1): one tap creates them. */
     if (a === 'senior-setup' && nx.order_id) return deadRow(deadBtn(word('SET UP DELIVERIES'), 'senior-setup', { id: nx.order_id }));
+    /* A TEXT THAT LIVES ON CUSTOMER MESSAGES (senior-remaining-1): the card opens its rows (COPY, I SENT IT, SEND WITH QUO). */
+    if (a === 'msgq-open') return deadRow(deadBtn(word('OPEN THE TEXT'), 'messages-open', { filter: nx.message_filter || '' }));
     if (a === 'recovery-open' && nx.service_recovery_id) {
       return deadRow(deadBtn(word('OPEN THIS MAKE-UP DELIVERY'), 'recovery-open', { id: nx.service_recovery_id }));
     }
@@ -8078,7 +8081,7 @@
    * is the other owner's), he is told so and taken where the feed would have gone. */
   var FOCUS_OPENS = { 'go-routes': 1, 'fix-truck': 1, 'order-edit': 1, 'more-open': 1, 'outreach-open': 1,
     'go-money': 1, 'cycle-phones': 1, 'recovery-open': 1, 'day-review': 1, 'distance-open': 1, 'thank-open': 1,
-    'go-reorders': 1, 'fee-text-open': 1, 'fee-orders': 1, 'day-packet': 1, 'books-open': 1, 'today-later': 1 };
+    'go-reorders': 1, 'messages-open': 1, 'fee-text-open': 1, 'fee-orders': 1, 'day-packet': 1, 'books-open': 1, 'today-later': 1 };
   function focusAskedCard() {
     var f = state.focusCard;
     if (!f || state.screen !== 'today') return;
@@ -22441,7 +22444,7 @@
       /* "DAY-BEFORE UPDATE" WAS WRONG FOR A FIRST MESSAGE (5.0H.67). Nothing is
          being updated — this is the first thing the customer hears about
          tomorrow, and calling it an update reads as though they already know. */
-      '<h2>' + (isAck ? (row.ack_follow_up ? 'Confirm the order' : 'Acknowledge the order')
+      '<h2>' + (isAck ? 'Acknowledge the order'
                       : (isUpdate ? (isCancel ? 'Tell them it is off' : 'Tell them it changed')
                                   : 'Tomorrow\u2019s delivery')) + '</h2>' +
       msgQueuePositionHtml() +
@@ -22501,14 +22504,7 @@
               ? ' (total ' + esc(feeWordsClient(row.ack_fee.total_cents)) + ')' : '') + '</strong><br>' +
             esc(row.ack_fee.minutes ? row.ack_fee.minutes + ' min one way' : 'Outside the normal area') +
             (row.ack_fee.trips > 1 ? ' \u00b7 ' + row.ack_fee.trips + ' trips' : '') +
-            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order. ' +
-            'Once they say yes, the confirmation with the day, the day-before text and cash comes next.</div>'
-        : '') +
-      /* THE SECOND TEXT AFTER A YES (fee-text-1, owner 2026-11-03). The first text only asked about the fee; this is the
-         normal confirmation: the day, the day-before text and cash. */
-      (isAck && row.ack_follow_up
-        ? '<div class="note-inline" data-ack-follow-up><strong>THEY SAID YES TO THE LONG-DISTANCE FEE</strong><br>' +
-            'Their first text only asked about the fee. This one confirms the order: the day, the day-before text and cash.</div>'
+            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order.</div>'
         : '') +
       (isAck && row.ack_fee && row.ack_fee.kind === 'ADDRESS'
         ? '<div class="note-inline note-inline--warn" data-ack-fee="ADDRESS"><strong>THIS TEXT ASKS THEM TO CONFIRM THEIR ADDRESS</strong><br>' +

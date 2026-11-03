@@ -123,14 +123,13 @@ console.log('\n== a road that cannot be measured is never treated as local ==');
   }
 }
 
-console.log('\n== the message is the owner\'s words (fee-text-1, owner rule 2026-11-03) ==');
+console.log('\n== the message is the owner\'s words (Lyle\'s fee sentence, fee-text-1) ==');
 {
-  /* The drive from our Ball Ground storage first, the fee and the total, ONE question, thanks. */
-  const msg = customerMessage({ surchargeCents: 3500, totalCents: 33000, minutes: 52 });
+  const msg = customerMessage({ surchargeCents: 3500, totalCents: 33000 });
   eq('word for word', msg,
-     'Our firewood storage is in Ball Ground, which is about a 52-minute drive from your home. ' +
-     'Delivery is free within 45 minutes, so there is a $35 long-distance fee and your total would be $330. ' +
-     'Does that work for you? Thank you!');
+     'Your address is more than a 45-minute drive from where we store your firewood in Ball Ground. ' +
+     'Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $330. ' +
+     'Does that work for you? Just reply YES and we will get you on the schedule.');
 }
 
 console.log('\n== which states are settled, and which hold everything up ==');
@@ -214,8 +213,8 @@ let farId = null;
   eq('  the proposed total', row.proposed_total_display, '$325.00');
   ok('  the working, so a person can check it', (row.working || []).length === 3, row.working);
   ok('  and one message to copy',
-     /long-distance fee, making your total \$325\.00/.test(String(row.customer_message)) &&
-     /\$30 long-distance fee and your total would be \$325\b/.test(String(row.fee_text)),
+     /long-distance delivery fee, and your total would be \$325\b/.test(String(row.customer_message)) &&
+     /\$30 long-distance delivery fee, and your total would be \$325\b/.test(String(row.fee_text)),
      row.customer_message);
   ok('  the list gives the doorstep to nobody', !/\d+ Far Ridge/.test(JSON.stringify(row)),
      row.area);
@@ -260,7 +259,7 @@ console.log('\n== nothing is promised while it is waiting ==');
   const md = await req('/api/operator/messages-due');
   const mine = ((md.data && md.data.due) || []).find((d) => d.order_id === farId);
   ok('  the text states the $30 fee and the $325 total, and nothing is charged by sending it',
-     !!mine && /\$30 long-distance fee and your total would be \$325\b/.test(mine.suggested_text), mine && mine.suggested_text);
+     !!mine && /\$30 long-distance delivery fee, and your total would be \$325\b/.test(mine.suggested_text), mine && mine.suggested_text);
 }
 
 console.log('\n== and the day cannot be approved with it on ==');

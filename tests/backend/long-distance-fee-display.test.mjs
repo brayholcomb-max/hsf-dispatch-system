@@ -129,7 +129,7 @@ const known = await mk('Known', [{ package: 'JUNIOR', quantity: 1 }], 60, 45);
   eq('the sheet: total line', r && r.total_line, 'Order total with the fee: $325.00');
   eq('  price_known', r && r.price_known, true);
   eq('  the select names the fee', r && r.proposed_fee_words, '$30.00');
-  ok('  the customer text keeps its known total', /making your total \$325\.00/.test(String(r && r.customer_message)), r && r.customer_message);
+  ok('  the customer text keeps its known total', /and your total would be \$325\. Does that work/.test(String(r && r.customer_message)), r && r.customer_message);
   const c = await cardFor(known.order_id);
   ok('the TODAY card: the fee labelled as the fee, with the known total', c && /^Text .* the long-distance fee: \$30 \(total \$325\)$/.test(c.summary) && /60 min one way/.test(c.detail), c);
 }

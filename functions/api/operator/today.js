@@ -57,6 +57,7 @@ import { feedConfig } from '../../_lib/google-reviews-feed.mjs';
 import { quoStatus } from '../../_lib/quo.mjs';
 import { countUnread, undeliveredSends } from '../../_lib/quo-inbox.mjs';
 import { liveSeniors, balanceWords, salutationOf } from '../../_lib/senior-loads.mjs';
+import { seniorRemainingTexts } from '../../_lib/senior-remaining.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -599,8 +600,7 @@ export const onRequestGet = handler(async (context) => {
         : (m.kind === 'DAY_BEFORE_UPDATE' ? 'CUSTOMER_MESSAGE_UPDATE'
                                           : 'CUSTOMER_MESSAGE_DAY_BEFORE'),
       (m.kind === 'ACKNOWLEDGMENT'
-        /* fee-text-1: after a YES to the fee, the second text confirms the order (the day, the day-before text, cash). */
-        ? (m.ack_follow_up ? 'CONFIRM ORDER — ' : 'ACKNOWLEDGE ORDER — ') + m.customer_first_name
+        ? 'ACKNOWLEDGE ORDER — ' + m.customer_first_name
         /* 5.0H.67 — a correction reads differently from a first message, because
            the customer already holds one that is now wrong. */
         : (m.kind === 'DAY_BEFORE_UPDATE'
@@ -614,7 +614,6 @@ export const onRequestGet = handler(async (context) => {
        m.delivery_date ? shortDate(m.delivery_date) : null,
        m.window || null,
        /* What this confirmation also does (owner 2026-10-12): tells them the long-distance fee, or asks for the address. */
-       m.kind === 'ACKNOWLEDGMENT' && m.ack_follow_up ? 'FEE AGREED · THE DAY, THE DAY-BEFORE TEXT AND CASH' : null,
        m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'FEE'
          ? 'WITH THE $' + (m.ack_fee.fee_cents % 100 === 0 ? m.ack_fee.fee_cents / 100 : (m.ack_fee.fee_cents / 100).toFixed(2)) + ' LONG-DISTANCE FEE'
          : (m.kind === 'ACKNOWLEDGMENT' && m.ack_fee && m.ack_fee.kind === 'ADDRESS' ? 'ASKS THEM TO CONFIRM THE ADDRESS' : null)
@@ -638,7 +637,6 @@ export const onRequestGet = handler(async (context) => {
         needs_review: !!m.needs_review,
         change_summary: m.change_summary || null,
         ack_fee: m.ack_fee || null,
-        ack_follow_up: !!m.ack_follow_up,
         suggested_text: m.suggested_text
       });
   }
@@ -857,6 +855,20 @@ export const onRequestGet = handler(async (context) => {
         card_action_label: f.missing_loads ? 'SET UP DELIVERIES' : 'SCHEDULE NEXT',
         recommended_action: f.missing_loads ? 'Set up the rest of this Senior so the app tracks it.'
           : 'Open the next delivery and pick its day when the customer asks.' });
+    }
+    /* WHAT IS LEFT OF A SENIOR (senior-remaining-1, owner 2026-11-03): 24 hours after a Senior delivery (inside the
+       sending hours), Lyle texts them what is left and that it is held through the season. One card per text due now;
+       the words, COPY, I SENT IT and SEND WITH QUO are on its Customer messages row. */
+    const left = await seniorRemainingTexts(db, { seniors }).catch(() => []);
+    for (const t of left) {
+      const who = t.greeting || salutationOf(t);
+      add('INFO', 'SENIOR_REMAINING_TEXT', 'Text ' + who + ' what is left of the Senior',
+        'Delivery done ' + (t.delivered_date === bizToday ? 'today' : t.delivered_date) + '. ' +
+          (t.remaining_words ? 'Left: ' + t.remaining_words + ', held through the season.' : ''),
+        { order_id: t.order_id, senior_order_id: t.senior_order_id, suggested_text: t.draft || null,
+          remaining_je: t.remaining_je, due_at: t.due_at,
+          card_action: 'msgq-open', card_action_label: 'OPEN THE TEXT', message_filter: 'SENIOR_REMAINING',
+          recommended_action: 'Send the text, then tap I SENT IT (or SEND WITH QUO).' });
     }
   }
 

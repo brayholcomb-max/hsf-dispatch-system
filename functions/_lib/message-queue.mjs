@@ -12,6 +12,7 @@
  *   ACK / DAY_BEFORE / DAY_BEFORE_UPDATE   messages.mjs customerMessagesDue (route, snapshot)
  *   FOLLOW_UP / REVIEW_REQUEST / THANK_YOU customer-follow-up.mjs followUpQueue (the day-after: one item
  *                                          per delivery, always its single next step)
+ *   SENIOR_REMAINING                       senior-remaining.mjs: 24 h after a Senior delivery, what is left of it
  *   REORDER                                repeat-revenue.js reorderView (reorder_opportunities). No
  *                                          REORDER_FOLLOW_UP since OWNER 2026-11-03 (one text, then done)
  *   WAITING ON APPROVED PLAN               orders due tomorrow (and the next days) with no approved stop
@@ -42,6 +43,7 @@ import { normalizePhone } from './canonical.mjs';
 import { newId, nowIso } from './db.mjs';
 import { moneyMessages, KIND_WORDS as MONEY_KIND_WORDS, MONEY_SENT_TYPES, dollars, ZELLE_EMAIL } from './money-texts.mjs';
 import { QUIET_TYPES, isQuietHours, sendWindow, SEND_AFTER_WORDS } from './quiet-hours.mjs';
+import { seniorRemainingTexts, SENIOR_REMAINING, SENIOR_REMAINING_SENT } from './senior-remaining.mjs';
 export { QUIET_TYPES, isQuietHours } from './quiet-hours.mjs';
 
 export const STATUS = Object.freeze({
@@ -79,7 +81,7 @@ import { consentByPhone, suppressionFor, PROMOTIONAL } from './contact-consent.m
 export const TYPE_WORDS = {
   ACK: 'Order received', DAY_BEFORE: 'Day-before text', DAY_BEFORE_UPDATE: 'Plan changed',
   FOLLOW_UP: 'Day-after check-in', REVIEW_REQUEST: 'Review request', THANK_YOU: 'Thank-you', REFERRAL_ASK: 'Referral ask',
-  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up',
+  REORDER: 'Reorder ask', REORDER_FOLLOW_UP: 'Reorder follow-up', SENIOR_REMAINING: 'Senior: what is left',
   /* money-texts-1: what HSF texts about money (money-texts.mjs). */
   ...MONEY_KIND_WORDS
 };
@@ -160,7 +162,7 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
   const today = asOf || businessToday();
   /* `dayAfterOnly` is the one-at-a-time sheet (day-after-1): only the day after, so it does not pay for the
      acknowledgments, the day-before texts and the reorders it will not show. */
-  const [due, follow, rr, waiting, consentRows, money] = await Promise.all([
+  const [due, follow, rr, waiting, consentRows, money, seniorLeft] = await Promise.all([
     dayAfterOnly ? Promise.resolve([]) : customerMessagesDue(db, actor, { today: asOf }),
     followUpQueue(db, { today, actor }),
     !dayAfterOnly && reorders ? reorders(today).catch((e) => ({ error: String(e && e.message || e) })) : Promise.resolve(null),
@@ -168,18 +170,19 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
     db.prepare(`SELECT phone_key, scope, action, occurred_at FROM contact_consent_events
                  WHERE data_mode = 'PRODUCTION'`).all().then((r) => r.results || [], () => []),
     /* MONEY (money-texts-1): unpaid, short, paid-at-last and review-link texts. Not on the day-after sheet. */
-    dayAfterOnly ? Promise.resolve({ texts: [] }) : moneyMessages(db, actor, { today }).catch(() => ({ texts: [] }))
+    dayAfterOnly ? Promise.resolve({ texts: [] }) : moneyMessages(db, actor, { today }).catch(() => ({ texts: [] })),
+    /* SENIOR (senior-remaining-1): 24 hours after a Senior delivery, what is left of it. Not on the day-after sheet. */
+    dayAfterOnly ? Promise.resolve([]) : seniorRemainingTexts(db, { now }).catch(() => [])
   ]);
   const consent = consentByPhone(consentRows);
   const items = [];
   for (const m of money.texts || []) items.push(moneyItem(m, today));
+  for (const t of seniorLeft || []) items.push(seniorRemainingItem(t, today));
 
   /* ---- what messages-due already owes: acknowledgments, day-before texts, plan changes ---- */
   for (const m of due) {
     const kind = m.kind === 'ACKNOWLEDGMENT' ? 'ACK' : m.kind;
-    /* The confirmation after a fee was agreed (fee-text-1) is its own message: an edit saved on the fee question must never
-       become its draft. */
-    const key = kind === 'ACK' ? 'ACK:' + m.order_id + (m.ack_follow_up ? ':AGREED' : '') : kind + ':' + (m.route_stop_id || m.order_id);
+    const key = kind === 'ACK' ? 'ACK:' + m.order_id : kind + ':' + (m.route_stop_id || m.order_id);
     const g = salutationForOrder({ customer_name: m.customer_name, title: m.customer_title });
     const isUpdate = kind === 'DAY_BEFORE_UPDATE';
     const version = draftVersion(kind === 'ACK'
@@ -187,7 +190,6 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
           /* A confirmation that carries the fee (or asks for the address) is a different text: a saved edit of the plain
              one, or of an older figure, is stale for it. Appended only when present, so every other draft keeps its version. */
           .concat(m.ack_fee ? [m.ack_fee.kind, m.ack_fee.fee_cents, m.ack_fee.total_cents] : [])
-          .concat(m.ack_follow_up ? ['AGREED'] : [])
       : [kind, g.salutation, m.driver_first_name || null, m.range_start_min, m.range_end_min, m.delivery_date]
           /* The kind of update changes the words (time, day, off): a saved edit of one is stale for another. Appended only
              to updates, so every other draft keeps the version it already has. */
@@ -205,8 +207,8 @@ export async function messageQueue(db, actor, { today: asOf = null, reorders = n
       bucket: m.due_status === 'OVERDUE' ? BUCKETS.OVERDUE : BUCKETS.TODAY,
       urgent: isUpdate,
       /* The order's GEORGIA day, never its UTC date (an 8:30 PM order is tomorrow in UTC). */
-      due_date: kind === 'ACK' && !m.ack_follow_up ? geoDay(m.created_at, today) : today,
-      why_due: kind === 'ACK' ? (m.ack_follow_up ? 'They said yes to the fee: send the confirmation' : 'New order, not acknowledged yet')
+      due_date: kind === 'ACK' ? geoDay(m.created_at, today) : today,
+      why_due: kind === 'ACK' ? 'New order, not acknowledged yet'
         : (isUpdate ? 'Plan changed after the day-before text: ' + (m.change_summary || '')
           : 'Delivery ' + (m.delivery_date === dayBeforeDeliveryDate(today) ? 'tomorrow' : queueDayWords(m.delivery_date)) +
             (m.send_by ? ', send before ' + twelveHour(m.send_by) : '')),
@@ -441,6 +443,26 @@ export function reorderRun(q) {
 
 /* ONE MONEY TEXT AS A QUEUE ROW (money-texts-1). Shaped like every other row, so Customer messages, Still owed
    and the edit / suppression / one-primary-action rules treat it the same way. */
+/* ONE SENIOR "WHAT IS LEFT" TEXT AS A QUEUE ROW (senior-remaining-1). I SENT IT records SENIOR_REMAINING_SENT through
+   messages-due, once per delivery. */
+export function seniorRemainingItem(t, today) {
+  const late = t.due_date && t.due_date < today ? Math.max(0, daysBetween(t.due_date, today)) : 0;
+  return {
+    key: SENIOR_REMAINING + ':' + t.order_id, type: SENIOR_REMAINING, order_id: t.order_id, route_stop_id: null, reorder_id: null,
+    senior_order_id: t.senior_order_id,
+    customer: t.greeting || null, customer_name: t.customer_name || null, phone: t.phone || null,
+    delivery_date: t.delivered_date || null, status: STATUS.READY, stale_kind: null, stale_reason: null,
+    bucket: late ? BUCKETS.OVERDUE : BUCKETS.TODAY, urgent: false,
+    due_date: t.due_date || today, age_days: late,
+    why_due: 'Senior delivery done ' + (t.delivered_date === today ? 'today' : queueDayWords(t.delivered_date)) + ': tell them what is left',
+    detail: 'About ' + t.remaining_je + ' Juniors of their Senior are left (' + t.remaining_words + '), held through the season.',
+    auto_draft: t.draft || null,
+    draft_version: draftVersion([SENIOR_REMAINING, t.greeting || null, t.first ? 1 : 0, t.remaining_words || null]),
+    plan_version: null, prepared_at: t.due_at || null,
+    blocked_reason: t.blocked_reason || null, sent_type: SENIOR_REMAINING_SENT, source: t
+  };
+}
+
 export function moneyItem(m, today) {
   const late = Math.max(0, Number(m.age_days) || 0);
   return {
@@ -555,9 +577,9 @@ export async function messageHistory(db, { today: asOf = null } = {}) {
       `SELECT c.id, c.type, c.occurred_at, c.actor_id, c.order_id, c.body_text, o.customer_name, o.title
          FROM communication_events c LEFT JOIN orders o ON o.id = c.order_id
         WHERE c.status = 'SENT' AND c.occurred_at >= ? AND c.occurred_at < ?
-          AND c.type IN ('ACK_SENT','ACK_FOLLOW_UP_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
+          AND c.type IN ('ACK_SENT','DAY_BEFORE_SENT','DAY_BEFORE_UPDATE_SENT','FOLLOW_UP_SENT',
                          'REVIEW_REQUEST_SENT','THANK_YOU_SENT','REFERRAL_ASK_SENT',
-                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT',
+                         'REORDER_ASK_SENT','REORDER_FOLLOW_UP_SENT','REORDER_REMINDER_SENT','CUSTOMER_UPDATE_SENT','SENIOR_REMAINING_SENT',
                          ${MONEY_SENT_TYPES.map((t) => "'" + t + "'").join(',')})
           AND NOT (c.type = 'REFERRAL_ASK_SENT' AND c.channel = 'NONE')
         ORDER BY c.occurred_at DESC LIMIT 100`).bind(addDays(today, -6) + 'T00:00:00.000Z', w.endIso).all().then((r) => r.results || []),

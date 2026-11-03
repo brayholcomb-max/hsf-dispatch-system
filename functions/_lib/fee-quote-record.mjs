@@ -18,7 +18,7 @@ import { offerFor, latestFeeQuote } from './delivery-fee-offer.mjs';
 import { feeSaid } from './long-distance.mjs';
 import { raiseDistanceObligations } from '../api/operator/distance.js';
 import { eventsInBackground } from './operator-events.mjs';
-import { recordAcknowledgment, feeFollowUpState, recordFeeFollowUp } from './acknowledgment.mjs';
+import { recordAcknowledgment } from './acknowledgment.mjs';
 import { ackContext } from './ack-context.mjs';
 
 const subtotalOf = (o) => {
@@ -123,13 +123,6 @@ export function textStatesFee(bodyText, feeCents) {
    fails the confirmation stays recorded (it was sent) and the separate fee card comes back by itself: the fee text
    is still owed, and the answer says so. */
 export async function recordAckAndFee(context, db, actor, args) {
-  /* THE FOLLOW-UP AFTER A YES (fee-text-1). A far order's first confirmation was only the fee question; once the fee is
-     agreed the same card offers the normal confirmation, and I SENT THIS TEXT (or SEND WITH QUO) on it lands here with
-     the same type. It is the follow-up, recorded once as ACK_FOLLOW_UP_SENT, never a second ACK_SENT and never a fee. */
-  const fu = await feeFollowUpState(db, args.orderId).catch(() => ({ owed: false, sent: null }));
-  if (fu.owed || fu.sent) {
-    return { rec: await recordFeeFollowUp(db, args), fee: null };
-  }
   const rec = await recordAcknowledgment(db, args);
   const out = { rec, fee: null };
   if (!rec.recorded || args.alreadyHandled) return out;

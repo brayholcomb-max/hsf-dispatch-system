@@ -38,6 +38,7 @@ import { orderOrigins } from '../../_lib/order-origin.mjs';
 import { moneyQueue } from '../../_lib/message-queue.mjs';
 import { MONEY_SENT_TYPES, kindOfSentType, isDailyKind } from '../../_lib/money-texts.mjs';
 import { withoutEmDash } from '../../_lib/customer-name.mjs';
+import { SENIOR_REMAINING_SENT } from '../../_lib/senior-remaining.mjs';
 
 const firstName = (full) => String(full || '').trim().split(/\s+/)[0] || 'there';
 
@@ -131,6 +132,32 @@ export const onRequestPost = handler(async (context) => {
   const orderId = String(body.order_id || '').trim();
   const type = String(body.type || '').toUpperCase().trim();
   if (!orderId) return badRequest('order_id is required');
+
+  /* A SENIOR "WHAT IS LEFT" TEXT WAS SENT (senior-remaining-1). Once per delivery (the delivery's own order): a second
+     tap, or the other owner's, reads as already recorded. */
+  if (type === SENIOR_REMAINING_SENT) {
+    const order = await db.prepare(`SELECT id FROM orders WHERE id = ?`).bind(orderId).first();
+    if (!order) return notFound('No such order');
+    const key = 'senior-remaining:' + orderId;
+    let rec;
+    try {
+      rec = await recordCommunication(db, {
+        orderId, routeStopId: null, type, channel: body.channel || 'SMS',
+        bodyText: withoutEmDash(String(body.body_text || '').trim()) || null, actorType: 'OPERATOR', actorId: actor.identity,
+        idempotencyKey: key
+      });
+    } catch (e) {
+      const seen = await db.prepare(`SELECT id, occurred_at FROM communication_events WHERE idempotency_key = ?`)
+        .bind(key).first().catch(() => null);
+      if (!seen) throw e;
+      rec = { id: seen.id, occurred_at: seen.occurred_at, already: true };
+    }
+    if (rec.already) {
+      const prior = await db.prepare(`SELECT actor_id FROM communication_events WHERE id = ?`).bind(rec.id).first().catch(() => null);
+      return ok({ recorded: false, already: true, communication_id: rec.id, type, occurred_at: rec.occurred_at, by: prior ? prior.actor_id : null });
+    }
+    return ok({ recorded: true, communication_id: rec.id, type, occurred_at: rec.occurred_at, by: actor.identity });
+  }
 
   /* A MONEY TEXT WAS SENT (money-texts-1). Once per delivery for the first text, the balance, the thank-you and the
      review link; a reminder once per business day. A second tap, or the other owner's, reads as already recorded. */

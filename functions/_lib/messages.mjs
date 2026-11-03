@@ -7,7 +7,7 @@
 
 import { DAY_BEFORE_SENT, DAY_BEFORE_UPDATE_SENT } from './comms.mjs';
 import { customerSalutation, properFirstName, LAST_NAME_NEEDED_WORDS } from './customer-name.mjs';
-import { ACK_SENT, acknowledgmentVariants, acknowledgmentText, feeFollowUpsOwed } from './acknowledgment.mjs';
+import { ACK_SENT, acknowledgmentVariants, acknowledgmentText } from './acknowledgment.mjs';
 import { ackContext, ackFeeSummary, prefetchItems, packageWordsOf } from './ack-context.mjs';
 import { readPolicy } from './delivery-fee-policy.mjs';
 import { hasNoPackage } from './no-package.mjs';
@@ -186,8 +186,6 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
           ORDER BY m.sent_at`
       ).bind(today).all())
   };
-  /* The follow-ups owed after a fee was agreed (fee-text-1), read alongside the others. */
-  const agreedP = feeFollowUpsOwed(db);
   const cfg = await commsSettings(db);
 
   /* ARCHIVED AND PRE-CUTOVER WORK IS NOT WAITING FOR A REPLY (5.0H.37).
@@ -221,24 +219,6 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     }
     const o = { ...o0, ...(ackCtx ? { ack_ctx: ackCtx } : {}),
       ack_package_words: ackCtx && ackCtx.package_words !== undefined ? ackCtx.package_words : packageWordsOf(itemsByOrder && itemsByOrder.get(o0.id) && itemsByOrder.get(o0.id).length ? itemsByOrder.get(o0.id) : [{ package: o0.package, quantity: 1 }]) };
-    pushAck(o, ackCtx, false);
-  }
-
-  /* THE FOLLOW-UP AFTER A YES (fee-text-1, owner 2026-11-03). A far order's first text was only the fee question; once
-     the fee is agreed, the NORMAL confirmation (the day, the day-before line, the time question, cash) is owed as a
-     second text. Same card, same sheet, same type: the record step writes it as ACK_FOLLOW_UP_SENT
-     (acknowledgment.mjs FEE FOLLOW-UP). The order is FEE_ACCEPTED / FEE_WAIVED now, so its confirmation is the plain one. */
-  const agreed = await agreedP;
-  if (agreed.length) {
-    const agreedItems = await prefetchItems(db, agreed.map((o) => o.id));
-    for (const o0 of agreed) {
-      if (hasNoPackage(o0)) continue;
-      const lines = agreedItems.get(o0.id);
-      pushAck({ ...o0, ack_package_words: packageWordsOf(lines && lines.length ? lines : [{ package: o0.package, quantity: 1 }]) }, null, true);
-    }
-  }
-
-  function pushAck(o, ackCtx, followUp) {
     const age = hoursSince(o.created_at);
     const phoneDigits = String(o.phone || '').replace(/\D/g, '');
     const reachable = phoneDigits.length >= 10;
@@ -285,11 +265,7 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
          I SENT THIS TEXT on a fee confirmation records the fee as texted; the separate fee card is folded in. */
       /* Only when the confirmation can actually be drafted (a number to text and a name to address): otherwise the fee card is
          not folded away, so the fee is never left with nobody able to send it. */
-      ack_fee: drafted ? ackFeeSummary(ackCtx) : null,
-      /* The second text after the customer agreed to the fee (null-safe for every reader: false on a first confirmation).
-         It is due from the moment the fee is agreed, so it is never OVERDUE by the order's own age. */
-      ack_follow_up: !!followUp,
-      ...(followUp ? { due_status: 'DUE NOW', heading: 'FEE AGREED: SEND THE CONFIRMATION' } : {})
+      ack_fee: drafted ? ackFeeSummary(ackCtx) : null
     });
   }
 
