@@ -8,7 +8,7 @@
  * Words only; nothing here is inferred from the order's content. Read-only. */
 import { businessDayOf, businessDate, businessClock, dayOfWeek } from './business-date.mjs';
 
-const WORDS = { WEBSITE: 'the website', SHEET: 'the website', PHONE: 'a phone call', TEXT: 'a text', MANUAL: 'entered by hand' };
+const WORDS = { WEBSITE: 'the website', SHEET: 'the website', PHONE: 'a phone call', TEXT: 'a text', MANUAL: 'entered by hand', SENIOR_LOAD: 'a Senior delivery' };
 
 /* "the old form" for a SOURCE_B row, "the website" for SOURCE_A, else by type. */
 export function originWords(sourceType, sourceKey) {

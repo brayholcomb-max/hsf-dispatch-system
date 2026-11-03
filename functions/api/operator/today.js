@@ -56,6 +56,7 @@ import { presentToday, presentReads } from '../../_lib/today-present.mjs';
 import { feedConfig } from '../../_lib/google-reviews-feed.mjs';
 import { quoStatus } from '../../_lib/quo.mjs';
 import { countUnread, undeliveredSends } from '../../_lib/quo-inbox.mjs';
+import { liveSeniors, balanceWords, salutationOf } from '../../_lib/senior-loads.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
    involving money or a person's safety outranks scheduling. */
@@ -833,6 +834,26 @@ export const onRequestGet = handler(async (context) => {
           'whoever handles a customer first takes them off the list for both.',
         { reorders_due: dueN, open_screen: 'reorders',
           recommended_action: 'Open the reorder list. HSF sends nothing: copy an approved text and send it from your phone.' });
+    }
+  }
+
+  /* A SENIOR'S DELIVERIES STILL OWED (senior-loads-1, owner 2026-11-02: "build in the app that Josh does have two
+     more"). One card per Senior customer, Lyle's, only on the business today, while a delivery is still owed with no
+     day or is not set up yet. A delivery with a day is on that day's plan and needs nothing here. The card goes when
+     all three are delivered; after the hold date it says so. Never contacts a customer. */
+  if (date === bizToday) {
+    const seniors = await liveSeniors(db, { today: bizToday }).catch(() => []);
+    for (const f of seniors) {
+      if (!f.remaining_loads || !(f.missing_loads || f.no_day_loads)) continue;
+      const w = balanceWords(f, salutationOf(f));
+      add('INFO', 'SENIOR_LOADS_LEFT', w.title, w.detail, {
+        senior_order_id: f.senior_order_id, remaining_loads: f.remaining_loads, delivered_loads: f.delivered_loads,
+        hold_through: f.hold_through,
+        order_id: f.missing_loads ? f.senior_order_id : f.next_unscheduled_order_id,
+        card_action: f.missing_loads ? 'senior-setup' : 'order-edit',
+        card_action_label: f.missing_loads ? 'SET UP DELIVERIES' : 'SCHEDULE NEXT',
+        recommended_action: f.missing_loads ? 'Set up the rest of this Senior so the app tracks it.'
+          : 'Open the next delivery and pick its day when the customer asks.' });
     }
   }
 

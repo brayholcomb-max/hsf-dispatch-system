@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.161.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.162.0';
 
   var state = {
     screen: 'today',
@@ -7653,6 +7653,8 @@
       return deadRow(deadBtn(word('OPEN THIS ORDER'), 'order-edit', { id: nx.order_id }));
     }
     if (a === 'go-money') return deadRow(deadBtn(word('OPEN THE MONEY SCREEN'), 'go-money', {}));
+    /* A SENIOR WHOSE LATER DELIVERIES ARE NOT SET UP YET (senior-loads-1): one tap creates them. */
+    if (a === 'senior-setup' && nx.order_id) return deadRow(deadBtn(word('SET UP DELIVERIES'), 'senior-setup', { id: nx.order_id }));
     if (a === 'recovery-open' && nx.service_recovery_id) {
       return deadRow(deadBtn(word('OPEN THIS MAKE-UP DELIVERY'), 'recovery-open', { id: nx.service_recovery_id }));
     }
@@ -14530,6 +14532,17 @@
     /* REORDER TEXTS DUE: TODAY's card opens the reorder rows of the shared customer-message queue
        (owner bug 2026-10-06: never ORDERS, which shows active orders only). */
     if (act === 'go-reorders') { openMessages('REORDER'); return; }
+    /* A SENIOR'S LATER DELIVERIES (senior-loads-1, owner 2026-11-02): set up deliveries 2 and 3 as their own $0 orders
+       with no day yet. Safe to tap twice: the server creates them once. Sends no text. */
+    if (act === 'senior-setup' && id) {
+      t.disabled = true;
+      api('/operator/senior-loads', { method: 'POST', body: { order_id: id } }).then(function (r) {
+        var n = r && r.created ? r.created.length : 0;
+        toast(n ? 'Senior set up: ' + n + ' more deliver' + (n === 1 ? 'y' : 'ies') + ' to schedule.' : 'This Senior was already set up.');
+        renderToday({ quiet: true });
+      }).catch(function (err) { t.disabled = false; toast((err && err.message) || 'Could not set up the Senior.'); });
+      return;
+    }
     if (act === 'activity-open') {
       /* A ROW OPENS ITS OWN ALERT'S PLACE (notify-deeplink-1): the same address its push carries. */
       var rowUrl = String(t.getAttribute('data-url') || '');

@@ -133,6 +133,9 @@ const AREA_BY_TYPE = {
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
   /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
   REORDERS_DUE: AREAS.OPERATIONS,
+  /* senior-loads-1 (owner 2026-11-02): a Senior's deliveries still owed ("Josh does have two more"). The customer
+     and his day are Lyle's. */
+  SENIOR_LOADS_LEFT: AREAS.OPERATIONS,
   PROBLEM_COMPLAINT: AREAS.OPERATIONS,
   PROBLEM_DAMAGE: AREAS.OPERATIONS,
   /* A CUSTOMER'S PROMISE AT RISK ON THE DAY (OCP1). The customer and the day are Lyle's. */
