@@ -110,12 +110,13 @@ console.log('--- Better Value prompt ---');
   ok('exactly 70 skips Sophomore, no Junior trigger', P.betterValue(70, CURRENT) === null);
 })();
 
-/* livefix-2 (owner 2026-10-02): Senior is a fixed $1,199, never 3 x the Junior price; it is three Junior-size
-   deliveries, so its pieces across all three loads are still 3 x J. */
+/* livefix-2 (owner 2026-10-02): Senior is a fixed $1,199, never 3 x the Junior price. senior-3-1 (owner 2026-11-02):
+   a Senior is 3.1 Juniors of wood in three deliveries, so its pieces are 3.1 x J and each load is a little more
+   than a Junior (3.1 / 3 x J). These two expected 3 x J until 2026-11-04, when the deploy check caught them. */
 console.log('--- Senior is a fixed price; its loads follow the Junior ---');
 eq('senior price is $1,199, not 3 x JP', P.seniorPriceCents(CURRENT), 119900);
-eq('senior count across its three loads = 3 x J', P.seniorTotalCount(CURRENT), 630);
-eq('one senior load = one Junior', P.seniorLoadCount(CURRENT), 210);
+eq('senior count across its three loads = 3.1 x J', P.seniorTotalCount(CURRENT), Math.round(3.1 * 210));
+eq('one senior load = a little more than one Junior (3.1 / 3 x J)', P.seniorLoadCount(CURRENT), Math.round(3.1 / 3 * 210));
 
 console.log('--- changed package settings propagate ---');
 var CHANGED = {
