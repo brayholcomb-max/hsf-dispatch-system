@@ -86,13 +86,19 @@ const BEN = await deliveryDay(DAY_B, 'Ben' + stamp, 1);
 sql(`UPDATE routes SET route_date = ${lit(PAST_A)} WHERE route_date = ${lit(DAY_A)} AND driver_id = ${lit(ANA)};`);
 sql(`UPDATE routes SET route_date = ${lit(PAST_B)} WHERE route_date = ${lit(DAY_B)} AND driver_id = ${lit(BEN)};`);
 const ROUTE_A = sql(`SELECT id FROM routes WHERE route_date = ${lit(PAST_A)} AND driver_id = ${lit(ANA)} LIMIT 1;`);
-const at = (hhmm) => `${PAST_A}T${hhmm}:00.000Z`;
+/* Eastern wall-clock time on PAST_A, as UTC. A fixed -4 h read 2:00 PM as 1:00 PM once PAST_A fell after the clocks changed
+   (the babe814b gate on 2026-11-04: PAST_A was 11/1, the first EST day, and Ana came out at 6 paid hours). */
+const etOffsetH = (() => {
+  const noon = new Date(PAST_A + 'T12:00:00Z');
+  return Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hourCycle: 'h23' }).format(noon)) - 12;
+})();
+const at = (etHhmm) => { const [h, m] = etHhmm.split(':').map(Number); return new Date(Date.UTC(...PAST_A.split('-').map((v, i) => i === 1 ? v - 1 : +v), h - etOffsetH, m)).toISOString(); };
 /* Ana finished in the app: left the barn 8:00 AM, FINISH DAY 2:00 PM, and the group text told her 7:00 AM. Ben did not finish. */
-sql(`INSERT OR IGNORE INTO route_departures (id, route_id, driver_id, delivery_date, departed_at, created_at, updated_at) VALUES ('dep_dst_${stamp}', ${lit(ROUTE_A)}, ${lit(ANA)}, ${lit(PAST_A)}, ${lit(at('12:00'))}, ${lit(at('12:00'))}, ${lit(at('12:00'))});`);
+sql(`INSERT OR IGNORE INTO route_departures (id, route_id, driver_id, delivery_date, departed_at, created_at, updated_at) VALUES ('dep_dst_${stamp}', ${lit(ROUTE_A)}, ${lit(ANA)}, ${lit(PAST_A)}, ${lit(at('08:00'))}, ${lit(at('08:00'))}, ${lit(at('08:00'))});`);
 sql(`INSERT OR IGNORE INTO route_day_close (route_id, driver_id, delivery_date, return_kind, return_at, closed_at, received_at, closed_by, recorded_late, stops_total, stops_settled, money_handoff, created_at)
-     VALUES (${lit(ROUTE_A)}, ${lit(ANA)}, ${lit(PAST_A)}, 'BARN', ${lit(at('18:00'))}, ${lit(at('18:00'))}, ${lit(at('18:00'))}, ${lit(ANA)}, 0, 3, 3, 'DONE', ${lit(at('18:00'))});`);
+     VALUES (${lit(ROUTE_A)}, ${lit(ANA)}, ${lit(PAST_A)}, 'BARN', ${lit(at('14:00'))}, ${lit(at('14:00'))}, ${lit(at('14:00'))}, ${lit(ANA)}, 0, 3, 3, 'DONE', ${lit(at('14:00'))});`);
 sql(`INSERT INTO day_packets (id, delivery_date, kind, plan_version, fingerprint, text, generated_at, status, sent_at, sent_by, sent_text, data_mode)
-     VALUES ('pk_dst_${stamp}', ${lit(PAST_A)}, 'DRIVER_GROUP', 1, 'fp${stamp}', 'x', ${lit(at('01:00'))}, 'SENT', ${lit(at('01:00'))}, 'bray',
+     VALUES ('pk_dst_${stamp}', ${lit(PAST_A)}, 'DRIVER_GROUP', 1, 'fp${stamp}', 'x', ${lit(PAST_A + 'T01:00:00.000Z')}, 'SENT', ${lit(PAST_A + 'T01:00:00.000Z')}, 'bray',
      ${lit('Drivers.\nAna' + stamp + ': at the barn 7:00 AM, out 8:00 AM.')}, 'PRODUCTION');`);
 const api = await call('/api/operator/driver-stats');
 const season = api.data.windows[0];

@@ -91,7 +91,7 @@ export const ackDeliveryDate = (o) => String((o && (o.planned_date || o.requeste
    customer text and wanted the fee and the confirmation in ONE text, not a fee question first and a confirmation after the
    yes. Paragraphs with a blank line between them (texts paste clean):
 
-     Hi Mr. Brown, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior!
+     Hi Mr. Brown, this is <sender> with High School Firewood. First, I want to thank you so much for your order of a Junior!
      Your delivery is on Saturday, November 7.
 
      Second, your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free
