@@ -39,6 +39,7 @@
  * would let an edit made at four o'clock silently change what a driver was sent
  * at eight. */
 
+import { liveSplits } from './order-splits.mjs';
 import { toldClockOfSchedule } from './told-barn-time.mjs';
 const frozenToldOf = (json) => { try { const p = JSON.parse(json || 'null'); return !!(p && p.told_barn_at); } catch { return false; } };
 import { itemsSummary } from './order-items.mjs';
@@ -623,6 +624,30 @@ export async function repairSignals(db, date, committed) {
           what: row.customer_name + ' cancelled and is still on a route',
           who: [row.customer_name]
         });
+      }
+    }
+  }
+
+  /* AN ORDER SPLIT BETWEEN DRIVERS, OR MERGED BACK, AFTER THE DAY WENT OUT (split-order-1). The sent routes carry the
+     old arrangement; only a fresh plan of the day can put every part on its driver, or the whole order on one. */
+  {
+    const sentParts = new Map();
+    for (const a of committed.assignments || []) for (const st of (a.stops || [])) {
+      if (String(st.status || '').toUpperCase() === 'CANCELED') continue;
+      if (!sentParts.has(st.order_id)) sentParts.set(st.order_id, { name: st.customer_name || 'A customer', list: [] });
+      sentParts.get(st.order_id).list.push({ driver_id: String(a.driver_id), key: st.visit ? Number(st.visit.key) : null,
+        split: !!(st.visit && st.visit.split) });
+    }
+    const live = await liveSplits(db, date, [...sentParts.keys()]).catch(() => new Map());
+    for (const [orderId, sent] of sentParts) {
+      const sp = live.get(orderId) || null;
+      const wasSplit = sent.list.some((x) => x.split);
+      const matches = sp ? (sent.list.length === sp.count && sp.parts.every((p) =>
+        sent.list.some((x) => x.split && x.key === p.key && x.driver_id === String(p.driver_id)))) : !wasSplit;
+      if (!matches) {
+        reasons.push({ kind: 'SPLIT_CHANGED', order_id: orderId,
+          what: sent.name + (sp ? ' is now split between drivers' : ' is no longer split between drivers') + ' and the sent routes still have it as before',
+          who: [sent.name] });
       }
     }
   }

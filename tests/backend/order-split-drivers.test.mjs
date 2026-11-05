@@ -275,14 +275,17 @@ async function order(date, label) {
 }
 const STD = (await call('/api/operator/standards')).data.standards.inputs;
 const WHOLE = 3 * Math.round(Number(STD.JUNIOR.price) * 100);
-const approveAll = async (date, key) => {
-  const offered = await call('/api/operator/plan?date=' + date);
+/* A day not yet sent is approved from its plan; a SENT day that changed is sent again through REVIEW REPAIR
+   (GET ?replan=1, source REPAIR), exactly as the Operator does after splitting or merging on a sent day. */
+const approveAll = async (date, key, { sent = false } = {}) => {
+  const offered = await call('/api/operator/plan?date=' + date + (sent ? '&replan=1' : ''));
   const plan = offered.data && offered.data.plan;
   if (!plan) return { status: 0, data: offered.data, plan: null };
   const r = await call('/api/operator/plan', { body: { date, action: 'APPROVE_ALL', plan_id: offered.data.plan_id,
     server_plan_token: offered.data.server_plan_token, input_hash: offered.data.input_hash, plan_fingerprint: offered.data.plan_fingerprint,
-    idempotency_key: key, assignments: plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
-  return { ...r, plan };
+    ...(sent ? { source: offered.data.source || 'REPAIR' } : {}), idempotency_key: key,
+    assignments: sent ? plan.assignments : plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((s) => ({ order_id: s.order_id })) })) } });
+  return { ...r, plan, source: offered.data.source || null, repair_kind: offered.data.repair_kind || null };
 };
 
 console.log('\n== 8. SPLIT BETWEEN DRIVERS refuses what cannot be planned ==');
@@ -393,12 +396,22 @@ console.log('\n== 10b. MERGE puts the order back on one driver ==');
   const m = await call('/api/operator/orders/' + M + '/split', { method: 'DELETE' });
   ok('MERGE BACK INTO ONE', m.status === 200 && m.data.split === null, m.data);
   eq('  the parts are kept, marked merged', sql(`SELECT COUNT(*) FROM order_split_parts WHERE order_id='${M}' AND merged_at IS NOT NULL`), '2');
-  const a2 = await approveAll(d2, 'splitdrv-m2-' + stamp);
-  eq('the merged day is approved', a2.status, 200);
+  const a2 = await approveAll(d2, 'splitdrv-m2-' + stamp, { sent: true });
+  eq('the merged day is sent again through REVIEW REPAIR', a2.status, 200);
+  if (a2.status === 200) console.log('   (repair source ' + a2.source + ', kind ' + a2.repair_kind + ')');
   if (a2.status !== 200) console.log(JSON.stringify(a2.data).slice(0, 1200));
   eq('  one route holds every live stop of Merge', sql(`SELECT COUNT(DISTINCT s.route_id) FROM route_stops s WHERE s.order_id='${M}' AND s.status='PENDING'`), '1');
   eq('  and no stop says it is a part', sql(`SELECT COUNT(*) FROM route_stops WHERE order_id='${M}' AND status='PENDING'
     AND json_extract(operational_snapshot_json, '$.visit.split') = 1`), '0');
+
+  console.log('\n== 10c. split AFTER the day was sent (Friday night, Saturday not started) ==');
+  const again = await put(M, [{ driver_id: c2.id, items: J(2) }, { driver_id: s2.id, items: J(1) }]);
+  eq('split on a sent day', again.status, 200);
+  const a3 = await approveAll(d2, 'splitdrv-m3-' + stamp, { sent: true });
+  eq('REVIEW REPAIR carries the split and sends', a3.status, 200);
+  if (a3.status !== 200) console.log(JSON.stringify(a3.data).slice(0, 1200));
+  eq('  a part on each driver\'s route', sql(`SELECT GROUP_CONCAT(r.driver_id || ':' || s.visit_key, ',') FROM (SELECT * FROM route_stops
+    WHERE order_id='${M}' AND status='PENDING' ORDER BY visit_key) s JOIN routes r ON r.id = s.route_id`), c2.id + ':1,' + s2.id + ':2');
 }
 
 console.log('\nPASSED ' + passes + ' FAILED ' + failures);

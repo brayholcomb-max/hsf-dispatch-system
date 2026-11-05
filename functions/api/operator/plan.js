@@ -683,9 +683,11 @@ export const onRequestGet = handler(async (context) => {
              Bowman Jolliffe leaves the barn"), so both of Alton's customers were refused while Milo, free
              from 3 PM, was never asked. Before any wood has left the barn the whole-day repair re-plans
              the crew that is actually coming, which is what a dropped driver needs. */
+          /* split-order-1: a split or merge after sending is the Operator's arrangement of drivers; ROLLING keeps the sent
+             stops where they are, so only the whole-day repair can carry it out. */
           const DRIVER_SIDE = woodAboard ? ['DRIVER_HARD_END_EXCEEDED']
             : ['DRIVER_HARD_END_EXCEEDED', 'DRIVER_START_LATER', 'PIN_NOT_KEPT',
-               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY'];
+               'TRUCK_NOT_PLANNABLE', 'TRUCK_CHANGED', 'TRUCK_CANNOT_CARRY', 'SPLIT_CHANGED'];
           const s = repaired.summary || {};
           const withdrew = (s.withdrawn || []).some((x) => (x.released || []).length) ||
             !!(signals.needed && signals.reasons.some((r) => r.kind === 'DRIVER_WITHDREW'));
