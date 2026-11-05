@@ -74,7 +74,8 @@ export async function applyReferralPins(db, date, { inputs, pins, build, recomme
   let live = pins || [];
   try {
     const orders = (inputs && inputs.orders) || [];
-    const referred = orders.filter((o) => o && o.preferred_driver_id);
+    /* An order the Operator split across drivers (split-order-1) already names who carries each part. */
+    const referred = orders.filter((o) => o && o.preferred_driver_id && !o.split);
     if (!referred.length) return { pins: live, notes };
 
     const overrides = await loadReferralOverrides(db, date);

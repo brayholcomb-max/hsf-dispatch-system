@@ -275,7 +275,14 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     else if (s.collected_cents > 0 || (s.reported_cents !== null && s.reported_cents !== undefined)) how = [{ method, words: methodWords(method), cents: s.collected_cents }];
     else if (method && method !== 'UNRECORDED') how = [{ method, words: methodWords(method), cents: 0 }];
     let state = 'PAID';
-    if (s.written_off) state = 'WRITTEN_OFF';
+    /* The order's money is collected on another stop (a trip, or the part of a split that collects): nothing is owed
+       here, and the order is counted once, on that stop (split-order-1). */
+    if (s.paid_on_other_stop && !(s.expected_cents > 0) && !(s.collected_cents > 0)) {
+      state = 'NO_PAYMENT_DUE';
+      how = [{ method: 'OTHER_STOP', words: s.collector_name ? 'collected by ' + firstNameOfDriver(null, s.collector_name)
+        : 'collected on the last trip', cents: 0 }];
+    }
+    else if (s.written_off) state = 'WRITTEN_OFF';
     else if (electronic(method) && !settledHere) state = 'NOT_CHECKED';
     else if (!method || method === 'UNPAID' || method === 'UNRECORDED') state = 'NOT_PAID';
     else if (s.collected_cents < s.expected_cents) state = s.collected_cents > 0 ? 'PART_PAID' : 'NOT_PAID';

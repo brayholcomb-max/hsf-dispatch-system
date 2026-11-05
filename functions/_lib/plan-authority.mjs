@@ -124,7 +124,10 @@ export async function issuePlanArtifact(db, {
         pieces: s.visit.pieces === null || s.visit.pieces === undefined ? null : num(s.visit.pieces),
         items: (s.visit.items || []).map((it) => ({ package: String(it.package || '').toUpperCase(),
           quantity: num(it.quantity) || 1, custom_pieces: it.custom_pieces == null ? null : num(it.custom_pieces) })),
-        label: s.visit.label || null, order_label: s.visit.order_label || null } } : {})
+        label: s.visit.label || null, order_label: s.visit.order_label || null,
+        /* A PART OF AN OPERATOR SPLIT ACROSS DRIVERS (split-order-1). Approval re-reads the split itself from the
+           database (who carries which part, who collects); this only says the stop is one. */
+        ...(s.visit.split ? { split: true } : {}) } } : {})
     }))
   }));
 

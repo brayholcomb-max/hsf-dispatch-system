@@ -31,6 +31,7 @@ import { evaluate, evaluationCount } from './vendor/optimizer/evaluate.ts';
 import { weightsFromAssumptions, cloneSolution, pruneEmptyLoads } from './vendor/optimizer/model.ts';
 import { deriveBarnEvents } from './vendor/optimizer/count.ts';
 import { planVisits, visitId, numberVisits, visitWords } from '../order-visits.mjs';
+import { numberParts, partWords } from '../order-splits.mjs';
 
 /* THE DAY HSF ASSUMES WHEN A CONFIRMED DRIVER GAVE NO HOURS (named in LC1, 2026-09-23).
  *
@@ -559,14 +560,57 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
      _lib/order-visits.mjs), and each portion is a stop of its own at the same address: `<id>#v<k>`.
      recommendPlan keeps every portion with ONE driver and maps them back to the order. An order
      that fits some truck is untouched, so every other day plans exactly as before. */
+  /* ONE ORDER, SPLIT BY THE OPERATOR ACROSS DRIVERS (split-order-1, _lib/order-splits.mjs). An order he split
+     becomes one stop per part, `<id>#v<k>` like a trip, each pinned to the driver he named (a hard pin: the solver
+     moves it only within that driver's day) and each keeping the customer's whole promise, because each part is its
+     own truck. Never kept together, never re-split into trips, never invented: only an order that carries a split
+     (loadInputs reads it) is touched, and every other order goes on to the trip rule below exactly as before. */
   const splitCap = optDrivers.reduce((m, d) => Math.max(m, Number(d.capacityJuniors) || 0), 0);
   const visitGroups = new Map();
-  if (splitCap > 0) {
+  const splitGroups = new Map();
+  const splitPins = [];
+  if (splitCap > 0 || orders.some((o) => o && o.split)) {
     const juniorPieces = (standards && standards.packages && standards.packages.JUNIOR &&
       Number(standards.packages.JUNIOR.count)) || 210;
     const expanded = [];
     stops.forEach((st, i) => {
-      if (!(st.juniorEquivalent > splitCap + 1e-9)) { expanded.push(st); return; }
+      const so = orders[i];
+      if (so && so.split && Array.isArray(so.split.parts) && so.split.parts.length > 1) {
+        const pstd = forWood(standards, so.wood_effective);
+        const psvc = String(so.service || 'STACKED').toUpperCase();
+        const commitment = commitmentInterval(so.time_commitment);
+        const ids = [];
+        for (const part of so.split.parts) {
+          const id = visitId(so.id, part.key);
+          ids.push(id);
+          const label = itemsSummary(part.items) + (psvc === 'DUMPED' ? ' (dumped)' : '');
+          const minutes = serviceMinutesForItems(part.items, psvc, a, pstd);
+          const svcMin = minutes !== null ? minutes : st.serviceMinutes;
+          expanded.push({
+            ...st,
+            orderId: id,
+            parentOrderId: so.id,
+            visitKey: part.key,
+            visitCount: so.split.parts.length,
+            visitItems: part.items,
+            splitPart: true,
+            splitDriverId: String(part.driver_id),
+            juniorEquivalent: round3(part.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, pstd, null), 0)),
+            serviceMinutes: svcMin,
+            /* THE PROMISE, ON EVERY PART (order-splits.mjs rule 3), its end measured with this part's own minutes. */
+            hardIntervals: commitment ? commitment.intervals.map((iv) => ({ start: iv.start,
+              end: finishLimit(iv, commitment.measures, svcMin) })) : null,
+            pieces: piecesFor({ items: part.items }, pstd),
+            packageLabel: label,
+            physicalLabel: physicalWords({ items: part.items }, pstd, label),
+            parentPackageLabel: st.packageLabel
+          });
+          splitPins.push({ orderId: id, driverId: String(part.driver_id) });
+        }
+        splitGroups.set(so.id, { ids, collects: so.split.collects == null ? null : Number(so.split.collects) });
+        return;
+      }
+      if (!(splitCap > 0) || !(st.juniorEquivalent > splitCap + 1e-9)) { expanded.push(st); return; }
       const o = orders[i];
       const lines = Array.isArray(o.items) && o.items.length ? o.items
         : [{ package: o.package, quantity: 1, custom_pieces: o.custom_pieces }];
@@ -614,6 +658,23 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       visitGroups.set(o.id, ids);
     });
     stops = expanded;
+  }
+  /* A DRIVER SPLIT IS THE OPERATOR'S DECISION ABOUT WHO CARRIES EACH PART, so no other route decision applies to that
+     order (loadRoutePins already leaves them out; this holds for every caller). The physical facts (a load cap, two
+     deliveries that cannot ride together) apply to every part. Then each part is pinned to its driver. */
+  if (splitGroups.size) {
+    const partsOf = (id) => (splitGroups.has(id) ? splitGroups.get(id).ids : [id]);
+    seed = (seed || []).map((sl) => ({ ...sl, stops: (sl.stops || []).filter((x) => !(x && splitGroups.has(x.orderId))) }));
+    firstPins = (firstPins || []).filter((x) => !(x && splitGroups.has(x.orderId)));
+    driverPins = (driverPins || []).filter((x) => !(x && splitGroups.has(x.orderId))).concat(splitPins);
+    sequencePins = (sequencePins || []).map((g) => (g ? { ...g, orderIds: (g.orderIds || []).filter((o) => !splitGroups.has(o)) } : g));
+    loadCaps = (loadCaps || []).flatMap((c) => (c && splitGroups.has(c.orderId) ? partsOf(c.orderId).map((orderId) => ({ ...c, orderId })) : [c]));
+    separations = (separations || []).flatMap((x) => {
+      if (!x) return [x];
+      const out = [];
+      for (const A of partsOf(x.orderIdA)) for (const B of partsOf(x.orderIdB)) out.push({ ...x, orderIdA: A, orderIdB: B });
+      return out;
+    });
   }
   /* A route decision names the ORDER; on a split order it applies to its portions. */
   const allVisits = (id) => visitGroups.get(id) || [id];
@@ -740,6 +801,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     homeBaseId: barn.id,
     /* order id -> its portions' planner ids, for recommendPlan (order-split-trips-1). */
     visitGroups: Object.fromEntries(visitGroups),
+    /* order id -> { ids: its parts' planner ids, collects } for an Operator split across drivers (split-order-1). */
+    splitGroups: Object.fromEntries(splitGroups),
     reloadPins: (reloadPins || []).filter(
       (x) => x && x.driverId && x.loadPointId && Number(x.loadIndex) >= 2),
     /* THE OWNER'S ROUTE-ORDER DECISIONS (5.0H.79F). `seed` places a pinned
@@ -974,6 +1037,39 @@ export function keepVisitsTogether(solution, input, opts = {}) {
     pruneEmptyLoads(curSol);
   }
   return { changed: true, solution: curSol, input: curInput };
+}
+
+/* EVERY PART OF AN OPERATOR SPLIT ON THE DRIVER HE NAMED, OR ON NOBODY (split-order-1).
+ *
+ * Each part is pinned to its driver, and the solver keeps a pin whenever that driver is on the day. A driver who is
+ * not (he said no, his truck has no size) has no pin the solver can hold, so his part could land on whoever is
+ * cheapest, which would be HSF inventing a split the owner never made. That part is taken off the day and reported,
+ * the other parts stay where they are, and approval then refuses the half-placed order by name. No second solve. */
+export function keepPartsOnTheirDrivers(solution, input) {
+  const groups = input.splitGroups || {};
+  const parents = Object.keys(groups);
+  if (!parents.length) return { changed: false, solution, stray: [] };
+  const want = new Map();
+  input.stops.forEach((st, i) => { if (st && st.splitPart) want.set(i, st.splitDriverId); });
+  const stray = new Set();
+  (solution.driverLoads || []).forEach((loads, d) => {
+    const dr = input.drivers[d] || {};
+    for (const l of loads || []) for (const si of (l.stops || [])) {
+      if (!want.has(si)) continue;
+      const w = want.get(si);
+      if (dr.driverId !== w && dr.partOf !== w) stray.add(si);
+    }
+  });
+  if (!stray.size) return { changed: false, solution, stray: [] };
+  const sol = cloneSolution(solution);
+  for (const loads of sol.driverLoads || []) for (const l of loads || []) {
+    l.stops = (l.stops || []).filter((si) => !stray.has(si));
+    l.lockedStops = (l.lockedStops || []).filter((si) => !stray.has(si));
+  }
+  sol.unassigned = [...new Set([...(sol.unassigned || []), ...stray])];
+  repairFinalLoads(sol, input);
+  pruneEmptyLoads(sol);
+  return { changed: true, solution: sol, stray: [...stray] };
 }
 
 /* ONE DAY IS SOLVED ONCE PER REQUEST (planner-speed-2, 2026-10-17).
@@ -1289,6 +1385,12 @@ export function recommendPlan(input, opts = {}) {
     }
   }
 
+  /* split-order-1: a part the Operator gave a driver stays with that driver, or is left out (after every re-solve). */
+  {
+    const held = keepPartsOnTheirDrivers(solution, input);
+    if (held.changed) { solution = held.solution; evaluation = evaluate(solution, input, true); }
+  }
+
   /* Solution.driverLoads[driverIndex] is an ordered list of loads; each load's
      `stops` are INDICES into input.stops. Translate both back to HSF ids. */
   const assignments = [];
@@ -1307,6 +1409,7 @@ export function recommendPlan(input, opts = {}) {
           ...(s.parentOrderId ? {
             visit_id: s.orderId,
             visit: { key: s.visitKey, count: s.visitCount, je: round3(s.juniorEquivalent),
+                     ...(s.splitPart ? { split: true } : {}),
                      pieces: s.pieces === undefined ? null : s.pieces,
                      items: (s.visitItems || []).map((it) => ({ package: it.package,
                        quantity: it.quantity, custom_pieces: it.custom_pieces ?? null })),
@@ -1345,9 +1448,10 @@ export function recommendPlan(input, opts = {}) {
     if (!stops.length) return;
     stops.forEach((st, i) => { st.stop_sequence = i + 1; });
     /* Trip 1 of 2 is the one the driver reaches first; the LAST trip carries the payment. */
-    numberVisits(stops);
+    numberVisits(stops.filter((st) => !(st.visit && st.visit.split)));
     for (const st of stops) {
-      if (!st.visit) continue;
+      /* A part of an Operator split is numbered across its drivers below, once every arrival is known. */
+      if (!st.visit || st.visit.split) continue;
       const words = visitWords(st.visit);
       st.visit.label = words;
       st.package_label = words + ' · ' + st.package_label;
@@ -1524,6 +1628,34 @@ export function recommendPlan(input, opts = {}) {
     if (folded !== assignments) { assignments.length = 0; assignments.push(...folded); }
   }
 
+  /* AN OPERATOR SPLIT, NUMBERED ACROSS ITS DRIVERS (split-order-1): "Part 1 of 2" is the part that gets there first,
+     whoever drives it. The part the Operator chose collects the whole order, or with no choice the one that arrives
+     last; every other part is $0 and names who collects. */
+  {
+    const byParent = new Map();
+    for (const a of assignments) for (const st of (a.stops || [])) {
+      if (!st.visit || !st.visit.split) continue;
+      if (!byParent.has(st.order_id)) byParent.set(st.order_id, []);
+      byParent.get(st.order_id).push({ st, a });
+    }
+    for (const [parent, list] of byParent) {
+      const g = (input.splitGroups || {})[parent] || {};
+      numberParts(list.map((x) => x.st), g.collects);
+      const payer = list.find((x) => x.st.visit.final) || null;
+      const names = [...new Set(list.map((x) => x.a.driver_name).filter(Boolean))];
+      for (const { st } of list) {
+        const words = partWords(st.visit);
+        st.visit.label = words;
+        st.visit.collector_driver_id = payer ? payer.a.driver_id : null;
+        st.visit.collector_name = payer ? payer.a.driver_name || null : null;
+        st.visit.driver_names = names;
+        st.package_label = words + ' · ' + st.package_label;
+        st.physical_label = words + ' · ' + (st.physical_label || '');
+        if (!st.visit.final) st.amount_due_cents = 0;
+      }
+    }
+  }
+
   const unassignedSeen = new Set();
   /* WHY THEY DID NOT FIT, AND WHAT WOULD FIT THEM (logistics-next-1): asked of the final day, never changing it. */
   const whyOut = (solution.unassigned || []).length && !opts.noWhy ? whyUnplacedAll(input, solution) : new Map();
@@ -1538,7 +1670,11 @@ export function recommendPlan(input, opts = {}) {
     /* Carried through so the Operator screen can say WHY this customer and not
        another, in the customer's own terms, without re-deriving the policy. */
     const j = (opts.judgements || []).find((x) => x && x.order_id === s.orderId) || null;
-    const why = whyOut.get(s.orderId) || null;
+    /* A part of an Operator split whose driver is not on the day is out for that reason and no other (split-order-1). */
+    const partDriverOut = raw.splitPart && !input.drivers.some((d) => d.driverId === raw.splitDriverId || d.partOf === raw.splitDriverId);
+    const why = partDriverOut ? { code: 'SPLIT_DRIVER_NOT_DRIVING', says: 'Part of this order is split to a driver who is not ' +
+      'driving this day, so that part cannot be planned.', fix: { says: 'Change the split on the order, or merge it back into one.' } }
+      : (whyOut.get(raw.orderId) || whyOut.get(s.orderId) || null);
     return {
       order_id: s.orderId,
       customer_name: s.customerName,
@@ -1672,7 +1808,7 @@ export function daylightAsks(assignments, day) {
   for (const a of assignments || []) {
     for (const st of a.stops || []) {
       if (st.light !== LIGHT.DUSK && st.light !== LIGHT.DARK) continue;
-      if (st.visit && st.visit.index && st.visit.index > 1) continue;
+      if (st.visit && !st.visit.split && st.visit.index && st.visit.index > 1) continue;
       const who = st.customer_name || 'this customer';
       const at = clockFromMinutes(st.planned_arrival_min);
       const early = Number.isFinite(day.sunrise_min) && st.planned_arrival_min < day.sunrise_min;

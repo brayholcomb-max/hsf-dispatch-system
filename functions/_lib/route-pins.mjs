@@ -29,6 +29,20 @@ export const PIN_REASONS = Object.freeze(['CUSTOMER_PRIORITY', 'OWNER_DECISION']
    a Saturday must still be plannable while a migration is pending, and no pins
    is exactly the behaviour HSF had before this existed. */
 export async function loadRoutePins(db, date) {
+  /* AN ORDER SPLIT ACROSS DRIVERS IS NOT PINNED (split-order-1). The split names the driver of every part, so a pin
+     on that order (made before the split, or a driver's whole-route arrangement that listed it) is not an
+     instruction about it while the split stands. Kept, not removed: MERGE brings it back as it was. */
+  try {
+    const { results = [] } = await db.prepare(
+      `SELECT p.id, p.order_id, p.kind, p.reason, p.target_driver_id, p.seq_rank, p.created_by, p.created_at
+         FROM route_order_pins p
+        WHERE p.delivery_date = ? AND p.removed_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM order_split_parts sp WHERE sp.order_id = p.order_id
+                           AND sp.delivery_date = p.delivery_date AND sp.merged_at IS NULL)
+        ORDER BY p.created_at, p.id`
+    ).bind(date).all();
+    return results;
+  } catch { /* no split table yet (0117 pending): the pins as before */ }
   try {
     const { results = [] } = await db.prepare(
       `SELECT id, order_id, kind, reason, target_driver_id, seq_rank, created_by, created_at

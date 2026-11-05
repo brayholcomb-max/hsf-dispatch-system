@@ -497,7 +497,12 @@ export const onRequestGet = handler(async (context) => {
             label: snap.visit.label || null,
             order_items_summary: snap.visit.order_items_summary || null,
             order_amount_due_cents: snap.visit.order_amount_due_cents == null ? null
-              : Number(snap.visit.order_amount_due_cents)
+              : Number(snap.visit.order_amount_due_cents),
+            /* ONE PART OF AN OPERATOR SPLIT ACROSS DRIVERS (split-order-1): "Part 1 of 2", and the FIRST name of the
+               driver who collects (the phone says "collected by Sawyer"). Never another driver's phone or stop. */
+            ...(snap.visit.split ? { split: true,
+              collector_first_name: String(snap.visit.collector_name || '').trim().split(/\s+/)[0] || null,
+              collects_here: !!snap.visit.final } : {})
           } : null,
           /* ANOTHER TRIP OF THIS ORDER COMES AFTER THIS ONE (release-c-1): an earlier planner trip, or the $0 first
              truckload of a hand-split pair. The review is asked on the last trip only. Not personal data. */

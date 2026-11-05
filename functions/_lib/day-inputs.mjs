@@ -31,6 +31,7 @@ import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.
 import { isCanDrive } from './availability-state.mjs';
 import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
 import { daylightFor } from './sunset.mjs';
+import { liveSplits } from './order-splits.mjs';
 
 export async function loadInputs(db, date) {
   /* THE DAY'S INDEPENDENT READS, STARTED TOGETHER (today-speed-2): the standards, the fleet, the day's trucks and the
@@ -224,6 +225,11 @@ export async function loadInputs(db, date) {
         ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
         : null;
     }
+    /* THE OPERATOR'S SPLIT ACROSS DRIVERS (split-order-1, migration 0117): an order he split carries its parts, and
+       buildOptInput plans each part as its own stop on its own driver. Read here, once, so every planner that loads
+       the day honours it. An order nobody split has none and plans exactly as before. */
+    const splits = await liveSplits(db, date, dayOrderIds);
+    for (const o of orders) o.split = splits.get(o.id) || null;
   }
   /* WHY A COMMITTED DRIVER MAY STILL GET NO WORK (operator-p0-operability-1).
 

@@ -390,11 +390,16 @@ export function dayBeforeWhat(lines, { fillMySpace = false } = {}) {
                    never told "the barn" (owner 2026-10-18)
 
    A TWO-TRIP ORDER (`twoTrips`) is one text: what they ordered in full, "in two trips", the single total "paid on the
-   last trip", and one window that holds both loads. */
+   last trip", and one window that holds both loads.
+
+   AN ORDER THE OPERATOR SPLIT ACROSS DRIVERS (`driverFirstNames`, two or more; split-order-1) is one text too: both
+   drivers by name, one window that holds every part, the one total and who it is paid to, and each driver texting his
+   own arrival time when he leaves. Never one text per driver. */
 export function dayBeforeRouteText({
   customerName, customerTitle = null, driverFirstName, when, rangeStart, rangeEnd, actor = null,
   gap = null, changeLine = FRIDAY_CHANGE_LINE,
-  what = null, fillMySpace = false, totalCents = null, tripCount = 1, twoTrips = false
+  what = null, fillMySpace = false, totalCents = null, tripCount = 1, twoTrips = false,
+  driverFirstNames = null, collectorFirstName = null
 }) {
   const who = customerSalutation(customerName, { title: customerTitle });
   if (!who.ok) return null;
@@ -412,6 +417,19 @@ export function dayBeforeRouteText({
   const saysTotal = !fillMySpace && totalCents !== null && totalCents !== undefined && totalCents !== '' &&
     Number.isFinite(total) && total > 0;
 
+  const cap = (w) => { const t = String(w || '').trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) : ''; };
+  const crew = Array.isArray(driverFirstNames) ? driverFirstNames.map(cap).filter(Boolean) : [];
+  if (crew.length > 1) {
+    const names = crew.length === 2 ? crew.join(' and ') : crew.slice(0, -1).join(', ') + ' and ' + crew[crew.length - 1];
+    const payee = cap(collectorFirstName);
+    const sText = withoutEmDash('Hi ' + who.salutation + ', ' + senderPhrase(actor) + ' ' +
+      'We\'re looking forward to ' + (fillMySpace ? 'filling your space ' + day : 'delivering your ' + (what || 'firewood') + ' ' + day) +
+      (saysTotal ? ', for a total of ' + feeSaid(total) + (payee ? ' paid once, to ' + payee : '') : '') + '. ' +
+      names + ' will be your drivers, arriving ' + between + ', and they\'ll each text you an updated arrival time when they leave with your order. ' +
+      (changeLine && changeLine.enabled ? changeLine.text + ' ' : '') +
+      'Thank you!');
+    return saysTotal || fillMySpace ? withCashLine(sText, 'Thank you!') : sText;
+  }
   const getting = fillMySpace ? 'filling your space ' + day
     : 'delivering your ' + (what || 'firewood') + ' ' + day + (inTrips ? ' in ' + nWords + ' trips' : '');
   const owed = saysTotal ? ', for a total of ' + feeSaid(total) + (inTrips ? ' paid on the last trip' : '') : '';

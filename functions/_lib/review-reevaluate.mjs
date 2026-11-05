@@ -43,7 +43,11 @@ export async function completedDeliveries(db) {
        JOIN orders o ON o.id = s.order_id
        LEFT JOIN drivers d ON d.id = r.driver_id
       WHERE s.status = 'COMPLETE'
-        AND COALESCE(s.data_mode, 'PRODUCTION') = 'PRODUCTION'`
+        AND COALESCE(s.data_mode, 'PRODUCTION') = 'PRODUCTION'
+        /* A part of an Operator split that collected nothing is not where the review is credited (split-order-1). */
+        AND NOT (json_valid(s.operational_snapshot_json)
+                 AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true')
+                 AND COALESCE(json_extract(s.operational_snapshot_json, '$.visit.final'), 0) IN (0, 'false'))`
   ).all().catch(() => ({ results: [] }));
   return results;
 }

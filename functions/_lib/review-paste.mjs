@@ -305,6 +305,10 @@ export async function deliveriesForReviews(db, { sinceDate }) {
       WHERE s.status = 'COMPLETE' AND r.route_date >= ?
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
         AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION' AND r.status <> 'CANCELED'
+        /* A part of an Operator split that collected nothing is not where the review is credited (split-order-1). */
+        AND NOT (json_valid(s.operational_snapshot_json)
+                 AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true')
+                 AND COALESCE(json_extract(s.operational_snapshot_json, '$.visit.final'), 0) IN (0, 'false'))
       ORDER BY r.route_date DESC, s.stop_sequence ASC`
   ).bind(sinceDate).all().catch(() => ({ results: [] }));
   return results;

@@ -135,7 +135,10 @@ export async function rollingRepair(db, env, date, {
       const entry = { order_id: st.order_id, customer_name: st.customer_name, state,
                       was_sequence: st.stop_sequence, load_index: st.load_index,
                       sent_je: st.junior_equivalent === null || st.junior_equivalent === undefined
-                        ? null : Number(st.junior_equivalent) };
+                        ? null : Number(st.junior_equivalent),
+                      /* A part of an Operator split across drivers (split-order-1) keeps which part it is, so approval can
+                         check it against the split. One part per driver, so its times here are its own. */
+                      ...(st.visit && st.visit.split ? { visit: st.visit } : {}) };
       if (MOVEABLE.has(state)) remaining.push(entry); else fixed.push(entry);
     }
     fixed.sort((x, y) => (x.was_sequence || 0) - (y.was_sequence || 0));
@@ -936,7 +939,8 @@ export async function rollingRepair(db, env, date, {
         fixed,
         state: st.state,
         planned_arrival_min: Number.isFinite(t.arrive) ? t.arrive : null,
-        planned_departure_min: Number.isFinite(t.depart) ? t.depart : null
+        planned_departure_min: Number.isFinite(t.depart) ? t.depart : null,
+        ...(st.visit && st.visit.split ? { visit: st.visit } : {})
       };
     });
     if (stops.length) {

@@ -199,7 +199,10 @@ export function stopSeedFromSnapshot(remoteStop) {
       final: remoteStop.visit.final === true,
       orderItemsSummary: remoteStop.visit.order_items_summary || '',
       orderAmountDueCents: remoteStop.visit.order_amount_due_cents == null ? null
-        : Number(remoteStop.visit.order_amount_due_cents)
+        : Number(remoteStop.visit.order_amount_due_cents),
+      /* split-order-1: a part of an order the Operator split across drivers, and who collects it. */
+      split: remoteStop.visit.split === true,
+      collectorFirstName: remoteStop.visit.collector_first_name || ''
     } : null,
     /* ANOTHER TRIP OF THIS ORDER COMES AFTER THIS ONE (release-c-1): an earlier planner trip, or the $0 first
        truckload of a hand-split order. The review step is on the last trip only (owner 2026-10-16). */

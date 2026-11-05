@@ -103,6 +103,11 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
                 s.planned_arrival_min, s.planned_departure_min, s.status AS stop_status,
                 s.finalized_amount_cents,
                 s.visit_key, s.visit_index, s.visit_count,
+                /* split-order-1: a part of an Operator split across drivers, and whether it is the one that collects. */
+                CASE WHEN json_valid(s.operational_snapshot_json)
+                      AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true') THEN 1 ELSE 0 END AS visit_split,
+                CASE WHEN json_valid(s.operational_snapshot_json)
+                      AND json_extract(s.operational_snapshot_json, '$.visit.final') IN (1, 'true') THEN 1 ELSE 0 END AS visit_final,
                 r.route_date, r.id AS route_id, r.version AS route_version,
                 r.driver_id, d.display_name AS driver_name
            FROM route_stops s
@@ -365,10 +370,13 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     /* THE PROMISE LIVES ON THE ORDER. `route_stops` has the frozen arrival; the
        hard window a customer was given is a property of what they ordered. */
     const commitment = o.time_commitment || null;
-    /* Each trip's range; the customer's own promise is kept by the trip carrying the first portion. */
+    /* AN ORDER THE OPERATOR SPLIT ACROSS DRIVERS (split-order-1): one text for every part, naming every driver. */
+    const splitParts = !!(trips && trips.some((t) => Number(t.visit_split) === 1));
+    /* Each trip's range; the customer's own promise is kept by the trip carrying the first portion, and by every
+       part of a split (each is its own truck). */
     const tripRanges = trips ? trips.map((t) => promiseWindow({ plannedArrivalMin: t.planned_arrival_min,
       plannedDepartureMin: t.planned_departure_min,
-      commitmentText: Number(t.visit_key) === 1 ? commitment : null })) : null;
+      commitmentText: (splitParts || Number(t.visit_key) === 1) ? commitment : null })) : null;
     const own = tripRanges ? (tripRanges.find((r) => r.needs_review) || tripRanges[0]) : rangeOf(o);
     /* A text about trips gives ONE window that holds every load: the earliest start to the latest end. One window,
        so the words the send reads back (sent-window.mjs) are never two different promises. */
@@ -395,8 +403,11 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
     const lines = companion ? linesOf(companion).concat(linesOf(o)) : linesOf(o);
     const fill = isFillMySpace(o, lines) || (companion ? isFillMySpace(companion, lines) : false);
     const what = dayBeforeWhat(lines, { fillMySpace: fill });
-    /* The trips' total is the paying (last) trip's figure; the earlier trips are frozen at $0. */
-    const total = trips ? totalOf(trips[trips.length - 1]) : totalOf(o);
+    /* The trips' total is the paying (last) trip's figure; the earlier trips are frozen at $0. A split's total is the
+       paying part's, whichever part that is. */
+    const payer = splitParts ? (trips.find((t) => Number(t.visit_final) === 1) || trips[trips.length - 1]) : null;
+    const total = payer ? totalOf(payer) : (trips ? totalOf(trips[trips.length - 1]) : totalOf(o));
+    const crewFirst = splitParts ? [...new Set(trips.map((t) => firstName(t.driver_name)).filter(Boolean))] : null;
 
     due.push({
       kind: 'DAY_BEFORE', type: DAY_BEFORE_SENT, order_id: o.id,
@@ -410,6 +421,9 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
       route_id: o.route_id, route_version: o.route_version,
       driver_id: o.driver_id || null, driver_name: o.driver_name || null,
       driver_first_name: driverFirst,
+      /* split-order-1: every driver of a split order, and who collects; null for every other order. */
+      split_driver_names: splitParts ? [...new Set(trips.map((t) => t.driver_name).filter(Boolean))] : null,
+      split_collector_name: payer ? payer.driver_name || null : null,
       planned_arrival_min: o.planned_arrival_min === null ||
                            o.planned_arrival_min === undefined
         ? null : Number(o.planned_arrival_min),
@@ -457,7 +471,8 @@ export async function customerMessagesDue(db, actor = null, { today: asOf = null
         rangeStart: range.start, rangeEnd: range.end, actor,
         gap: tripRanges ? null : appointmentGap({ commitmentText: commitment, rangeStart: range.start,
                               rangeEnd: range.end, notes: o.notes }),
-        what: what.words, fillMySpace: what.fill, totalCents: total, tripCount: tripCount > 1 && (trips || companion) ? tripCount : 1
+        what: what.words, fillMySpace: what.fill, totalCents: total, tripCount: tripCount > 1 && (trips || companion) ? tripCount : 1,
+        driverFirstNames: crewFirst, collectorFirstName: payer ? firstName(payer.driver_name) : null
       })
     });
   }

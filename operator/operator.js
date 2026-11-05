@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.164.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.165.0';
 
   var state = {
     screen: 'today',
@@ -9307,6 +9307,8 @@
         orderPhotosHtml(o.id, d.photos || [], d.photo_storage_bound) +
         /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): beside the photos, saved on its own like them. */
         orderExtraWorkHtml(o.id, d.extra_work || null, d.extra_work_default_rate_cents, finished) +
+        /* SPLIT BETWEEN DRIVERS (split-order-1): beside the extra work, saved on its own like it. */
+        orderSplitHtml(o.id, d.split || null, finished, d.items || []) +
         /* COMPLETED IS A RECORD, NOT A WORD (Revenue Truth 2). Choosing COMPLETED here wrote no
            delivery and no money, and two real sales fell out of revenue that way. An open order
            is completed by recording the delivery below; COMPLETED stays listed only on an order
@@ -9899,6 +9901,8 @@
              each trip says its own words ("Trip 1 of 2 · 2× Junior", order-split-trips-1). */
           wood: (st.visit ? st.package_label : (r.physical_label || st.package_label)) || '',
           trip: st.visit && st.visit.label ? st.visit.label : null,
+          /* split-order-1: a part of an order split between drivers names who collects it. */
+          paidBy: st.visit && st.visit.split ? String(st.visit.collector_name || '').trim().split(/\s+/)[0] || 'the other driver' : null,
           promise: st.time_commitment ? promiseWords(st.time_commitment) : null,
           keeps: st.keeps_promise, window: st.expected_window || null,
           /* The window the day-before text will give (finding 14), and the plan's own arrival beside it. */
@@ -10780,7 +10784,7 @@
           '<span class="ev-title">' + esc(e.name) + '</span>' +
           (referrals[e.order_id] ? '<span class="ev-sub">' + refBadge(e.order_id) + '</span>' : '') +
           '<span class="ev-sub"' + (e.trip ? ' data-trip="' + esc(e.trip) + '"' : '') + '>' + esc(e.wood) +
-            (e.amount === 0 ? (e.trip ? ' · payment on the last trip' : ' · NO PAYMENT DUE') : '') + '</span>' +
+            (e.amount === 0 ? (e.paidBy ? ' · ' + esc(e.paidBy) + ' collects the payment' : e.trip ? ' · payment on the last trip' : ' · NO PAYMENT DUE') : '') + '</span>' +
           (e.custWindow
             ? '<span class="ev-sub" data-cust-window="' + esc(e.custWindow) + '">Customer window ' + esc(e.custWindow) +
                 (e.arrives ? ' \u00b7 plan arrives ' + esc(e.arrives) : '') + '</span>'
@@ -14401,6 +14405,7 @@
     if (act === 'nopkg-outside') return noPackageOutside(id);
     if (act.indexOf('ophoto-') === 0 && orderPhotoAction(act, t)) return;
     if (act.indexOf('oxw-') === 0 && orderExtraWorkAction(act, t)) return;
+    if (act.indexOf('ospl-') === 0 && orderSplitAction(act, t)) return;
     if (act === 'addr-use' || act === 'addr-keep') return addressDecision(id, act === 'addr-use' ? 'USE_SUGGESTED' : 'KEEP_AS_TYPED', t);
     if (act === 'addr-backfill') return addressBackfill(t);
     if (act === 'nopkg-follow') return noPackageFollow(id);
@@ -19068,6 +19073,203 @@
         }).catch(function (err) {
           if (t.isConnected) { t.textContent = 'REMOVE'; t.classList.remove('btn--danger'); }
           orderExtraWorkStatus('Not removed: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    return false;
+  }
+
+  /* =============================================================
+     SPLIT BETWEEN DRIVERS (split-order-1, Operator 5.0H.165.0, migration 0117)
+
+     Owner 11/5: "make sure the app is ready to split one order across two drivers or multiple drivers." Ryan Hyllingham's three
+     Juniors for 8-11: one driver brings the third at 12:34; two drivers both arrive inside the window. On the order
+     sheet, under the extra work: SPLIT BETWEEN DRIVERS opens one block per driver (who, and how many of each package; it
+     starts at an even split of the order between the first two drivers driving that day), ADD A DRIVER (up to four),
+     who collects the payment (whoever gets there last, unless he picks one) and SAVE SPLIT. The parts must add up to the
+     order and fit each truck in one load; the server says why when they do not. Saved on its own endpoint, nothing is
+     sent: ROUTES plans each part on its driver and SEND goes as usual. MERGE BACK INTO ONE takes it back (tap twice).
+     Refused once a driver has started or delivered any part.
+     ============================================================= */
+  var OSPL_PKG = { FRESHMAN: ['Freshman', 'Freshmen'], SOPHOMORE: ['Sophomore', 'Sophomores'], JUNIOR: ['Junior', 'Juniors'],
+    SENIOR: ['Senior', 'Seniors'], CUSTOM: ['Custom', 'Custom'] };
+  function osplPkgWord(pkg, n) { var w = OSPL_PKG[pkg] || [pkg, pkg]; return n === 1 ? w[0] : w[1]; }
+  function osplItemsWords(items) {
+    return (items || []).map(function (i) { return i.quantity + ' ' + osplPkgWord(i.package, Number(i.quantity)); }).join(' + ');
+  }
+  function osplFirst(name) { return String(name || '').trim().split(/\s+/)[0] || 'a driver'; }
+  function orderSplitHtml(orderId, sp, finished, items) {
+    var custom = (items || []).some(function (i) { return String(i.package || '').toUpperCase() === 'CUSTOM'; });
+    var parts = (sp && sp.parts) || [];
+    var payer = sp && sp.collects ? parts.filter(function (p) { return Number(p.part) === Number(sp.collects); })[0] : null;
+    var body;
+    if (sp) {
+      body = parts.map(function (p) {
+        return '<p class="oxw-line" data-ospl-part="' + esc(p.part) + '"><strong>' + esc(osplFirst(p.driver_name)) + '</strong>: ' +
+          esc(osplItemsWords(p.items)) + '</p>';
+      }).join('') +
+        '<p class="sub" data-ospl-collects>' + (payer ? esc(osplFirst(payer.driver_name)) + ' collects the payment.'
+          : 'Whoever gets there last collects the payment.') + ' One total, paid once.</p>' +
+        (finished ? '' : '<div class="rowcard-actions" data-ospl-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="ospl-edit" data-id="' +
+          esc(orderId) + '">CHANGE</button><button type="button" class="btn btn--quiet btn--sm" data-act="ospl-merge" data-id="' +
+          esc(orderId) + '">MERGE BACK INTO ONE</button></div>');
+    } else if (finished || custom) {
+      body = '<p class="sub">' + (custom ? 'A custom order is counted at the door, so one driver brings it.' : 'Delivered as one order.') + '</p>';
+    } else {
+      body = '<p class="sub">When one truck cannot bring the whole order inside the customer\u2019s time, two drivers can each ' +
+        'bring part of it. The customer pays once.</p>' +
+        '<div class="rowcard-actions" data-ospl-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="ospl-edit" data-id="' +
+          esc(orderId) + '">SPLIT BETWEEN DRIVERS</button></div>';
+    }
+    return '<div class="oxw ospl" id="o_split" data-order-split="' + esc(orderId) + '" data-has-split="' + (sp ? '1' : '0') + '">' +
+      '<p class="oxw-h"><strong>Split between drivers</strong></p>' + body +
+      '<div class="oxw-form" data-ospl-form hidden></div>' +
+      '<p class="sub" data-ospl-status hidden></p>' +
+    '</div>';
+  }
+  var osplState = { orderId: '', res: null, n: 2, values: null };
+  function osplStatus(text) {
+    var p = document.querySelector('#o_split [data-ospl-status]');
+    if (!p) return;
+    p.textContent = text || '';
+    p.hidden = !text;
+  }
+  /* What the form holds now, so ADD A DRIVER keeps what he already typed. */
+  function osplRead() {
+    var items = ((osplState.res && osplState.res.items) || []);
+    var out = { parts: [], collects: val('o_spl_collects') };
+    for (var k = 1; k <= osplState.n; k++) {
+      var row = { driver_id: val('o_spl_d' + k), items: [] };
+      items.forEach(function (it) {
+        var q = Math.round(Number(val('o_spl_q' + k + '_' + it.package)) || 0);
+        if (q > 0) row.items.push({ package: it.package, quantity: q });
+      });
+      out.parts.push(row);
+    }
+    return out;
+  }
+  function osplFormHtml() {
+    var res = osplState.res || {};
+    var drivers = res.drivers || [];
+    var items = res.items || [];
+    var n = osplState.n;
+    var given = osplState.values;
+    if (!drivers.length) {
+      return '<p class="sub" data-ospl-nobody>Nobody has said they can drive ' + esc(res.delivery_date || 'that day') +
+        ' yet. Record who is driving first.</p><div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" ' +
+        'data-act="ospl-cancel" data-id="' + esc(osplState.orderId) + '">CANCEL</button></div>';
+    }
+    var html = '';
+    for (var k = 1; k <= n; k++) {
+      var p = given && given.parts[k - 1];
+      var chosen = p ? p.driver_id : (drivers[k - 1] ? drivers[k - 1].driver_id : '');
+      html += '<div class="ospl-part" data-ospl-row="' + k + '"><p class="oxw-h">Driver ' + k + '</p>' +
+        selectHtml('o_spl_d' + k, 'Who', chosen, [{ value: '', label: 'Pick a driver' }].concat(drivers.map(function (d) {
+          return { value: d.driver_id, label: d.display_name + (d.capacity_juniors !== null && d.capacity_juniors !== undefined
+            ? ' (truck ' + d.capacity_juniors + ' J)' : ' (truck size unknown)') };
+        }))) +
+        '<div class="row">' + items.map(function (it) {
+          var q;
+          if (p) { var got = p.items.filter(function (x) { return x.package === it.package; })[0]; q = got ? got.quantity : 0; }
+          else { var base = Math.floor(it.quantity / n), extra = it.quantity % n; q = base + (k <= extra ? 1 : 0); }
+          return fieldHtml('o_spl_q' + k + '_' + it.package, osplPkgWord(it.package, 2), String(q), { inputmode: 'numeric' });
+        }).join('') + '</div></div>';
+    }
+    var collectOpts = [{ value: '', label: 'Whoever gets there last' }];
+    for (var c = 1; c <= n; c++) collectOpts.push({ value: String(c), label: 'Driver ' + c });
+    html += selectHtml('o_spl_collects', 'Who collects the payment', given ? given.collects : '', collectOpts) +
+      '<p class="sub">The order is ' + esc(osplItemsWords(items)) + '. The parts must add up to it, and each part must fit that driver\u2019s truck in one load.</p>' +
+      '<div class="rowcard-actions">' +
+        '<button type="button" class="btn btn--sm" data-act="ospl-save" data-id="' + esc(osplState.orderId) + '">SAVE SPLIT</button>' +
+        (n < (res.max_parts || 4) && n < drivers.length ? '<button type="button" class="btn btn--quiet btn--sm" data-act="ospl-add" data-id="' +
+          esc(osplState.orderId) + '">ADD A DRIVER</button>' : '') +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="ospl-cancel" data-id="' + esc(osplState.orderId) + '">CANCEL</button>' +
+      '</div>';
+    return html;
+  }
+  function osplPaintForm() {
+    var f = document.querySelector('#o_split [data-ospl-form]');
+    if (!f) return;
+    f.innerHTML = osplFormHtml();
+    f.hidden = false;
+    var b = document.querySelector('#o_split [data-ospl-buttons]');
+    if (b) b.hidden = true;
+  }
+  function paintOrderSplit(orderId, res) {
+    var box = el('o_split');
+    if (!box) return;
+    var sp = res.split ? { collects: res.split.collects, parts: res.split.parts } : null;
+    var holder = document.createElement('div');
+    holder.innerHTML = orderSplitHtml(orderId, sp, false, res.items || []);
+    box.parentNode.replaceChild(holder.firstChild, box);
+  }
+  var osplArmed = { id: '', at: 0 };
+  function orderSplitAction(act, t) {
+    var orderId = t.getAttribute('data-id');
+    if (!el('o_split')) return true;
+    if (act === 'ospl-edit') {
+      if (state.online === false) { osplStatus('OFFLINE. Splitting needs a connection.'); return true; }
+      t.disabled = true;
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/split').then(function (res) {
+        t.disabled = false;
+        osplState = { orderId: orderId, res: res, n: res.split ? res.split.parts.length : 2,
+          values: res.split ? { collects: res.split.collects ? String(res.split.collects) : '',
+            parts: res.split.parts.map(function (p) { return { driver_id: p.driver_id, items: p.items }; }) } : null };
+        osplPaintForm();
+      }).catch(function (err) { t.disabled = false; osplStatus('Could not open the split: ' + ((err && err.message) || 'try again')); });
+      return true;
+    }
+    if (act === 'ospl-add') {
+      osplState.values = osplRead();
+      osplState.n += 1;
+      osplState.values.parts.push({ driver_id: '', items: [] });
+      osplPaintForm();
+      return true;
+    }
+    if (act === 'ospl-cancel') {
+      var f = document.querySelector('#o_split [data-ospl-form]');
+      if (f) { f.hidden = true; f.innerHTML = ''; }
+      var b = document.querySelector('#o_split [data-ospl-buttons]');
+      if (b) b.hidden = false;
+      osplStatus('');
+      return true;
+    }
+    if (act === 'ospl-save') {
+      var body = osplRead();
+      if (body.parts.some(function (p) { return !p.driver_id; })) { osplStatus('Pick a driver for every part.'); return true; }
+      if (state.online === false) { osplStatus('OFFLINE. Nothing was saved. Save it again when you are back.'); return true; }
+      t.disabled = true; t.textContent = 'Saving\u2026';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/split', { method: 'PUT',
+        body: { parts: body.parts, collects: body.collects ? Number(body.collects) : null } })
+        .then(function (res) {
+          paintOrderSplit(orderId, res);
+          toast(res.says || 'Split saved.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.disabled = false; t.textContent = 'SAVE SPLIT'; }
+          osplStatus('Not saved: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    if (act === 'ospl-merge') {
+      /* Tap twice: the first tap asks, the second (within five seconds) merges. */
+      if (osplArmed.id !== orderId || Date.now() - osplArmed.at > 5000) {
+        osplArmed = { id: orderId, at: Date.now() };
+        t.textContent = 'TAP AGAIN TO MERGE';
+        t.classList.add('btn--danger');
+        setTimeout(function () {
+          if (osplArmed.id === orderId && t.isConnected) { t.textContent = 'MERGE BACK INTO ONE'; t.classList.remove('btn--danger'); osplArmed = { id: '', at: 0 }; }
+        }, 5000);
+        return true;
+      }
+      osplArmed = { id: '', at: 0 };
+      t.textContent = 'Merging\u2026';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/split', { method: 'DELETE' })
+        .then(function (res) {
+          paintOrderSplit(orderId, res);
+          toast(res.says || 'Merged back into one delivery.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.textContent = 'MERGE BACK INTO ONE'; t.classList.remove('btn--danger'); }
+          osplStatus('Not merged: ' + ((err && err.message) || 'try again'));
         });
       return true;
     }

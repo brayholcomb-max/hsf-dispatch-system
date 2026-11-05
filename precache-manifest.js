@@ -168,6 +168,10 @@
    v109: 4.32.0 - senior-3-1 (owner 2026-11-02: "senior should be 3.1 juniors"): pricing.js sizes a Senior as
    3.1 Junior-equivalents in 3 deliveries (651 pieces of normal wood, 217 a delivery; 496 / 165 secondary);
    the Senior lines in Settings and the standards note say "a little more than three Juniors".
+   v110: 4.33.0 - split-order-1 (owner 2026-11-05: "split one order across two drivers or multiple drivers"). A stop
+   that is one part of an order the Operator split across drivers says "Part 1 of 2" (not "Trip"), brings only its
+   part, and a part that does not collect says "No payment at this stop, collected by Sawyer": no payment step, the
+   agenda's payment point and the door statement name the driver who collects, and the review is his too.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -175,7 +179,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v109';
+self.HSF_CACHE = 'hsf-driver-v110';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

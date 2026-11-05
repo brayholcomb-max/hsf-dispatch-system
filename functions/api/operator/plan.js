@@ -425,6 +425,7 @@ export const onRequestGet = handler(async (context) => {
         let snap = {};
         try { snap = JSON.parse(row.operational_snapshot_json || '{}') || {}; } catch { snap = {}; }
         visit = { key: Number(row.visit_key) || 1, count: Number(row.visit_count),
+          ...(snap.visit && snap.visit.split ? { split: true } : {}),
           je: row.load_je === null || row.load_je === undefined ? null : Number(row.load_je),
           pieces: snap.visit && snap.visit.pieces !== undefined ? snap.visit.pieces : null,
           items: Array.isArray(snap.items) ? snap.items.map((it) => ({ package: it.package,

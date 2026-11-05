@@ -169,7 +169,9 @@ export function routeView(plan, opts = {}) {
         load_index: s.load_index,
         /* One trip of a split order (order-split-trips-1): "Trip 1 of 2", and whether it collects. */
         visit: s.visit ? { index: s.visit.index || null, count: s.visit.count || null,
-          final: !!s.visit.final, label: s.visit.label || null } : null
+          final: !!s.visit.final, label: s.visit.label || null,
+          /* split-order-1: a part of an Operator split across drivers, and who collects the order. */
+          ...(s.visit.split ? { split: true, collector_name: s.visit.collector_name || null } : {}) } : null
       };
     };
 

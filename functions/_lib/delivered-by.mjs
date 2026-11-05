@@ -40,8 +40,31 @@ export const BASIS = {
 
 const DELIVERY_EVENTS = ['DELIVERED', 'COMPLETE'];
 
+/* ONE ORDER, SPLIT BY THE OPERATOR ACROSS DRIVERS (split-order-1). Two drivers holding completion events is then
+   not a contradiction: it is what he decided. The order is credited ONCE, to the driver of the part that collected
+   (the review is asked there, and the money is taken there), and every driver who carried a part is named. Rows
+   are the proof rows of one order, each with `split` and `collects` (1/0) from its stops' snapshots. */
+function splitAttribution(rows) {
+  if (!rows.length || !rows.every((r) => Number(r.split) === 1)) return null;
+  const payer = rows.filter((r) => Number(r.collects) === 1);
+  if (payer.length !== 1 || !payer[0].driver_id) return null;
+  const p = payer[0];
+  return { driver_id: p.driver_id, driver_name: p.driver_name || null, basis: BASIS.CONFIRMED,
+    delivered_at: p.first_client_at || p.first_server_at || null, route_date: p.route_date || null,
+    split: true, drivers: rows.map((r) => ({ driver_id: r.driver_id, driver_name: r.driver_name || null })) };
+}
+const SPLIT_COLS = `MAX(CASE WHEN json_valid(s.operational_snapshot_json)
+                         AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true') THEN 1 ELSE 0 END) AS split,
+            MAX(CASE WHEN json_valid(s.operational_snapshot_json)
+                         AND json_extract(s.operational_snapshot_json, '$.visit.final') IN (1, 'true') THEN 1 ELSE 0 END) AS collects`;
+
 /* The words a screen shows. Deliberately different sentences, because they are different claims. */
 export function deliveredByWords(attribution) {
+  if (attribution && attribution.split && Array.isArray(attribution.drivers) && attribution.drivers.length > 1) {
+    return { label: 'Delivered by', value: attribution.drivers.map((d) => d.driver_name || 'a driver').join(' and '),
+      note: 'Split between drivers. ' + String(attribution.driver_name || 'The driver who collected').split(' ')[0] +
+        ' collected the payment and gets the review credit.' };
+  }
   if (!attribution || attribution.basis === BASIS.UNKNOWN || !attribution.driver_name) {
     return { label: 'Delivered by', value: 'Not recorded',
       note: 'HSF has no record of who delivered this one.' };
@@ -64,7 +87,7 @@ export async function deliveredBy(db, orderId) {
   const { results: proof = [] } = await db.prepare(
     `SELECT r.driver_id, d.display_name AS driver_name, r.route_date,
             MIN(c.client_created_at) AS first_client_at,
-            MIN(c.server_received_at) AS first_server_at
+            MIN(c.server_received_at) AS first_server_at, ${SPLIT_COLS}
        FROM completion_events c
        JOIN route_stops s ON s.id = c.route_stop_id
        JOIN routes r ON r.id = s.route_id
@@ -88,6 +111,8 @@ export async function deliveredBy(db, orderId) {
   /* TWO DRIVERS WITH COMPLETION EVENTS FOR ONE ORDER is not something to average. It is a real
      contradiction and it is reported as unknown, with both named for a person to settle. */
   if (proof.length > 1) {
+    const split = splitAttribution(proof);
+    if (split) return split;
     return { driver_id: null, driver_name: null, basis: BASIS.UNKNOWN, delivered_at: null,
       conflict: proof.map((p) => ({ driver_id: p.driver_id, driver_name: p.driver_name })) };
   }
@@ -119,7 +144,7 @@ export async function deliveredByMany(db, orderIds) {
 
   const { results: proof = [] } = await db.prepare(
     `SELECT s.order_id, r.driver_id, d.display_name AS driver_name, r.route_date,
-            MIN(c.client_created_at) AS first_client_at, MIN(c.server_received_at) AS first_server_at
+            MIN(c.client_created_at) AS first_client_at, MIN(c.server_received_at) AS first_server_at, ${SPLIT_COLS}
        FROM completion_events c
        JOIN route_stops s ON s.id = c.route_stop_id
        JOIN routes r ON r.id = s.route_id
@@ -141,7 +166,7 @@ export async function deliveredByMany(db, orderIds) {
         delivered_at: rows[0].first_client_at || rows[0].first_server_at || null,
         route_date: rows[0].route_date || null });
     } else {
-      out.set(orderId, { driver_id: null, driver_name: null, basis: BASIS.UNKNOWN, delivered_at: null,
+      out.set(orderId, splitAttribution(rows) || { driver_id: null, driver_name: null, basis: BASIS.UNKNOWN, delivered_at: null,
         conflict: rows.map((p) => ({ driver_id: p.driver_id, driver_name: p.driver_name })) });
     }
   }

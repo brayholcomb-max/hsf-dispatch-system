@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.32.0';
+  var APP_BUILD = 'Driver build 4.33.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -2337,9 +2337,17 @@
   var AGENDA_PAY_LATER = 'Did you say payment is collected on the last trip, once everything is stacked and they\u2019re 100% satisfied, and we prefer cash?';
   var AGENDA_EXAMPLE_PAY = 'I\'ll do the stacking, and after you\'re 100% satisfied, we\'ll collect payment.';
   var AGENDA_EXAMPLE_PAY_LATER = 'I\'ll do the stacking, and we\'ll collect payment on the last trip, once everything is here and you\'re 100% satisfied.';
+  /* A PART OF AN ORDER SPLIT ACROSS DRIVERS that does not collect (split-order-1): the other driver collects. */
+  function agendaPayByOther(s) {
+    return 'Did you say ' + splitCollector(s) + ' collects payment, once everything is stacked and they\u2019re 100% satisfied, and we prefer cash?';
+  }
+  function agendaExamplePayByOther(s) {
+    return 'I\'ll do the stacking, and ' + splitCollector(s) + ' will collect payment once everything is here and you\'re 100% satisfied.';
+  }
   function agendaPointsFor(s) {
     if (!laterTripFollows(s)) return AGENDA_POINTS;
-    return AGENDA_POINTS.map(function (p) { return p.k === 'payment' ? { k: p.k, q: AGENDA_PAY_LATER, important: true } : p; });
+    var q = isEarlierTrip(s) && isSplitPart(s) ? agendaPayByOther(s) : AGENDA_PAY_LATER;
+    return AGENDA_POINTS.map(function (p) { return p.k === 'payment' ? { k: p.k, q: q, important: true } : p; });
   }
   /* The door statement, short (owner walkthrough round 2): the owner's agenda example without its closing courtesy
      line, so the whole statement is in sight, big, above the buttons on a 390 phone. The five points are all there. */
@@ -2349,6 +2357,7 @@
 
   function agendaExampleFor(s) {
     var ex = SOP.MESSAGES.agendaExample;
+    if (laterTripFollows(s) && isEarlierTrip(s) && isSplitPart(s)) return ex.replace(AGENDA_EXAMPLE_PAY, agendaExamplePayByOther(s));
     return laterTripFollows(s) ? ex.replace(AGENDA_EXAMPLE_PAY, AGENDA_EXAMPLE_PAY_LATER) : ex;
   }
 
@@ -3859,7 +3868,9 @@
           esc(pkgLabel(s)) + '</p>' : '',
         /* What kind of job it is, before he starts (5.0H.79): a make-good, and a stop that collects nothing. */
         isMakeGood(s) ? '<div class="rd-box" data-make-good="1">Make-good: HSF owes this customer this delivery. Do the job exactly as normal.</div>' : '',
-        !paymentDue(s) ? '<p class="rd-sub" data-pay-later="1">' + (isEarlierTrip(s)
+        !paymentDue(s) ? '<p class="rd-sub" data-pay-later="1">' + (isEarlierTrip(s) && isSplitPart(s)
+          ? 'No payment at this stop, collected by ' + esc(splitCollector(s)) + '.'
+          : isEarlierTrip(s)
           ? 'No payment this trip. Payment' + (s.visit && s.visit.orderAmountDueCents ? ' ($' + esc(money(fromCents(s.visit.orderAmountDueCents))) + ')' : '') + ' is on the last trip.'
           : 'No payment due at this stop.') + '</p>' : '',
         navButtonsHtml(stopDest(s, addr))
@@ -4568,11 +4579,13 @@
   /* D10. AN EARLIER TRIP (or a free stop) COLLECTS NOTHING. One sentence instead of NO PAYMENT in three places. */
   function rdNoPayPage(s) {
     var earlier = isEarlierTrip(s) || laterTripFollows(s);
+    var part = isEarlierTrip(s) && isSplitPart(s);
     return {
       html: rdPage('', [
         stepLabelHtml(s),
-        '<h1 class="rd-h1" data-nopay="1">' + (earlier ? 'No payment this trip.' : 'No payment due.') + '</h1>',
-        '<p class="rd-big">' + (earlier ? 'Payment is on the last trip.' : 'There is nothing to collect at this stop.') + '</p>'
+        '<h1 class="rd-h1" data-nopay="1">' + (part ? 'No payment at this stop.' : earlier ? 'No payment this trip.' : 'No payment due.') + '</h1>',
+        '<p class="rd-big">' + (part ? esc(splitCollector(s)) + ' collects the payment for the whole order.'
+          : earlier ? 'Payment is on the last trip.' : 'There is nothing to collect at this stop.') + '</p>'
       ]),
       actionbar: rdMain('Next', rdNextAct(s), { id: s.id })
     };
@@ -7355,8 +7368,13 @@
      the same driver; the server says which trip this stop is and whether it is the one that collects. */
   function tripWords(s) {
     var v = s && s.visit;
+    /* ONE PART OF AN ORDER THE OPERATOR SPLIT ACROSS DRIVERS (split-order-1): "Part 1 of 2"; he sees only his part. */
+    if (v && v.split && v.count > 1 && v.index) return 'Part ' + v.index + ' of ' + v.count;
     return v && v.count > 1 && v.index ? 'Trip ' + v.index + ' of ' + v.count : '';
   }
+  function isSplitPart(s) { return !!(s && s.visit && s.visit.split); }
+  /* Who collects a split order, by first name ("Sawyer"), or a plain phrase when the phone was not told. */
+  function splitCollector(s) { return (s && s.visit && s.visit.collectorFirstName) || 'the other driver'; }
   function isEarlierTrip(s) {
     var v = s && s.visit;
     return !!(v && v.count > 1 && !v.final);
@@ -7369,6 +7387,7 @@
   /* What a stop with nothing to collect says. An earlier trip is not free: it is paid on the last trip. */
   function noPayWords(s) {
     if (!isEarlierTrip(s)) return 'NO PAYMENT DUE';
+    if (isSplitPart(s)) return 'NO PAYMENT AT THIS STOP — collected by ' + splitCollector(s);
     var c = s.visit.orderAmountDueCents;
     return 'NO PAYMENT ON THIS TRIP — payment' + (c ? ' ($' + money(fromCents(c)) + ')' : '') + ' is on the last trip';
   }
@@ -7793,7 +7812,7 @@
          the Driver to work out a price and collect it, at the one door where he
          must do neither. The obligation decides this row now. */
       ['Amount due', amountDueWords(s, overridden)],
-      ['Review', laterTripFollows(s) ? 'On the last trip' : (s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—'))],
+      ['Review', laterTripFollows(s) ? (isSplitPart(s) ? 'Asked by ' + splitCollector(s) : 'On the last trip') : (s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—'))],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
       ['Window', s.windowPart || '—'],
@@ -7821,15 +7840,16 @@
         : '') +
       (tripWords(s)
         ? '<div class="note note--brand" data-trip="' + esc(tripWords(s)) + '" style="margin-top:10px">' +
-            '<strong>' + esc(tripWords(s).toUpperCase()) + '.</strong> This order is more than your truck ' +
-            'carries at once. Bring ' + esc(pkgLabel(s)) + ' on this trip' +
+            '<strong>' + esc(tripWords(s).toUpperCase()) + '.</strong> ' + (isSplitPart(s)
+              ? 'This order is split between drivers. Bring ' + esc(pkgLabel(s)) + ' to this stop'
+              : 'This order is more than your truck carries at once. Bring ' + esc(pkgLabel(s)) + ' on this trip') +
             (s.visit.orderItemsSummary ? ' (the whole order is ' + esc(s.visit.orderItemsSummary) + ')' : '') + '.</div>'
         : '') +
       (!paymentDue(s)
         ? (isEarlierTrip(s)
           ? '<div class="note note--ok" data-pay-later="1" style="margin-top:8px">' +
               '<strong>' + esc(noPayWords(s)) + '.</strong> Do not collect anything now. ' +
-              'There is no payment step on this trip.</div>'
+              'There is no payment step on this ' + (isSplitPart(s) ? 'stop' : 'trip') + '.</div>'
           : '<div class="note note--ok" style="margin-top:8px">' +
               '<strong>NO PAYMENT DUE.</strong> Do not collect anything. ' +
               'There is no payment step on this stop.</div>')

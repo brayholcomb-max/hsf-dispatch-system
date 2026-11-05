@@ -200,7 +200,9 @@ async function committedPlanRead(db, date) {
           pieces: snap.visit.pieces === undefined ? null : snap.visit.pieces,
           items: Array.isArray(snap.items) ? snap.items.map((it) => ({ package: it.package,
             quantity: it.quantity, custom_pieces: it.custom_pieces ?? null })) : [],
-          order_label: snap.visit.order_items_summary || null } } : {}),
+          order_label: snap.visit.order_items_summary || null,
+          /* split-order-1: a part of an Operator split across drivers, and who collects it. */
+          ...(snap.visit.split ? { split: true, collector_name: snap.visit.collector_name || null } : {}) } } : {}),
         junior_equivalent: s.load_je === null || s.load_je === undefined ? null : Number(s.load_je),
         amount_due_cents: amount,
         /* The customer's own promise, as it stood when the day was sent. */

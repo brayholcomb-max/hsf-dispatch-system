@@ -122,9 +122,14 @@ export async function convergeLedger(db, { actor = 'SYSTEM:money-truth', limit =
         WHERE s.order_id = ? AND UPPER(s.status) <> 'CANCELED'
           AND (s.data_mode IS NULL OR s.data_mode = 'PRODUCTION') AND s.practice_session_id IS NULL
         /* A split order (order-split-trips-1) has a stop per trip; the trip that collects is the
-           last one (visit_index = visit_count) and is the one the ledger line belongs to. */
+           last one (visit_index = visit_count) and is the one the ledger line belongs to. A part of an
+           Operator split across drivers (split-order-1) collects where its snapshot says (visit.final),
+           which need not be the last to arrive. */
         ORDER BY app_complete DESC,
-                 CASE WHEN s.visit_count > 1 AND s.visit_index = s.visit_count THEN 0
+                 CASE WHEN s.visit_count > 1 AND json_valid(s.operational_snapshot_json)
+                           AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true')
+                      THEN (CASE WHEN json_extract(s.operational_snapshot_json, '$.visit.final') IN (1, 'true') THEN 0 ELSE 2 END)
+                      WHEN s.visit_count > 1 AND s.visit_index = s.visit_count THEN 0
                       WHEN s.visit_count > 1 THEN 2 ELSE 1 END,
                  s.updated_at DESC LIMIT 1`
     ).bind(o.id).first();

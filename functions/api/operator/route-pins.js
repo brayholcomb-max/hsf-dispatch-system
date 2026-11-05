@@ -45,6 +45,7 @@
 import { handler, ok, badRequest, fail, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
+import { splitOrderIdsOn } from '../../_lib/order-splits.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { dayWorld } from '../../_lib/day-inputs.mjs';
 import { committedPlan } from '../../_lib/committed-plan.mjs';
@@ -106,6 +107,13 @@ async function postPins(context) {
     await audit(db, { actorType: 'OPERATOR', actorId: who, action: 'ROUTE_PIN_REMOVED',
       entityType: 'order', entityId: orderId, after: { date, removed } });
     return ok({ date, order_id: orderId, removed });
+  }
+
+  /* AN ORDER SPLIT BETWEEN DRIVERS (split-order-1) already says who carries each part; it is changed on the order. */
+  const splitIds = await splitOrderIdsOn(db, date);
+  if (action !== 'RESTORE' && orderId && splitIds.has(orderId)) {
+    return fail(409, 'ORDER_IS_SPLIT', 'This order is split between drivers. Change the split on the order, or merge it ' +
+      'back into one, instead.', { pinned: false });
   }
 
   if (![PIN_FIRST, 'ASSIGN', 'MOVE', 'RESTORE'].includes(action)) {
@@ -263,7 +271,8 @@ async function postPins(context) {
     if (afterId && !list.includes(afterId)) return { error: true, target };
     const at = afterId ? list.indexOf(afterId) + 1 : 0;
     const next = list.slice(); next.splice(at, 0, orderId);
-    return { next };
+    /* A part of a split order is not recorded in his arrangement: the split places it (split-order-1). */
+    return { next: next.filter((id) => !splitIds.has(id)) };
   };
 
   if (action === 'MOVE' || action === PIN_FIRST) {

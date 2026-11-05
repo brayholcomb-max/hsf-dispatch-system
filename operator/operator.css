@@ -4340,6 +4340,9 @@ a.btn-text { display: inline-flex; align-items: center; }
 .oxw-form { margin-top: 0.5rem; }
 .oxw-form .row { display: flex; flex-wrap: wrap; gap: 0.625rem; }
 .oxw-form .row .field { flex: 1 1 8rem; min-width: 0; }
+/* split-order-1: one block per driver in SPLIT BETWEEN DRIVERS, stacked on a phone. */
+.ospl-part { margin-top: 0.625rem; padding-top: 0.625rem; border-top: 0.0625rem solid var(--line); }
+.ospl-part:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 
 /* ---------- DRIVERS: WHO'S BEST (driver-scorecard-1). rem only: 320 wide and 200% text hold, nothing scrolls sideways. ---------- */
 .scard-link { margin-bottom: 1rem; }

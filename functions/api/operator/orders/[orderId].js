@@ -39,6 +39,7 @@ import { checkOrderAddressQuietly, addressTruthOf } from '../../../_lib/address-
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 import { listPhotos } from '../../../_lib/order-photos.mjs';
 import { liveExtraWork, extraWorkView, EXTRA_WORK_DEFAULT_RATE_CENTS } from '../../../_lib/extra-work.mjs';
+import { liveSplits } from '../../../_lib/order-splits.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -205,9 +206,15 @@ export const onRequestGet = handler(async (context) => {
   /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): the order's live line, or null. Saved on its own endpoint
      (.../extra-work), like the photos. */
   const extraWork = extraWorkView(await liveExtraWork(db, order.id));
+  /* SPLIT BETWEEN DRIVERS (split-order-1): the order's live split on its day, or null. Changed on its own endpoint
+     (.../split), like the photos and the extra work. */
+  const splitOn = order.planned_date || order.requested_date || null;
+  const liveSplit = splitOn ? ((await liveSplits(db, splitOn, [order.id]).catch(() => new Map())).get(order.id) || null) : null;
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
     photos, photo_storage_bound: !!context.env.HSF_PHOTOS,
     extra_work: extraWork, extra_work_default_rate_cents: EXTRA_WORK_DEFAULT_RATE_CENTS,
+    split: liveSplit ? { collects: liveSplit.collects, parts: liveSplit.parts.map((p) => ({ part: p.key, driver_id: p.driver_id,
+      driver_name: p.driver_name, items: p.items })) } : null,
     send_window: sendWindowFor(quietOptions(context.env, context.request)),
     driver_wood: driverWood,
     customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,

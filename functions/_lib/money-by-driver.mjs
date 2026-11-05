@@ -235,7 +235,11 @@ export async function moneyByDriver(db, date) {
       order_id: row.order_id, customer_name: row.customer_name, method: bucket, reported_cents: reported,
       expected_cents: expected, collected_cents: collectedHere, tip_cents: Number(row.tip_cents || 0),
       custody_state: row.custody_state || null, reconciliation_status: status,
-      written_off: method === 'WRITTEN_OFF', owner_corrected: ownerCorrected, lines
+      written_off: method === 'WRITTEN_OFF', owner_corrected: ownerCorrected, lines,
+      /* An earlier trip, or a part of an Operator split that does not collect (split-order-1): the order's money is
+         taken on another stop, so this one is $0 by HSF's decision, not unpaid. */
+      paid_on_other_stop: !!(snap.visit && Number(snap.visit.count) > 1 && !snap.visit.final),
+      collector_name: (snap.visit && snap.visit.collector_name) || null
     });
 
     /* An electronic payment is money when somebody verified it, and a claim until then. */

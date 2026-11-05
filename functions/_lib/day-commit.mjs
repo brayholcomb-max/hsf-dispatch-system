@@ -48,6 +48,7 @@ import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
 import { numberVisits, visitWords } from './order-visits.mjs';
+import { liveSplits, numberParts, partWords, firstNameOf } from './order-splits.mjs';
 import { itemsSummary } from './order-items.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
@@ -299,6 +300,17 @@ export async function computeInputHash(db, date) {
     }
   } catch { /* no pin table yet: no pins */ }
 
+  /* THE OPERATOR'S SPLITS ACROSS DRIVERS ARE PLANNER INPUT (split-order-1). Appended only when one exists, so a day
+     nobody split hashes exactly as before. */
+  try {
+    const { results: splitRows = [] } = await db.prepare(
+      `SELECT order_id, part_key, part_count, driver_id, items_json, collects FROM order_split_parts
+        WHERE delivery_date = ? AND merged_at IS NULL ORDER BY order_id, part_key`).bind(date).all();
+    for (const r of splitRows) {
+      parts.push('split:' + r.order_id + '|' + r.part_key + '/' + r.part_count + '|' + r.driver_id + '|' + r.items_json + '|' + r.collects);
+    }
+  } catch { /* no split table yet (0117 pending): no splits */ }
+
   /* TRAVEL AND LOCATION DATA, BY CONTENT — NOT BY ROW COUNT.
 
      This was `COUNT(*) FROM travel_matrix_cache`, which is not a revision. Edit
@@ -461,8 +473,31 @@ export async function preflight(db, { date, assignments, manual = false }) {
       visitsOf.get(id).push({ driver_id: String(a.driver_id || '').trim(), visit: st.visit || null });
     }
   }
+  /* AN ORDER THE OPERATOR SPLIT ACROSS DRIVERS (split-order-1) is read from HIS decision in the database, never from
+     the plan: every part on the driver he named, each part once, all of them. Anything else is refused by name. */
+  const pfSplits = await liveSplits(db, date, [...seen.keys()]);
+  for (const [id, sp] of pfSplits) {
+    const list = visitsOf.get(id) || [];
+    const byKey = new Map(list.filter((x) => x.visit).map((x) => [Number(x.visit.key), x]));
+    const intact = list.length === sp.count && byKey.size === sp.count &&
+      sp.parts.every((p) => byKey.has(p.key) && byKey.get(p.key).driver_id === String(p.driver_id));
+    if (intact) continue;
+    const named = sp.parts.map((p) => firstNameOf(p.driver_name) || 'a driver');
+    const missing = sp.parts.filter((p) => !byKey.has(p.key) || byKey.get(p.key).driver_id !== String(p.driver_id));
+    const asOne = list.length && !list.some((x) => x.visit);
+    problems.push({ kind: asOne ? 'SPLIT_NOT_IN_PLAN' : 'ORDER_SPLIT_CHANGED',
+      order_id: id,
+      what: 'This order is split between ' + named.join(' and ') + ', and this plan ' +
+        (asOne ? 'has it as one delivery.'
+          : 'does not have ' + (missing.length ? missing.map((p) => firstNameOf(p.driver_name) || 'a driver').join(' and ') + '’s part on ' +
+            (missing.length === 1 ? 'his' : 'their') + ' route.' : 'every part where the split puts it.')),
+      action: missing.some((p) => !byKey.has(p.key))
+        ? 'Check that every driver in the split is driving this day, then open ROUTES again. Or merge the order back into one.'
+        : 'Open ROUTES again for a fresh plan, or merge the order back into one.' });
+  }
   for (const [id, n] of seen) {
     if (n <= 1) continue;
+    if (pfSplits.has(id)) continue;
     const list = visitsOf.get(id) || [];
     const drivers = new Set(list.map((x) => x.driver_id));
     const keys = new Set(list.map((x) => x.visit && Number(x.visit.key)));
@@ -744,7 +779,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
               custom_pieces: x.o.custom_pieces }, pfStd) }), ...(k === pfBreak ? { breakBefore: true } : {}) })), capacityOf(truck));
     /* A split order's trips together carry the whole order — no more, no less. */
     for (const o of mine) {
-      const trips = mineStops.filter((x) => x.o.id === o.id && x.visit);
+      /* A part of an Operator split carries its own share; the split itself is checked above (split-order-1). */
+      const trips = mineStops.filter((x) => x.o.id === o.id && x.visit && !x.visit.split);
       if (!trips.length) continue;
       const carried = trips.reduce((n, x) => n + (Number(x.visit.je) || 0), 0);
       if (Math.abs(carried - pfJe(o)) > 0.01) {
@@ -805,7 +841,7 @@ export async function preflight(db, { date, assignments, manual = false }) {
     const check = checkCommitments(
       mineStops.map((x) => ({ id: stopKey(x), customer_name: x.o.customer_name,
         service_minutes: x.visit ? visitMinutes(x) : pfMinutes(x.o),
-        time_commitment: (!x.visit || Number(x.visit.key) === 1) ? x.o.time_commitment : null })),
+        time_commitment: (!x.visit || x.visit.split || Number(x.visit.key) === 1) ? x.o.time_commitment : null })),
       { bandOf: (id) => packed.bands.get(id) || 1 });
     for (const c of check.conflicts) {
       const owner = orderOfKey.get(c.stop_id);
@@ -1066,6 +1102,32 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       package: r.package, quantity: Number(r.quantity) || 1, custom_pieces: r.custom_pieces });
   }
 
+  /* AN OPERATOR SPLIT ACROSS DRIVERS (split-order-1): numbered across its drivers by the approved arrivals ("Part 1 of 2"
+     gets there first), and the part he chose collects, else the one that arrives last. Decided here from his split in
+     the database and the approved times, never trusted from the plan. */
+  const commitSplits = await liveSplits(db, date, orderIds);
+  {
+    const partsByOrder = new Map();
+    for (const a of assignments) for (const st of (a.stops || [])) {
+      const oid = String(st.order_id || '').trim();
+      if (!commitSplits.has(oid) || !st.visit) continue;
+      st.visit.split = true;
+      if (!partsByOrder.has(oid)) partsByOrder.set(oid, []);
+      partsByOrder.get(oid).push({ visit: st.visit, planned_arrival_min: plannedPair(st).arrive, driver_id: String(a.driver_id).trim() });
+    }
+    for (const [oid, list] of partsByOrder) {
+      const sp = commitSplits.get(oid);
+      numberParts(list, sp.collects);
+      const payer = list.find((x) => x.visit.final) || null;
+      const payerPart = payer ? sp.parts.find((p) => String(p.driver_id) === payer.driver_id) : null;
+      for (const x of list) {
+        x.visit.collector_driver_id = payer ? payer.driver_id : null;
+        x.visit.collector_name = payerPart ? payerPart.driver_name || null : null;
+        x.visit.driver_names = sp.parts.map((p) => p.driver_name).filter(Boolean);
+      }
+    }
+  }
+
   for (const a of assignments) {
     const driverId = String(a.driver_id).trim();
     const stops = (a.stops || []).filter((s) => String(s.order_id || '').trim());
@@ -1092,7 +1154,8 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     const stopKeyOf = (st) => String(st.order_id).trim() + (st.visit ? '#v' + Number(st.visit.key) : '');
     /* Trip 1 of 2 is the one reached first; the last trip collects. Decided again here, from the
        approved order, rather than trusted from the plan. */
-    numberVisits(stops.map((st) => ({ order_id: String(st.order_id).trim(), visit: st.visit || null })));
+    numberVisits(stops.filter((st) => !(st.visit && st.visit.split))
+      .map((st) => ({ order_id: String(st.order_id).trim(), visit: st.visit || null })));
     const frozen = [];
 
     /* LOAD BANDING AT COMMIT (5.0H.18, Gate 4).
@@ -1189,8 +1252,15 @@ export async function buildCommit(db, { date, assignments, actorId }) {
          rather than skipped. The old code `continue`d, which is how a stop the
          Operator had scheduled ended up on nobody's route. Every trip of it moves:
          one order, one worker (order-split-trips-1). */
-      if (!stopsHere.some((s) => s.order_id === orderId)) {
-        for (const elsewhere of existingStops.filter((s) => s.order_id === orderId && s.route_id !== routeId)) {
+      /* A PART OF AN OPERATOR SPLIT (split-order-1) lives on its own driver's route beside the other parts, so only a
+         stop elsewhere for THIS part is moved away. Any other stop elsewhere is moved away before this one is written,
+         also when this route already has the order (a split taken back, or trips turned into a split). */
+      const splitPart = !!(visit && visit.split);
+      const absentHere = !stopsHere.some((s) => s.order_id === orderId);
+      {
+        for (const elsewhere of existingStops.filter((s) => s.order_id === orderId && s.route_id !== routeId &&
+            (!splitPart || portionOf(s.visit_key) === portionOf(visitKey)) &&
+            ((absentHere && !splitPart) || String(s.status || '').toUpperCase() === 'PENDING'))) {
           if (movedAway.has(elsewhere.id)) continue;
           movedAway.add(elsewhere.id);
           statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(elsewhere.id));
@@ -1260,9 +1330,12 @@ export async function buildCommit(db, { date, assignments, actorId }) {
         const whole = itemsByOrder.get(orderId) || null;
         snapshot.visit = { key: visitKey, index: Number(visit.index) || null,
           count: Number(visit.count) || null, final: !!visit.final,
-          label: visitWords(visit), pieces: visit.pieces === undefined ? null : visit.pieces,
+          label: visit.split ? partWords(visit) : visitWords(visit), pieces: visit.pieces === undefined ? null : visit.pieces,
           order_items_summary: whole && whole.length ? itemsSummary(whole) : (o && o.package) || null,
-          order_amount_due_cents: snapshot.amount_due_cents };
+          order_amount_due_cents: snapshot.amount_due_cents,
+          /* split-order-1: one part of an Operator split, who collects the order, and everyone carrying it. */
+          ...(visit.split ? { split: true, collector_driver_id: visit.collector_driver_id || null,
+            collector_name: visit.collector_name || null, driver_names: visit.driver_names || [] } : {}) };
         snapshot.target_count = visit.pieces === undefined ? snapshot.target_count : visit.pieces;
         if (!visit.final) {
           snapshot.product_amount_cents = 0;

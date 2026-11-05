@@ -75,7 +75,9 @@ export const FIXES = {
   MISSING_DRIVER_ID: REPLAN, PROTECTED_WORK: REPLAN, PROTECTED_WORK_MOVED: REPLAN,
   /* A SPLIT ORDER (order-split-trips-1): its trips on two drivers, or no longer adding up to the order.
      Both are a plan that is out of date or was arranged around the rule; a fresh plan keeps them together. */
-  ORDER_SPLIT_ACROSS_DRIVERS: REPLAN, ORDER_SPLIT_CHANGED: REPLAN
+  ORDER_SPLIT_ACROSS_DRIVERS: REPLAN, ORDER_SPLIT_CHANGED: REPLAN,
+  /* AN OPERATOR SPLIT ACROSS DRIVERS (split-order-1) the plan does not carry: a fresh plan places every part. */
+  SPLIT_NOT_IN_PLAN: REPLAN
 };
 
 /* The fix for one blocker, never null: a code nobody mapped still gets REPLAN, so there is no
@@ -105,7 +107,8 @@ const SHORT = {
   TIME_COMMITMENT_IMPOSSIBLE: 'delivery time cannot be kept', LONG_DISTANCE_PRICE_REQUIRED: 'long-distance price not settled',
   ORDER_NOT_PRICED: 'no price yet', INCOMPLETE_DAY: 'not on any route', PAST_TIMES: 'the times on this plan have passed',
   DRIVER_NOT_CERTIFIED: 'training not finished', REFERRER_NOT_WITH_ORDER: 'referred, not with the referrer',
-  ORDER_SPLIT_ACROSS_DRIVERS: 'trips on two drivers', ORDER_SPLIT_CHANGED: 'trips no longer match the order'
+  ORDER_SPLIT_ACROSS_DRIVERS: 'trips on two drivers', ORDER_SPLIT_CHANGED: 'trips or parts no longer match the order',
+  SPLIT_NOT_IN_PLAN: 'split between drivers, planned as one'
 };
 export function shortFor(b) {
   if (b.bar_line) return b.bar_line;
