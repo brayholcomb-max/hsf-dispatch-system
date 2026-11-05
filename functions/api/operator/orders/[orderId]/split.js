@@ -16,7 +16,7 @@ import { handler, ok, badRequest, notFound, fail, readJson, requireDb } from '..
 import { requireOperator } from '../../../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../../../_lib/db.mjs';
 import { readItems } from '../../../../_lib/order-items.mjs';
-import { validateSplit, liveSplits, firstNameOf, MAX_PARTS } from '../../../../_lib/order-splits.mjs';
+import { validateSplit, liveSplits, firstNameOf, splitMatchesOrder, MAX_PARTS } from '../../../../_lib/order-splits.mjs';
 import { isCanDrive } from '../../../../_lib/availability-state.mjs';
 import { trucksByDriver, planningCapacityOf } from '../../../../_lib/trucks.mjs';
 import { getActiveStandards, forWood } from '../../../../_lib/standards.mjs';
@@ -59,10 +59,11 @@ async function alreadyStarted(db, orderId) {
   return Number((row && row.n) || 0) > 0;
 }
 
-function splitView(sp) {
+function splitView(sp, items = null) {
   if (!sp) return null;
   return { parts: sp.parts.map((p) => ({ part: p.key, driver_id: p.driver_id, driver_name: p.driver_name,
     first_name: firstNameOf(p.driver_name), items: p.items })),
+    ...(items ? { adds_up: splitMatchesOrder(sp, items) } : {}),
     collects: sp.collects, collects_words: sp.collects
       ? firstNameOf((sp.parts.find((p) => p.key === sp.collects) || {}).driver_name) + ' collects the payment.'
       : 'The driver who gets there last collects the payment.' };
@@ -73,7 +74,7 @@ async function answer(db, order, extra = {}) {
   const items = (await readItems(db, order.id)).map((i) => ({ package: String(i.package).toUpperCase(), quantity: Number(i.quantity) || 1,
     custom_pieces: i.custom_pieces ?? null }));
   const sp = ISO.test(String(date || '')) ? (await liveSplits(db, date, [order.id])).get(order.id) || null : null;
-  return ok({ order_id: order.id, delivery_date: date || null, items, split: splitView(sp),
+  return ok({ order_id: order.id, delivery_date: date || null, items, split: splitView(sp, items),
     drivers: await driversOn(db, date), max_parts: MAX_PARTS, ...extra });
 }
 

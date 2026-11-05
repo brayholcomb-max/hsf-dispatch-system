@@ -39,7 +39,7 @@ import { checkOrderAddressQuietly, addressTruthOf } from '../../../_lib/address-
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 import { listPhotos } from '../../../_lib/order-photos.mjs';
 import { liveExtraWork, extraWorkView, EXTRA_WORK_DEFAULT_RATE_CENTS } from '../../../_lib/extra-work.mjs';
-import { liveSplits } from '../../../_lib/order-splits.mjs';
+import { liveSplits, splitMatchesOrder } from '../../../_lib/order-splits.mjs';
 const EDITABLE = [
   'customer_name', 'title', 'phone', 'email', 'address', 'package', 'service',
   'custom_pieces', 'expected_home', 'review_status', 'review_on_file',
@@ -214,7 +214,7 @@ export const onRequestGet = handler(async (context) => {
     photos, photo_storage_bound: !!context.env.HSF_PHOTOS,
     extra_work: extraWork, extra_work_default_rate_cents: EXTRA_WORK_DEFAULT_RATE_CENTS,
     split: liveSplit ? { collects: liveSplit.collects, parts: liveSplit.parts.map((p) => ({ part: p.key, driver_id: p.driver_id,
-      driver_name: p.driver_name, items: p.items })) } : null,
+      driver_name: p.driver_name, items: p.items })), adds_up: splitMatchesOrder(liveSplit, sheetItems) } : null,
     send_window: sendWindowFor(quietOptions(context.env, context.request)),
     driver_wood: driverWood,
     customer_total: customerTotal, customer_amount_cents: customerTotal.customer_amount_cents,

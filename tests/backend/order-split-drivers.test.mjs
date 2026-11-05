@@ -208,6 +208,20 @@ console.log('\n== 4. a split driver who is not driving ==');
   ok('approval refuses the half-placed order by name', pf.problems.some((p) => p.kind === 'ORDER_SPLIT_CHANGED' && /Sawyer/.test(p.what)), pf.problems);
 }
 
+console.log('\n== 4b. the order changed after it was split ==');
+{
+  clearSolveMemo();
+  const D = await splitDay();
+  D.split(HYLLINGHAM_SPLIT);
+  D.raw.prepare(`UPDATE order_items SET quantity = 4 WHERE order_id = ?`).run(D.ids.HYLLINGHAM);
+  const { plan } = await D.plan();
+  const h = stopsOf(plan, D.ids.HYLLINGHAM);
+  ok('a split that no longer adds up is not planned from (the order plans as one, on one driver)',
+    h.length >= 1 && new Set(h.map((s) => s.driver_id)).size === 1 && h.every((s) => !(s.visit && s.visit.split)), h.map((s) => [s.driver_id, s.package_label]));
+  const pf = await preflight(D.db, { date: MEM_DATE, assignments: plan.assignments });
+  ok('  and approval says why (SPLIT_NO_LONGER_ADDS_UP)', pf.problems.some((p) => p.kind === 'SPLIT_NO_LONGER_ADDS_UP'), pf.problems.map((p) => p.kind));
+}
+
 /* ==========================================================================
    PART B — THROUGH THE API
    ========================================================================== */

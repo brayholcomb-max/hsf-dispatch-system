@@ -48,7 +48,7 @@ import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
          serviceMinutesFor } from './optimizer/adapter.mjs';
 import { packLoads } from './loads.mjs';
 import { numberVisits, visitWords } from './order-visits.mjs';
-import { liveSplits, numberParts, partWords, firstNameOf } from './order-splits.mjs';
+import { liveSplits, numberParts, partWords, firstNameOf, splitMatchesOrder } from './order-splits.mjs';
 import { itemsSummary } from './order-items.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
@@ -476,8 +476,24 @@ export async function preflight(db, { date, assignments, manual = false }) {
   /* AN ORDER THE OPERATOR SPLIT ACROSS DRIVERS (split-order-1) is read from HIS decision in the database, never from
      the plan: every part on the driver he named, each part once, all of them. Anything else is refused by name. */
   const pfSplits = await liveSplits(db, date, [...seen.keys()]);
+  const splitLines = new Map();
+  if (pfSplits.size) {
+    for (const r of await selectIn(db, (q) => `SELECT order_id, package, quantity, custom_pieces FROM order_items
+        WHERE order_id IN (${q}) ORDER BY order_id, seq`, [...pfSplits.keys()])) {
+      if (!splitLines.has(r.order_id)) splitLines.set(r.order_id, []);
+      splitLines.get(r.order_id).push(r);
+    }
+  }
   for (const [id, sp] of pfSplits) {
     const list = visitsOf.get(id) || [];
+    for (const x of list) if (x.visit) x.visit.split = true;
+    if (!splitMatchesOrder(sp, splitLines.get(id) || [])) {
+      problems.push({ kind: 'SPLIT_NO_LONGER_ADDS_UP', order_id: id,
+        what: 'This order changed after it was split between ' + sp.parts.map((p) => firstNameOf(p.driver_name) || 'a driver').join(' and ') +
+          ', so the parts no longer add up to it.',
+        action: 'Change the split on the order, or merge it back into one.' });
+      continue;
+    }
     const byKey = new Map(list.filter((x) => x.visit).map((x) => [Number(x.visit.key), x]));
     const intact = list.length === sp.count && byKey.size === sp.count &&
       sp.parts.every((p) => byKey.has(p.key) && byKey.get(p.key).driver_id === String(p.driver_id));

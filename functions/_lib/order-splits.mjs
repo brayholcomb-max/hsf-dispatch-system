@@ -116,6 +116,13 @@ export async function liveSplits(db, date, orderIds) {
   return out;
 }
 
+/* Does a stored split still add up to the order's lines? An order edited after it was split (a Junior added) is not
+   planned from the old parts: it plans as one order again, and approval says why (SPLIT_NO_LONGER_ADDS_UP). */
+export function splitMatchesOrder(sp, orderItems) {
+  if (!sp || !Array.isArray(sp.parts)) return false;
+  return validateSplit(orderItems || [], sp.parts.map((p) => ({ driver_id: p.driver_id, items: p.items })), sp.collects).ok;
+}
+
 /* The order ids with a live split on a day (for the pins and the hash). */
 export async function splitOrderIdsOn(db, date) {
   try {

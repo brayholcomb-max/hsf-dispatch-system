@@ -19110,6 +19110,8 @@
       }).join('') +
         '<p class="sub" data-ospl-collects>' + (payer ? esc(osplFirst(payer.driver_name)) + ' collects the payment.'
           : 'Whoever gets there last collects the payment.') + ' One total, paid once.</p>' +
+        (sp.adds_up === false ? '<p class="sub err" data-ospl-stale>The order changed after it was split, so the parts no longer ' +
+          'add up. Change the split or merge it back into one.</p>' : '') +
         (finished ? '' : '<div class="rowcard-actions" data-ospl-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="ospl-edit" data-id="' +
           esc(orderId) + '">CHANGE</button><button type="button" class="btn btn--quiet btn--sm" data-act="ospl-merge" data-id="' +
           esc(orderId) + '">MERGE BACK INTO ONE</button></div>');
@@ -19198,7 +19200,7 @@
   function paintOrderSplit(orderId, res) {
     var box = el('o_split');
     if (!box) return;
-    var sp = res.split ? { collects: res.split.collects, parts: res.split.parts } : null;
+    var sp = res.split ? { collects: res.split.collects, parts: res.split.parts, adds_up: res.split.adds_up } : null;
     var holder = document.createElement('div');
     holder.innerHTML = orderSplitHtml(orderId, sp, false, res.items || []);
     box.parentNode.replaceChild(holder.firstChild, box);
