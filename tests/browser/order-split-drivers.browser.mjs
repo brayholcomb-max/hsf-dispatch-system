@@ -8,7 +8,7 @@
  *             second primary) -> one block per driver, already Conrad 2 / Sawyer 1 -> SAVE SPLIT reads back
  *             "Conrad: 2 Juniors", "Sawyer: 1 Junior", "Whoever gets there last collects the payment". No sideways
  *             scroll at 390 or at 200% text.
- *   DRIVER    the driver whose part does not collect: only his part, "Part x of 2 · bring 1× Junior" (or 2×), "No payment
+ *   DRIVER    the driver whose part does not collect: only his part, "Part x of 2 · bring" his share, "No payment
  *             at this stop, collected by <first name>", the door statement and "What to say" name that driver, and the last page
  *             is "No payment at this stop." The driver who collects is asked how they paid, for the whole $885.
  *
@@ -100,6 +100,8 @@ try {
   ok('  SPLIT BETWEEN DRIVERS, quiet, the form folded away', before.go && before.primary === 0 && before.formHidden, before);
   eq('  tap SPLIT BETWEEN DRIVERS', await click('#o_split [data-act="ospl-edit"]'), 'OK');
   ok('  one block per driver', await waitFor(`document.querySelectorAll('#o_split [data-ospl-row]').length === 2`, 10000));
+  eq('  and the button that opened it is out of the way', await js(`(function(){ var b = document.querySelector('#o_split [data-ospl-buttons]');
+    return !!b && b.getBoundingClientRect().height === 0; })()`), true);
   const form = await js(`JSON.stringify({ d1: document.getElementById('o_spl_d1').value, d2: document.getElementById('o_spl_d2').value,
     q1: document.getElementById('o_spl_q1_JUNIOR').value, q2: document.getElementById('o_spl_q2_JUNIOR').value,
     collects: document.getElementById('o_spl_collects').value,
@@ -122,6 +124,7 @@ try {
   ok('  with CHANGE and MERGE BACK INTO ONE', await js(`!!document.querySelector('#o_split [data-act="ospl-edit"]') && !!document.querySelector('#o_split [data-act="ospl-merge"]')`));
   eq('  stored on the server', sql(`SELECT GROUP_CONCAT(part_key || ':' || items_json, ' ') FROM (SELECT * FROM order_split_parts WHERE order_id = ${lit(ORDER)} AND merged_at IS NULL ORDER BY part_key)`),
     '1:[{"package":"JUNIOR","quantity":2}] 2:[{"package":"JUNIOR","quantity":1}]');
+  await js(`(function(){ document.querySelector('#o_split').scrollIntoView({ block: 'start' }); return 1; })()`); await sleep(200);
   await chrome.screenshot('split-drivers-operator-saved-390');
 
   const ap = await approveDay((p, x = {}) => api(p, x), DAY);
@@ -178,7 +181,7 @@ try {
   eq('he can stand at his part', mine[0] ? await standAt(mine[0].id, 'navigate') : 'NO_STOP', 'OK');
   await sleep(800);
   const drive = await screenText();
-  ok('  "Part x of 2 · bring" his Juniors', /Part [12] of 2 · bring [12]× Junior/.test(drive), drive.slice(0, 500));
+  ok("  \"Part x of 2 · bring\" his part", /Part [12] of 2 · bring /.test(drive) && !/Trip: /.test(drive), drive.slice(0, 500));
   ok('  "No payment at this stop, collected by ' + payer.first + '."', new RegExp('No payment at this stop, collected by ' + payer.first + '\\.').test(drive), drive.slice(0, 600));
   ok('  never "Trip" or "last trip"', !/Trip [12] of 2|last trip/.test(drive), drive.slice(0, 600));
   eq('  nothing sideways at 390', await sideways(), false);

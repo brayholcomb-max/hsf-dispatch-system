@@ -3824,7 +3824,7 @@
       ['Deliver', (itemsLabel(s) || pkgLabel(s)) + (pieces ? ', ' + pieces : '')],
       ['How', s.service === 'DUMPED' ? 'Dumped' : 'Stacked'],
       stopPlacementNow(s).text ? ['Where', stopPlacementNow(s).text + (stopPlacementNow(s).updated ? ' (updated by HSF)' : '')] : null,
-      tripWords(s) ? ['Trip', tripWords(s)] : null,
+      tripWords(s) ? [isSplitPart(s) ? 'Split order' : 'Trip', tripWords(s)] : null,
       rdOwesWords(s) ? ['They owe', rdOwesWords(s)] : null
     ].filter(Boolean);
     return '<div class="rd-box" data-order-check="1"><span class="rd-note-label">Check the order</span>' +
@@ -7757,7 +7757,7 @@
       ['Service', s.service === 'DUMPED' ? 'Dumped' : (s.service === 'STACKED' ? 'Stacked' : (s.service || 'Not set'))],
       fee > 0 ? ['Delivery fee', '$' + money(fromCents(fee))] : null,
       [paymentDue(s) ? 'Amount due' : 'Payment', amountDueWords(s).replace(/\s*\u2014\s*/g, ', ')],
-      tripWords(s) ? ['Trip', tripWords(s)] : null,
+      tripWords(s) ? [isSplitPart(s) ? 'Split order' : 'Trip', tripWords(s)] : null,
       s.windowPart ? ['Window', s.windowPart] : null,
       s.timeCommit ? ['Time promise', s.timeCommit] : null,
       s.expectedHome ? ['Expected home', s.expectedHome] : null

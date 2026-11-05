@@ -19195,7 +19195,7 @@
     f.innerHTML = osplFormHtml();
     f.hidden = false;
     var b = document.querySelector('#o_split [data-ospl-buttons]');
-    if (b) b.hidden = true;
+    if (b) { b.hidden = true; b.style.display = 'none'; }
   }
   function paintOrderSplit(orderId, res) {
     var box = el('o_split');
@@ -19232,7 +19232,7 @@
       var f = document.querySelector('#o_split [data-ospl-form]');
       if (f) { f.hidden = true; f.innerHTML = ''; }
       var b = document.querySelector('#o_split [data-ospl-buttons]');
-      if (b) b.hidden = false;
+      if (b) { b.hidden = false; b.style.display = ''; }
       osplStatus('');
       return true;
     }
