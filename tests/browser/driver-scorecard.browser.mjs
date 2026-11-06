@@ -187,7 +187,7 @@ try {
     if (p && !p.hidden) { document.getElementById('pinInput').value='5353'; document.getElementById('pinBtn').click(); return 'PIN'; }
     return 'OPEN'; })()`);
   ok('the Operator opens', await waitFor(`!document.getElementById('tabs').hidden`, 40000));
-  ok('  and is Operator 5.0H.165.0', /OPERATOR_BUILD = 'Operator 5\.0H\.165\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('  and is Operator 5.0H.166.0', /OPERATOR_BUILD = 'Operator 5\.0H\.166\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
 
   console.log('\n== MORE -> Drivers & trucks -> Drivers: who’s best ==');
   await click('#moreBtn');

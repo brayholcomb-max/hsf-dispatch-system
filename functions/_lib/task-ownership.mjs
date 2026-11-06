@@ -131,6 +131,9 @@ const AREA_BY_TYPE = {
   DRIVER_DROPPED_OUT: AREAS.ASKS_AND_TEXTS,
   /* notify-lyle-1: a driver who has not left the barn by the planned time is the day itself. */
   ROUTE_NOT_STARTED: AREAS.OPERATIONS,
+  /* on-time-1 (owner 2026-11-06): a driver late to the barn, and the customer texts it calls for. The day and the
+     customer texts are Lyle's (lyle-texts-1). */
+  DRIVER_LATE_TO_BARN: AREAS.OPERATIONS,
   /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
   REORDERS_DUE: AREAS.OPERATIONS,
   /* senior-loads-1 (owner 2026-11-02): a Senior's deliveries still owed ("Josh does have two more"). The customer

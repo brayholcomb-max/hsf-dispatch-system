@@ -3350,6 +3350,16 @@ textarea.dp-text { display: block; width: 100%; box-sizing: border-box; font: in
 }
 .ref-banner, .ref-line { margin: 0.25rem 0 0.5rem; }
 
+/* on-time-1: a driver late to the barn, the customers it puts at risk (one line each), and the texts' sheet. */
+.lbarn-list { list-style: none; margin: 0.5rem 0 0.25rem; padding: 0; }
+.lbarn-list li { padding: 0.375rem 0; border-top: 1px solid var(--line); line-height: 1.4; overflow-wrap: anywhere; }
+.lbarn-list li:first-child { border-top: 0; }
+.lbarn-list li[data-level="LATE"] strong { color: var(--bad); }
+.lbarn-msg { padding: 0.5rem 0 0.75rem; border-top: 1px solid var(--line); }
+.lbarn-msg:first-child { border-top: 0; }
+.lbarn-msg p { margin: 0 0 0.375rem; overflow-wrap: anywhere; }
+
+
 /* WHO'S USING THIS PHONE? (Operator 5.0H.117, owner decision 2026-10-08): two big names, one tap each.
    rem only, so large text grows them; they stack and never sit sideways at 320 px or 200% text. */
 .namepick { display: grid; grid-template-columns: 1fr; gap: 0.75rem; margin-top: 0.75rem; }
@@ -4392,3 +4402,4 @@ a.btn-text { display: inline-flex; align-items: center; }
 .scard-wfield input { width: 100%; min-height: 2.75rem; box-sizing: border-box; }
 @media (max-width: 22rem) { .scard-m { grid-template-columns: minmax(0, 1fr); } .scard-m dd { text-align: left; } }
 .scard-seg .dst-segbtn { flex: 1 1 5.5rem; }
+

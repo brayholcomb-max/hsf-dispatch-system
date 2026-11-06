@@ -35,6 +35,7 @@ import { evaluatePromiseRisk, dispatchPushes, eventsInBackground } from '../../_
 import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
+import { barnWatch, lateBarnCardWords } from '../../_lib/barn-on-time.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
 import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
 import { dueTodayCount, dueWords } from '../../_lib/reorder-notify.mjs';
@@ -220,6 +221,9 @@ export const onRequestGet = handler(async (context) => {
   /* A DRIVER WHO HAS NOT LEFT BY THE PLANNED TIME (notify-lyle-1), only on the business today:
      on any other day there is no clock to be late against. Started with the other reads. */
   const notStartedP = quiet(date === bizToday ? routesNotStarted(db, { date }) : Promise.resolve([]));
+  /* LATE TO THE BARN (on-time-1, owner 2026-11-06): no check-in by the told time + 10, a driver who said he is running
+     late, or a late check-in he has not left from; with the customers it puts past their window. The business today only. */
+  const lateBarnP = quiet(date === bizToday ? barnWatch(db, { date, nowMs: testNowMs(context), actor: identity }) : Promise.resolve([]));
   /* The reorder batch count, started with the other reads (today-speed-2). */
   const dueTodayP = quiet(date === bizToday ? dueTodayCount(db, date) : Promise.resolve(0));
   /* release-c location: a driver on this day's or the next day's route whose phone is not sharing location
@@ -767,11 +771,23 @@ export const onRequestGet = handler(async (context) => {
     }
   }
 
+  /* LATE TO THE BARN (on-time-1). ONE card per driver: who, how late, the customers it puts at risk and their update
+     texts (Lyle sends them; HSF sends nothing). It stands in for the not-left card on the same route, which would say the
+     same driver is not out yet, and carries that card's key so a not-left push still lands on it. */
+  const lateBarnRoutes = new Set();
+  for (const w of (await lateBarnP) || []) {
+    const words = lateBarnCardWords(w);
+    lateBarnRoutes.add(w.route_id);
+    add(w.state === 'NO_CHECK_IN' && w.minutes_late >= 45 ? 'CRITICAL' : 'HARD', 'DRIVER_LATE_TO_BARN', words.headline, words.detail,
+      { route_id: w.route_id, driver_id: w.driver_id, route_date: w.route_date, driver_phone: w.driver_phone,
+        minutes_late: w.minutes_late, late_barn: w, recommended_action: words.action });
+  }
   /* NOT LEFT THE BARN (notify-lyle-1, OWNER_LIGHT_AUTOMATION_SPEC "Route not started"). Twenty
      minutes after the planned leave time with no departure recorded, Lyle hears about it; at
      forty-five it is a no-show and it goes above the list. "As far as HSF knows": a driver can
      leave without a signal, so the card asks for a call, never a verdict. */
   for (const ns of (await notStartedP) || []) {
+    if (lateBarnRoutes.has(ns.route_id)) continue;
     const first = String(ns.driver_name || 'the driver').split(' ')[0];
     add(ns.level === 'NO_SHOW' ? 'CRITICAL' : 'HARD', 'ROUTE_NOT_STARTED',
       (ns.driver_name || 'A driver') + ' has not left the barn',
@@ -1444,6 +1460,7 @@ export const onRequestGet = handler(async (context) => {
   /* WHAT IS URGENT, said once, here: the few things that cannot wait for the list. */
   for (const n of needs) {
     if (n.type === 'DRIVER_DROPPED_OUT' || (n.type === 'ROUTE_NOT_STARTED' && n.late_level === 'NO_SHOW') ||
+        (n.type === 'DRIVER_LATE_TO_BARN' && n.severity === 'CRITICAL') ||
         (n.type === 'OBLIGATION_SOURCE_STALLED' && n.entity_id === 'ORDER_SYNC' && n.severity === 'CRITICAL')) {
       n.urgent = true;
     }
@@ -1684,6 +1701,8 @@ export const onRequestGet = handler(async (context) => {
        so it sorts to the top and is never the card the cap reaches; the set is ten.) The day-after line that made it
        eleven is gone from this list (followups-card-1): the follow-up texts are the top card, outside the capped list. */
     'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
+    /* on-time-1: a driver late to the barn, one per driver on the day, the card a not-left push opens. */
+    'DRIVER_LATE_TO_BARN',
     /* FIRST ROUTES: RIDE-ALONG WITH LYLE (release-c-1). It replaced DRIVER_NOT_TRAINED, which was CRITICAL and
        sorted to the top; as a WARN it sorted below forty older HARD cards in the gate's crowded database and fell
        off Lyle's TODAY on the one day it is true. Bounded: one per new driver on the day's routes. */

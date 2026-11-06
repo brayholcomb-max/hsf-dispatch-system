@@ -19,7 +19,7 @@ import {
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
   refreshStopLive, fetchOrderPhoto,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
-  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck
+  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -905,6 +905,67 @@ async function flushDayTruck() {
     saveDayTruckPending();
     loadDayTruck(p.date);
   }
+}
+
+/* ---------------------------------------------------------------------------
+   ON TIME (on-time-1, owner 2026-11-06)
+
+   "I'm running late" (the minutes he needs) and the one-tap "why?" after a long drive. Kept on the phone first, so Home
+   says "You told HSF: about 2:40 PM" with no signal, and sent now or on the next sync with the same write key (the server
+   keeps one row per key). Practice never sends; a tap made by another driver on this phone is never sent as his.
+   --------------------------------------------------------------------------- */
+const ON_TIME_KEY = 'hsfOnTime_v1';
+function onTimeStore() {
+  try { const v = JSON.parse(localStorage.getItem(ON_TIME_KEY) || 'null'); return v && typeof v === 'object' ? v : { late: {}, outbox: [] }; }
+  catch { return { late: {}, outbox: [] }; }
+}
+function saveOnTime(v) { try { localStorage.setItem(ON_TIME_KEY, JSON.stringify(v)); } catch { /* the tap still goes up this session */ } }
+function lateReportFor(date) {
+  const me = (identity() || {}).id || null;
+  const r = date ? (onTimeStore().late || {})[date] : null;
+  return r && r.driver === me ? r : null;
+}
+async function sendOnTimeNow(item) {
+  const { driver, ...payload } = item;
+  const res = await sendOnTime(payload);
+  return res;
+}
+async function reportOnTime(payload) {
+  if (isPracticeMode()) return { ok: true, practice: true };
+  const item = { ...payload, client_at: new Date().toISOString(), driver: (identity() || {}).id || null };
+  const store = onTimeStore();
+  if (payload.kind === 'RUNNING_LATE') {
+    (store.late = store.late || {})[payload.date] = { driver: item.driver, eta_minutes: payload.eta_minutes, said_at: item.client_at,
+      expected_at: new Date(Date.parse(item.client_at) + payload.eta_minutes * 60000).toISOString() };
+  }
+  if (!sharedDataEnabled()) { saveOnTime(store); return { ok: true, local: true }; }
+  const res = await sendOnTimeNow(item);
+  if (!(res && res.ok) && res && res.offline) (store.outbox = store.outbox || []).push(item);
+  saveOnTime(store);
+  return res || { ok: false };
+}
+/* I'm running late: the minutes he needs, for that route day. */
+function reportRunningLate(date, etaMinutes) {
+  return reportOnTime({ kind: 'RUNNING_LATE', date, eta_minutes: Number(etaMinutes),
+    write_key: 'late:' + date + ':' + Date.now() });
+}
+function reportGapReason({ routeStopId, reason, gapMinutes = null, plannedDriveMinutes = null }) {
+  return reportOnTime({ kind: 'GAP_REASON', route_stop_id: routeStopId, reason, gap_minutes: gapMinutes,
+    planned_drive_minutes: plannedDriveMinutes, write_key: 'gap:' + routeStopId });
+}
+async function flushOnTime() {
+  const store = onTimeStore();
+  const list = store.outbox || [];
+  if (!list.length || !sharedDataEnabled() || isPracticeMode()) return;
+  const me = (identity() || {}).id || null;
+  const keep = [];
+  for (const item of list) {
+    if (item.driver !== me) continue;                 // never sent as somebody else's
+    const res = await sendOnTimeNow(item);
+    if (res && !res.ok && res.offline) keep.push(item);   // a refusal is final; offline waits for the next sync
+  }
+  store.outbox = keep;
+  saveOnTime(store);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2211,6 +2272,7 @@ function flushBarnOutboxes() {
     try { await flushDepartures(); } catch { /* retried on the next sync */ }
     try { await flushLoadEvents(); } catch { /* retried on the next sync */ }
     try { await flushDayTruck(); } catch { /* retried on the next sync */ }
+    try { await flushOnTime(); } catch { /* retried on the next sync */ }
     return { ok: true };
   })().finally(() => { barnFlush = null; });
   return barnFlush;
@@ -4038,6 +4100,8 @@ const api = {
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   /* truck-pick-1 */
   loadDayTruck, pickDayTruck, flushDayTruck, dayTruckState,
+  /* on-time-1 */
+  reportRunningLate, reportGapReason, flushOnTime, lateReportFor,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
   loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,

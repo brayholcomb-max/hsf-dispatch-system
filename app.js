@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.33.0';
+  var APP_BUILD = 'Driver build 4.34.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -1632,6 +1632,43 @@
     var h12 = h24 % 12 === 0 ? 12 : h24 % 12;
     return h12 + ':' + (mm < 10 ? '0' : '') + mm + ' ' + (h24 < 12 ? 'AM' : 'PM');
   }
+  /* ---------- ON TIME AT THE BARN (on-time-1, owner 2026-11-06) ----------
+     "We need to make it so the drivers have to be more on time." On the route's own day, before he has started, Home says
+     how long until the barn time he was told ("In 25 min", "12 min past your barn time"), and one quiet button, I'm
+     running late, asks how many minutes he needs and tells HSF. Checking in is what he already does at the barn (the
+     moisture meter, or loading load 1): that tap is the arrival HSF times, so the button goes away once he has made it. */
+  function bizNowMin(at) {
+    try {
+      var hm = String(HSFBusinessDate.clock(at)).split(':');
+      var h = Number(hm[0]) % 24, m = Number(hm[1]);
+      return isFinite(h) && isFinite(m) ? h * 60 + m : null;
+    } catch (e) { return null; }
+  }
+  function barnCountdown(by) {
+    var now = bizNowMin();
+    if (by === null || by === undefined || now === null) return null;
+    var d = by - now;
+    var hm = function (n) { return n >= 60 ? Math.floor(n / 60) + ' h' + (n % 60 ? ' ' + (n % 60) + ' min' : '') : n + ' min'; };
+    if (d > 0) return { min: d, late: false, words: 'In ' + hm(d) };
+    if (d === 0) return { min: 0, late: false, words: 'Now' };
+    return { min: d, late: true, words: hm(-d) + ' past your barn time' };
+  }
+  /* He is at the barn as far as this phone knows: the route started, load 1 begun, or the moisture meter ticked today. */
+  function barnCheckedIn() {
+    if (shift.startedAt) return true;
+    try { var l1 = loadState(1); if (l1.startedAt || l1.confirmedAt || l1.leftBarnAt) return true; } catch (e) { /* no loads */ }
+    try {
+      var rd = departureListOn() ? readinessData() : null;
+      var mm = rd && (rd.items || []).filter(function (i) { return i.key === 'MOISTURE_METER'; })[0];
+      if (mm && departureAnswered(mm)) return true;
+    } catch (e) { /* no list */ }
+    return false;
+  }
+  function lateSaid(date) {
+    try { return (window.HSF && HSF.shared && HSF.shared.lateReportFor) ? HSF.shared.lateReportFor(date) : null; } catch (e) { return null; }
+  }
+  var LATE_ETA_CHOICES = [10, 15, 20, 30, 45, 60, 90];
+
   /* The customers of the held route, in route order, each once (the trips of one order are one customer). */
   function nightCustomers() {
     var seen = {}, out = [];
@@ -4566,6 +4603,20 @@
   }
   function hhmmOf(ms) { var d = new Date(Number(ms)); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   var xwClockInterval = null;
+  /* The barn countdown on Home moves on its own (on-time-1): the words only, every 20 seconds, never a full render. */
+  var barnClockInterval = null;
+  function startBarnClockIfNeeded() {
+    if (barnClockInterval) { clearInterval(barnClockInterval); barnClockInterval = null; }
+    if (!document.querySelector('[data-barn-countdown]')) return;
+    barnClockInterval = setInterval(function () {
+      var node = document.querySelector('[data-barn-countdown]');
+      if (!node) { clearInterval(barnClockInterval); barnClockInterval = null; return; }
+      var cd = barnCountdown(Number(node.getAttribute('data-barn-countdown')));
+      if (!cd) return;
+      node.textContent = cd.words;
+      node.classList.toggle('rd-countdown--late', !!cd.late);
+    }, 20000);
+  }
   function startExtraClockIfNeeded() {
     if (xwClockInterval) { clearInterval(xwClockInterval); xwClockInterval = null; }
     if (!el('xwClock')) return;
@@ -5225,6 +5276,16 @@
     } else if (!shift.startedAt || !startDone || !shift.startRouteSent) {
       v.kicker = 'Today, ' + routeDayName(heldRouteDate() || bizToday());
       v.title = by === null ? stopsWord() + ' today' : 'Be at the barn by ' + clockOfMin(by);
+      /* on-time-1: the countdown and I'm running late, on the route's own day until he checks in at the barn. */
+      var onDay = heldRouteDate() && heldRouteDate() === bizToday() && !practiceState.active;
+      if (by !== null && onDay && !barnCheckedIn()) {
+        var cd = barnCountdown(by), said = lateSaid(heldRouteDate());
+        if (cd) v.lines.push('<p class="rd-sub rd-countdown' + (cd.late ? ' rd-countdown--late' : '') + '" data-barn-countdown="' +
+          esc(String(by)) + '">' + esc(cd.words) + '</p>');
+        if (said) v.lines.push('<p class="rd-sub" data-late-said="' + esc(String(said.eta_minutes)) + '">You told HSF: there about ' +
+          esc(clockOfMin(bizNowMin(Date.parse(said.expected_at)))) + '.</p>');
+        v.quiet = rdQuiet(said ? 'Later than that?' : 'I\u2019m running late', 'goto-late');
+      }
       if (by !== null) v.lines.push('<p class="rd-sub">' + stopsWord() + '</p>');
       v.main = rdMain('Start today', 'goto-start');
       rdLaterLine(v);
@@ -5354,6 +5415,28 @@
     return '<div data-day-truck="' + esc(date) + '" data-truck="' + esc(d.chosen.truck_id) + '">' +
       rdRow('Truck: ' + esc(d.chosen.described_as || 'Truck'), 'daytruck-change', { date: date }, 'Change') + '</div>';
   }
+
+  /* ---------- I'm running late (on-time-1) ----------
+     One question, big buttons: how many more minutes? One tap tells HSF (kept on the phone with no signal and sent when
+     there is) and goes back Home, which then says "You told HSF: there about 2:40 PM". */
+  Screens.late = function () {
+    var d = heldRouteDate() || bizToday();
+    var by = barnByMin(routeShape().barnStartMin);
+    return {
+      title: 'Running late',
+      showBack: true,
+      rd: true,
+      html: rdPage('', [
+        '<h1 class="rd-h1">How many more minutes until you\u2019re at the barn?</h1>',
+        by === null ? '' : '<p class="rd-sub">You were told ' + esc(clockOfMin(by)) + '.</p>',
+        '<div class="rd-late-grid" data-late-choices="1">' + LATE_ETA_CHOICES.map(function (m) {
+          return btn(m >= 60 ? (m === 60 ? '1 hour' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min') : m + ' min', 'late-eta',
+            'btn--ghost rd-late-opt', { min: m, date: d });
+        }).join('') + '</div>',
+        '<p class="rd-sub small">HSF sees it right away and lets your customers know if they need to. Drive safe: no texting while driving.</p>'
+      ])
+    };
+  };
 
   /* ---------- Prepare for tomorrow (D3) ----------
 
@@ -7938,6 +8021,40 @@
     '</div>';
   }
 
+  /* WHY DID THAT DRIVE TAKE SO LONG? (on-time-1). Parking here came GAP_ASK_OVER minutes or more after finishing the stop
+     before plus the planned drive between them (the approved route's frozen times): the stop asks once, one tap. Only
+     when the stop before was finished on this phone today, on the same truckload (a reload in between is the barn, not
+     the road), and the plan has both times. Never in Practice. */
+  var GAP_ASK_OVER = 20;
+  function noteDriveGap(s) {
+    if (!s || s.flow.gapAsk || practiceState.active) return;
+    var pa = s.plannedArriveMin;
+    if (pa === null || pa === undefined || !isFinite(Number(pa))) return;
+    var now = Date.now(), prev = null;
+    shift.stops.forEach(function (o) {
+      var c = o && o !== s && o.result && Number(o.result.completedAt);
+      if (!c || c > now || bizDayOf(c) !== bizDayOf(now)) return;
+      if (!prev || c > Number(prev.result.completedAt)) prev = o;
+    });
+    if (!prev || (prev.loadIndex || 1) !== (s.loadIndex || 1)) return;
+    var pl = prev.plannedLeaveMin;
+    if (pl === null || pl === undefined || !isFinite(Number(pl)) || Number(pa) < Number(pl)) return;
+    var planned = Number(pa) - Number(pl);
+    var actual = Math.round((now - Number(prev.result.completedAt)) / 60000);
+    if (actual - planned >= GAP_ASK_OVER) s.flow.gapAsk = { actual: actual, planned: planned, from: prev.id };
+  }
+  var GAP_WHY = [['TRAFFIC', 'Traffic'], ['GAS', 'Gas'], ['FOOD', 'Food'], ['WRONG_TURN', 'Wrong turn'],
+    ['CUSTOMER_ISSUE', 'Customer issue'], ['OTHER', 'Other']];
+  function gapAskHtml(s) {
+    var g = s && s.flow && s.flow.gapAsk;
+    if (!g || s.flow.gapReason || s.status !== 'PENDING') return '';
+    return '<div class="rd-gapq" data-gap-ask="' + esc(String(g.actual - g.planned)) + '">' +
+      '<p class="rd-strong">That drive took ' + esc(String(g.actual - g.planned)) + ' min longer than planned. Why?</p>' +
+      '<div class="rd-gap-grid">' + GAP_WHY.map(function (w) {
+        return btn(w[1], 'gap-why', 'btn--ghost rd-gap-opt', { id: s.id, v: w[0] });
+      }).join('') + '</div></div>';
+  }
+
   Screens.stop = function (id) {
     var s = getStop(id);
     if (!s) return notFound();
@@ -8025,7 +8142,7 @@
       html: (s.flow.step === 'payment' ? '' : '<div class="rd-showbar"><button type="button" class="btn rd-chip" data-show-customer="' + esc(s.id) +
           '">Show customer</button></div>') +
         (oldPage ? stepLabelHtml(s) : '') +
-        doorReadyHtml(s) +
+        doorReadyHtml(s) + gapAskHtml(s) +
         driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
       actionbar: body.actionbar || ''
     };
@@ -10994,6 +11111,7 @@
     }
     startTimerIfNeeded();
     startExtraClockIfNeeded();
+    startBarnClockIfNeeded();
   
     /* 5.0C: let the shared-data module paint its own panel. Never in Practice
        Mode — practice must stay completely offline and self-contained. */
@@ -11545,6 +11663,30 @@
      * the readiness list before it writes anything — see
      * functions/api/driver/readiness.js and functions/_lib/work-state.mjs. */
     'goto-start': function () { go('start'); },
+    /* on-time-1 */
+    'goto-late': function () { go('late'); },
+    'late-eta': function (d) {
+      var mins = Number(d.min), date = d.date || heldRouteDate() || bizToday();
+      if (!(mins > 0)) return;
+      if (!(window.HSF && HSF.shared && HSF.shared.reportRunningLate)) { toast('Call the owner and tell him.'); go('home'); return; }
+      HSF.shared.reportRunningLate(date, mins).then(function (res) {
+        toast(res && res.ok ? 'HSF knows. Drive safe.' : (res && res.offline ? 'Saved on this phone. It goes to HSF when you have signal.'
+          : ((res && res.message) || 'That did not go through. Call the owner.')));
+        render();
+      });
+      go('home');
+    },
+    'gap-why': function (d) {
+      withStop(d.id, function (s) {
+        var g = s.flow.gapAsk;
+        if (!g || s.flow.gapReason) return;
+        s.flow.gapReason = d.v;
+        if (!practiceState.active && s.sharedStopId && window.HSF && HSF.shared && HSF.shared.reportGapReason) {
+          HSF.shared.reportGapReason({ routeStopId: s.sharedStopId, reason: d.v, gapMinutes: g.actual, plannedDriveMinutes: g.planned });
+        }
+      });
+      toast('Thanks.');
+    },
     'goto-startroute': function () { go('startroute'); },
     'goto-stops': function () { go('stops'); },
     'goto-unresolved': function () { go('unresolved'); },
@@ -12521,6 +12663,7 @@
     'flow-park': function (d) {
       withStop(d.id, function (s) {
         s.flow.parked = true;
+        noteDriveGap(s);
         sharedMirror('PARKED', s, { at: nowHHMM() });
         /* Service clock starts here: parked, phone out, reviewing the order. */
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
@@ -12564,6 +12707,7 @@
         }
         if (!s.flow.parked) {
           s.flow.parked = true;
+          noteDriveGap(s);
           sharedMirror('PARKED', s, { at: nowHHMM() });
         }
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();

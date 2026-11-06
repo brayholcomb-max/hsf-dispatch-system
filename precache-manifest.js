@@ -172,6 +172,12 @@
    that is one part of an order the Operator split across drivers says "Part 1 of 2" (not "Trip"), brings only its
    part, and a part that does not collect says "No payment at this stop, collected by Sawyer": no payment step, the
    agenda's payment point and the door statement name the driver who collects, and the review is his too.
+   v111: 4.34.0 - on-time-1 (owner 2026-11-06: "we need to make it so the drivers have to be more on time"). On the route's
+   own day, until he checks in at the barn (the moisture meter, or loading load 1), Home says how long until the barn time
+   he was told ("In 25 min", "12 min past your barn time") and offers I'm running late: one tap of 10 min to 1 h 30 min,
+   kept on the phone with no signal and sent to HSF (/api/driver/on-time), then Home says "You told HSF: there about
+   2:40 PM". Parking at a stop 20+ minutes later than finishing the last one plus the planned drive asks once, one tap:
+   traffic, gas, food, wrong turn, customer issue, other. Stops now carry the route's frozen planned times.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -179,7 +185,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v110';
+self.HSF_CACHE = 'hsf-driver-v111';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

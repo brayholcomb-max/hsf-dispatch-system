@@ -296,6 +296,10 @@ export function stopSeedFromSnapshot(remoteStop) {
        the truck they take. A reload sits wherever this changes. */
     loadIndex: remoteStop.load_index == null ? 1 : Number(remoteStop.load_index),
     loadJe: remoteStop.load_je == null ? null : Number(remoteStop.load_je),
+    /* THE APPROVED ROUTE'S FROZEN TIMES (on-time-1): minutes from midnight, or null. Only the planned drive between two
+       stops is read from them (arriving here minus leaving the stop before), to ask "why?" after a long one. */
+    plannedArriveMin: remoteStop.planned_arrival_min == null ? null : Number(remoteStop.planned_arrival_min),
+    plannedLeaveMin: remoteStop.planned_departure_min == null ? null : Number(remoteStop.planned_departure_min),
     customDesc: '',
     /* FILL MY SPACE (0082). The target is the customer's rack/space, filled completely; the
        CUSTOM line's piece count is a planning estimate for the truck and never the quantity.
@@ -1119,6 +1123,11 @@ export function fetchDayTruck(date) {
 }
 export function chooseDayTruck(payload) {
   return driverPost('/api/driver/day-truck', payload);
+}
+
+/* ON TIME (on-time-1): "I'm running late" with the minutes he needs, and the one-tap "why?" after a long drive. */
+export function sendOnTime(payload) {
+  return driverPost('/api/driver/on-time', payload);
 }
 
 /* GATE 5: the same-day readiness checklist and the gate on leaving. */

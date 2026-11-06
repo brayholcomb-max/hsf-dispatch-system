@@ -278,8 +278,9 @@ eq('Noah: INACTIVE, never ranked', [N.status, N.rank, N.tier], ['INACTIVE', null
 eq('order: tier then score, then the unscored, then the greyed',
   sc.drivers.map((d) => d.full_name), ['Warrick Carter', 'Owen Price', 'Mason Reed', 'Luke Patterson', 'Eli Brooks', 'Noah Hill']);
 eq('ranks', sc.drivers.map((d) => d.rank), [1, 2, 3, null, null, null]);
-eq('three key numbers on the card', W.key_numbers.map((k) => k.label + ' ' + k.display),
-  ['On site / Junior 40 min', 'On time 100%', 'Profit / paid hr (est.) $136.75/h']);
+/* on-time-1 added the barn on the card (last 30 days); this fixture has no told barn time, so it is Unknown, never "late". */
+eq('four key numbers on the card', W.key_numbers.map((k) => k.label + ' ' + k.display),
+  ['On site / Junior 40 min', 'On time 100%', 'Barn on time (30 d) Unknown', 'Profit / paid hr (est.) $136.75/h']);
 eq('a low-evidence key number says so', L.key_numbers[0].display, '50 min (low evidence)');
 ok('no scored measure rests on fewer than 5', sc.drivers.every((d) => Object.values(d.metrics).every((m) => !m.scored || m.n >= MIN_EVIDENCE)), null);
 

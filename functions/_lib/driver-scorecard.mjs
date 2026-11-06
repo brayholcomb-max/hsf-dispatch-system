@@ -56,6 +56,7 @@ import { driverFacts, seasonStart, WOOD_CENTS_PER_JE } from './driver-stats.mjs'
 import { businessToday, businessDayOf, addDays, dayOfWeek } from './business-date.mjs';
 import { windowOfRow } from './availability-state.mjs';
 import { allTrucksByDriver, planningCapacityOf, describeTruck } from './trucks.mjs';
+import { barnDays, barnSummary, barnSummaryWords, gapReasonWords, BARN_GRACE_MIN, LATE_FLAG_MIN, LATE_FLAG_DAYS } from './barn-on-time.mjs';
 
 /* ------------------------------------------------------------------ CONSTANTS (returned with every answer) */
 export const MIN_EVIDENCE = 5;
@@ -95,6 +96,11 @@ export const METRICS = Object.freeze({
     basis: 'Stops with a believable PARKED and COMPLETE on the day and no late close-out / every stop on his past routes.' },
   on_time:             { category: 'reliability', label: 'On time for the window', better: 'HIGH', unit: 'stops', scored: true,
     basis: 'Arrived no later than the end of the window told the night before, else the promised window. Early is not late.' },
+  /* on-time-1 (owner 2026-11-06): "force them to do better". The told barn time against his first barn tap; a day with no
+     barn tap is not judged (never late from a missing record). */
+  barn_on_time:        { category: 'reliability', label: 'On time at the barn', better: 'HIGH', unit: 'days', scored: true,
+    basis: 'Days his first barn tap (the moisture meter, or loading load 1) was no more than ' + BARN_GRACE_MIN + ' min after the ' +
+      'barn time he was told / days with both. A day with no barn tap is not counted either way.' },
   response_rate:       { category: 'reliability', label: 'Answered when asked', better: 'HIGH', unit: 'asks', scored: false,
     basis: 'A group text nobody answered leaves no row, so this reads high. Shown, not scored.' },
   kept_word:           { category: 'reliability', label: 'Kept his YES', better: 'HIGH', unit: 'YES days', scored: false,
@@ -114,7 +120,8 @@ export const INFO_LABELS = Object.freeze({
   days_worked: 'Days worked', deliveries: 'Deliveries', je_delivered: 'Juniors delivered', review_count: 'Reviews',
   pending_reviews: 'Reviews waiting for a match', referrals: 'Referrals', weekday_yes: 'Weekday availability',
   limits: 'Start and end limits', truck_capacity: 'Truck capacity', alerts: 'Phone alerts', revenue: 'Revenue delivered',
-  pay_cost: 'Pay cost', paid_hours: 'Paid hours', not_closed_on_day: 'Stops not closed on the day', complaints: 'Open complaints'
+  pay_cost: 'Pay cost', paid_hours: 'Paid hours', not_closed_on_day: 'Stops not closed on the day', complaints: 'Open complaints',
+  barn_30d: 'At the barn, last 30 days', gap_reasons: 'Why drives ran long (he said)'
 });
 const START_WORDS = { TOLD_BARN_TIME: 'told barn time', BARN_ARRIVAL: 'barn arrival tap', ROUTE_DEPARTURE: 'departure tap' };
 
@@ -247,7 +254,7 @@ async function readOut(db, today, drivers) {
 
 /* ------------------------------------------------------------------ ONE DRIVER'S MEASURES (pure) */
 export function driverMeasures({ id, name, stops, loads, days, avail, noShows, routes, reviewsKnown = true, asks = [], downloads = new Set(),
-  trucks = [], alertCount = 0, referrals = 0, pending = 0, lateStops = new Set(), complaints = [], today }) {
+  trucks = [], alertCount = 0, referrals = 0, pending = 0, lateStops = new Set(), complaints = [], today, barnDaysIn = [], barnDays30 = [] }) {
   const done = stops.filter((f) => f.complete);
   const deliveries = done.length;
   const dates = [...new Set(done.map((s) => s.date))];
@@ -340,6 +347,15 @@ export function driverMeasures({ id, name, stops, loads, days, avail, noShows, r
     judged.length ? pct(onTime / judged.length) + ' (' + onTime + ' of ' + judged.length + ')' : '', judged.length,
     judged.length ? { late: judged.length - onTime } : { why: deliveries ? 'No delivery has both an arrival tap and a told or promised window.' : 'No deliveries.' });
 
+  /* AT THE BARN ON TIME (on-time-1): this window's days scored; the last 30 days shown on the card. */
+  const bs = barnSummary(barnDaysIn), b30 = barnSummary(barnDays30);
+  M.barn_on_time = rawMetric('barn_on_time', bs.judged ? bs.rate : null,
+    bs.judged ? pct(bs.rate) + ' (' + bs.on_time + ' of ' + bs.judged + ')' : '', bs.judged,
+    bs.judged ? { avg_minutes_late: bs.avg_minutes_late, worst_minutes_late: bs.worst_minutes_late, late_days: bs.late_days,
+      note: 'Average ' + bs.avg_minutes_late + ' min late' + (bs.no_tap_days ? '; ' + plural(bs.no_tap_days, 'day') + ' with no barn tap, not counted' : '') + '.' }
+      : { why: bs.no_tap_days ? 'No day with both a told barn time and a barn tap (' + plural(bs.no_tap_days, 'day') + ' with no barn tap).'
+        : 'No day in this window with a told barn time and a barn tap.' });
+
   const yesDays = avail.filter((h) => h.said_yes);
   const drops = yesDays.filter((h) => h.dropped), late = drops.filter((h) => h.late_drop);
   const kept = yesDays.length ? Math.max(0, yesDays.length - drops.length - noShows.length) : 0;
@@ -411,12 +427,20 @@ export function driverMeasures({ id, name, stops, loads, days, avail, noShows, r
       : { value: null, display: 'UNKNOWN', unknown: true, why: noHoursWhy },
     not_closed_on_day: { value: notClosed, display: String(notClosed), closed_later: closedLate.map((s) => s.date), left_open: leftOpen.map((s) => s.date) },
     complaints: { value: openComplaints.length, display: String(openComplaints.length),
-      items: openComplaints.map((c) => ({ date: c.original_date, status: c.status, reason: c.reason || null })) }
+      items: openComplaints.map((c) => ({ date: c.original_date, status: c.status, reason: c.reason || null })) },
+    barn_30d: b30.judged ? { value: b30.rate, display: barnSummaryWords(b30), avg_minutes_late: b30.avg_minutes_late, judged: b30.judged,
+        on_time: b30.on_time, late_days: b30.late_days, said_late_days: b30.said_late_days,
+        note: b30.said_late_days ? 'Said he was running late on ' + plural(b30.said_late_days, 'day') + '.' : undefined }
+      : { value: null, display: 'No barn day to judge yet', unknown: true,
+        why: b30.no_tap_days ? plural(b30.no_tap_days, 'day') + ' with no barn tap: not counted.' : 'No route day with a told barn time in the last 30 days.' },
+    gap_reasons: { value: bs.gap_count, display: bs.gap_count ? gapReasonWords(bs) : 'None asked',
+      note: bs.gap_count ? 'Asked when a drive between two stops took 20+ min longer than planned.' : undefined, reasons: bs.gap_reasons }
   };
 
   const flags = [];
   if (noShows.length) flags.push(plural(noShows.length, 'possible no-show'));
   if (late.length >= 2) flags.push(late.length + ' late drops');
+  if (bs.flag_days >= LATE_FLAG_DAYS) flags.push(bs.flag_days + ' barn arrivals ' + LATE_FLAG_MIN + '+ min late');
   const k = { id, name, M, info, deliveries, days: dates.length, flags, notClosed, openComplaints };
   return { driver_id: id, full_name: name, status: 'ACTIVE', status_why: null, metrics: M, info, deliveries, days_worked: dates.length,
     flags, _k: k };
@@ -458,11 +482,15 @@ export function scoreCohort(cards, weights = DEFAULT_WEIGHTS) {
     c.key_numbers = [
       { key: 'onsite_min_per_je', label: 'On site / Junior', display: keyDisplay(c.metrics.onsite_min_per_je) },
       { key: 'on_time', label: 'On time', display: keyDisplay(c.metrics.on_time, (m) => pct(m.value)) },
+      /* on-time-1: the last 30 days, always, beside the window's numbers. */
+      { key: 'barn_30d', label: 'Barn on time (30 d)', display: barnKeyDisplay(c.info && c.info.barn_30d) },
       { key: 'contribution_per_paid_hour', label: 'Profit / paid hr (est.)', display: keyDisplay(c.metrics.contribution_per_paid_hour) }
     ];
   }
   return { cohort: cohort.map((c) => c.driver_id), ranges: range, weights: w };
 }
+const barnKeyDisplay = (f) => (!f || f.value === null || f.value === undefined ? 'Unknown'
+  : pct(f.value) + ', avg ' + f.avg_minutes_late + ' min late');
 const keyDisplay = (m, f) => (!m || m.unknown ? 'Unknown' : (f ? f(m) : m.display) + (m.low_evidence ? ' (low evidence)' : ''));
 
 /* THE TIER AND ITS ONE-LINE WHY, with the evidence numbers. */
@@ -516,10 +544,12 @@ export async function driverScorecard(db, { window = 'season', now = Date.now(),
   const saved = await readWeights(db);
   const wts = weights ? cleanWeights(weights) : saved.weights;
 
-  const [{ ctx, rate }, x, trucks] = await Promise.all([
+  const from30 = addDays(today, -29);
+  const [{ ctx, rate }, x, trucks, barn] = await Promise.all([
     driverFacts(db, { lo: w.from, hi: w.to, today }),
     readExtras(db, w.from, w.to),
-    allTrucksByDriver(db).catch(() => new Map())
+    allTrucksByDriver(db).catch(() => new Map()),
+    barnDays(db, { from: w.from < from30 ? w.from : from30, to: today, now }).catch(() => [])
   ]);
   const outBy = await readOut(db, today, x.drivers);
   const inW = (d) => d >= w.from && d <= w.to;
@@ -541,7 +571,9 @@ export async function driverScorecard(db, { window = 'season', now = Date.now(),
       downloads: x.downloads, trucks: trucks.get(id) || [], alertCount: x.alerts.get(id) || 0,
       referrals: (ctx.referralRows || []).filter((r) => r.driver_id === id && r.delivered_date && inW(r.delivered_date)).length,
       pending: new Set(x.pending.filter((p) => p.driver_id === id).map((p) => p.order_id)).size,
-      lateStops: x.lateStops, complaints: x.complaints
+      lateStops: x.lateStops, complaints: x.complaints,
+      barnDaysIn: barn.filter((b) => b.driver_id === id && inW(b.route_date)),
+      barnDays30: barn.filter((b) => b.driver_id === id && b.route_date >= from30 && b.route_date <= today)
     });
     const out = outBy.get(id) || (Number(d.active) === 1 ? null : { kind: 'INACTIVE', why: 'Not active on the roster.' });
     if (out) Object.assign(card, { status: out.kind, status_why: out.why, tier: null, why: out.why, settle: null });

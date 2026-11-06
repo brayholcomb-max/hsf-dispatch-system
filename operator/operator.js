@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.165.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.166.0';
 
   var state = {
     screen: 'today',
@@ -3973,7 +3973,7 @@
   var scSeq = 0;
   var SC_WINDOWS = [['season', 'This season'], ['90d', '90 days'], ['30d', '30 days']];
   var SC_CATS = [['speed', 'Speed'], ['reviews', 'Reviews'], ['reliability', 'Reliability'], ['economics', 'Economics']];
-  var SC_INFO = ['days_worked', 'deliveries', 'je_delivered', 'review_count', 'pending_reviews', 'referrals', 'revenue', 'pay_cost',
+  var SC_INFO = ['barn_30d', 'gap_reasons', 'days_worked', 'deliveries', 'je_delivered', 'review_count', 'pending_reviews', 'referrals', 'revenue', 'pay_cost',
     'paid_hours', 'not_closed_on_day', 'complaints', 'truck_capacity', 'limits', 'weekday_yes', 'alerts'];
   function scTierClass(t) {
     return t === 'USE FIRST' ? 'scard-tier--first' : t === 'USE' ? 'scard-tier--use' : t === 'WATCH' ? 'scard-tier--watch' : 'scard-tier--dev';
@@ -7427,6 +7427,55 @@
     });
   }
 
+  /* A DRIVER LATE TO THE BARN (on-time-1, owner 2026-11-06). Who, how late, and the customers it now puts past (or close
+     to the end of) the window they were texted. Phone first: one line per customer; the update texts are one tap away on a
+     sheet, each with COPY THE TEXT for Quo. HSF sends nothing. No customer past the window: the main action is a call to
+     the driver (no check-in) or opening the day. */
+  /* The card as last drawn, by route: the sheet and COPY read the exact words the card showed. */
+  var lateBarnCache = {};
+  function lateBarnOf(routeId) {
+    if (lateBarnCache[routeId]) return lateBarnCache[routeId];
+    var all = (state.todayData && state.todayData.needs_you) || [];
+    for (var i = 0; i < all.length; i++) if (all[i].type === 'DRIVER_LATE_TO_BARN' && all[i].route_id === routeId) return all[i].late_barn || null;
+    return null;
+  }
+  function lateBarnHtml(nx) {
+    var w = nx.late_barn || {};
+    if (nx.route_id) lateBarnCache[nx.route_id] = w;
+    var cs = w.customers || [];
+    var late = cs.filter(function (c) { return c.level === 'LATE'; });
+    var first = String(w.driver_first || 'him').toUpperCase();
+    var list = cs.length ? '<ul class="lbarn-list" data-lbarn-customers="' + cs.length + '">' + cs.map(function (c) {
+      return '<li data-lbarn-stop="' + esc(c.route_stop_id) + '" data-level="' + esc(c.level) + '"><strong>' + esc(c.name) + '</strong> ' +
+        '<span class="sub">' + (c.level === 'LATE' ? 'now about ' + esc(c.now_clock) + ', window ended ' + esc(c.window_end_clock)
+          : 'now about ' + esc(c.now_clock) + ', window ends ' + esc(c.window_end_clock)) + '</span></li>';
+    }).join('') + '</ul>' : '';
+    var btns = [];
+    if (late.length) btns.push(deadBtn('TEXT ' + late.length + (late.length === 1 ? ' CUSTOMER' : ' CUSTOMERS'), 'lbarn-texts', { route: nx.route_id }));
+    if (nx.driver_phone) btns.push(deadBtn('CALL ' + esc(first), 'call-driver', { phone: nx.driver_phone }, btns.length > 0));
+    btns.push(deadBtn('OPEN THE DAY', 'go-routes', { date: nx.route_date || '' }, btns.length > 0));
+    return exceptionCard(esc(nx.title), esc(nx.detail || ''), esc(nx.recommended_action || ''),
+      list + '<div class="rowcard-actions">' + btns.join('') + '</div>', nx.card_keys)
+      .replace('<div class="exc"', '<div class="exc exc--lbarn" data-lbarn="' + esc(w.state || '') + '"');
+  }
+  function openLateBarnTexts(routeId) {
+    var w = lateBarnOf(routeId);
+    if (!w) { toast('That card has changed. Pull to refresh TODAY.'); return; }
+    var late = (w.customers || []).filter(function (c) { return c.level === 'LATE'; });
+    openSheet({ title: 'Text ' + (late.length === 1 ? 'the customer' : 'the ' + late.length + ' customers'),
+      subtitle: (w.driver_name || 'The driver') + ' is ' + w.minutes_late + ' min late to the barn. Copy each text into Quo and send it. HSF sends nothing.',
+      okLabel: null, cancelLabel: 'DONE', staticActions: true,
+      body: late.map(function (c, i) {
+        return '<section class="lbarn-msg" data-lbarn-msg="' + esc(c.route_stop_id) + '"><p><strong>' + esc(c.name) + '</strong>' +
+          (c.phone ? ' <span class="sub">' + esc(c.phone) + '</span>' : '') + '</p>' +
+          (c.text ? '<p class="riskmsg" id="lbarnmsg_' + i + '">' + esc(c.text) + '</p>' +
+            '<div class="rowcard-actions"><button type="button" class="btn btn--primary" data-act="lbarn-copy" data-route="' + esc(routeId) +
+              '" data-i="' + i + '">COPY THE TEXT</button></div>'
+            : '<p class="sub">' + esc(c.why || 'No text: the order needs a name first.') + '</p>') +
+          '</section>';
+      }).join('') });
+  }
+
   /* One exception, rendered in the one shape. The action set is chosen by what
      the obligation actually supports — a card with a button that cannot finish
      the job is worse than a card with no button. */
@@ -7728,6 +7777,7 @@
   function todayExceptionHtmlInner(nx) {
     if (nx.zelle) return zelleCardHtml(nx);
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
+    if (nx.type === 'DRIVER_LATE_TO_BARN') return lateBarnHtml(nx);
     if (nx.type === 'BOOKS_TO_CLOSE') return booksCardHtml(nx);
     var actions = '';
     /* A CARD THAT BLOCKS OR DEMANDS ACTION OPENS WHAT IT IS ABOUT (operator-dead-ends-1, 5.0H.106.6).
@@ -14521,6 +14571,13 @@
       var nod = t.getAttribute('data-date');
       state.nowDate = nod && nod !== HSFBusinessDate.today() ? nod : null;
       state.nowDriver = t.getAttribute('data-driver') || null; state.screen = 'now'; render(); window.scrollTo(0, 0); return;
+    }
+    if (act === 'lbarn-texts') { openLateBarnTexts(t.getAttribute('data-route') || ''); return; }
+    if (act === 'lbarn-copy') {
+      var lbw = lateBarnOf(t.getAttribute('data-route') || '');
+      var lbc = lbw && (lbw.customers || []).filter(function (c) { return c.level === 'LATE'; })[Number(t.getAttribute('data-i'))];
+      if (lbc && lbc.text) copyText(lbc.text, 'Copied. Paste it in Quo to ' + String(lbc.name || 'the customer').split(' ')[0] + '.');
+      return;
     }
     if (act === 'call-driver') {
       var cdn = String(t.getAttribute('data-phone') || '').replace(/[^0-9+]/g, '');

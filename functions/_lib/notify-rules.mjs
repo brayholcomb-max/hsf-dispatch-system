@@ -339,6 +339,8 @@ export function cardKeysOfNeed(n) {
   if (n.exception_id) keys.push('exc:' + n.exception_id);
   if (n.type === 'DRIVER_DROPPED_OUT' && n.route_id) keys.push('drop:' + n.route_id);
   if (n.type === 'ROUTE_NOT_STARTED' && n.route_id) keys.push('late:' + n.route_id);
+  /* on-time-1: the late-to-the-barn card stands in for the not-left card on its route, so it answers to the same key. */
+  if (n.type === 'DRIVER_LATE_TO_BARN' && n.route_id) keys.push('late:' + n.route_id);
   if (n.type === 'DRIVER_LOCATION_NOT_ALWAYS' && n.route_id) keys.push('loc:' + n.route_id);
   if (n.type === 'DRIVER_GEAR_NOT_CONFIRMED' && n.route_id) keys.push('gear:' + n.route_id);
   if (n.type === 'PROMISE_AT_RISK' && n.route_stop_id) keys.push('stop:' + n.route_stop_id);
