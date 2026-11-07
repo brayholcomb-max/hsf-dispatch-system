@@ -21,7 +21,9 @@ import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import Pricing from '../../../pricing.js';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
 import { forWood } from '../standards.mjs';
-import { commitmentInterval, finishLimit, MEASURES } from '../commitments.mjs';
+import { commitmentInterval, parseCommitment, finishLimit, MEASURES } from '../commitments.mjs';
+import { idleReport } from './idle-report.mjs';
+import { planningWindowsOf } from '../time-windows.mjs';
 import { itemsSummary, isFillMySpace } from '../order-items.mjs';
 import { deferPenalty, OBJECTIVE } from '../priority.mjs';
 import { lightOf, LIGHT } from '../sunset.mjs';
@@ -125,6 +127,24 @@ export function defaultAssumptions(overrides = {}) {
        minute outside daylight costs the soft-window rate. */
     daylight: null,
     afterDarkPenaltyPerMinute: 0.05,
+    /* NO DRIVER WAITING AROUND (no-idle-1, owner 2026-11-07). Each minute a driver sits parked for a customer's window
+       to open costs this on top of his wage (evaluate.ts idlePenalty): $1 a minute, so a 2 h 47 min wait before a
+       5:00 PM window costs ~$167 more than the wage, and the search swaps, re-orders or arrives early with an ask
+       before it waits. Below a customer left out (400) for any wait under ~6 h. A told window is a soft promise:
+       arriving before it is an ask (cheap, below idle), after it a broken promise (dear, above idle). */
+    idlePenaltyPerMinute: 1.0,
+    /* Each wait's first 15 minutes are arrival rounding, not idle: priced from the 16th minute. */
+    idleGraceMinutes: 15,
+    toldEarlyPenaltyPerMinute: 0.15,
+    toldLatePenaltyPerMinute: 2.0,
+    /* Outside a FLEXIBLE window (the website's 8-6, owner default 11/7: allowed as an ask, never silent; at most
+       FLEX_STRETCH_MINUTES either side): early is priced at the soft-window / after-dark rate, so an early ask beats
+       a driver waiting and is weighed evenly against delivering at dusk (0.5 pushed whole stops into the dark in the
+       11/1 shape, logistics-next); late is priced like breaking a told window. */
+    flexEarlyPenaltyPerMinute: 0.05,
+    flexLatePenaltyPerMinute: 2.0,
+    /* A wait longer than this is a plan warning before approval ("Conrad waits 2 h 47 min before Dan"). */
+    idleWarnMinutes: 15,
     unassignedOrderPenalty: 400,
     minimumShiftMinutes: 120,
     shortShiftPenaltyPerMinute: 0.35,
@@ -405,9 +425,24 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
     const serviceMinutes = fromItems !== null ? fromItems
       : serviceMinutesFor(pkg, svc, a);
 
-    /* A stated time commitment is a promise; a window is a preference. */
-    const commitment = commitmentInterval(o.time_commitment);
-    const win = windowMinutes(o.time_window);
+    /* A stated time commitment is a promise; a window is a preference. WHAT IS HARD AND WHAT IS AN ASK (no-idle-1,
+       time-windows.mjs planningWindowsOf): the website's all-day default (8-6) is FLEXIBLE, so the plan may go
+       outside it, priced as an ask the Operator sees (flexStart/flexEnd); an evening-type ask holds a hard 4 PM
+       floor. Everything else on time_commitment is the hard promise it always was. */
+    const pw = planningWindowsOf(o);
+    const commitment = commitmentInterval(pw.hard);
+    const flexIv = pw.flexible ? flexWindowOf(pw.flexible) : null;
+    /* The flexible window is still the customer's window on the route card (shown, and judged by arrival), only not
+       a bound the solver must keep. */
+    const flexCommit = !commitment && flexIv ? commitmentInterval(pw.flexible) : null;
+    /* TWO WINDOWS, NEVER CONFUSED (no-idle-1, time-windows.mjs). What the CUSTOMER asked for, when it was recorded as
+       flexible, is their preference (scored softly; a HARD ask is already the time_commitment above). What HSF TOLD
+       them (the day-before or update text) is a soft promise the plan may move from by asking. loadInputs attaches
+       both; an order without them plans exactly as before. */
+    const askedSoft = o.asked_window && o.asked_window.firmness === 'FLEXIBLE' && !flexIv ? softWindowOf(o.asked_window.text) : null;
+    const win = askedSoft || windowMinutes(o.time_window);
+    const told = o.told_window && Number.isFinite(Number(o.told_window.start_min)) && Number.isFinite(Number(o.told_window.end_min))
+      ? { start: Number(o.told_window.start_min), end: Number(o.told_window.end_min) } : null;
 
     return {
       orderId: o.id,
@@ -426,15 +461,26 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          its end moved out by this visit's own minutes: arriving at 5:59 for an 8-6 customer is inside it. An
          appointment or a done-by keeps its end exactly. `promiseIntervals` are the customer's own, for display. */
       hardIntervals: commitment ? commitment.intervals.map((iv) => ({ start: iv.start,
-        end: finishLimit(iv, commitment.measures, serviceMinutes) })) : null,
-      promiseIntervals: commitment ? commitment.intervals.map((iv) => ({ ...iv })) : null,
-      promiseMeasures: commitment ? commitment.measures : null,
+        end: finishLimit(iv, commitment.measures, serviceMinutes) }))
+        /* A FLEXIBLE all-day window may be stretched by an ask, not without limit: at most FLEX_STRETCH_MINUTES before
+           it opens or after it closes (no 6 AM doorbell for an 8-6 customer). Inside the stretch it is priced. */
+        : (flexCommit ? flexCommit.intervals.map((iv) => ({ start: Math.max(0, iv.start - FLEX_STRETCH_MINUTES),
+          end: finishLimit({ start: iv.start, end: iv.end + FLEX_STRETCH_MINUTES }, flexCommit.measures, serviceMinutes) })) : null),
+      promiseIntervals: commitment ? commitment.intervals.map((iv) => ({ ...iv }))
+        : (flexCommit ? flexCommit.intervals.map((iv) => ({ ...iv })) : null),
+      promiseMeasures: commitment ? commitment.measures : (flexCommit ? flexCommit.measures : null),
+      promiseFlexible: !commitment && !!flexCommit,
       /* Policy in, one number. The optimizer never learns why. */
       deferPenalty: judgementByOrder.has(o.id)
         ? deferPenalty(judgementByOrder.get(o.id), objectiveMode) : null,
       isCommitted: !!commitment,
       softStart: win ? win.start : null,
       softEnd: win ? win.end : null,
+      toldStart: told ? told.start : null,
+      toldEnd: told ? told.end : null,
+      flexStart: flexIv ? flexIv.start : null,
+      flexEnd: flexIv ? flexIv.end : null,
+      flexText: flexIv ? pw.flexible : null,
       presenceRequired: String(o.expected_home || '').toUpperCase() === 'YES',
       approximateLocation: true,          // no geocoding yet — never claim precision
       customerName: o.customer_name || '',
@@ -442,6 +488,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
          without a second lookup. Display only — the solver reads hardIntervals
          for timing and never these. */
       timeCommitmentText: o.time_commitment || '',
+      hardCommitmentText: pw.hard || '',
       amountDueCents: (o.amount_override_cents !== null && o.amount_override_cents !== undefined)
         ? Number(o.amount_override_cents)
         : (o.amount_due_cents === null || o.amount_due_cents === undefined
@@ -578,7 +625,7 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       if (so && so.split && Array.isArray(so.split.parts) && so.split.parts.length > 1) {
         const pstd = forWood(standards, so.wood_effective);
         const psvc = String(so.service || 'STACKED').toUpperCase();
-        const commitment = commitmentInterval(so.time_commitment);
+        const commitment = commitmentInterval(planningWindowsOf(so).hard);
         const ids = [];
         for (const part of so.split.parts) {
           const id = visitId(so.id, part.key);
@@ -649,6 +696,11 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
              of the order as soon as it reasonably can rather than at the end of the day. */
           softStart: keeps ? st.softStart : (st.softStart ?? st.hardStart ?? null),
           softEnd: keeps ? st.softEnd : (st.softEnd ?? st.hardEnd ?? null),
+          /* What the customer was told is about the first trip (no-idle-1). */
+          toldStart: keeps ? st.toldStart : null,
+          toldEnd: keeps ? st.toldEnd : null,
+          flexStart: keeps ? st.flexStart : null,
+          flexEnd: keeps ? st.flexEnd : null,
           pieces: piecesFor({ items: portion.items }, vstd),
           packageLabel: label,
           physicalLabel: physicalWords({ items: portion.items }, vstd, label),
@@ -958,6 +1010,35 @@ function windowMinutes(w) {
   if (key === 'MORNING') return { start: 8 * 60, end: 12 * 60 };
   if (key === 'AFTERNOON') return { start: 12 * 60, end: 17 * 60 };
   return null;
+}
+
+/* How far an ask may stretch a flexible all-day window, either side (owner default 11/7: outside it is an ask, never
+   silent; this keeps the ask a reasonable one). */
+export const FLEX_STRETCH_MINUTES = 60;
+
+/* A FLEXIBLE CLOCK WINDOW (the website's 8-6, or a flexible ask with clock times): arriving outside it is an ASK,
+   priced (evaluate.ts flexPenalty) and listed on the plan (plan.asks). A word ("evening", "morning") is not one:
+   that is a soft preference (softWindowOf). */
+export function flexWindowOf(text) {
+  const c = parseCommitment(text);
+  if (!c || c.kind === 'NONE' || c.kind === 'UNKNOWN' || c.kind === 'PREFERENCE' || c.floor) return null;
+  const start = Number.isFinite(c.earliestMinutes) ? c.earliestMinutes : null;
+  const end = Number.isFinite(c.deadlineMinutes) ? c.deadlineMinutes : null;
+  if (start === null && end === null) return null;
+  return { start, end };
+}
+
+/* A FLEXIBLE ask as a soft window (no-idle-1): "evening", "after 4", "5-6:30 if possible". Its outer bounds, scored
+   softly; never a reason the day cannot go. Nothing readable = no preference. An evening-type word's soft part is
+   the evening proper (5-8 PM); its 4 PM floor is hard (time_commitment). */
+export function softWindowOf(text) {
+  const c = parseCommitment(text);
+  if (!c || c.kind === 'NONE' || c.kind === 'UNKNOWN') return null;
+  if (c.floor) return { start: 17 * 60, end: 20 * 60 };
+  const start = c.earliestMinutes === null || c.earliestMinutes === undefined ? null : c.earliestMinutes;
+  const end = c.deadlineMinutes === null || c.deadlineMinutes === undefined ? null : c.deadlineMinutes;
+  if (start === null && end === null) return null;
+  return { start, end };
 }
 
 /* THE COMMITMENT PARSER LIVES IN ONE PLACE (5.0H.20, Part 1C).
@@ -1440,6 +1521,8 @@ export function recommendPlan(input, opts = {}) {
             ? (s.promiseIntervals || s.hardIntervals).map((iv) => ({ start: iv.start, end: iv.end })) : null,
           /* planner-fit-1: whether that promise is kept by the arrival or by the finish (commitments.mjs). */
           commitment_measures: s.promiseMeasures || (s.hardIntervals ? MEASURES.FINISH : null),
+          /* no-idle-1: the window is the customer's flexible all-day one (an ask if missed), not a hard promise. */
+          commitment_flexible: !!s.promiseFlexible,
           amount_due_cents: s.amountDueCents === undefined ? null : s.amountDueCents,
           load_index: loadIndex + 1
         });
@@ -1482,7 +1565,13 @@ export function recommendPlan(input, opts = {}) {
           stopTimes.set(src.orderId, {
             arrival: Math.round(sst.arrival),
             departure: Math.round(sst.departure !== undefined && sst.departure !== null
-              ? sst.departure : sst.arrival + (sst.serviceMinutes || 0))
+              ? sst.departure : sst.arrival + (sst.serviceMinutes || 0)),
+            /* no-idle-1: how long he sits parked before this stop's window opens, and when he could be there. */
+            wait: Math.max(0, Math.round(Number(sst.waitMinutes) || 0)),
+            ready: Number.isFinite(sst.readyAt) ? Math.round(sst.readyAt) : null,
+            told: Number.isFinite(src.toldStart) && Number.isFinite(src.toldEnd) ? { start: src.toldStart, end: src.toldEnd } : null,
+            flex: Number.isFinite(src.flexStart) || Number.isFinite(src.flexEnd)
+              ? { start: Number.isFinite(src.flexStart) ? src.flexStart : null, end: Number.isFinite(src.flexEnd) ? src.flexEnd : null, text: src.flexText || null } : null
           });
         }
       }
@@ -1492,6 +1581,20 @@ export function recommendPlan(input, opts = {}) {
       st.planned_arrival_min = t ? t.arrival : null;
       st.planned_departure_min = t ? t.departure : null;
       st.planned_arrival = t ? clockFromMinutes(t.arrival) : null;
+      /* IDLE BEFORE THIS STOP (no-idle-1): minutes parked for this customer's window to open, and when he could be
+         there. A first fact of the plan, never a footnote. */
+      st.planned_wait_min = t ? t.wait : null;
+      st.ready_at_min = t && t.wait > 0 ? t.ready : null;
+      /* WHAT THEY WERE TOLD, AND WHETHER THE PLAN IS OUTSIDE IT: early = an ask ("is it okay if I come a little
+         earlier?"), never a promise; late = an update text. Null when no text named a window. */
+      st.told_window = t && t.told ? { start_min: t.told.start, end_min: t.told.end,
+        words: clockFromMinutes(t.told.start) + '\u2013' + clockFromMinutes(t.told.end) } : null;
+      /* Outside a FLEXIBLE window (the website's 8-6): an ask too, never silent. */
+      st.flexible_window = t && t.flex ? { start_min: t.flex.start, end_min: t.flex.end, text: t.flex.text } : null;
+      st.outside_flexible = t && t.flex ? (Number.isFinite(t.flex.start) && t.arrival < t.flex.start ? { kind: 'EARLY', minutes: t.flex.start - t.arrival }
+        : (Number.isFinite(t.flex.end) && t.arrival > t.flex.end ? { kind: 'LATE', minutes: t.arrival - t.flex.end } : null)) : null;
+      st.early_vs_told_min = t && t.told && t.arrival < t.told.start ? t.told.start - t.arrival : null;
+      st.late_vs_told_min = t && t.told && t.arrival > t.told.end ? t.arrival - t.told.end : null;
       /* DUSK OR DARK IS A QUESTION FOR THIS CUSTOMER (logistics-next-1): null when the day's light is unknown. */
       st.light = t ? lightOf(t.arrival, t.departure, input.assumptions && input.assumptions.daylight) : null;
     });
@@ -1615,6 +1718,8 @@ export function recommendPlan(input, opts = {}) {
         ? Math.round(sched.paidMinutes) : null,
       waiting_minutes: sched && Number.isFinite(sched.waitMinutes)
         ? Math.round(sched.waitMinutes) : null,
+      /* no-idle-1: the part of it parked for a customer's window (not the reload queue). */
+      idle_minutes: sched && Number.isFinite(sched.idleMinutes) ? Math.round(sched.idleMinutes) : null,
       load_segments: segments,
       total_junior_equivalents: round3(
         stops.reduce((n, st) => n + Number(st.junior_equivalent || 0), 0)),
@@ -1718,7 +1823,7 @@ export function recommendPlan(input, opts = {}) {
   const derivedLaborCents = paidMinutes === null ? null
     : Math.round((paidMinutes / 60) * LABOR_RATE_CENTS_PER_HOUR);
 
-  return {
+  const out = {
     engine: 'hsf-dispatch Revision 3 (vendored solver + evaluator)',
     travel_basis: basis,
     /* 5.0H.2 — say what this plan actually is.
@@ -1785,6 +1890,15 @@ export function recommendPlan(input, opts = {}) {
       : [],
     assignments,
     unassigned,
+    /* IDLE TIME IS A FIRST-CLASS PLAN FACT (no-idle-1, owner 2026-11-07): every driver's minutes parked for a
+       customer's window, every wait over the warning line in words ("Conrad waits 2 h 47 min before Dan"), and the
+       fixes the planner can see (ask the customer for earlier; give the stop to another driver). Asked of the final
+       day, never changing it. plan.js adds the later-day orders that could fill a gap. */
+    idle: opts.noIdle ? null : idleReport(input, solution, evaluation, assignments),
+    /* EVERY ARRIVAL THAT NEEDS AN ASK (no-idle-1, owner default 11/7): before the window a customer was told, or
+       outside their flexible all-day window. The plan may go there; the Operator (or the driver, "Ask to come
+       early") asks first. Never a blocker, never silent. */
+    asks: arrivalAsks(assignments),
     /* WHO TO ASK ABOUT THE DARK (logistics-next-1, owner 2026-10-31): every delivery the plan puts after sunset or
        before sunrise, with the question in the owner's words. The plan is allowed to go there (daylight is soft);
        the Operator asks these customers before the day is sent. */
@@ -1799,6 +1913,38 @@ export function recommendPlan(input, opts = {}) {
       totalReloads ? totalReloads + ' reload(s) planned — a bigger truck on that route would remove them.' : null
     ].filter(Boolean)
   };
+  /* The solved day itself, NOT serialized (no-idle-1): route-pins asks it why a pin was not kept. */
+  Object.defineProperty(out, '_solution', { value: solution, enumerable: false });
+  Object.defineProperty(out, '_input', { value: input, enumerable: false });
+  return out;
+}
+
+/* One ask per arrival outside what a customer was told or their flexible window, in the Operator's words. */
+export function arrivalAsks(assignments) {
+  const out = [];
+  const hm = (m) => clockFromMinutes(m);
+  for (const a of assignments || []) {
+    for (const st of a.stops || []) {
+      const who = st.customer_name || 'A customer';
+      const at = Number.isFinite(st.planned_arrival_min) ? hm(st.planned_arrival_min) : null;
+      if (!at) continue;
+      const f = st.outside_flexible, tw = st.told_window;
+      if (st.late_vs_told_min > 0 && tw) {
+        out.push({ order_id: st.order_id, driver_id: a.driver_id, kind: 'LATE_VS_TOLD', minutes: st.late_vs_told_min,
+          says: who + ': about ' + at + ', after the ' + tw.words + ' they were told. Text them the new time first.' });
+      } else if (st.early_vs_told_min > 0 && tw) {
+        out.push({ order_id: st.order_id, driver_id: a.driver_id, kind: 'EARLY_VS_TOLD', minutes: st.early_vs_told_min,
+          says: who + ': about ' + at + ', before the ' + tw.words + ' they were told. An ask, not a promise: the driver can tap Ask to come early.' });
+      } else if (f) {
+        const w = st.flexible_window;
+        const words = (Number.isFinite(w.start_min) ? hm(w.start_min) : '') + '\u2013' + (Number.isFinite(w.end_min) ? hm(w.end_min) : '');
+        out.push({ order_id: st.order_id, driver_id: a.driver_id, kind: f.kind === 'EARLY' ? 'EARLY_VS_FLEXIBLE' : 'LATE_VS_FLEXIBLE',
+          minutes: f.minutes, says: who + ': about ' + at + ', ' + (f.kind === 'EARLY' ? 'before' : 'after') + ' their ' + words +
+            ' window. Ask them before the day is sent.' });
+      }
+    }
+  }
+  return out;
 }
 
 /* The plan's daylight block: the day's sunrise and sunset, and one ask per delivery in dusk or dark. */

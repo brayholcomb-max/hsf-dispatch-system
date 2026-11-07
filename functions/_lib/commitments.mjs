@@ -110,6 +110,8 @@ const orUnknown = (raw, parsed) => {
    Overlapping or touching intervals with the SAME meaning may be unioned —
    "8-10" and "9-11" really is "8-11" — because that loses nothing.
    --------------------------------------------------------------------------- */
+/* The floor of an evening-type ask with no clock time (owner default 2026-11-07). */
+export const EVENING_FLOOR_MINUTES = 16 * 60;
 export const OPERATING_DAY_START = 6 * 60;
 export const OPERATING_DAY_END = 20 * 60;
 
@@ -186,6 +188,34 @@ export function parseCommitment(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
   const s = raw.toLowerCase();
+
+  /* "NOT AFTER 3 PM" IS A DEADLINE (no-idle-1, 2026-11-07).
+     The exclusion word "not" sent it into the exclusion branch, which found no range and fell through to the
+     earliest pattern, whose "after 3" then matched: a customer who said "not after 3" was planned AFTER 3, the exact
+     opposite. And "8am-6pm, not after 3pm" cut the customer's own 8-6 out of the day (the "not" made 8-6 the
+     excluded range). Read here, before either: "not after" / "not later than" / "no later than" is the latest the
+     visit may finish, and a range in the same words is kept up to it. */
+  {
+    const na = /\b(?:not\s+after|not\s+later\s+than|no\s+later\s+than)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(s);
+    if (na) {
+      const deadline = HHMM(na[1], na[2], na[3]);
+      const head = s.slice(0, na.index);
+      const ranges = allRanges(head);
+      if (deadline !== null && ranges.length) {
+        const kept = normalizeIntervals(ranges.map((iv) => ({ start: iv.start, end: Math.min(iv.end, deadline) })));
+        if (!kept.length) return { kind: 'UNKNOWN', text: raw, intervals: [], earliestMinutes: null, deadlineMinutes: null };
+        return orUnknown(raw, { kind: 'WINDOW', text: raw, intervals: kept, doneBy: true,
+          earliestMinutes: kept[0].start, deadlineMinutes: kept[kept.length - 1].end });
+      }
+      const nb = /\b(?:after|not before|no earlier than|from)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(head);
+      const earliest = nb ? HHMM(nb[1], nb[2], nb[3]) : null;
+      if (earliest !== null && deadline !== null) {
+        return orUnknown(raw, { kind: 'WINDOW', text: raw, intervals: [{ start: earliest, end: deadline }], doneBy: true,
+          earliestMinutes: earliest, deadlineMinutes: deadline });
+      }
+      return orUnknown(raw, { kind: 'BEFORE', text: raw, earliestMinutes: null, deadlineMinutes: deadline });
+    }
+  }
 
   /* ANYTIME EXCEPT ... — the customer said when they are NOT available.
 
@@ -294,9 +324,14 @@ export function parseCommitment(text) {
     return { kind: 'PREFERENCE', text: raw, preferred: 'AFTERNOON',
              earliestMinutes: 12 * 60, deadlineMinutes: 17 * 60 };
   }
-  if (/\bevening\b/.test(s)) {
-    return { kind: 'PREFERENCE', text: raw, preferred: 'EVENING',
-             earliestMinutes: 17 * 60, deadlineMinutes: 20 * 60 };
+  /* "EVENING" HAS A HARD FLOOR (no-idle-1, owner default 2026-11-07). An evening-type ask with no clock time in it
+     ("tomorrow evening", "after work", "after school", "tonight") means nobody is home before then: the visit may not
+     start before EVENING_FLOOR_MINUTES (4:00 PM), and after that the evening is a soft preference (softWindowOf).
+     It used to be a preference only, which let a plan arrive at 2 PM at a house with nobody home to pay. A time the
+     customer actually said is read above, by the ranges / after / before patterns, and wins. */
+  if (/\bevening\b|\bafter work\b|\bafter school\b|\btonight\b/.test(s)) {
+    return { kind: 'AFTER', text: raw, preferred: 'EVENING', floor: true,
+             earliestMinutes: EVENING_FLOOR_MINUTES, deadlineMinutes: null };
   }
   if (/\bnone\b|\banytime\b|\bany time\b|\bno preference\b/.test(s)) {
     return { kind: 'NONE', text: raw, earliestMinutes: null, deadlineMinutes: null };
@@ -404,7 +439,7 @@ export function commitmentInterval(text) {
 export const WIDE_WINDOW_MINUTES = 6 * 60;
 export const MEASURES = Object.freeze({ ARRIVAL: 'ARRIVAL', FINISH: 'FINISH' });
 function measuresOf(c, intervals) {
-  if (!c || c.kind !== 'WINDOW' || (c.excluded && c.excluded.length)) return MEASURES.FINISH;
+  if (!c || c.kind !== 'WINDOW' || (c.excluded && c.excluded.length) || c.doneBy) return MEASURES.FINISH;
   if (!Array.isArray(intervals) || intervals.length !== 1) return MEASURES.FINISH;
   return intervals[0].end - intervals[0].start >= WIDE_WINDOW_MINUTES ? MEASURES.ARRIVAL : MEASURES.FINISH;
 }

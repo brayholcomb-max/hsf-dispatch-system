@@ -325,11 +325,11 @@ console.log('\n== 7. the driver ==');
 console.log('\n== 8. migration and labels ==');
 {
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0110, then only wood-type-1\'s 0111, wood-at-barn-1\'s 0112, quo-send-1\'s 0113, order-photos-1\'s 0114, route-change-notice-1\'s 0115, extra-work-hourly-1\'s 0116, split-order-1\'s 0117, on-time-1\'s 0118 and maps-cost-1\'s 0119 (0109 is access-notes-1, not on this base)', files.slice(-10), ['0110_address_truth.sql', '0111_wood_type.sql', '0112_wood_at_barn.sql', '0113_quo_messaging.sql', '0114_order_photos.sql', '0115_route_change_stops.sql', '0116_order_extra_work.sql', '0117_order_split_parts.sql', '0118_driver_time_reports.sql', '0119_maps_cost.sql']);
+  eq('0110, then only wood-type-1\'s 0111, wood-at-barn-1\'s 0112, quo-send-1\'s 0113, order-photos-1\'s 0114, route-change-notice-1\'s 0115, extra-work-hourly-1\'s 0116, split-order-1\'s 0117, on-time-1\'s 0118 and no-idle-1\'s 0119 (0109 is access-notes-1, not on this base)', files.slice(-10), ['0110_address_truth.sql', '0111_wood_type.sql', '0112_wood_at_barn.sql', '0113_quo_messaging.sql', '0114_order_photos.sql', '0115_route_change_stops.sql', '0116_order_extra_work.sql', '0117_order_split_parts.sql', '0118_driver_time_reports.sql', '0120_order_time_windows.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0110_address_truth.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig));
-  ok('Operator 5.0H.167.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1, split-order-1, on-time-1, maps-cost-1', /OPERATOR_BUILD = 'Operator 5\.0H\.167\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
-  ok('Driver 4.34.0 / hsf-driver-v111 (wood-type-1, wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /Driver build 4\.34\.0 \/ hsf-driver-v111/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Operator 5.0H.167.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1, split-order-1, on-time-1, no-idle-1', /OPERATOR_BUILD = 'Operator 5\.0H\.167\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Driver 4.35.0 / hsf-driver-v112 (wood-type-1, wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /Driver build 4\.35\.0 \/ hsf-driver-v112/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

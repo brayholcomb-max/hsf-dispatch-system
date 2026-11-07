@@ -35,6 +35,17 @@ export interface Evaluation {
   barnMinutes: number;
   helpingMinutes: number;
   waitMinutes: number;
+  /** no-idle-1: minutes drivers sit parked for a customer's window to open, and what the objective charged for it. */
+  idleMinutes: number;
+  idleOverGraceMinutes: number;
+  idlePenalty: number;
+  /** no-idle-1: minutes of arrival outside what customers were TOLD, and what it was priced. */
+  toldEarlyMinutes: number;
+  toldLateMinutes: number;
+  toldPenalty: number;
+  flexEarlyMinutes: number;
+  flexLateMinutes: number;
+  flexPenalty: number;
   miles: number;
   loadCount: number;
   stopCount: number;
@@ -129,6 +140,12 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   let barnMinutes = 0;
   let helpingMinutes = 0;
   let waitMinutes = 0;
+  let idleMinutes = 0;
+  let idleOverGraceMinutes = 0;
+  let toldEarlyMinutes = 0;
+  let toldLateMinutes = 0;
+  let flexEarlyMinutes = 0;
+  let flexLateMinutes = 0;
   let miles = 0;
   let loadCount = 0;
   let stopCount = 0;
@@ -148,6 +165,12 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     barnMinutes += schedule.barnMinutes;
     helpingMinutes += schedule.helpingMinutes;
     waitMinutes += schedule.waitMinutes;
+    idleMinutes += schedule.idleMinutes || 0;
+    idleOverGraceMinutes += schedule.idleOverGraceMinutes || 0;
+    toldEarlyMinutes += schedule.toldEarlyMinutes || 0;
+    toldLateMinutes += schedule.toldLateMinutes || 0;
+    flexEarlyMinutes += schedule.flexEarlyMinutes || 0;
+    flexLateMinutes += schedule.flexLateMinutes || 0;
     miles += schedule.miles;
     loadCount += schedule.loads.length;
     for (const l of schedule.loads) stopCount += l.stops.length;
@@ -187,6 +210,28 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   }
   const afterDarkPenalty = afterDarkMinutes * (Number(a.afterDarkPenaltyPerMinute) || 0);
 
+  /* A DRIVER IS NEVER WAITING AROUND (no-idle-1, owner 2026-11-07: "I do not want a driver to ever be waiting around.
+     This should never, ever happen."). Labour already pays for a parked hour at $16; that made a 2 h 47 min wait
+     before a 5:00 PM window cost $45, cheaper than almost any re-arrangement, so the search kept it. Each minute
+     parked for a customer's window now also costs idlePenaltyPerMinute (default $1, about $76 an hour with the
+     wage): the search moves a stop, swaps a driver or arrives early with an ask before it waits. Still far below a
+     customer left out (400), so nobody is dropped to avoid a wait. Absent (old callers): 0, plans as before.
+
+     WHAT HSF TOLD THEM IS A SOFT PROMISE. Arriving before the told window is an ask, priced lightly
+     (toldEarlyPenaltyPerMinute, well below idle, so asking beats waiting); arriving after it is a broken promise
+     and an update text, priced above idle (toldLatePenaltyPerMinute), so a told window is never broken to save a
+     wait. Neither is ever a hard bound: the customer's own constraint is the stop's hardIntervals. */
+  /* Priced past a short grace per wait (idleGraceMinutes, 15): a few minutes early at a door is arrival rounding,
+     not a driver waiting around, and pricing it traded a 9-minute first-stop wait for a whole extra afternoon on
+     another driver. Every wait over the grace is priced from its first minute past it. */
+  const idlePenalty = idleOverGraceMinutes * (Number(a.idlePenaltyPerMinute) || 0);
+  const toldPenalty = toldEarlyMinutes * (Number(a.toldEarlyPenaltyPerMinute) || 0) +
+    toldLateMinutes * (Number(a.toldLatePenaltyPerMinute) || 0);
+  /* OUTSIDE A FLEXIBLE WINDOW (the website's 8-6, owner default 11/7): allowed, as an ask, and priced so the plan only
+     goes there when it saves real waiting or serves somebody. */
+  const flexPenalty = flexEarlyMinutes * (Number(a.flexEarlyPenaltyPerMinute) || 0) +
+    flexLateMinutes * (Number(a.flexLatePenaltyPerMinute) || 0);
+
   const spread = day.drivers.length > 1 ? maxHours - minHours : 0;
   const fairnessPenalty =
     Math.max(0, spread - w.fairnessSpreadToleranceHours) * w.fairnessPenaltyPerHour;
@@ -225,7 +270,10 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     unassignedPenalty +
     ownerIdlePenalty +
     ownerOutPenalty +
-    afterDarkPenalty;
+    afterDarkPenalty +
+    idlePenalty +
+    toldPenalty +
+    flexPenalty;
 
   return {
     feasible: day.feasible,
@@ -238,6 +286,15 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     barnMinutes,
     helpingMinutes,
     waitMinutes,
+    idleMinutes,
+    idleOverGraceMinutes,
+    idlePenalty,
+    toldEarlyMinutes,
+    toldLateMinutes,
+    toldPenalty,
+    flexEarlyMinutes,
+    flexLateMinutes,
+    flexPenalty,
     miles,
     loadCount,
     stopCount,

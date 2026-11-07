@@ -118,7 +118,15 @@ const OPT_COVERED_BY = {
      `w:<order>|<wood>` line per order with its own wood and a `wood:<day's wood>` line once any wood
      is set — because the order SELECT above is pinned to the 0018 trigger's field list and 0018 is an
      applied migration. Its invalidation is migration 0111's trigger on orders.wood_type. */
-  wood_effective: null
+  wood_effective: null,
+  /* no-idle-1 (0119): what the customer ASKED for and what HSF TOLD them, attached by loadInputs
+     (time-windows.mjs). The ask and an Operator-recorded TOLD window are hashed in their own sections
+     of computeInputHash (`ask:` / `told:` lines; order_time_windows is not in the 0018-pinned order
+     SELECT), and a HARD ask is also the order's time_commitment, which is hashed. The day-before
+     texts and a driver's early-arrival answer are deliberately NOT hashed: they come after the day is
+     sent, and hashing them would make every sent day read as changed when its texts go out. */
+  asked_window: null,
+  told_window: null
 };
 for (const f of optFields) {
   if (!(f in OPT_COVERED_BY)) {

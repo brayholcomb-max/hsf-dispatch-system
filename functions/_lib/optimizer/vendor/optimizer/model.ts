@@ -34,6 +34,16 @@ export interface OptStop {
   /** Windows we would like to hit but may move. Costed, not enforced. */
   softStart: number | null;
   softEnd: number | null;
+  /**
+   * WHAT HSF TOLD THE CUSTOMER (no-idle-1): the window the last day-before or update text named, when one was sent.
+   * A soft promise: arriving before it costs an ask ("is it okay if I come a little earlier?"), arriving after it
+   * costs an update text and a broken promise. Never a hard bound: the customer's own constraint is hardIntervals.
+   */
+  toldStart?: number | null;
+  toldEnd?: number | null;
+  /** A FLEXIBLE window (the website's all-day 8-6): arriving outside it is an ask, priced, never a hard bound. */
+  flexStart?: number | null;
+  flexEnd?: number | null;
   presenceRequired: boolean;
   /**
    * True when this stop's pin is a town-centroid guess or a failed geocode.

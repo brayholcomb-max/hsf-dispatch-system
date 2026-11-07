@@ -39,6 +39,7 @@ export const TOO_BIG_MINUTES = 120;
 const first = (name) => String(name || 'the driver').trim().split(/\s+/)[0];
 
 /* Every way to add stop `u` to `sol`: into each trip at each position, or as a new trip at the barn. */
+export function* insertionTries(sol, input, u, onlyDriver = null) { yield* tries(sol, input, u, onlyDriver); }
 function* tries(sol, input, u, onlyDriver = null) {
   const home = (input.loadPoints || []).find((p) => p.isHomeBase) || (input.loadPoints || [])[0];
   for (let d = 0; d < input.drivers.length; d++) {
@@ -93,6 +94,7 @@ export function whyUnplaced(input, solution, u) {
   let cheapest = null;
   /* What every failed try broke, tallied: the words when no single change is enough. */
   const broke = { OWN_WINDOW: 0, OTHER_WINDOW: 0, DRIVER_END: 0, CAPACITY: 0, OTHER: 0 };
+  const cleanBroke = {};
   for (const { t } of tries(solution, input, u)) {
     const e = evaluate(t, input, true);
     if (e.feasible) { if (!cheapest || e.score < cheapest.score) cheapest = e; continue; }
@@ -100,14 +102,17 @@ export function whyUnplaced(input, solution, u) {
        tries with room on the truck broke, and capacity only when no try had room. */
     const kinds = (e.violations || []).map((v) => v.kind);
     if (kinds.some((k) => k === 'CAPACITY' || k === 'COUNT_TARGET')) { broke.CAPACITY_ONLY = (broke.CAPACITY_ONLY || 0) + 1; continue; }
+    const seen = new Set();
     for (const v of e.violations || []) {
       if (v.kind === 'HARD_WINDOW') {
-        if (String(v.detail || '').includes(' at ' + (stop.customerName || '\u0000') + ' ')) broke.OWN_WINDOW++;
-        else broke.OTHER_WINDOW++;
-      } else if (v.kind === 'DRIVER_END' || v.kind === 'MAX_HOURS') broke.DRIVER_END++;
-      else if (v.kind === 'CAPACITY' || v.kind === 'COUNT_TARGET') broke.CAPACITY++;
-      else broke.OTHER++;
+        if (String(v.detail || '').includes(' at ' + (stop.customerName || '\u0000') + ' ')) { broke.OWN_WINDOW++; seen.add('OWN_WINDOW'); }
+        else { broke.OTHER_WINDOW++; seen.add('OTHER_WINDOW'); }
+      } else if (v.kind === 'DRIVER_END' || v.kind === 'MAX_HOURS') { broke.DRIVER_END++; seen.add('DRIVER_END'); }
+      else if (v.kind === 'CAPACITY' || v.kind === 'COUNT_TARGET') { broke.CAPACITY++; seen.add('CAPACITY'); }
+      else { broke.OTHER++; seen.add('OTHER'); }
     }
+    /* no-idle-1: what blocks a slot that keeps every OTHER customer's promise is the truer reason. */
+    if (!seen.has('OTHER_WINDOW')) for (const k of seen) cleanBroke[k] = (cleanBroke[k] || 0) + 1;
   }
   if (cheapest) {
     const extra = Math.max(0, (cheapest.laborDollars || 0) - (base.laborDollars || 0));
@@ -172,7 +177,9 @@ export function whyUnplaced(input, solution, u) {
     const wide = !win || !win.length || win.reduce((n, iv) => n + (iv.end - iv.start), 0) >= 6 * 60;
     const when = !wide ? ' inside ' + win.map((iv) => clock(iv.start) + '\u2013' + clock(iv.end)).join(', ') : '';
     const roomy = Object.entries(broke).filter(([k]) => k !== 'CAPACITY_ONLY');
-    const main = roomy.some(([, n]) => n > 0) ? roomy.sort((x, y) => y[1] - x[1])[0]
+    const cleanTop = Object.entries(cleanBroke).sort((x, y) => y[1] - x[1])[0] || null;
+    const main = cleanTop && cleanTop[1] > 0 ? cleanTop
+      : roomy.some(([, n]) => n > 0) ? roomy.sort((x, y) => y[1] - x[1])[0]
       : (broke.CAPACITY_ONLY ? ['CAPACITY', broke.CAPACITY_ONLY] : null);
     const what = !main || main[1] === 0 ? 'there is no slot for them'
       : main[0] === 'OTHER_WINDOW' ? 'every slot that reaches them' + when + ' makes another customer miss their own promised time'
@@ -224,4 +231,69 @@ export function whyUnplacedAll(input, solution) {
     try { out.set(id, whyUnplaced(input, solution, u)); } catch { out.set(id, null); }
   }
   return out;
+}
+
+/* WHY A "WHO DELIVERS IT" PIN WAS NOT KEPT (no-idle-1, owner 2026-11-07: give a clear reason when route-pins refuse
+ * with NOT_KEPT). The pinned day the search returned has the delivery on someone else (or on nobody), and the
+ * sentence used to be "HSF could not put that delivery with that driver." This asks the day itself: the delivery is
+ * tried in every slot of the pinned driver's day (each trip, each position, a new trip), each scored by the same
+ * evaluator, and what those tries break is the reason, in words. Pure; never changes the plan.
+ *
+ * Returns { code, says } with code TRUCK | OWN_WINDOW | OTHER_WINDOW | DRIVER_END | CAPACITY | FITS | UNKNOWN. */
+export function whyPinNotKept(input, solution, orderId, driverId) {
+  if (!input || !solution) return null;
+  const u = input.stops.findIndex((s) => s && (s.orderId === orderId || s.parentOrderId === orderId));
+  if (u < 0) return null;
+  const stop = input.stops[u];
+  const who = stop.customerName || 'This customer';
+  const ds = input.drivers.map((d, i) => (d.driverId === driverId || d.partOf === driverId ? i : -1)).filter((i) => i >= 0);
+  if (!ds.length) return { code: 'DRIVER_NOT_ON_DAY', says: 'he is not driving this day' };
+  const dr = input.drivers[ds[0]];
+  const name = first(dr.driverName);
+  const cap = Math.max(...ds.map((i) => Number(input.drivers[i].capacityJuniors) || 0));
+  if (stop.juniorEquivalent > cap + 1e-9) {
+    return { code: 'TRUCK', says: name + '’s truck holds ' + cap.toFixed(2) + ' Juniors and ' + who + '’s order is ' +
+      stop.juniorEquivalent.toFixed(2) };
+  }
+  const without = cloneSolution(solution);
+  for (const loads of without.driverLoads) for (const l of loads) l.stops = l.stops.filter((x) => x !== u);
+  without.unassigned = [...(without.unassigned || []).filter((x) => x !== u), u];
+  /* The reason is what blocks the BEST slot: a slot that keeps every other customer's promise says what stops it
+     (his end, this customer's window, the truck); only when every slot breaks somebody else is that the reason. */
+  const broke = { OWN_WINDOW: 0, OTHER_WINDOW: 0, DRIVER_END: 0, CAPACITY: 0 };
+  const clean = { OWN_WINDOW: 0, DRIVER_END: 0, CAPACITY: 0 };
+  let latestEnd = null, fits = false;
+  for (const d of ds) {
+    for (const { t } of tries(without, input, u, d)) {
+      const e = evaluate(t, input, true);
+      if (e.feasible) { fits = true; continue; }
+      const kinds = new Set();
+      for (const v of e.violations || []) {
+        if (v.kind === 'HARD_WINDOW') {
+          kinds.add(String(v.detail || '').includes(' at ' + (stop.customerName || '\u0000') + ' ') ? 'OWN_WINDOW' : 'OTHER_WINDOW');
+        } else if (v.kind === 'DRIVER_END' || v.kind === 'MAX_HOURS') {
+          kinds.add('DRIVER_END');
+          const sch = (e.schedules || []).find((s) => s.driverIndex === d);
+          if (sch && (latestEnd === null || sch.end < latestEnd)) latestEnd = sch.end;
+        } else if (v.kind === 'CAPACITY' || v.kind === 'COUNT_TARGET') kinds.add('CAPACITY');
+      }
+      for (const k of kinds) broke[k]++;
+      if (!kinds.has('OTHER_WINDOW')) for (const k of kinds) clean[k]++;
+    }
+  }
+  if (fits) return { code: 'FITS', says: 'it fits on ' + name + '’s day but costs more than HSF’s plan; plan again to try once more' };
+  const cleanTop = Object.entries(clean).sort((a, b) => b[1] - a[1])[0];
+  const top = cleanTop && cleanTop[1] > 0 ? cleanTop : Object.entries(broke).sort((a, b) => b[1] - a[1])[0];
+  if (!top || top[1] === 0) return { code: 'UNKNOWN', says: 'no slot on ' + name + '’s day keeps every limit' };
+  const win = stop.promiseIntervals || stop.hardIntervals;
+  const when = win && win.length ? win.map((iv) => clock(iv.start) + '–' + clock(iv.end)).join(' or ') : null;
+  if (top[0] === 'OWN_WINDOW') return { code: 'OWN_WINDOW', says: name + ' cannot reach ' + who + (when ? ' inside ' + when : ' in their window') + ' on his day' };
+  if (top[0] === 'OTHER_WINDOW') return { code: 'OTHER_WINDOW', says: 'adding ' + who + ' to ' + name + '’s day makes another of his customers miss their promised time' };
+  if (top[0] === 'DRIVER_END') {
+    const end = dr.availableEndIsHard && Number.isFinite(dr.availableEnd) ? clock(Math.min(dr.availableEnd, input.assumptions.dayLatestReturnMin ?? 19 * 60))
+      : clock(input.assumptions.dayLatestReturnMin ?? 19 * 60);
+    return { code: 'DRIVER_END', says: name + '’s day would run to about ' + (latestEnd !== null ? clock(latestEnd) : 'later') +
+      ', past ' + (dr.availableEndIsHard ? 'the ' + end + ' he said he has to finish by' : 'the ' + end + ' barn return') + ' (the drive back counts)' };
+  }
+  return { code: 'CAPACITY', says: name + '’s truck is full on every trip that could take ' + who };
 }

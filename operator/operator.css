@@ -4403,3 +4403,12 @@ a.btn-text { display: inline-flex; align-items: center; }
 @media (max-width: 22rem) { .scard-m { grid-template-columns: minmax(0, 1fr); } .scard-m dd { text-align: left; } }
 .scard-seg .dst-segbtn { flex: 1 1 5.5rem; }
 
+
+/* no-idle-1: the order's two windows (what they asked for / what HSF told them / what the planner holds). rem only. */
+.otw { margin: 0.875rem 0 0.75rem; padding: 0.75rem; border: 0.0625rem solid var(--line); border-radius: 0.75rem; background: var(--card, #fff); }
+.otw .kvlist { margin: 0.25rem 0 0.5rem; }
+.otw .kv dd { overflow-wrap: anywhere; }
+.otw [data-tw-question] { margin: 0.25rem 0 0.5rem; }
+.otw .seg { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.5rem 0; }
+.otw .seg label { display: flex; gap: 0.5rem; align-items: center; font-size: 1rem; min-height: 2.75rem; }
+.otw .rowcard-actions .btn { min-height: 2.75rem; }

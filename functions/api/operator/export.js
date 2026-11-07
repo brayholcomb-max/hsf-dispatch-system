@@ -130,6 +130,12 @@ const ENTITIES = {
   order_photos: 'SELECT * FROM order_photos ORDER BY created_at',
   /* extra-work-hourly-1 (0116): an order's extra work by the hour, its rate, the minutes timed and the charge. */
   order_extra_work: 'SELECT * FROM order_extra_work ORDER BY created_at',
+  /* no-idle-1 (0119): what each customer asked for and what HSF told them (append-only), and the drivers' early asks. */
+  order_time_windows: 'SELECT * FROM order_time_windows ORDER BY created_at',
+  early_arrival_asks: 'SELECT * FROM early_arrival_asks ORDER BY created_at',
+  /* split-order-1 (0117) and on-time-1 (0118), registered here so no table is silently out of the export. */
+  order_split_parts: 'SELECT * FROM order_split_parts ORDER BY created_at',
+  driver_time_reports: 'SELECT * FROM driver_time_reports ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',
   drivers: 'SELECT id, display_name, active, training_status, driver_tier, created_at, updated_at FROM drivers ORDER BY created_at',
   trucks: 'SELECT * FROM trucks ORDER BY created_at',

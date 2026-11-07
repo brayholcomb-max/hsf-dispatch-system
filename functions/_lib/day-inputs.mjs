@@ -32,6 +32,7 @@ import { isCanDrive } from './availability-state.mjs';
 import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
 import { daylightFor } from './sunset.mjs';
 import { liveSplits, splitMatchesOrder } from './order-splits.mjs';
+import { attachTimeWindows } from './time-windows.mjs';
 
 export async function loadInputs(db, date) {
   /* THE DAY'S INDEPENDENT READS, STARTED TOGETHER (today-speed-2): the standards, the fleet, the day's trucks and the
@@ -188,52 +189,7 @@ export async function loadInputs(db, date) {
      the single-package path; a projected package of 'MIXED' must never reach
      juniorEquivalent(), whose unknown-package fallback (0.5) would silently
      misload a truck. */
-  if (orders.length) {
-    /* SCOPED TO THIS DAY (5.0H.19).
-
-       This read the ENTIRE order_items table — every line of every order ever
-       taken — to decorate the handful on one Saturday. It is bounded by nothing
-       and grows forever; the same defect took the Worker down when the local
-       database reached a few thousand orders. Chunked because D1 caps bound
-       parameters per statement well below SQLite's own limit. */
-    const dayOrderIds = orders.map((o) => o.id);
-    const itemRows = [];
-    for (let i = 0; i < dayOrderIds.length; i += 80) {
-      const slice = dayOrderIds.slice(i, i + 80);
-      const q = slice.map(() => '?').join(',');
-      const { results: chunk = [] } = await db.prepare(
-        `SELECT order_id, package, quantity, custom_pieces, seq
-           FROM order_items WHERE order_id IN (${q}) ORDER BY order_id, seq`
-      ).bind(...slice).all();
-      itemRows.push(...chunk);
-    }
-    const byOrder = new Map();
-    for (const r of itemRows) {
-      if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, []);
-      byOrder.get(r.order_id).push(r);
-    }
-    /* EACH ORDER'S WOOD (wood-type-1, 2026-10-24): its own, else the day's, else the default, else
-       NORMAL — resolved once here, so every planner caller packs a Mexican custom order at
-       pieces / 160 of a Junior and counts a Mexican Junior as 160 pieces (rev 7; 180 on rev 6). buildOptInput reads it as
-       `wood_effective`; the raw column stays what the Operator set. */
-    const wood = await woodContext(db);
-    for (const o of orders) {
-      o.items = byOrder.get(o.id) || null;
-      o.wood_effective = wood.of(o);
-      const ostd = forWood(std, o.wood_effective);
-      o.items_je = o.items
-        ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
-        : null;
-    }
-    /* THE OPERATOR'S SPLIT ACROSS DRIVERS (split-order-1, migration 0117): an order he split carries its parts, and
-       buildOptInput plans each part as its own stop on its own driver. Read here, once, so every planner that loads
-       the day honours it. An order nobody split has none and plans exactly as before. */
-    const splits = await liveSplits(db, date, dayOrderIds);
-    for (const o of orders) {
-      const sp = splits.get(o.id) || null;
-      o.split = sp && splitMatchesOrder(sp, o.items) ? sp : null;
-    }
-  }
+  await decorateOrders(db, orders, date, std);
   /* WHY A COMMITTED DRIVER MAY STILL GET NO WORK (operator-p0-operability-1).
 
      Commitment is decided here from the YES rows; whether a driver can be PLANNED is decided in
@@ -377,4 +333,59 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
         : pins
     }).plan
   };
+}
+
+/* THE PLANNER'S VIEW OF EACH ORDER (no-idle-1: lifted out of loadInputs unchanged, so the read-only what-if can
+   plan an order from another day exactly as its own day would): its item rows and junior-equivalents, its wood, an
+   Operator split, and what the customer asked for and was told. */
+export async function decorateOrders(db, orders, date, std) {
+  if (!orders || !orders.length) return orders;
+  /* SCOPED TO THIS DAY (5.0H.19).
+
+     This read the ENTIRE order_items table — every line of every order ever
+     taken — to decorate the handful on one Saturday. It is bounded by nothing
+     and grows forever; the same defect took the Worker down when the local
+     database reached a few thousand orders. Chunked because D1 caps bound
+     parameters per statement well below SQLite's own limit. */
+  const dayOrderIds = orders.map((o) => o.id);
+  const itemRows = [];
+  for (let i = 0; i < dayOrderIds.length; i += 80) {
+    const slice = dayOrderIds.slice(i, i + 80);
+    const q = slice.map(() => '?').join(',');
+    const { results: chunk = [] } = await db.prepare(
+      `SELECT order_id, package, quantity, custom_pieces, seq
+         FROM order_items WHERE order_id IN (${q}) ORDER BY order_id, seq`
+    ).bind(...slice).all();
+    itemRows.push(...chunk);
+  }
+  const byOrder = new Map();
+  for (const r of itemRows) {
+    if (!byOrder.has(r.order_id)) byOrder.set(r.order_id, []);
+    byOrder.get(r.order_id).push(r);
+  }
+  /* EACH ORDER'S WOOD (wood-type-1, 2026-10-24): its own, else the day's, else the default, else
+     NORMAL — resolved once here, so every planner caller packs a Mexican custom order at
+     pieces / 160 of a Junior and counts a Mexican Junior as 160 pieces (rev 7; 180 on rev 6). buildOptInput reads it as
+     `wood_effective`; the raw column stays what the Operator set. */
+  const wood = await woodContext(db);
+  for (const o of orders) {
+    o.items = byOrder.get(o.id) || null;
+    o.wood_effective = wood.of(o);
+    const ostd = forWood(std, o.wood_effective);
+    o.items_je = o.items
+      ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+      : null;
+  }
+  /* THE OPERATOR'S SPLIT ACROSS DRIVERS (split-order-1, migration 0117): an order he split carries its parts, and
+     buildOptInput plans each part as its own stop on its own driver. Read here, once, so every planner that loads
+     the day honours it. An order nobody split has none and plans exactly as before. */
+  const splits = await liveSplits(db, date, dayOrderIds);
+  for (const o of orders) {
+    const sp = splits.get(o.id) || null;
+    o.split = sp && splitMatchesOrder(sp, o.items) ? sp : null;
+  }
+  /* WHAT THEY ASKED FOR AND WHAT THEY WERE TOLD (no-idle-1, time-windows.mjs): a FLEXIBLE ask is scored as a
+     preference, a told window is a soft promise. A HARD ask is already the time_commitment. Read here, once. */
+  await attachTimeWindows(db, orders, date).catch(() => {});
+  return orders;
 }

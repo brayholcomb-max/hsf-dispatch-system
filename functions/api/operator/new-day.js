@@ -22,6 +22,7 @@ import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { newDayText, NEW_DAY_PROPOSED } from '../../_lib/customer-waits.mjs';
 import { validateDeliveryWindow } from '../../_lib/delivery-window.mjs';
+import { askedStatement } from '../../_lib/time-windows.mjs';
 import { customerSalutation } from '../../_lib/customer-name.mjs';
 import { onRequestPost as movePost } from './orders/[orderId]/move.js';
 import { onRequestPatch as orderPatch } from './orders/[orderId].js';
@@ -170,6 +171,13 @@ export const onRequestPost = handler(async (context) => {
     if (windowText) {
       const r = await callHandler(orderPatch, context, { orderId, method: 'PATCH', body: { time_window: windowText, time_commitment: windowText } });
       windowSaved = r.status < 400;
+      /* WHAT THEY ASKED FOR (no-idle-1): the time they gave in their answer is the customer's own, so it is recorded as
+         such and the order card says so (not "typed on the order"). */
+      if (windowSaved) {
+        await askedStatement(db, { id: newId('otw'), orderId, text: windowText, firmness: 'HARD', source: 'CUSTOMER_TEXT',
+          quote: body.note ? String(body.note).slice(0, 300) : null, replaced: o.time_commitment || null, by, at: nowIso() })
+          .run().catch(() => null);
+      }
     }
     const ts = nowIso();
     const claim = await db.batch([

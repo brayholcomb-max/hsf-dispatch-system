@@ -739,7 +739,9 @@ console.log('\n== the words a customer was given, read correctly ==');
      cannot go out. */
   check('morning', 'PREFERENCE', at(8), at(12));
   check('afternoon', 'PREFERENCE', at(12), at(17));
-  check('evening', 'PREFERENCE', at(17), at(20));
+  /* no-idle-1 (owner default 2026-11-07): "evening" means nobody is home before then, so it is a hard floor of 4:00 PM
+     (not before), with the evening itself a soft preference after it (adapter.mjs softWindowOf). */
+  check('evening', 'AFTER', at(16), null);
   check('anytime', 'NONE', null, null);
 
   /* Unrecognised is UNKNOWN, never a silent pass. */

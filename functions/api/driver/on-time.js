@@ -10,12 +10,14 @@
  *
  *   POST { kind: 'RUNNING_LATE', date, eta_minutes, client_at?, write_key }
  *   POST { kind: 'GAP_REASON', route_stop_id, reason, gap_minutes?, planned_drive_minutes?, client_at?, write_key? }
+ *   POST { kind: 'EARLY_ASK', route_stop_id, proposed_min, client_at?, write_key? }      (no-idle-1: "Ask to come early")
+ *   POST { kind: 'EARLY_ANSWER', route_stop_id, answer: 'YES' | 'NO', client_at?, write_key? }
  *
  * Only his own approved, real route (never Practice). A replay with the same key is the same row. Nothing here changes a
  * route, a stop, money or pay. */
 import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, requireDb } from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
-import { nowIso } from '../../_lib/db.mjs';
+import { nowIso, newId } from '../../_lib/db.mjs';
 import { GAP_REASONS, LATE_ETA_MAX_MIN, believedTime, timeReportStatement } from '../../_lib/barn-on-time.mjs';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -74,5 +76,36 @@ export const onRequestPost = handler(async (context) => {
     return ok({ data: { recorded: !!(r && r.meta && r.meta.changes), says: 'Thanks.' } });
   }
 
-  return badRequest('kind must be RUNNING_LATE or GAP_REASON');
+  /* ASK TO COME EARLY (no-idle-1, owner 2026-11-07: "If a driver gets there earlier, they can send a text: 'Hey, is it
+     okay if I come a little bit earlier?'"). EARLY_ASK: he opened the ready text proposing `proposed_min`; EARLY_ANSWER:
+     what the customer said (YES / NO). Recorded in early_arrival_asks (0119); a YES lets the planner start that told
+     window at the proposed time. Nothing here texts anyone, moves a stop or changes a promise. */
+  if (kind === 'EARLY_ASK' || kind === 'EARLY_ANSWER') {
+    const stopId = String(body.route_stop_id || '').trim();
+    if (!stopId) return badRequest('route_stop_id is required');
+    const route = await db.prepare(
+      `SELECT r.id, r.route_date, r.driver_id, r.practice_session_id, s.order_id FROM route_stops s JOIN routes r ON r.id = s.route_id
+        WHERE s.id = ?`).bind(stopId).first();
+    if (!route || route.driver_id !== who.driverId) return notFound('That stop is not on your route.');
+    if (route.practice_session_id) return ok({ data: { recorded: false, practice: true } });
+    let proposed = null, answer = null;
+    if (kind === 'EARLY_ASK') {
+      proposed = wholeMinutes(body.proposed_min, 1439);
+      if (proposed === null || proposed === undefined) return badRequest('proposed_min is minutes from midnight (0 to 1439)');
+    } else {
+      answer = String(body.answer || '').toUpperCase();
+      if (!['YES', 'NO'].includes(answer)) return badRequest('answer is YES or NO');
+    }
+    const t = believedTime(body.client_at, received);
+    const key = String(body.write_key || '').trim() || (kind === 'EARLY_ASK' ? 'early:' + stopId + ':' + proposed : 'early-answer:' + stopId + ':' + answer);
+    const r = await db.prepare(
+      `INSERT OR IGNORE INTO early_arrival_asks (id, route_id, route_stop_id, order_id, driver_id, route_date, kind, proposed_min,
+          answer, client_key, client_at, recorded_at, device_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(newId('eaa'), route.id, stopId, route.order_id || null, who.driverId, route.route_date,
+        kind === 'EARLY_ASK' ? 'ASKED' : 'ANSWER', proposed, answer, key, t.at, received, who.deviceId || null, received).run();
+    return ok({ data: { recorded: !!(r && r.meta && r.meta.changes), says: kind === 'EARLY_ASK' ? 'Asked.' : 'Thanks.' } });
+  }
+
+  return badRequest('kind must be RUNNING_LATE, GAP_REASON, EARLY_ASK or EARLY_ANSWER');
 });

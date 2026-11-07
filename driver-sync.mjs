@@ -300,6 +300,12 @@ export function stopSeedFromSnapshot(remoteStop) {
        stops is read from them (arriving here minus leaving the stop before), to ask "why?" after a long one. */
     plannedArriveMin: remoteStop.planned_arrival_min == null ? null : Number(remoteStop.planned_arrival_min),
     plannedLeaveMin: remoteStop.planned_departure_min == null ? null : Number(remoteStop.planned_departure_min),
+    /* ASK TO COME EARLY (no-idle-1): the wait the plan built in before this stop, the window the customer was TOLD (the
+       day-before text), and what was already asked. A told window is a soft promise; promiseOpenMin is the hard one. */
+    plannedWaitMin: remoteStop.planned_wait_min == null ? null : Number(remoteStop.planned_wait_min),
+    toldStartMin: remoteStop.told_window && remoteStop.told_window.start_min != null ? Number(remoteStop.told_window.start_min) : null,
+    toldEndMin: remoteStop.told_window && remoteStop.told_window.end_min != null ? Number(remoteStop.told_window.end_min) : null,
+    earlyAskServer: remoteStop.early_ask || null,
     customDesc: '',
     /* FILL MY SPACE (0082). The target is the customer's rack/space, filled completely; the
        CUSTOM line's piece count is a planning estimate for the truck and never the quantity.

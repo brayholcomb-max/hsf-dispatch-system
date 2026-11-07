@@ -40,10 +40,12 @@ function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { e
 
 console.log('\n== "morning" was never a delivery window ==');
 {
-  for (const word of ['MORNING', 'AFTERNOON', 'EVENING']) {
+  for (const word of ['MORNING', 'AFTERNOON']) {
     eq('the planner reads "' + word + '" as no constraint at all',
        commitmentInterval(word), null);
   }
+  /* no-idle-1 (owner default 11/7): "evening" means nobody is home before then, so it holds a hard 4:00 PM floor. */
+  eq('the planner reads "EVENING" as not before 4:00 PM (a hard floor)', commitmentInterval('EVENING') && commitmentInterval('EVENING').start, 960);
   /* Which is exactly why the dropdown had to go rather than be relabelled. */
   const src = readFileSync('operator/operator.js', 'utf8');
   ok('the Operator no longer offers those as a time',
@@ -77,11 +79,12 @@ console.log('\n== the times a person types become a real constraint ==');
     }
   }
 
-  /* THE ONE THAT MUST NEVER BE WRITTEN. "not after 10:00am" parses as AFTER
-     ten — the opposite of what it says — so the form uses "before". */
-  const wrong = commitmentInterval('not after 10:00am');
-  ok('"not after" means the opposite to the parser, so it is never written',
-     wrong && wrong.kind === 'AFTER', wrong && wrong.kind);
+  /* "not after 10:00am" USED TO parse as AFTER ten, the opposite of what it says, so the form writes "before".
+     no-idle-1 fixed the parser (a sheet, a text or an old note may still say "not after"): it is a done-by now.
+     The form still writes "before". */
+  const fixed = commitmentInterval('not after 10:00am');
+  ok('"not after 10:00am" is a deadline at 10:00 AM (no-idle-1; it was read as AFTER ten)',
+     fixed && fixed.kind === 'BEFORE' && fixed.end === 600, fixed);
   const src = readFileSync('operator/operator.js', 'utf8');
   ok('  and the form writes "before" for a one-sided end',
      /return 'before ' \+ b;/.test(src) && !/'not after '/.test(src), null);

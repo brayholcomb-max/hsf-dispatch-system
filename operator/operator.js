@@ -9338,6 +9338,9 @@
            here offered MORNING / AFTERNOON / EVENING, none of which
            `commitmentInterval` reads as a constraint — so a "preference" set
            here changed nothing about the route. */
+        /* TWO WINDOWS, NEVER CONFUSED (no-idle-1): what the customer asked for and what HSF told them, each with where
+           it came from, and what the planner holds (hard or flexible). Saved on its own, like the photos. */
+        orderTimeWindowsHtml(o.id, d.time_windows || null, o.customer_name) +
         timeWindowHtml('o_from', 'o_to', o.time_commitment || o.time_window) +
         selectHtml('o_home', 'Expected home', o.expected_home, ['', 'YES', 'NO', 'UNKNOWN']) +
         fieldHtml('o_place', 'Placement / access', o.placement_access) +
@@ -9469,8 +9472,8 @@
                read; `time_window` is what the order cards display. They were
                allowed to disagree before, which is how a card could show a time
                the route knew nothing about. */
-            time_window: timeWindowValue('o_from', 'o_to', o.time_commitment || o.time_window),
-            time_commitment: timeWindowValue('o_from', 'o_to', o.time_commitment || o.time_window),
+            time_window: timeWindowValue('o_from', 'o_to', otwKeepFor(o)),
+            time_commitment: timeWindowValue('o_from', 'o_to', otwKeepFor(o)),
             expected_home: val('o_home') || null, placement_access: val('o_place') || null,
             review_status: val('o_review') || null, payment_preference: val('o_pay') || null,
             preferred_driver_id: val('o_pref_driver') || null,
@@ -10149,6 +10152,29 @@
           says: q.says || '', act: 'order-edit', id: q.order_id, label: 'OPEN ORDER', block: false });
       });
     }
+    /* A DRIVER IS NEVER WAITING AROUND (no-idle-1, owner 11/7: "I do not want a driver to ever be waiting around. This
+       should never, ever happen."). Every wait over 15 minutes the plan still has is said before the day is sent, with
+       the fixes HSF can see: ask the customer for earlier, give the stop to another driver, pull a later order in.
+       Never a blocker: the plan already weighed it, and the answer (often a text to the customer) is the owner's. */
+    var idle = m.plan && m.plan.idle;
+    if (idle && idle.gaps && idle.gaps.length && !m.sent) {
+      idle.gaps.forEach(function (g) {
+        out.push({ key: 'idle-' + g.driver_id + '-' + g.order_id, idle: true,
+          title: g.says || ((g.driver_name || 'A driver') + ' waits ' + g.minutes + ' min'),
+          says: [g.detail || ''].concat((g.fixes || []).map(function (f) { return f.says; })).filter(Boolean).join(' '),
+          act: 'order-edit', id: g.order_id, label: 'OPEN ' + String(g.customer_name || 'THE ORDER').split(' ')[0].toUpperCase(),
+          block: false });
+      });
+    }
+    /* AN ARRIVAL THAT NEEDS AN ASK (no-idle-1, owner defaults 11/7): before what a customer was told, or outside their
+       flexible all-day window (the website's 8-6). The plan may go there; somebody asks first. Never a blocker. */
+    var asks = (m.plan && m.plan.asks) || [];
+    if (asks.length && !m.sent) {
+      asks.forEach(function (q) {
+        out.push({ key: 'ask-' + q.order_id, idleAsk: q.kind, title: q.says || 'Ask this customer first', says: '',
+          act: 'order-edit', id: q.order_id, label: 'OPEN ORDER', block: false });
+      });
+    }
     if (m.refused && !m.sent) {
       out.push({ key: 'refused', title: 'Your change could not be kept',
         says: (m.refused.says || '') + ' HSF is showing its own plan.',
@@ -10698,7 +10724,8 @@
           !!m.primary && m.primary.key === 'overcap') + '</div>';
       }
       var ordId = a.ord || (a.act === 'order-edit' || a.act === 'order-move' ? a.id : null);
-      return '<div class="attn-item">' +
+      return '<div class="attn-item"' + (a.idle ? ' data-idle-gap="' + esc(a.key) + '"' : '') +
+        (a.idleAsk ? ' data-arrival-ask="' + esc(a.idleAsk) + '"' : '') + '>' +
         '<strong>' + esc(a.title) + '</strong>' +
         (ordId && referrals[ordId] ? '<p class="ref-line">' + refBadge(ordId) + '</p>' : '') +
         (a.says ? '<p class="sub">' + esc(a.says) + '</p>' : '') +
@@ -14458,6 +14485,7 @@
     if (act === 'nopkg-outside') return noPackageOutside(id);
     if (act.indexOf('ophoto-') === 0 && orderPhotoAction(act, t)) return;
     if (act.indexOf('oxw-') === 0 && orderExtraWorkAction(act, t)) return;
+    if (act.indexOf('otw-') === 0 && orderTimeWindowsAction(act, t)) return;
     if (act.indexOf('ospl-') === 0 && orderSplitAction(act, t)) return;
     if (act === 'addr-use' || act === 'addr-keep') return addressDecision(id, act === 'addr-use' ? 'USE_SUGGESTED' : 'KEEP_AS_TYPED', t);
     if (act === 'addr-backfill') return addressBackfill(t);
@@ -19140,6 +19168,110 @@
   }
 
   /* =============================================================
+     WHAT THEY ASKED FOR, WHAT WE TOLD THEM (no-idle-1, Operator 5.0H.167.0, migration 0119)
+
+     Owner 11/7: "When I look at some orders, I don't know if they truly want 5 to 6 if that's what they put in their
+     order, or if that's what we've recently told them." Three lines: Customer asked for (their form or their words,
+     with the quote), HSF told them (the day-before text), Planned against (HARD or FLEXIBLE, and where it came from).
+     When nobody has said which, the question is asked in words. RECORD WHAT THEY ASKED FOR saves their words; HARD
+     makes it the time the planner holds, FLEXIBLE makes it a preference. Nothing is texted.
+     ============================================================= */
+  var OTW_SOURCES = [['CUSTOMER_TEXT', 'Their text'], ['CALL', 'A call'], ['FORM', 'Their order form'], ['OPERATOR', 'Other']];
+  /* What the sheet's SAVE keeps when the time boxes are blank: the hard time as last saved here (an ask saved on this
+     sheet replaces the one the sheet opened with), so SAVE never writes an old window back. */
+  var otwKept = {};
+  function otwKeepFor(o) {
+    if (o && Object.prototype.hasOwnProperty.call(otwKept, o.id)) return otwKept[o.id];
+    return (o && (o.time_commitment || o.time_window)) || null;
+  }
+  function orderTimeWindowsHtml(orderId, tw, customerName) {
+    var first = String(customerName || 'the customer').trim().split(/\s+/)[0];
+    var a = tw && tw.asked, t = tw && tw.told, p = tw && tw.planned_against;
+    var row = function (key, label, strong, sub) {
+      return '<div class="kv" data-tw="' + key + '"><dt>' + esc(label) + '</dt><dd><strong>' + esc(strong) + '</strong>' +
+        (sub ? '<span class="sub"> \u00b7 ' + esc(sub) + '</span>' : '') + '</dd></div>';
+    };
+    var form = '<div class="otw-form" data-otw-form hidden>' +
+      fieldHtml('o_tw_text', 'When ' + first + ' can take it (what HSF should plan)', a && !a.from_form ? (a.text || '') : '',
+        { placeholder: 'after 4:00 PM, or evening, or 5:00 PM to 6:30 PM' }) +
+      '<div class="seg" role="radiogroup" data-otw-firm>' +
+        '<label><input type="radio" name="o_tw_firm" value="HARD"' + (a && a.firmness === 'HARD' && !a.from_form ? ' checked' : '') +
+          '> Hard: they cannot do another time</label>' +
+        '<label><input type="radio" name="o_tw_firm" value="FLEXIBLE"' + (a && a.firmness === 'FLEXIBLE' ? ' checked' : '') +
+          '> Flexible: a preference</label>' +
+      '</div>' +
+      selectHtml('o_tw_source', 'Where they said it', a && !a.from_form ? a.source : 'CUSTOMER_TEXT',
+        OTW_SOURCES.map(function (x) { return x[0]; })) +
+      fieldHtml('o_tw_quote', 'What they said, in their words', a && !a.from_form ? (a.quote || '') : '',
+        { textarea: true, placeholder: 'Tomorrow evening works, nobody is home to pay before then' }) +
+      '<div class="rowcard-actions"><button type="button" class="btn btn--sm" data-act="otw-save" data-id="' + esc(orderId) +
+        '">SAVE WHAT THEY ASKED</button><button type="button" class="btn btn--quiet btn--sm" data-act="otw-cancel" data-id="' +
+        esc(orderId) + '">CANCEL</button></div>' +
+    '</div>';
+    return '<div class="otw" id="o_tw" data-order-tw="' + esc(orderId) + '" data-tw-firm="' + esc((tw && tw.hard_or_flexible) || '') + '">' +
+      '<p class="oxw-h"><strong>Delivery time</strong></p>' +
+      '<dl class="kvlist">' +
+        row('asked', 'Customer asked for', a ? a.words : 'not recorded',
+          a ? [a.firmness === 'FLEXIBLE' ? 'flexible' : 'hard', a.source_words, a.quote && a.quote !== a.text ? '\u201c' + a.quote + '\u201d' : '']
+            .filter(Boolean).join(' \u00b7 ') : 'nobody has written down what they asked') +
+        row('told', 'HSF told them', t ? t.words : 'nothing yet',
+          t ? [t.source_words, t.early_yes ? 'they said yes to early' : '', 'a soft promise: ask to change it'].filter(Boolean).join(' \u00b7 ') : '') +
+        row('planned', 'Planned against', p ? p.words : 'any time',
+          p ? [tw.hard_or_flexible === 'FLEXIBLE' ? 'FLEXIBLE' : (p.hard ? 'HARD' : ''), p.provenance_words].filter(Boolean).join(' \u00b7 ') : '') +
+      '</dl>' +
+      (tw && tw.question ? '<p class="note-inline" data-tw-question>' + esc(tw.question) + '</p>' : '') +
+      '<div class="rowcard-actions" data-otw-buttons><button type="button" class="btn btn--quiet btn--sm" data-act="otw-edit" data-id="' +
+        esc(orderId) + '">RECORD WHAT THEY ASKED FOR</button></div>' +
+      form +
+      '<p class="sub" data-otw-status hidden></p>' +
+    '</div>';
+  }
+  function orderTimeWindowsStatus(text) {
+    var p = document.querySelector('#o_tw [data-otw-status]');
+    if (!p) return;
+    p.textContent = text || '';
+    p.hidden = !text;
+  }
+  function orderTimeWindowsAction(act, t) {
+    var orderId = t.getAttribute('data-id');
+    var box = el('o_tw');
+    if (!box) return true;
+    var formBox = box.querySelector('[data-otw-form]');
+    var buttons = box.querySelector('[data-otw-buttons]');
+    if (act === 'otw-edit') { if (formBox) formBox.hidden = false; if (buttons) buttons.hidden = true; return true; }
+    if (act === 'otw-cancel') { if (formBox) formBox.hidden = true; if (buttons) buttons.hidden = false; orderTimeWindowsStatus(''); return true; }
+    if (act === 'otw-save') {
+      var firm = box.querySelector('input[name="o_tw_firm"]:checked');
+      if (!firm) { orderTimeWindowsStatus('Choose Hard or Flexible first.'); return true; }
+      if (state.online === false) { orderTimeWindowsStatus('OFFLINE. Nothing was saved. Save it again when you are back.'); return true; }
+      var body = { kind: 'ASKED', text: val('o_tw_text'), firmness: firm.value, source: val('o_tw_source') || 'CUSTOMER_TEXT',
+        quote: val('o_tw_quote') };
+      t.disabled = true; t.textContent = 'Saving\u2026';
+      api('/operator/orders/' + encodeURIComponent(orderId) + '/time-windows', { method: 'PUT', body: body })
+        .then(function (res) {
+          var holder = document.createElement('div');
+          holder.innerHTML = orderTimeWindowsHtml(orderId, res.time_windows || null, (val('o_name') || ''));
+          box.parentNode.replaceChild(holder.firstChild, box);
+          /* The hard time on the form follows what was saved, so SAVE never writes the old one back. */
+          var planned = res.time_windows && res.time_windows.planned_against;
+          var from = el('o_from'), to = el('o_to');
+          otwKept[orderId] = planned && planned.hard ? (planned.text || null) : null;
+          var f = timeWindowFields(otwKept[orderId] || '');
+          if (from) from.value = f.from || '';
+          if (to) to.value = f.to || '';
+          /* The box's own preview line follows the new value. */
+          paintWindowPreview('o_from', 'o_to');
+          toast(res.says || 'Saved what they asked for. Plan the day again to use it.');
+        }).catch(function (err) {
+          if (t.isConnected) { t.disabled = false; t.textContent = 'SAVE WHAT THEY ASKED'; }
+          orderTimeWindowsStatus('Not saved: ' + ((err && err.message) || 'try again'));
+        });
+      return true;
+    }
+    return false;
+  }
+
+  /* =============================================================
      SPLIT BETWEEN DRIVERS (split-order-1, Operator 5.0H.165.0, migration 0117)
 
      Owner 11/5: "make sure the app is ready to split one order across two drivers or multiple drivers." Ryan Hyllingham's three
@@ -19747,7 +19879,9 @@
       onSave: function () {
         var text = timeWindowValue('tw_from', 'tw_to', null);
         if (!text) return Promise.reject(new Error('Enter the earliest and latest time, or tap ANY TIME WORKS.'));
-        return api('/operator/orders/' + orderId, { method: 'PATCH', body: { time_window: text, time_commitment: text } }).then(function () {
+        /* no-idle-1: what they answered is what they ASKED for, recorded as theirs (hard), so the order card says so. */
+        return api('/operator/orders/' + encodeURIComponent(orderId) + '/time-windows', { method: 'PUT',
+          body: { kind: 'ASKED', text: text, firmness: 'HARD', source: 'CUSTOMER_TEXT' } }).then(function () {
           toast('Window saved'); return reloadWaiting().then(function () { if (state.screen === 'today') renderToday({ quiet: true }); });
         });
       }

@@ -178,6 +178,12 @@
    kept on the phone with no signal and sent to HSF (/api/driver/on-time), then Home says "You told HSF: there about
    2:40 PM". Parking at a stop 20+ minutes later than finishing the last one plus the planned drive asks once, one tap:
    traffic, gas, food, wrong turn, customer issue, other. Stops now carry the route's frozen planned times.
+   v112: 4.35.0 - no-idle-1 (owner 2026-11-07: "If a driver gets there earlier, they can send a text: 'Hey, is it okay if I
+   come a little bit earlier?'"). On the arrival-time page, when the time his map gives gets him to a customer 10+ minutes
+   before the window they were told (the day-before text; else their promised window), one tap "Ask to come early" opens
+   the ready text ("Hi Mr. Price, this is Conrad with High School Firewood. Is it okay if I come a little earlier, around
+   2:45?") and tells HSF he asked; then "Did Mr. Price say yes?" Yes / No. Being early is an ask, no longer a "call
+   instead". Stops carry the told window and the planned wait.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -185,7 +191,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v111';
+self.HSF_CACHE = 'hsf-driver-v112';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

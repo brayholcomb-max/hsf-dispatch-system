@@ -55,6 +55,7 @@ import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
+import { hardCommitmentText } from './time-windows.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { getActiveStandards, priceStop, forWood } from './standards.mjs';
 import { woodContext, hashPartForDay } from './wood-type.mjs';
@@ -196,7 +197,21 @@ export async function computeInputHash(db, date) {
       ).all().catch(() => ({ results: [] }))),
     /* SAT-CREW: the owner's crew and barn deadline for the day are planner input. */
     crew: quiet(db.prepare(`SELECT value_json FROM operator_settings WHERE key = ?`)
-      .bind('crew_intent:' + date).first().catch(() => null))
+      .bind('crew_intent:' + date).first().catch(() => null)),
+    /* no-idle-1 (0119): what each order's customer ASKED for is planner input (time-windows.mjs attachTimeWindows).
+       Appended only when present, so a day nobody recorded one for hashes exactly as before. */
+    asked: quiet(db.prepare(
+        `SELECT w.order_id, w.window_text, w.firmness, w.recorded_at FROM order_time_windows w
+           JOIN orders o ON o.id = w.order_id
+          WHERE w.kind = 'ASKED' AND COALESCE(o.planned_date, o.requested_date) = ?
+          ORDER BY w.order_id, w.recorded_at, w.created_at, w.rowid`).bind(date).all().catch(() => ({ results: [] }))),
+    /* A TOLD window the Operator RECORDED (a call, a hand-sent text) is an Operator act, so it stales an open plan.
+       The day-before / update texts themselves (customer_message_snapshots) and a driver's early-arrival answer are
+       NOT hashed: they happen after the day is sent, and hashing them would make every sent day look changed the
+       moment its texts go out (sentDayHasChanged -> an automatic repair nobody asked for). A replan reads them. */
+    told: quiet(db.prepare(
+        `SELECT order_id, window_text AS a, delivery_date AS b, recorded_at AS at FROM order_time_windows
+          WHERE kind = 'TOLD' AND delivery_date = ? ORDER BY order_id, recorded_at, rowid`).bind(date).all().catch(() => ({ results: [] })))
   };
   const stdP = quiet(getActiveStandards(db));
   /* WOOD (wood-type-1): the day's wood and any order's own wood are planner input. Read apart from
@@ -250,6 +265,14 @@ export async function computeInputHash(db, date) {
       (a.second_start ? '|second:' + a.second_start + '-' + (a.second_end || '') : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
       (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);
+  }
+
+  /* no-idle-1: the newest ask per order, and every TOLD window the Operator recorded for the day. */
+  {
+    const last = new Map();
+    for (const w of ((await pre.asked).results || [])) last.set(w.order_id, w);
+    for (const w of last.values()) parts.push('ask:' + w.order_id + '|' + (w.window_text || '') + '|' + (w.firmness || ''));
+    for (const t of ((await pre.told).results || [])) parts.push('told:' + (t.order_id || '') + '|' + (t.a ?? '') + '|' + (t.b ?? '') + '|' + (t.at || ''));
   }
 
   const { results: drivers = [] } = await pre.drivers;
@@ -862,7 +885,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
     const check = checkCommitments(
       mineStops.map((x) => ({ id: stopKey(x), customer_name: x.o.customer_name,
         service_minutes: x.visit ? visitMinutes(x) : pfMinutes(x.o),
-        time_commitment: (!x.visit || x.visit.split || Number(x.visit.key) === 1) ? x.o.time_commitment : null })),
+        /* no-idle-1: the website's all-day default is flexible (an ask, on the plan), so only a hard promise refuses. */
+        time_commitment: (!x.visit || x.visit.split || Number(x.visit.key) === 1) ? hardCommitmentText(x.o) : null })),
       { bandOf: (id) => packed.bands.get(id) || 1 });
     for (const c of check.conflicts) {
       const owner = orderOfKey.get(c.stop_id);
@@ -1377,6 +1401,12 @@ export async function buildCommit(db, { date, assignments, actorId }) {
          and the price. Re-prediction reads it and never writes it — see
          migration 0045. */
       const plannedAt = plannedPair(st);
+      /* THE WAIT THE PLAN BUILT IN BEFORE THIS STOP (no-idle-1), frozen with the times so the phone can tell when he
+         is on track to arrive before the customer's window and offer "Ask to come early". Null on an old plan. */
+      {
+        const w = Number(st.planned_wait_min);
+        snapshot.planned_wait_min = Number.isFinite(w) && w >= 0 && w < 720 ? Math.round(w) : null;
+      }
 
       const stopId = existing ? existing.id : newId('stp');
       if (existing) {
