@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.167.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.168.0';
 
   var state = {
     screen: 'today',
@@ -2884,6 +2884,15 @@
     ((d && d.owed) || []).forEach(function (o) { if (o.next_item) out.push(o.next_item); });
     return out.concat((d && d.other_texts) || []);
   }
+  /* NOT HOME, WILL PAY LATER, AND THE DRIVER ALREADY ASKED (pay-later-1, owner 2026-11-07: "We need to make sure we're
+     getting payment from these customers"). Nothing is due from Lyle yet (his reminder comes two days after the driver's
+     ask), but the money is owed from the moment the stop is finished, so TODAY's Still owed carries it until Lyle's own
+     first text or the money. */
+  function owedPayLaterWaiting(d) {
+    return ((d && d.owed) || []).filter(function (o) {
+      return o.pay_later && !o.next_item && (!o.last_text || o.last_text.by_driver);
+    });
+  }
   /* Texts to send now: a debt's next text that is due, and the thank-you / review link rows. */
   function owedDueCount(d) {
     return owedItems(d).filter(function (i) { return i.status !== 'SUPPRESSED'; }).length;
@@ -2956,7 +2965,13 @@
             '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-sent" data-key="' + esc(key) + '">I SENT IT</button>' +
             '<button type="button" class="btn btn--quiet btn--sm" data-act="msgq-save" data-key="' + esc(key) + '">SAVE MY EDIT</button>' +
           '</div>'
-        : (nx && !nx.due_now && nx.draft ? '<p class="rowcard-meta">The reminder is written when it is due.</p>' : '')) +
+        /* pay-later-1: the driver already asked how they would like to pay. Lyle's reminder is ready to read and copy now,
+           for the day it is due if the money has not come in. */
+        : (nx && !nx.due_now && nx.draft && o.pay_later
+          ? '<label class="field"><span>Ready for ' + esc(owedShortDay(nx.due_date)) + ' if it has not come in</span>' +
+              '<textarea class="msgq-text" readonly rows="6" data-owed-ready="1">' + esc(nx.draft) + '</textarea></label>' +
+            '<div class="rowcard-actions"><button type="button" class="btn btn--quiet btn--sm" data-act="owed-copy">COPY</button></div>'
+          : (nx && !nx.due_now && nx.draft ? '<p class="rowcard-meta">The reminder is written when it is due.</p>' : ''))) +
       (it && it.blocked_reason ? '<p class="note-inline note-inline--warn">' + esc(it.blocked_reason) + '</p>' : '') +
       '<div class="rowcard-actions">' +
         (o.order_id ? '<button type="button" class="btn btn--quiet btn--sm" data-act="order-edit" data-id="' + esc(o.order_id) + '">OPEN THE ORDER</button>' : '') +
@@ -2964,13 +2979,17 @@
       '</div>';
     var p = msgqPrimary(it);
     return '<div class="rowcard msgq-row owed-row" data-owed="' + esc(o.revenue_id) + '" data-owed-state="' + esc(o.state) + '"' +
+        (o.pay_later ? ' data-pay-later="1"' : '') +
         (key ? ' data-msgq="' + esc(key) + '" data-type="' + esc(it.type) + '"' : '') + '>' +
       '<div class="rowcard-top owed-top"><strong>' + esc(name) + '</strong>' +
         '<span class="owed-amt">' + esc(owedDollars(o.owed_cents)) + '</span></div>' +
-      '<p class="rowcard-meta owed-what">' + esc(sentenceCase(o.state_words || '')) + ' · ' +
+      '<p class="rowcard-meta owed-what">' + esc(o.pay_later ? String(o.state_words || '').replace(/^./, function (c) { return c.toUpperCase(); })
+        : sentenceCase(o.state_words || '')) + ' · ' +
         esc(owedShortDay(o.delivery_date)) + ' · ' + esc(owedWhenWords(o.days_since)) + '</p>' +
       '<p class="rowcard-meta owed-last">' + esc(last) + '</p>' +
       (nextLine ? '<p class="rowcard-meta owed-next">' + esc(nextLine) + '</p>' : '') +
+      /* pay-later-1 (owner 2026-11-07): who to text, on the row itself. A driver's "not home, will pay later" says so. */
+      (phoneWords(o.phone) ? '<p class="rowcard-meta owed-phone" data-owed-phone="1">Phone: ' + esc(phoneWords(o.phone)) + '</p>' : '') +
       '<div class="rowcard-actions msgq-act">' +
         (p && p.act === 'msgq-text' && phoneWords(it.phone)
           ? msgqSendBtns(key, p.label)
@@ -5495,10 +5514,14 @@
     /* STILL OWED (money-texts-1): only when a money text is due now, so TODAY stays what needs Lyle now. */
     var ow = state.owedToday;
     var owDue = ow ? owedDueCount(ow) : 0;
-    if (owDue) {
-      out.push({ id: 'owed', title: 'Still owed', count: owDue, tone: 'red',
-        hint: ow.totals && ow.totals.customers ? owedDollars(ow.totals.owed_cents) + ' from ' + ow.totals.customers +
-          (ow.totals.customers === 1 ? ' customer' : ' customers') : 'Money texts to send' });
+    /* pay-later-1: a customer the driver left owing ("not home, will pay later") is on it from the first minute. */
+    var owLater = ow ? owedPayLaterWaiting(ow) : [];
+    if (owDue || owLater.length) {
+      var plWho = owLater.length ? (owLater[0].greeting || properFirst(owLater[0].customer_name) || 'A customer') : '';
+      out.push({ id: 'owed', title: 'Still owed', count: owDue + owLater.length, tone: 'red',
+        hint: !owDue && owLater.length === 1 ? (owLater[0].pay_link_sent_at ? 'Awaiting payment from ' + plWho : plWho + ' will pay later')
+          : (ow.totals && ow.totals.customers ? owedDollars(ow.totals.owed_cents) + ' from ' + ow.totals.customers +
+            (ow.totals.customers === 1 ? ' customer' : ' customers') : 'Money texts to send') });
     }
     /* REORDER TEXTS (reorder-easy-1, Lyle 2026-10-31: "it is really hard to send reorder texts"). Last season's customers
        in today's batch, one per page, ready to text. Never a customer who ordered this season (the server leaves them out). */
@@ -7223,11 +7246,12 @@
       var CUSTOMER_MONEY = { MONEY_UNPAID: 1, MONEY_MISMATCH: 1, VERIFY_PAYMENT: 1,
         FOLLOW_UP_UNPAID: 1, PAYMENT_NEEDS_VERIFICATION: 1, PROBLEM_UNPAID: 1,
         PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1, MONEY_DATA_QUESTION: 1,
-        CASH_WITH_DRIVER: 1 };
+        CASH_WITH_DRIVER: 1, MONEY_AWAITING: 1 };
       /* A Zelle to check against Chase stays its own card (pay-wood-1): it names the customer, the amount and where to
          look, and after a day it carries the resend text. */
       var moneyOnes = real.filter(function (n) {
-        return !n.zelle && !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
+        /* pay-later-1: "Awaiting payment" after 24 hours carries a text to send today: its own card too. */
+        return !n.zelle && !n.pay_later && !!CUSTOMER_MONEY[String(n.obligation_type || n.type || '')];
       });
       var others = real.filter(function (n) { return moneyOnes.indexOf(n) < 0; });
 
@@ -7774,8 +7798,26 @@
           : '<button type="button" class="btn btn--primary" data-main="1" data-act="go-money">OPEN MONEY</button>') +
       '</div>', nx.card_keys).replace('<div class="exc"', '<div class="exc exc--zelle" data-zelle-check="' + (z.late ? 'LATE' : 'CHECK') + '"');
   }
+  /* AWAITING PAYMENT, 24 HOURS ON (pay-later-1, owner 2026-11-07). The driver texted the pay link and nothing has been
+     recorded since: the customer's number, the reminder ready to send (signed by whoever is looking), TEXT and COPY. HSF
+     sends nothing; the card clears when the money is recorded on MONEY. */
+  function payLaterCardHtml(nx) {
+    var pl = nx.pay_later || {};
+    var who = String(properFirst(pl.customer_name) || 'them').toUpperCase();
+    return exceptionCard(esc(nx.title || ''), esc(nx.detail || ''), '',
+      (phoneWords(pl.phone) ? '<p class="sub exc-phone" data-pay-later-phone="1">Their number: <strong>' + esc(phoneWords(pl.phone)) + '</strong></p>' : '') +
+      (pl.text ? '<textarea class="zelle-text" readonly rows="7" data-pay-later-text="1" aria-label="Text to send">' + esc(pl.text) + '</textarea>' : '') +
+      '<div class="rowcard-actions">' +
+        (pl.text && phoneWords(pl.phone)
+          ? '<button type="button" class="btn btn--primary" data-main="1" data-act="pay-later-text" data-id="' + esc(nx.entity_id || '') + '">TEXT ' + esc(who) + '</button>' +
+            '<button type="button" class="btn btn--quiet" data-act="pay-later-copy">COPY THE TEXT</button>'
+          : (pl.text ? '<button type="button" class="btn btn--primary" data-main="1" data-act="pay-later-copy">COPY THE TEXT</button>' : '')) +
+        '<button type="button" class="btn btn--quiet" data-act="owed-open">OPEN STILL OWED</button>' +
+      '</div>', nx.card_keys).replace('<div class="exc"', '<div class="exc exc--paylater" data-pay-later-card="1"');
+  }
   function todayExceptionHtmlInner(nx) {
     if (nx.zelle) return zelleCardHtml(nx);
+    if (nx.pay_later) return payLaterCardHtml(nx);
     if (nx.type === 'PROMISE_AT_RISK') return promiseRiskHtml(nx);
     if (nx.type === 'DRIVER_LATE_TO_BARN') return lateBarnHtml(nx);
     if (nx.type === 'BOOKS_TO_CLOSE') return booksCardHtml(nx);
@@ -8126,7 +8168,7 @@
     HISTORICAL_DELIVERY_NEEDS_CONFIRMATION: 1, MONEY_DATA_QUESTION: 1,
     /* Customer money, when one is drawn on its own (folded under the day card) rather than in the
        one money card: it carried a driver_id and opened the driver's truck. */
-    CASH_WITH_DRIVER: 1, MONEY_UNPAID: 1, MONEY_MISMATCH: 1, PAYMENT_NEEDS_VERIFICATION: 1,
+    CASH_WITH_DRIVER: 1, MONEY_UNPAID: 1, MONEY_AWAITING: 1, MONEY_MISMATCH: 1, PAYMENT_NEEDS_VERIFICATION: 1,
     PROBLEM_UNPAID: 1, PROBLEM_PAYMENT_MISMATCH: 1, PROBLEM_PAYMENT_UNVERIFIED: 1,
     OBLIGATION_VERIFY_PAYMENT: 1, OBLIGATION_FOLLOW_UP_UNPAID: 1 };
 
@@ -14241,7 +14283,7 @@
     /* The task menu's own arming and cancelling only change what the menu shows (notify-deeplink-1). */
     'task-arm': 1, 'task-cancel': 1, 'alert-note-ok': 1, 'view-all-toggle': 1,
     /* Still owed (money-texts-1): opening, folding and leaving the list are only looking. */
-    'owed-open': 1, 'owed-more': 1, 'owed-back': 1,
+    'owed-open': 1, 'owed-more': 1, 'owed-back': 1, 'owed-copy': 1, 'pay-later-copy': 1, 'pay-later-text': 1,
     /* SCHEDULE (schedule-tab-1): opening or closing a day is only looking. */
     'sch-toggle': 1,
     /* order-photos-1: looking at a photo full screen. */
@@ -15471,6 +15513,25 @@
        queue a message card starts, holding only that day's texts, so "1 of 4"
        means the four customers that day. */
     if (act === 'texts-open') return openDayTexts(t.getAttribute('data-date'));
+    if (act === 'pay-later-copy' || act === 'pay-later-text') {
+      var pc = t.closest ? t.closest('.exc') : null;
+      var pt = pc ? pc.querySelector('[data-pay-later-text]') : null;
+      if (!pt) { toast('That text is not ready. Pull to refresh.'); return; }
+      var pn = ((state.todayData && state.todayData.needs_you) || []).filter(function (n) {
+        return n.pay_later && String(n.entity_id) === String(t.getAttribute('data-id') || ''); })[0];
+      if (act === 'pay-later-text' && pn && phoneWords(pn.pay_later.phone)) {
+        textInGoogleVoice(pt.value, pn.pay_later.phone, properFirst(pn.pay_later.customer_name) || null);
+        return;
+      }
+      copyText(pt.value, 'Copied. Paste it to the customer');
+      return;
+    }
+    if (act === 'owed-copy') {
+      var oc = t.closest ? t.closest('.owed-row') : null;
+      var ot = oc ? oc.querySelector('[data-owed-ready]') : null;
+      if (ot) copyText(ot.value, 'Copied. Send it on the day if the money has not come in');
+      return;
+    }
     if (act === 'zelle-copy') {
       var zc = t.closest ? t.closest('.exc') : null;
       var zt = zc ? zc.querySelector('[data-zelle-text]') : null;

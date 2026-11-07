@@ -47,7 +47,8 @@ export function presentToday(needs, { today, summary = null, entryDay = new Map(
     const inBooks = [];
     for (const n of needs) {
       /* A Zelle to check against Chase is its own card (pay-wood-1): it may need a text to the customer today. */
-      if (n.urgent || n.folded_under || n.zelle || !BOOKS_TYPES.has(String(n.type))) continue;
+      /* pay-later-1: "Awaiting payment" 24 h after the pay link is a text for Lyle today, never folded into the books. */
+      if (n.urgent || n.folded_under || n.zelle || n.pay_later || !BOOKS_TYPES.has(String(n.type))) continue;
       const day = booksCardDay(n, { entryDay });
       if (day === null ? true : (open.has(day) || day < today)) inBooks.push(n);
     }

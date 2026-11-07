@@ -191,7 +191,9 @@ const WHERE = `(function(){
 const DECIDES = { 'pair-approve': 1, 'pair-deny': 1, 'revoke-driver-dev': 1, 'correction-decide': 1, 'cash-confirm': 1,
   'texts-checked': 1, 'gear-text': 1, 'nopkg-sms': 1, 'nopkg-copy': 1,
   /* address-truth-1: USE THIS changes the order's address; a headline tap never does it for him. */
-  'addr-use': 1 };
+  'addr-use': 1,
+  /* pay-later-1: "Awaiting payment" 24 h on: its main button texts the customer (or copies the text), like gear-text. */
+  'pay-later-text': 1, 'pay-later-copy': 1 };
 async function checkIdentity(identity) {
   console.log('\n== ' + identity + ' ==');
   await openAs(identity);

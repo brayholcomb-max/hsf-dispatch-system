@@ -258,7 +258,7 @@ ok('the screen carries when to send', /^Best times: Saturday 9 to 11 AM, or Tues
 console.log('\n== (e) the Operator client ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('the build says 5.0H.167.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1, split-order-1, on-time-1, no-idle-1', /OPERATOR_BUILD = 'Operator 5\.0H\.167\.0'/.test(op));
+  ok('the build says 5.0H.168.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.168\.0'/.test(op));
   ok('TODAY has a Reorder texts path, read from ?view=reorder-texts', /id: 'reorder', title: 'Reorder texts'/.test(op) && /\/operator\/messages\?view=reorder-texts/.test(op));
   ok('  REORDERS_DUE is that path, not a card in Other things as well', /REORDERS_DUE: 'reorder'/.test(op));
   ok('  the reorder page shows the last order date, never the package (owner 10/31)', /function rrLastWords/.test(op) &&

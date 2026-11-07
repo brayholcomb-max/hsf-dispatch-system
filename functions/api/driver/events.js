@@ -332,7 +332,18 @@ export const onRequestPost = handler(async (context) => {
         stopId, method, cents: (cents === null || isNaN(cents)) ? null : cents, newId, ts: received }));
 
       /* LOUD: money that may need chasing. Quiet: everything that is fine. */
-      if (method === 'UNPAID') {
+      /* PAY LATER (pay-later-1, owner 2026-11-07): still UNPAID in payment_status, so still owed and never counted as
+         paid, but NOT an unpaid-at-the-door problem: the driver said the customer is paying later and texts the pay link.
+         The Operator shows it as awaiting payment; Lyle follows up after 24 hours with nothing recorded (pay-later.mjs). */
+      const payLater = method === 'UNPAID' && (p.pay_later === true || String(p.payment_state || '').toUpperCase() === 'PAY_LATER' ||
+        String(p.unpaid_reason || '').toUpperCase() === 'NOT_HOME_PAY_LATER');
+      if (payLater) {
+        /* Picked after a plain "Didn't pay" on the same stop: that alarm no longer stands. */
+        fx.push(db.prepare(
+          `UPDATE exceptions SET resolved = 1, resolved_at = ?, resolved_by = 'SYSTEM', resolution_note = ?
+            WHERE route_stop_id = ? AND type = 'UNPAID' AND resolved = 0`
+        ).bind(received, 'The driver changed it to: customer not home, paying later', stopId));
+      } else if (method === 'UNPAID') {
         fx.push(openProblemStatement(db, {
           stopId, orderId: stop.order_id, type: 'UNPAID', severity: 'CRITICAL',
           message: 'Driver reported UNPAID'

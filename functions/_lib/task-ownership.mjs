@@ -248,6 +248,9 @@ const AREA_BY_TYPE = {
   PROBLEM_PAYMENT_UNVERIFIED: AREAS.FINANCIAL_BACK_OFFICE,
   MONEY_MISMATCH: AREAS.FINANCIAL_BACK_OFFICE,
   MONEY_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
+  /* pay-later-1: a customer paying later, the driver texted the pay link. Money not in yet: Bray's to count, on Lyle's
+     TODAY too (SHARED_TYPES) because the follow-up is his text. */
+  MONEY_AWAITING: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_VERIFY_PAYMENT: AREAS.FINANCIAL_BACK_OFFICE,
   OBLIGATION_FOLLOW_UP_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   EMPLOYEE_OWED: AREAS.FINANCIAL_BACK_OFFICE,
@@ -387,7 +390,7 @@ export function assignOwnership(needs) {
    is still Bray's to count. On both, whoever texts first. */
 export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
   'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED', 'DRIVER_ROUTE_CHANGED_TEXT',
-  'OBLIGATION_FOLLOW_UP_UNPAID']);
+  'OBLIGATION_FOLLOW_UP_UNPAID', 'MONEY_AWAITING']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

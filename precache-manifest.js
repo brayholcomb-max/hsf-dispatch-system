@@ -184,6 +184,16 @@
    the ready text ("Hi Mr. Price, this is Conrad with High School Firewood. Is it okay if I come a little earlier, around
    2:45?") and tells HSF he asked; then "Did Mr. Price say yes?" Yes / No. Being early is an ask, no longer a "call
    instead". Stops carry the told window and the planned wait.
+
+   v113: 4.36.0 - pay-later-1 (owner 2026-11-07: Alton Hixon's customer was not home and he "couldn't select an option
+   that said they didn't pay"; Bowman's not-home customers want Venmo). The payment page has "Customer not home / will pay
+   later" (first on the not-home path): delivered, still owed (UNPAID, pay_later / PAY_LATER). "Text them the pay link"
+   opens Messages to the customer: the total, Zelle and Venmo first, the official Zelle email, and the Venmo link alone on
+   the last line (HSF's one Venmo, @HighSchoolFirewood, now the default and enforced like the Zelle email; the same
+   account as qr-venmo.png); "I sent the pay link" records when. The
+   thank-you says "this is <driver> with High School Firewood" and ends with the ask (or points at the pay link); the
+   review link is its own text right under it; one tap sends the Zelle or Venmo code (also Help > Send a payment code).
+   v110-v112 are split-order-1, on-time-1, no-idle-1.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -191,7 +201,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v112';
+self.HSF_CACHE = 'hsf-driver-v113';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

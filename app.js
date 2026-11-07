@@ -218,6 +218,14 @@
   /* Official Zelle enrolment, decoded from the owner-supplied HSF_Zelle_QR.jpeg.
      The QR payload names exactly this token and business name. */
   var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
+  /* THE ONE VENMO (pay-later-1, owner 2026-11-07): venmo.com/u/HighSchoolFirewood, used with a customer on 11/2. It is the
+     same account as the code this app shows: assets/img/qr-venmo.png decodes to venmo.com/code?user_id=3916701976495137175,
+     and the public profile venmo.com/u/HighSchoolFirewood carries that same id (checked 11/7). The profile's display
+     name is the owner's own (Bray Holcomb), so a customer sees that name on the payment. */
+  var OFFICIAL_VENMO_HANDLE = '@HighSchoolFirewood';
+  /* It stays a personal account named "Bray Holcomb" (owner 11/7: no business account; renaming a personal profile
+     risks the account), so wherever Venmo is offered the customer is told whose name they will see. */
+  var VENMO_NAME_NOTE = '(Venmo shows it as Bray Holcomb, our owner)';
   var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
   /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (our phone number) is a VoIP line
      Chase refuses as a Zelle ID: a customer who sends Zelle to it sees "pending" and the bank cancels it after 14
@@ -229,7 +237,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.35.0';
+  var APP_BUILD = 'Driver build 4.36.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -243,7 +251,7 @@
       operatorName: 'Operator',
       operatorPhone: DEFAULT_OPERATOR_PHONE,
       zelleRecipient: OFFICIAL_ZELLE_EMAIL,
-      venmoHandle: '',
+      venmoHandle: OFFICIAL_VENMO_HANDLE,
       reviewLink: OFFICIAL_REVIEW_LINK,
       loadLocation: '',
       operatorPin: '3131',
@@ -355,6 +363,9 @@
     }
     /* pay-wood-1: the one Zelle recipient. An older phone may have saved the texting number here. */
     if (s.zelleRecipient !== OFFICIAL_ZELLE_EMAIL) { s.zelleRecipient = OFFICIAL_ZELLE_EMAIL; writeJSON(SETTINGS_KEY, s); }
+    /* pay-later-1: the one Venmo, the same way. Phones saved before this build hold a blank handle (the old default),
+       which left the pay link Zelle only; a typed handle could send a customer to somebody else's account. */
+    if (s.venmoHandle !== OFFICIAL_VENMO_HANDLE) { s.venmoHandle = OFFICIAL_VENMO_HANDLE; writeJSON(SETTINGS_KEY, s); }
     return s;
   })();
 
@@ -867,7 +878,7 @@
      correction rather than a second payment — the server keys on the stop, and
      `paymentCorrection` below is the only path that revises it. */
   function paymentMilestonePayload(s) {
-    return withExtraWork(s, {
+    return withPayLater(s, withExtraWork(s, {
       method: s.result.payMethod || 'UNPAID',
       verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
         ? null : toCents(parseMoney(s.result.amountCollected)),
@@ -882,7 +893,22 @@
       at_door_dump: !!s.atDoorDump,
       /* wood-type-1: and the wood (Mexican or normal) it was counted as. */
       wood_type: stopWood(s) || null
-    });
+    }));
+  }
+  /* PAY LATER (pay-later-1, owner 2026-11-07: Alton Hixon's customer was not home and he "couldn't select an option that
+     said they didn't pay"). Still the method UNPAID, so nothing anywhere counts it as paid; the payment says WHY, so the
+     owners read "not home, will pay later" and the money texts know the driver asks how they would like to pay. Only on
+     such a stop, so a payment recorded by an older build compares equal and sends no correction. */
+  function withPayLater(s, payload) {
+    if (s && s.result && s.result.payLater && payload.method === 'UNPAID') {
+      payload.pay_later = true;
+      payload.payment_state = 'PAY_LATER';
+      payload.unpaid_reason = 'NOT_HOME_PAY_LATER';
+    }
+    return payload;
+  }
+  function isPayLater(s) {
+    return !!(s && s.result && s.result.payLater && s.result.payMethod === 'UNPAID' && paymentDue(s));
   }
   /* extra-work-hourly-1: the extra work's minutes, timed here; the server books rate x minutes, as the phone did. Only on
      a stop that HAS extra work, so a payment recorded by an older build compares equal and sends no correction. */
@@ -1164,6 +1190,7 @@
         state.service = s.service || '';
         state.amount_due_cents = null;
         state.payment_method = (s.result && s.result.payMethod) || '';
+        state.pay_later = !!(s.result && s.result.payLater);
         state.review_result = (s.result && s.result.reviewOutcome) || '';
         state.photo_status = !!(s.flow && s.flow.photoSent);
         state.issue = (s.result && s.result.issue) || '';
@@ -1243,6 +1270,7 @@
       reviewDetail: '',    // SCANNED | NEEDS_LINK | NO_COMMIT
       conversationTopic: '',
       zelleNameConfirmed: false,
+      payLater: false,     // pay-later-1: UNPAID because the customer was not home / will pay later (still owed, never paid)
       reviewOutcome: '',   // ASKED | ALREADY REVIEWED | NOT ASKED
       reviewAgreed: false,
       issue: '',
@@ -1354,6 +1382,7 @@
       if (st.package) stop.pkg = st.package;
       if (st.service) stop.service = st.service;
       if (st.payment_method) r.payMethod = st.payment_method;
+      if (st.pay_later) r.payLater = true;
       if (st.review_result) r.reviewOutcome = st.review_result;
       if (st.issue) r.issue = st.issue;
 
@@ -4730,7 +4759,7 @@
     var zelleTo = zelleRecipient();
     var handle = zelle
       ? 'Shows as <b>' + esc(ZELLE_BUSINESS_NAME) + '</b>'
-      : 'To ' + (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood');
+      : 'To ' + (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood') + ' ' + esc(VENMO_NAME_NOTE);
     return '<div class="paycode" role="dialog" aria-label="Payment code" data-pay-code="' + esc(r.payMethod) + '">' +
       '<div class="paycode-in">' +
         '<p class="paycode-title">Scan to pay with ' + (zelle ? 'Zelle' : 'Venmo') + '</p>' +
@@ -4747,6 +4776,53 @@
         '<button type="button" class="btn rd-linkbtn" data-act="pay-method-change" data-id="' + esc(s.id) + '">Paying another way?</button>' +
       '</div></div>';
   }
+  /* "CUSTOMER NOT HOME / WILL PAY LATER" (pay-later-1). One tap: the stop is delivered with the payment still owed
+     (method UNPAID, pay_later), and the thank-you text asks how they would like to pay. */
+  var PAY_LATER_LABEL = 'Customer not home / will pay later';
+  function rdPayLaterHtml(s) {
+    return '<div class="rd-paylater" data-pay-later="1">' +
+      '<button type="button" class="btn btn--ghost rd-quiet rd-paylater-btn" data-act="pay-later" data-id="' + esc(s.id) + '">' +
+        esc(PAY_LATER_LABEL) + '</button>' +
+      '<p class="rd-sub">Delivered, not paid yet. It stays owed, and your text asks how they would like to pay.</p>' +
+    '</div>';
+  }
+  /* TEXT THEM THE PAY LINK (pay-later-1, owner 2026-11-07: Bowman's customers want Venmo and are not home, and the code on
+     his screen is no use to nobody). One text, opened in Messages to the customer's number: what they owe, Zelle and
+     Venmo first (nobody is home to hand cash to), our official Zelle email, and the Venmo link alone on the last line.
+     Only the official recipients, never a guess: the Venmo is OFFICIAL_VENMO_HANDLE (the same account as qr-venmo.png);
+     should it ever be blank or not a username, the text is Zelle only. */
+  function venmoHandleOk() {
+    var h = String(settings.venmoHandle || '').trim().replace(/^https?:\/\/(www\.)?venmo\.com\/(u\/)?/i, '').replace(/^@/, '').replace(/\/+$/, '');
+    return /^[A-Za-z0-9_-]{2,30}$/.test(h) ? h : null;
+  }
+  function payLinkMethods() { return venmoHandleOk() ? ['ZELLE', 'VENMO'] : ['ZELLE']; }
+  function payLinkText(s) {
+    var nm = SOP.greetName(s.title, s.name);
+    var due = stopDueCents(s);
+    var venmo = venmoHandleOk();
+    var notHome = s.flow.present !== true;
+    var lines = [
+      'Hi' + (nm ? ' ' + nm : '') + ', this is ' + driverIntroName() + ' with High School Firewood. Your firewood is delivered.' +
+        (s.flow.present === false ? ' Sorry we missed you!' : ''),
+      (due > 0 ? 'Your total is ' + custDollars(due) + '. ' : '') + (venmo
+        ? (notHome ? 'Since you weren\'t home, Zelle or Venmo is easiest.' : 'Zelle or Venmo is easiest.')
+        : (notHome ? 'Since you weren\'t home, Zelle is easiest.' : 'Zelle is easiest.')),
+      'Zelle: ' + zelleRecipient() + ' (it shows as High School Firewood LLC)'
+    ];
+    if (venmo) lines.push('Or pay with Venmo here ' + VENMO_NAME_NOTE + ':', 'https://venmo.com/u/' + venmo);
+    return lines.join('\n\n');
+  }
+  function rdPayLinkHtml(s) {
+    var f = s.flow;
+    var text = f.payLinkText === null || f.payLinkText === undefined ? payLinkText(s) : f.payLinkText;
+    return '<div class="rd-box rd-paylink" data-pay-link="1">' +
+      '<p class="rd-strong">Text ' + esc(rdFirst(s)) + ' the pay link</p>' +
+      textArea('stop.' + s.id + '.flow.payLinkText', text, { rows: 7 }) +
+      rdQuiet('Text them the pay link', 'rd-pay-link-text', { id: s.id }) +
+      rdTick('payLinkSent', f.payLinkSentAt ? 'I sent the pay link (' + fmtClock(f.payLinkSentAt) + ')' : 'I sent the pay link',
+        !!f.payLinkSentAt, 'rd-pay-link-sent', { id: s.id }, { standout: true }) +
+    '</div>';
+  }
   function rdPaymentPage(s) {
     var r = s.result;
     var f0 = s.flow;
@@ -4761,6 +4837,8 @@
     var g = stepGate(s);
     var codeUp = (r.payMethod === 'VENMO' || (r.payMethod === 'ZELLE' && zelleRecipient())) && !f0.payCodeDone;
     var chosen = RD_PAY.filter(function (p) { return p[0] === r.payMethod; })[0];
+    /* pay-later-1: the not-home answer names itself, on the one line and on the button. */
+    if (chosen && isPayLater(s)) chosen = ['UNPAID', 'Not home, will pay later', 'Will pay later'];
     var extra = '';
     /* THE NAME ON AN ELECTRONIC PAYMENT (driver-parity-1, the old payer-name field): it goes into the COMPLETE update
        and is how the owner finds the payment in Venmo or Chase. */
@@ -4780,6 +4858,10 @@
       extra = '<p class="rd-sub">Do not count the cash in front of them.</p>';
     } else if (r.payMethod === 'CHECK') {
       extra = '<p class="rd-sub">Made out to High School Firewood.</p>';
+    } else if (r.payMethod === 'UNPAID' && isPayLater(s)) {
+      /* pay-later-1: the pay link, one tap, then on. It stays owed until HSF sees the money. */
+      extra = rdPayLinkHtml(s) +
+        '<p class="rd-sub" data-pay-later-note="1">It stays owed until HSF sees the money. You can still send our Zelle or Venmo code after you pull away.</p>';
     } else if (r.payMethod === 'UNPAID') {
       /* The old UNPAID note: the honest answer, and the follow-up is not his. */
       extra = '<p class="rd-sub" data-unpaid-note="1">That is the honest answer when payment is not clearly completed. The owner follows up.</p>';
@@ -4813,12 +4895,16 @@
         chosen
           ? '<div class="rd-list" data-pay-chosen="' + esc(chosen[0]) + '">' +
               rdRow('Paid: <b>' + esc(chosen[1]) + '</b>', 'pay-method-change', { id: s.id }, 'Change') + '</div>'
-          : '<p class="rd-strong" style="margin-top:14px">How did ' + esc(first) + ' pay?</p>' +
+          /* NOBODY HOME, NOBODY TO PAY (pay-later-1, owner 2026-11-07): on the not-home path the one answer that fits
+             leads, big; the five stay under it for a customer who paid anyway. At the door it is the last choice. */
+          : (f0.present === false ? rdPayLaterHtml(s) : '') +
+            '<p class="rd-strong" style="margin-top:14px">' + (f0.present === false ? 'Or, if ' + esc(first) + ' paid:' : 'How did ' + esc(first) + ' pay?') + '</p>' +
             /* WE PREFER CASH (cash-first-1, owner 2026-10-27): he asks for cash first; Venmo or Zelle only without it. */
             '<p class="rd-sub" data-cash-first="1">Ask for cash first. Venmo or Zelle only if they have no cash.</p>' +
             '<div class="rd-choices">' + RD_PAY.map(function (p) {
               return rdChoice(p[1], 'pay-method', r.payMethod === p[0], { id: s.id, v: p[0] });
-            }).join('') + '</div>',
+            }).join('') + '</div>' +
+            (f0.present === false ? '' : rdPayLaterHtml(s)),
         extra,
         /* THE AMOUNT RECEIVED IS ASKED AGAIN, IN SIGHT (driver-fixes-2; the old payment screen's field). Folded away in
            4.23 it was never filled: Bollingham's CASH reached the books with no amount. Still only what he actually saw,
@@ -5061,6 +5147,64 @@
     '</div>';
   }
 
+  /* THE REVIEW LINK, ITS OWN TEXT, RIGHT UNDER THE THANK-YOU (pay-later-1, owner 2026-11-07: "It was probably more
+     important to get the review"). Only on a stop whose thank-you ends with the payment ask: the link cannot be last in
+     that text, so it goes alone, first thing after it, standing out. Asked the same neutral way as everyone (no gating). */
+  function rdReviewLinkTextHtml(s) {
+    var f = s.flow;
+    var base = composeReviewLinkText(s);
+    if (!base) return '';
+    var text = f.reviewLinkText === null || f.reviewLinkText === undefined ? base : f.reviewLinkText;
+    return '<div class="rd-box rd-reviewlink" data-review-link-text="1">' +
+      '<p class="rd-strong">Next, the review link. It matters most.</p>' +
+      textArea('stop.' + s.id + '.flow.reviewLinkText', text, { rows: 4 }) +
+      '<div class="rd-two">' + rdQuiet('Text the review link', 'rd-review-link-text', { id: s.id }) +
+        rdQuiet('Copy it', 'rd-review-link-copy', { id: s.id }) + '</div>' +
+      rdTick('reviewLinkSent', 'I sent the review link', !!f.reviewLinkSent, 'rd-review-link-sent', { id: s.id }, { standout: true }) +
+    '</div>';
+  }
+  /* THE PAYMENT CODES, ONE TAP TO SEND (pay-later-1): the same Zelle and Venmo codes the payment page shows, shared as an
+     image into his texting app with one line of words. Where the phone cannot share a picture, the code opens full screen
+     to screenshot. Also on Help, for an answer that comes after he has driven on. */
+  var payQrFiles = {};
+  var PAY_QR_SRC = { zelle: './assets/img/qr-zelle.png', venmo: './assets/img/qr-venmo.png' };
+  function payQrPreload() {
+    if (!(window.fetch && window.File)) return;
+    Object.keys(PAY_QR_SRC).forEach(function (k) {
+      if (payQrFiles[k] !== undefined) return;
+      payQrFiles[k] = null;
+      try {
+        fetch(PAY_QR_SRC[k]).then(function (res) { return res.ok ? res.blob() : null; }).then(function (b) {
+          if (b) payQrFiles[k] = new File([b], 'high-school-firewood-' + k + '.png', { type: 'image/png' });
+        }).catch(function () { delete payQrFiles[k]; });
+      } catch (e) { delete payQrFiles[k]; }
+    });
+  }
+  function payQrWords(s, k) {
+    var due = s && paymentDue(s) ? stopDueCents(s) : 0;
+    var total = due > 0 ? ' Your total is ' + custDollars(due) + '.' : '';
+    if (k === 'zelle') return 'Here is our Zelle code. It goes to ' + zelleRecipient() + ' and shows as High School Firewood LLC.' + total + ' Thank you!';
+    return 'Here is our Venmo code' + (settings.venmoHandle ? ', ' + settings.venmoHandle : '') + ' ' + VENMO_NAME_NOTE + '.' + total + ' Thank you!';
+  }
+  /* The customer the codes are most likely for: the latest stop of this route left owing at the door. */
+  function lastUnpaidStop() {
+    var list = (shift && shift.stops) || [];
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i] && list[i].status === 'COMPLETE' && payAskDue(list[i])) return list[i];
+    }
+    return null;
+  }
+  function rdPayCodesHtml(s) {
+    return '<div class="rd-paycodes" data-pay-codes="1">' +
+      '<p class="rd-strong" style="margin-top:18px">When ' + esc(rdFirst(s)) + ' answers, send that code</p>' +
+      '<div class="rd-two">' +
+        (zelleRecipient() ? rdQuiet('Send the Zelle code', 'rd-pay-qr', { id: s.id, v: 'zelle' }) : '') +
+        rdQuiet('Send the Venmo code', 'rd-pay-qr', { id: s.id, v: 'venmo' }) +
+      '</div>' +
+      '<p class="rd-sub">Cash first: if they say cash, tell the owner when and where.</p>' +
+    '</div>';
+  }
+
   /* THE LAST PAGE: PULL AWAY, THANK THEM, FINISH (driver-parity-1). The old Pull away, thank-you and COMPLETE steps
      on one page, one thing at a time: pull away and park out of their view before the phone comes out; then the
      thank-you text (with the review link when they asked for it, or by default when nobody was home) and anything
@@ -5085,8 +5229,11 @@
     var photoOwed = f.checks.photo && !f.photoSent;
     /* CHECK THE PAYMENT (the old Complete step's first card): what this phone recorded, before he finishes. */
     var payLine = !paymentDue(s) ? noPayWords(s)
+      : isPayLater(s) ? 'Not home, will pay later ($' + money(fromCents(stopDueCents(s))) + ' owed)'
       : r.payMethod === 'UNPAID' || !r.payMethod ? 'UNPAID $' + money(fromCents(stopDueCents(s)))
       : r.payMethod + (String(r.amountCollected || '').trim() === '' ? ' (amount not seen)' : ' $' + money(parseMoney(r.amountCollected)));
+    var askPay = payAskDue(s);
+    if (askPay) payQrPreload();
     return {
       html: rdPage('', [
         stepLabelHtml(s),
@@ -5106,8 +5253,15 @@
             ? 'Put our info in it (' + first + ' said yes to referring friends)'
             : first + ' said yes to referring friends: put our info in it', rdReferralIncluded(s), 'rd-referral-include', { id: s.id }) +
           '</div>' : '',
+        askPay ? '<p class="rd-sub" data-pay-ask="1">' + (isPayLater(s) && f.payLinkSentAt
+          ? 'It tells ' + esc(first) + ' the payment details are in your pay link text.'
+          : 'It ends by asking how ' + esc(first) + ' would like to pay. Send whichever code they pick.') + '</p>' : '',
         lastNameFlagHtml(s),
         rdTick('thankYouSent', 'I sent the thank-you', !!f.thankYouSent, 'flow-absent-check', { id: s.id }),
+        rdReviewLinkTextHtml(s),
+        /* The pay link, if it did not go from the payment page. */
+        askPay && isPayLater(s) && !f.payLinkSentAt ? rdPayLinkHtml(s) : '',
+        askPay ? rdPayCodesHtml(s) : '',
         rdReferralTextHtml(s),
         field('Anything the owner should know? (optional)', textArea('stop.' + s.id + '.result.issue', r.issue,
           { rows: 2, placeholder: 'Nothing' }))
@@ -5694,6 +5848,8 @@
       s && s.status === 'PENDING' ? rdRow('They want to change the order', 'goto-change', { id: s.id }) : '',
       s ? rdRow('Customer details and notes', 'goto-stopcard', { id: s.id }) : '',
       rdRow('Package photos and QR codes', 'goto-resources'),
+      /* pay-later-1: a customer who answers "Zelle" after he has driven on gets the code from here. */
+      rdRow('Send a payment code (Zelle or Venmo)', 'goto-paycodes'),
       rdRow('Order calculator', 'goto-calculator'),
       s && s.status === 'PENDING' && started ? rdRow('Text a new arrival time', 'goto-eta', { id: s.id }) : '',
       s ? '<button type="button" class="btn rd-row" data-show-customer="' + esc(s.id) + '"><span class="rd-row-txt">Show customer (photos and codes)</span></button>' : '',
@@ -9243,8 +9399,27 @@
   function composeThankYou(s) {
     var r = s.result;
     var f = s.flow;
+    var askPay = payAskDue(s) && !!SOP.PAY_ASK;
     if (rdReviewedThanks(s) && SOP.MESSAGES.reviewedThankYou) {
-      return SOP.MESSAGES.reviewedThankYou({ title: s.title, name: s.name, topic: r.conversationTopic });
+      var rt = SOP.MESSAGES.reviewedThankYou({ title: s.title, name: s.name, topic: r.conversationTopic });
+      if (!askPay) return rt;
+      /* The ask goes before our info to share, so the website stays alone on the last line (links-last-1). */
+      var share = SOP.MESSAGES.referralShareLines ? SOP.MESSAGES.referralShareLines().join('\n\n') : '';
+      rt = rt.replace('Your High School Firewood delivery is complete.', 'This is ' + driverIntroName() +
+        ' with High School Firewood. Your delivery is complete.');
+      return share && rt.indexOf(share) !== -1 ? rt.replace(share, payAskLine(s) + '\n\n' + share) : rt + '\n\n' + payAskLine(s);
+    }
+    if (askPay) {
+      var nm = SOP.greetName(s.title, s.name);
+      var lines = ['Hi' + (nm ? ' ' + nm : '') + ', this is ' + driverIntroName() + ' with High School Firewood. ' +
+        'Your firewood delivery is complete.' + (f.present === false ? ' Sorry we missed you!' : '')];
+      var tp = String(r.conversationTopic || '').trim().replace(/[.!?\s]+$/, '');
+      if (f.present !== false && tp) lines.push('I enjoyed talking with you about ' + tp + '.');
+      lines.push('We appreciate your business and your support of our students!');
+      lines.push(payAskLine(s));
+      /* Our info to pass along goes after the ask, so the website (a link) stays alone on the last line (links-last-1). */
+      if (rdReferralIncluded(s) && SOP.MESSAGES.referralShareLines) lines = lines.concat(SOP.MESSAGES.referralShareLines());
+      return lines.join('\n\n');
     }
     /* Recorded title + last name; with none, Mr./Ms. + last name for an obvious first name, else the first name; or a plain "Thank you." when the stop has no usable name. */
     var name = SOP.greetName(s.title, s.name);
@@ -9279,6 +9454,48 @@
       parts.push(settings.reviewLink);
     }
     return parts.join('\n\n');
+  }
+
+  /* NOT PAID AT THE DOOR: THE DONE TEXT ASKS HOW THEY WOULD LIKE TO PAY (pay-later-1, owner 2026-11-07). Any stop that
+     owes and was not paid (not home / will pay later, or Didn't pay): it says who is texting ("this is Alton with High
+     School Firewood"), what they owe, and ENDS with the ask (cash first at the door; Zelle and Venmo first when they are
+     paying later; or "the details are in my earlier text" once the pay link went). Only our info to share (the website)
+     may follow it, so a link is still alone on the last line; the review link is its own text right under it
+     (composeReviewLinkText). */
+  function payAskDue(s) {
+    return !!(s && s.result && paymentDue(s) && s.result.payMethod === 'UNPAID' && !serverOnlyDone(s));
+  }
+  function payAskIn(text) { return String(text || '').indexOf('How would you like to pay?') !== -1; }
+  /* "$295", "$295.50", "$1,199": a customer's dollars. */
+  function custDollars(cents) {
+    var c = Math.max(0, Math.round(Number(cents) || 0));
+    var whole = String(Math.floor(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return '$' + whole + (c % 100 ? '.' + String(100 + (c % 100)).slice(1) : '');
+  }
+  function driverIntroName() {
+    var n = rdDriverFirst();
+    return n && n !== 'your name' ? n : 'your driver';
+  }
+  function payAskLine(s) {
+    var due = stopDueCents(s);
+    var lead = due > 0 ? 'Your total is ' + custDollars(due) + '. ' : '';
+    /* Pay link already texted: point at it, no second ask. Paying later / not home: Zelle and Venmo first (owner 11/7).
+       Home and did not pay: cash first, as before. */
+    if (isPayLater(s) && s.flow.payLinkSentAt && SOP.payLinkSentLine) return lead + SOP.payLinkSentLine(payLinkMethods().indexOf('VENMO') !== -1);
+    if ((isPayLater(s) || s.flow.present === false) && SOP.payLaterAsk) return lead + SOP.payLaterAsk(s.flow.present !== true);
+    return lead + SOP.PAY_ASK;
+  }
+  /* The review link, as its own text, for a stop whose done text carries the payment ask: nobody home (the absent
+     follow-up always carried it), or they asked for it texted. Same words as before, the link alone on the last line. */
+  function composeReviewLinkText(s) {
+    var r = s.result, f = s.flow;
+    if (!payAskDue(s) || !settings.reviewLink || laterTripFollows(s)) return '';
+    if (f.present === false) {
+      if (r.reviewOutcome === 'ALREADY REVIEWED' || s.reviewStatus === 'ALREADY' || String(s.reviewOnFile || '').trim()) return '';
+      return 'If you are willing to leave us a review, it means a lot to our students. Here is the link:\n\n' + settings.reviewLink;
+    }
+    if (r.reviewDetail === 'NEEDS_LINK') return 'Thank you for being willing to leave a review. Here is the link:\n\n' + settings.reviewLink;
+    return '';
   }
 
   function renderStepComplete(s) {
@@ -13086,6 +13303,68 @@
       withStop(d.id, function (s) { rdMarkPhotoSent(s); });
     },
 
+    /* pay-later-1: the pay link text, opened in Messages to the customer, and "I sent the pay link". */
+    'rd-pay-link-text': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      textBoundTextarea('stop.' + s.id + '.flow.payLinkText', s.id, 'PAY_LINK');
+      if (!s.flow.payLinkOpenedAt) { s.flow.payLinkOpenedAt = Date.now(); saveShift(); }
+    },
+    'rd-pay-link-sent': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.payLinkSentAt) return;
+        s.flow.payLinkSentAt = Date.now();
+        var methods = payLinkMethods();
+        sharedMirror('NOTE', s, { kind: 'PAY_LINK_SENT', payment_state: 'PAY_LATER', methods: methods,
+          owed_cents: stopDueCents(s), at: new Date(s.flow.payLinkSentAt).toISOString() }, { eventId: milestoneEventId(s, 'PAY_LINK') });
+      });
+    },
+    /* pay-later-1: the review link text under the thank-you. */
+    'rd-review-link-text': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      textBoundTextarea('stop.' + s.id + '.flow.reviewLinkText', s.id, 'REVIEW_LINK');
+    },
+    'rd-review-link-copy': function (d) {
+      copyBoundTextarea('stop.' + d.id + '.flow.reviewLinkText', d.id, 'review link');
+    },
+    'rd-review-link-sent': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.reviewLinkSent = !s.flow.reviewLinkSent;
+        /* The link went from his phone: Lyle's queue owes no second one (money-texts reviewLinkFacts reads LINK_SENT). */
+        if (s.flow.reviewLinkSent && !s.flow.reviewLinkSentAt) {
+          s.flow.reviewLinkSentAt = Date.now();
+          sharedMirror('NOTE', s, { kind: 'LINK_SENT', via: 'REVIEW_LINK_TEXT', at: new Date(s.flow.reviewLinkSentAt).toISOString() },
+            { eventId: milestoneEventId(s, 'REVIEW_LINK') });
+        }
+      });
+    },
+    /* pay-later-1: one tap sends the Zelle or Venmo code; no share sheet on this phone opens it full screen instead. */
+    'rd-pay-qr': function (d) {
+      var s = d.id ? getStop(d.id) : null;
+      var k = d.v === 'zelle' ? 'zelle' : 'venmo';
+      if (practiceState.active) { toast('PRACTICE: nothing sent. On a route this opens your texting app with the code.'); return; }
+      var file = payQrFiles[k];
+      var showIt = function () {
+        Actions['qt-qrshow']({ id: d.id, v: k });
+        toast('Take a screenshot of the code and text it to them.');
+      };
+      if (!rdCanShareFile(file)) { payQrPreload(); showIt(); return; }
+      navigator.share({ files: [file], text: payQrWords(s, k) }).catch(function (e) {
+        /* He closed the sheet: nothing sent. The phone refused to share: the code, full screen, instead. */
+        if (!e || e.name !== 'AbortError') showIt();
+      });
+    },
+    'goto-paycodes': function () {
+      payQrPreload();
+      var s = lastUnpaidStop();
+      openSheet('Send a payment code',
+        (s ? '<p class="small">For ' + esc(s.name || 'the customer') + ': ' + esc(custDollars(stopDueCents(s))) + ' owed.</p>' : '') +
+        (zelleRecipient() ? btn('SEND THE ZELLE CODE', 'rd-pay-qr', 'btn--dark btn--big', { id: s ? s.id : '', v: 'zelle' }) : '') +
+        btn('SEND THE VENMO CODE', 'rd-pay-qr', 'btn--dark btn--big', { id: s ? s.id : '', v: 'venmo' }) +
+        '<p class="small muted center" style="margin-top:8px">We prefer cash. Send a code when the customer asks for Zelle or Venmo.</p>');
+    },
+
     'rd-thanks-text': function (d) {
       var s = getStop(d.id);
       if (!s) return;
@@ -13320,6 +13599,14 @@
            is the referral note going out, recorded the way "I sent our information" is (NOTE REFERRAL_ASK, sent), with
            the answer he got at the door kept. */
         /* referral-any-1: so does a thank-you carrying our info because they said yes to referring friends. */
+        /* THE DRIVER ASKED HOW THEY WOULD LIKE TO PAY (pay-later-1): his thank-you carried the payment ask. The money
+           texts count it as the first ask, so Lyle's reminder comes two days later instead of a second text today. */
+        if (d.key === 'thankYouSent' && s.flow.thankYouSent && payAskDue(s) && !s.flow.payAskSentAt &&
+            payAskIn(s.flow.thankYouText === null || s.flow.thankYouText === undefined ? composeThankYou(s) : s.flow.thankYouText)) {
+          s.flow.payAskSentAt = Date.now();
+          sharedMirror('NOTE', s, { kind: 'PAY_ASK_SENT', pay_later: isPayLater(s), owed_cents: stopDueCents(s),
+            via: 'THANK_YOU', at: new Date(s.flow.payAskSentAt).toISOString() }, { eventId: milestoneEventId(s, 'PAY_ASK') });
+        }
         if (d.key === 'thankYouSent' && s.flow.thankYouSent && (rdReviewedThanks(s) || rdReferralIncluded(s)) && !s.flow.referralShareSentAt) {
           s.flow.referralShareSentAt = Date.now();
           var who0 = String(s.flow.referralWho || '').trim();
@@ -13675,7 +13962,15 @@
     },
     'pay-method': function (d) {
       /* A Venmo or Zelle pick opens its code at once (round 2). */
-      withStop(d.id, function (s) { s.result.payMethod = d.v; s.flow.payCodeDone = false; });
+      withStop(d.id, function (s) { s.result.payMethod = d.v; s.result.payLater = false; s.flow.payCodeDone = false; });
+    },
+    /* CUSTOMER NOT HOME / WILL PAY LATER (pay-later-1): UNPAID, with the reason. Nothing typed, nothing to confirm. */
+    'pay-later': function (d) {
+      withStop(d.id, function (s) {
+        s.result.payMethod = 'UNPAID'; s.result.payLater = true; s.flow.payCodeDone = false;
+        /* A rebuilt thank-you carries the payment ask; an edited one is his and stays. */
+        if (s.flow.thankYouText !== null && s.flow.thankYouText !== undefined && !payAskIn(s.flow.thankYouText)) s.flow.thankYouText = null;
+      });
     },
     /* "Paying another way?" / Change: the five choices again, and the order's method is not picked again by itself.
        Nothing he typed is cleared; what "Paid, continue" filled in for the code is (it said that code's payment came
@@ -13686,7 +13981,7 @@
         if (f.payCodeFilled != null && String(r.amountCollected || '') === String(f.payCodeFilled)) r.amountCollected = '';
         if (f.payCodeZelle) r.zelleNameConfirmed = false;
         f.payCodeFilled = null; f.payCodeZelle = false;
-        r.payMethod = ''; f.payAutoSkip = true; f.payCodeDone = false;
+        r.payMethod = ''; r.payLater = false; f.payAutoSkip = true; f.payCodeDone = false;
       });
     },
     /* PAID, CONTINUE (round 2): what the code screen showed is what arrived (the amount, and for Zelle the recipient it
@@ -13808,7 +14103,9 @@
       if (!s.timingRecorded) { recordTiming(s); s.timingRecorded = true; saveShift(); }
       /* DIDN'T PAY TELLS THE OWNERS ITSELF (design D11): the driver types nothing. The PAYMENT milestone already
          says UNPAID; this is the note the owners act on, the same kind as a driver's own issue. */
-      if (s.result.payMethod === 'UNPAID' && paymentDue(s) && !s.flow.unpaidNoteSentAt) {
+      /* pay-later-1: "will pay later" is not a problem to raise (owner 2026-11-07); the Operator shows it as awaiting
+         payment, and Lyle is asked to follow up only if nothing comes in within 24 hours. */
+      if (s.result.payMethod === 'UNPAID' && paymentDue(s) && !isPayLater(s) && !s.flow.unpaidNoteSentAt) {
         s.flow.unpaidNoteSentAt = Date.now();
         sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE',
           message: 'Did not pay at the door: $' + money(fromCents(stopDueCents(s))) + ' still owed.' });
