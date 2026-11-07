@@ -362,8 +362,10 @@ export async function roadFromBarn(env, db, address, {
   const home = await homeBasePoint(db);
   if (!home) return { available: false, reason: 'NO_HOME_BASE' };
 
+  /* Real road data or nothing: past the month's road budget computeTravelMatrix answers
+     BUDGET_CEILING (not ok), and a fee is never quoted from an estimate (maps-cost-1). */
   const res = await computeTravelMatrix(env, db, [home, { address: clean }], {
-    mode: 'ROAD_NETWORK', fetchImpl, force, syntheticRoad
+    mode: 'ROAD_NETWORK', fetchImpl, force, syntheticRoad, screen: 'distance'
   });
   if (!res || !res.ok) {
     return { available: false, reason: (res && res.status) || 'ERROR' };

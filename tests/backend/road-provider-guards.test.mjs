@@ -34,6 +34,7 @@ function fakeDb() {
       return {
         bind(...args) {
           return {
+            _sql: sql,
             async first() {
               if (!/travel_matrix_cache/.test(sql)) return null;
               const [o, d, bucket, provider, now] = args;
@@ -50,10 +51,14 @@ function fakeDb() {
     async batch(stmts) {
       this.batched.push(stmts);
       for (const st of stmts) {
+        if (!/INSERT INTO travel_matrix_cache/.test(st._sql || '')) continue;
         const a = st._insert || [];
-        rows.push({ id: a[0], origin_key: a[1], dest_key: a[2], departure_bucket: a[3],
+        /* An upsert (maps-cost-1): the same leg again replaces the row, as the unique index does. */
+        const at = rows.findIndex((r) => r.origin_key === a[1] && r.dest_key === a[2] && r.departure_bucket === a[3]);
+        const row = { id: a[0], origin_key: a[1], dest_key: a[2], departure_bucket: a[3],
                     duration_seconds: a[4], distance_meters: a[5], provider: 'GOOGLE',
-                    status: 'OK', created_at: a[6], expires_at: a[7] });
+                    status: a[8] || 'OK', created_at: a[6], expires_at: a[7] };
+        if (at >= 0) rows[at] = row; else rows.push(row);
       }
     }
   };
@@ -62,11 +67,18 @@ function fakeDb() {
 /* A provider that answers correctly and counts how often it is asked. */
 function counter(n) {
   const state = { calls: 0 };
-  state.fetch = async () => {
+  state.elements = 0;
+  /* It answers the rectangle it was ASKED (maps-cost-1 sends only the missing legs), skipping a
+     point to itself the way Google's answer is read. */
+  state.fetch = async (url, init) => {
     state.calls++;
+    const body = init && init.body ? JSON.parse(init.body) : null;
+    const no = body ? body.origins.length : n, nd = body ? body.destinations.length : n;
+    const same = (i, j) => body && JSON.stringify(body.origins[i]) === JSON.stringify(body.destinations[j]);
+    state.elements += no * nd;
     const out = [];
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      if (i === j) continue;
+    for (let i = 0; i < no; i++) for (let j = 0; j < nd; j++) {
+      if (same(i, j)) continue;
       out.push({ originIndex: i, destinationIndex: j, condition: 'ROUTE_EXISTS',
                  duration: '600s', distanceMeters: 5000 });
     }
@@ -114,8 +126,13 @@ console.log('\n== a materially different day DOES get its own request ==');
   const db = fakeDb();
   const c4 = counter(4), c5 = counter(5);
   await geo.computeTravelMatrix(LIVE, db, pts(4), { fetchImpl: c4.fetch });
-  await geo.computeTravelMatrix(LIVE, db, pts(5), { fetchImpl: c5.fetch });
-  eq('adding a customer is a new question', c5.calls, 1);
+  const five = await geo.computeTravelMatrix(LIVE, db, pts(5), { fetchImpl: c5.fetch });
+  ok('adding a customer is a new question', c5.calls >= 1, c5.calls);
+  /* maps-cost-1: only the new customer's legs are bought, the new point to the four and the four to
+     it, never the 25-element grid again. */
+  eq('and it buys only the 8 new legs, not 25', five.elements_billed, 8);
+  eq('in two rectangles', c5.calls, 2);
+  eq('the 12 legs already on file are reused', five.elements_cached, 12);
 }
 
 console.log('\n== concurrent identical requests collapse into one ==');
@@ -145,6 +162,13 @@ console.log('\n== Google content expires; HSF content does not ==');
   const after = await geo.computeTravelMatrix(LIVE, db, pts(3), { fetchImpl: c.fetch });
   eq('expired legs are refetched rather than reused', c.calls, 2);
   eq('and the result is real again', after.basis, 'REAL_ROAD_DATA');
+  /* maps-cost-1: the refreshed answer REPLACES the expired row (it was ON CONFLICT DO NOTHING, so an
+     expired leg stayed expired and every plan bought the grid again). */
+  ok('the refreshed rows carry a new expiry', db.rows.every((r) => r.expires_at > '2026-01-01'), db.rows.map((r) => r.expires_at));
+  eq('one row per leg, not a second copy', db.rows.length, 6);
+  const again = await geo.computeTravelMatrix(LIVE, db, pts(3), { fetchImpl: c.fetch });
+  eq('so the next plan is free again', c.calls, 2);
+  eq('from the cache', again.from_cache, true);
 }
 
 console.log('\n== every way Google can fail, and none of them lie ==');

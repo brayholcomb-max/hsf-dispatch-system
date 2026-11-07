@@ -24,7 +24,7 @@ import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
 import { judgeOrders } from './priority.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
-import { computeTravelMatrix } from './geo-adapter.mjs';
+import { computeTravelMatrix, orderMatrixPoint } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
@@ -279,13 +279,14 @@ export async function loadInputs(db, date) {
    the caller — it never reaches production, where the argument is always null.
    Kept as a parameter rather than read from the environment here so the gate
    stays in the endpoint, where the guard suite can see it. */
-export async function dayTravelMatrix(env, db, orders, { syntheticRoad = false } = {}) {
+export async function dayTravelMatrix(env, db, orders, { syntheticRoad = false, date = null } = {}) {
   const barnPoint = await homeBasePoint(db);
   if (!barnPoint) return null;
   const road = await computeTravelMatrix(env, db,
-    [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))],
-    { mode: 'ROAD_NETWORK', syntheticRoad });
-  return road && road.ok && road.matrix ? road.matrix : null;
+    [barnPoint, ...orders.map(orderMatrixPoint)],
+    { mode: 'ROAD_NETWORK', syntheticRoad, screen: 'day', date });
+  /* Past the month's road budget: what is on file plus estimates, labelled ESTIMATED (maps-cost-1). */
+  return road && road.ok && road.matrix ? road.matrix : (road && road.fallback_matrix) || null;
 }
 
 /**
@@ -331,7 +332,7 @@ export async function dayWorld(db, env, date, { syntheticRoad = false } = {}) {
   const inputs = await loadInputs(db, date);
   const { std, orders, planDrivers, trucks } = inputs;
   const judgements = await judgeOrders(db, orders, date, commitmentInterval);
-  const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad });
+  const matrix = await dayTravelMatrix(env, db, orders, { syntheticRoad, date });
   let pins = pinsForOrders(await loadRoutePins(db, date), orders.map((o) => o.id));
   /* THE CANONICAL TRUCK CAPACITY IS THE PLANNING AUTHORITY (owner decision,
      2026-09-12). The optimizer does the load math from each delivery's demand

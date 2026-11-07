@@ -54,7 +54,7 @@
 
 import {
   interpretGeocodeResponse, interpretMatrixElement, addressKey, matrixKeyFor,
-  departureBucket, cachedGeocode, storeGeocode, buildRealMatrix, cachedMatrixLeg
+  departureBucket, cachedGeocode, storeGeocode, buildRealMatrix, cachedMatrixLeg, gpsPoint
 } from './geo-provider.mjs';
 import { newId, nowIso } from './db.mjs';
 
@@ -169,20 +169,23 @@ export function bucketForMode(mode, departAt) {
   return m.timeDependent ? departureBucket(departAt || Date.now()) : 'ROAD';
 }
 
-export function buildMatrixRequest(points, { departAt, mode = 'ROAD_NETWORK' } = {}) {
+function asWaypoint(p) {
+  if (p.place_id) return { waypoint: { placeId: p.place_id } };
+  if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
+    return { waypoint: { location: { latLng: { latitude: p.latitude, longitude: p.longitude } } } };
+  }
+  /* Same precedence as matrixKeyFor, so what we send and what we cache under
+     can never disagree about which stop this is. */
+  return { waypoint: { address: String(p.address || '') } };
+}
+
+/* ONE RECTANGLE: these origins to these destinations (maps-cost-1). Google bills origins x
+   destinations, so a request is shaped to exactly the legs that are missing. */
+export function buildRectRequest(origins, destinations, { departAt, mode = 'ROAD_NETWORK' } = {}) {
   const m = ROAD_MODES[mode] || ROAD_MODES.ROAD_NETWORK;
-  const asWaypoint = (p) => {
-    if (p.place_id) return { waypoint: { placeId: p.place_id } };
-    if (typeof p.latitude === 'number' && typeof p.longitude === 'number') {
-      return { waypoint: { location: { latLng: { latitude: p.latitude, longitude: p.longitude } } } };
-    }
-    /* Same precedence as matrixKeyFor, so what we send and what we cache under
-       can never disagree about which stop this is. */
-    return { waypoint: { address: String(p.address || '') } };
-  };
   return {
-    origins: points.map(asWaypoint),
-    destinations: points.map(asWaypoint),
+    origins: origins.map(asWaypoint),
+    destinations: destinations.map(asWaypoint),
     travelMode: 'DRIVE',
     routingPreference: m.routingPreference,
     /* A departure time is only meaningful — and only worth being billed for —
@@ -191,9 +194,27 @@ export function buildMatrixRequest(points, { departAt, mode = 'ROAD_NETWORK' } =
   };
 }
 
-/* Every leg already on file for this point set, unexpired. Returned so a plan
-   that has not changed never spends a second call: the cheapest Google request
-   is the one nobody makes. */
+export function buildMatrixRequest(points, opts = {}) {
+  return buildRectRequest(points, points, opts);
+}
+
+/* ONE PLACE, ONE KEY (maps-cost-1). The plan asked for a customer by the TYPED ADDRESS and the
+   rolling repair asked for the same house by its map pin, so the two never shared a cached leg and
+   every mid-day repair bought again what the morning plan had bought. Every caller now names a
+   customer the same way: the typed address (what the cache already holds from every plan since
+   September), and the pin only when there is no address at all. A truck is gpsPoint (a ~100 m
+   cell, origin only). The barn is homeBasePoint() itself, never rebuilt field by field. */
+export { gpsPoint };
+export function orderMatrixPoint(o) {
+  const address = String((o && o.address) || '').trim();
+  if (address) return { address };
+  const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  const lat = num(o && o.geocode_lat), lng = num(o && o.geocode_lng);
+  /* (0, 0) is a NULL read as a number, not a house (rolling-reload-time-1). */
+  if (lat !== null && lng !== null && !(lat === 0 && lng === 0)) return { latitude: lat, longitude: lng };
+  return { address: '' };
+}
+
 /* ONE READ FOR THE WHOLE MATRIX (plan-cpu-1). This read every leg with its own awaited query: 182 D1 round
    trips for production's 10/25 (13 customers and the barn) on every open of the plan. The same rows, with the
    same unexpired rule cachedMatrixLeg applies, come back in one query; a day with more distinct points than one
@@ -217,21 +238,38 @@ async function cachedLegsAtOnce(db, keys, bucket, provider) {
   return byPair;
 }
 
+const pairKey = (o, d) => o + '\u0000' + d;
+
+/* Every leg on file between these distinct keys, unexpired, whatever its status: an UNROUTABLE
+   answer is an answer HSF already paid for, and asking again within its expiry buys it again.
+   `wanted` is the key pairs to look up when the one-query read cannot be used. */
+async function knownLegs(db, keyPoints, keys, wanted, bucket, provider) {
+  const byPair = await cachedLegsAtOnce(db, keys, bucket, provider);
+  if (byPair) return byPair;
+  const out = new Map();
+  for (const [a, b] of wanted) {
+    const row = await cachedMatrixLeg(db, { origin: keyPoints[a], dest: keyPoints[b], bucket, provider });
+    if (row) out.set(pairKey(keys[a], keys[b]), row);
+  }
+  return out;
+}
+
+/* Every leg already on file for this point set, unexpired. Returned so a plan
+   that has not changed never spends a second call: the cheapest Google request
+   is the one nobody makes. */
 export async function cachedMatrixFor(db, points, bucket, provider = 'GOOGLE') {
   const keys = points.map(matrixKeyFor);
   if (keys.some((k) => !k)) return { ok: false, reason: 'A point has no routable identity' };
-  const byPair = await cachedLegsAtOnce(db, keys, bucket, provider);
+  const wanted = [];
+  for (let i = 0; i < points.length; i++) for (let j = 0; j < points.length; j++) if (i !== j) wanted.push([i, j]);
+  const known = await knownLegs(db, points, keys, wanted, bucket, provider);
   const legs = [];
-  for (let i = 0; i < points.length; i++) {
-    for (let j = 0; j < points.length; j++) {
-      if (i === j) continue;
-      const row = byPair ? (byPair.get(keys[i] + '\u0000' + keys[j]) || null)
-        : await cachedMatrixLeg(db, { origin: points[i], dest: points[j], bucket, provider });
-      if (!row) return { ok: false, reason: 'Not every leg is cached' };
-      legs.push({ from: i, to: j, status: row.status || 'OK',
-                  duration_seconds: row.duration_seconds,
-                  distance_meters: row.distance_meters });
-    }
+  for (const [i, j] of wanted) {
+    const row = keys[i] === keys[j] ? { status: 'OK', duration_seconds: 0, distance_meters: 0 }
+      : known.get(pairKey(keys[i], keys[j]));
+    if (!row) return { ok: false, reason: 'Not every leg is cached' };
+    legs.push({ from: i, to: j, status: row.status || 'OK',
+                duration_seconds: row.duration_seconds, distance_meters: row.distance_meters });
   }
   return buildRealMatrix(legs, { count: points.length });
 }
@@ -243,12 +281,225 @@ export async function cachedMatrixFor(db, points, bucket, provider = 'GOOGLE') {
    mode, so genuinely different plans still go through. */
 const inFlight = new Map();
 
-export function matrixFingerprint(points, mode, bucket) {
-  return mode + '|' + bucket + '|' + points.map(matrixKeyFor).join('>');
+export function matrixFingerprint(points, mode, bucket, originsOnly = null) {
+  return mode + '|' + bucket + '|' + points.map(matrixKeyFor).join('>') +
+    (originsOnly && originsOnly.size ? '|o:' + [...originsOnly].sort((a, b) => a - b).join(',') : '');
 }
 
+/* ---------------------------------------------------------------------------
+   WHAT THE MATRIX COSTS, MEASURED (maps-cost-1, 2026-11-07)
+   ---------------------------------------------------------------------------
+   Google's $25 budget alert hit 100% on 11/6. Almost all of it was Compute Route Matrix
+   Essentials: 10,000 free elements a month, then $5 per 1,000. Every request is written to
+   travel_matrix_usage with the screen that asked, how many legs it needed, how many came from the
+   cache and how many elements Google billed. NO ADDRESSES: a usage log is not a list of where
+   customers live.
+
+   THE CEILING. Like route-geometry's: past this many billed elements in a calendar month (UTC),
+   HSF stops buying and plans from what it already has (roads on file first, then the estimate),
+   says so on the plan, and never breaks the plan. 40,000 (maps analysis 11/7): with 8-9 weekend
+   delivery days a month, November and December use about 13,000-25,000 elements even after this
+   fix, and a cap near the $25 budget would trip mid-December and plan arrival windows from flat
+   12-15 minute guesses. 40,000 is about $150 in the worst month; it exists to stop a loop, not to
+   ration ordinary planning. HSF_MATRIX_MONTHLY_ELEMENTS overrides it (a number, no code deploy).
+   The meter only knows what it has recorded: the month it ships, Google's own count is higher
+   than this table's. */
+export const MATRIX_MONTHLY_ELEMENT_CEILING = 40000;
+
+export function matrixCeiling(env) {
+  const v = Number(env && env.HSF_MATRIX_MONTHLY_ELEMENTS);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : MATRIX_MONTHLY_ELEMENT_CEILING;
+}
+
+function monthStartIso(now = new Date()) {
+  const m = new Date(now); m.setUTCDate(1); m.setUTCHours(0, 0, 0, 0);
+  return m.toISOString();
+}
+
+export async function matrixElementsThisMonth(db, now = new Date()) {
+  try {
+    const row = await db.prepare(
+      `SELECT COALESCE(SUM(elements_billed), 0) AS n FROM travel_matrix_usage WHERE created_at >= ?`
+    ).bind(monthStartIso(now)).first();
+    return row ? Number(row.n) || 0 : 0;
+  } catch { return 0; }
+}
+
+async function recordMatrixUsage(db, u) {
+  try {
+    await db.prepare(
+      `INSERT INTO travel_matrix_usage
+         (id, screen, delivery_date, outcome, points, elements_needed, elements_cached,
+          elements_billed, requests_made, http_status, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(newId('mxu'), String(u.screen || 'unknown').slice(0, 40), u.date || null, u.outcome,
+           u.points || 0, u.needed || 0, u.cached || 0, u.billed || 0, u.requests || 0,
+           u.http || null, u.note ? String(u.note).slice(0, 200) : null, nowIso()).run();
+  } catch { /* the meter must never break a plan */ }
+}
+
+/** What the travel matrix has cost since `sinceIso`, by screen and outcome. */
+export async function matrixUsage(db, sinceIso = monthStartIso(), env = null) {
+  const { results = [] } = await db.prepare(
+    `SELECT screen, outcome, COUNT(*) AS calls, SUM(elements_billed) AS billed,
+            SUM(elements_needed) AS needed, SUM(elements_cached) AS cached, SUM(requests_made) AS requests
+       FROM travel_matrix_usage WHERE created_at >= ? GROUP BY screen, outcome`
+  ).bind(sinceIso).all().catch(() => ({ results: [] }));
+  const by_screen = {};
+  let billed = 0, needed = 0, cached = 0, calls = 0;
+  for (const r of results) {
+    const s = by_screen[r.screen] || (by_screen[r.screen] = { calls: 0, elements_billed: 0, outcomes: {} });
+    s.calls += Number(r.calls || 0);
+    s.elements_billed += Number(r.billed || 0);
+    s.outcomes[r.outcome] = Number(r.calls || 0);
+    billed += Number(r.billed || 0); needed += Number(r.needed || 0);
+    cached += Number(r.cached || 0); calls += Number(r.calls || 0);
+  }
+  const ceiling = matrixCeiling(env);
+  return {
+    since: sinceIso, calls, elements_billed: billed, elements_needed: needed, elements_cached: cached,
+    cache_share: needed ? Math.round((cached / needed) * 100) : null,
+    ceiling, over_ceiling: billed >= ceiling,
+    /* Google's own price, so the figure is dollars and not a unit nobody reads. */
+    estimated_dollars: Math.round(Math.max(0, billed - 10000) * 5) / 1000,
+    by_screen
+  };
+}
+
+/* ---------------------------------------------------------------------------
+   WHICH LEGS TO BUY
+   ---------------------------------------------------------------------------
+   Before maps-cost-1 one missing leg bought the whole N x N grid again: a new order on a
+   seventeen-stop Saturday was 324 elements to learn 34 legs. Now the missing legs are grouped by
+   origin (every origin whose missing destinations are the same set shares one request), so a new
+   point is two rectangles, the new point to everybody and everybody to the new point, and a
+   refreshed leg is one element. A few groups are merged when there would be more than
+   MAX_MATRIX_REQUESTS, choosing the merge that adds the fewest elements. Each request then fits
+   Google's own limits: 625 elements, and 50 origins plus destinations given as addresses. */
+const MAX_MATRIX_REQUESTS = 8;
+export const MAX_REQUEST_WAYPOINTS = 50;
+
+export function planMatrixPurchase(missing) {
+  const want = new Set(missing.map(([o, d]) => o + ',' + d));
+  const rows = new Map();                      /* origin -> Set(dest) */
+  for (const [o, d] of missing) {
+    if (!rows.has(o)) rows.set(o, new Set());
+    rows.get(o).add(d);
+  }
+  const byDests = new Map();
+  for (const [o, ds] of rows) {
+    const dests = [...ds].sort((a, b) => a - b);
+    const k = dests.join(',');
+    if (!byDests.has(k)) byDests.set(k, { origins: [], dests });
+    byDests.get(k).origins.push(o);
+  }
+  let groups = [...byDests.values()];
+  const cost = (g) => g.origins.length * g.dests.length;
+  /* What a rectangle would buy that nobody needs. A point to itself is billed and worthless, but
+     one request for a fresh day (every leg missing) beats one request per stop, so a merge that
+     wastes only the diagonal is always taken; that is the old N x N for a day with nothing on file. */
+  const waste = (origins, dests) => {
+    let w = 0;
+    for (const o of origins) for (const d of dests) if (o !== d && !want.has(o + ',' + d)) w++;
+    return w;
+  };
+  const union = (a, b) => ({
+    origins: [...new Set([...a.origins, ...b.origins])].sort((x, y) => x - y),
+    dests: [...new Set([...a.dests, ...b.dests])].sort((x, y) => x - y)
+  });
+  for (let merged = true; merged && groups.length > 1;) {
+    merged = false;
+    for (let a = 0; a < groups.length && !merged; a++) {
+      for (let b = a + 1; b < groups.length && !merged; b++) {
+        const u = union(groups[a], groups[b]);
+        if (waste(u.origins, u.dests) === 0) {
+          groups = groups.filter((_, i) => i !== a && i !== b).concat([u]);
+          merged = true;
+        }
+      }
+    }
+  }
+  while (groups.length > MAX_MATRIX_REQUESTS) {
+    let best = null;
+    for (let a = 0; a < groups.length; a++) {
+      for (let b = a + 1; b < groups.length; b++) {
+        const u = union(groups[a], groups[b]);
+        const extra = cost(u) - cost(groups[a]) - cost(groups[b]);
+        if (!best || extra < best.extra) best = { a, b, extra, merged: u };
+      }
+    }
+    groups = groups.filter((_, i) => i !== best.a && i !== best.b).concat([best.merged]);
+  }
+  /* Google's limits per request. */
+  const out = [];
+  for (const g of groups) {
+    const destChunk = Math.min(g.dests.length, Math.floor(MAX_REQUEST_WAYPOINTS / 2));
+    for (let di = 0; di < g.dests.length; di += destChunk) {
+      const dests = g.dests.slice(di, di + destChunk);
+      const originChunk = Math.max(1, Math.min(Math.floor(MAX_MATRIX_ELEMENTS / dests.length),
+        MAX_REQUEST_WAYPOINTS - dests.length));
+      for (let oi = 0; oi < g.origins.length; oi += originChunk) {
+        out.push({ origins: g.origins.slice(oi, oi + originChunk), dests });
+      }
+    }
+  }
+  return out;
+}
+
+/* A MATRIX FROM WHAT HSF ALREADY HAS, labelled ESTIMATED (maps-cost-1). Used only past the monthly
+   ceiling: a leg on file is real road time, a leg whose reverse is on file uses that, and anything
+   else is the estimator's own flat guess (15 minutes to or from the barn at index 0, 12 between
+   stops; adapter.mjs estimateMatrix). It never claims to be road data, so the plan says CAPACITY
+   DRAFT and asks for the stop order to be read, as it does when Google is down. */
+function cachedOrEstimatedMatrix(count, legAt) {
+  let real = 0, estimated = 0;
+  const mins = [], miles = [];
+  for (let i = 0; i < count; i++) {
+    mins.push(new Array(count).fill(0)); miles.push(new Array(count).fill(0));
+    for (let j = 0; j < count; j++) {
+      if (i === j) continue;
+      const row = legAt(i, j) || legAt(j, i);
+      if (row) {
+        real++;
+        mins[i][j] = row.duration_seconds / 60;
+        miles[i][j] = row.distance_meters !== null && row.distance_meters !== undefined
+          ? row.distance_meters / 1609.344 : mins[i][j] / 2.2;
+      } else {
+        estimated++;
+        mins[i][j] = (i === 0 || j === 0) ? 15 : 12;
+        miles[i][j] = mins[i][j] * (34 / 60);
+      }
+    }
+  }
+  return {
+    size: count, providerName: 'cached road data and estimates', trafficAware: false,
+    buckets: [8 * 60], degraded: true, basis: 'ESTIMATED',
+    legs_from_cache: real, legs_estimated: estimated,
+    minutes: (a, b) => (a === b ? 0 : mins[a][b]),
+    miles: (a, b) => (a === b ? 0 : miles[a][b]),
+    peakSpread: () => 1.0
+  };
+}
+
+function nextMonthWords(now = new Date()) {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  return d.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }) + ' 1';
+}
+
+/**
+ * The road matrix for `points`, buying only what is not already on file.
+ *
+ * opts:
+ *   mode, departAt, force, fetchImpl, syntheticRoad   as before
+ *   originsOnly  indices of points that are only ever STARTS (a truck's position): no leg into one
+ *                is needed or bought, and the matrix answers null for it
+ *   screen       who asked, for the meter ('plan', 'rolling', 'rolling-auto', 'distance', ...)
+ *   date         the delivery date, for the meter
+ */
 export async function computeTravelMatrix(env, db, points, opts = {}) {
   const { departAt, fetchImpl, mode = 'ROAD_NETWORK', force = false } = opts;
+  const screen = opts.screen || 'unknown';
+  const date = opts.date || null;
   /* A ROAD-AWARE DAY, WITHOUT GOOGLE, FOR TESTS ONLY (5.0H.48).
    *
    * Visual review was silently only ever exercising the DEGRADED path. A local
@@ -290,89 +541,186 @@ export async function computeTravelMatrix(env, db, points, opts = {}) {
         reason: 'At least one stop has no verified location yet, so no real matrix can be built.' };
     }
   }
+  const n = points.length;
+  const originsOnly = new Set((Array.isArray(opts.originsOnly) ? opts.originsOnly : [])
+    .map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < n));
+  const needs = (i, j) => i !== j && !originsOnly.has(j);
 
   /* A CEILING BEFORE A BILL. Google refuses more than 625 elements anyway; the
      point of checking first is that HSF finds out from its own code, for free,
      instead of from a rejected paid request. 625 elements is a 24-point day —
-     comfortably past anything HSF has ever run. */
-  const elementCount = points.length * points.length;
+     comfortably past anything HSF has ever run. (A truck is only an origin, so its
+     column does not count.) */
+  const elementCount = n * (n - originsOnly.size);
   if (elementCount > MAX_MATRIX_ELEMENTS) {
     return { ok: false, status: 'TOO_LARGE', called_provider: false, elements: elementCount,
-      reason: 'That day has ' + points.length + ' stops (' + elementCount + ' elements), past the ' +
+      reason: 'That day has ' + n + ' stops (' + elementCount + ' elements), past the ' +
         MAX_MATRIX_ELEMENTS + ' Google allows in one request. Split the day.' };
   }
 
   const bucket = bucketForMode(mode, departAt);
-  const fingerprint = matrixFingerprint(points, mode, bucket);
+  const fingerprint = matrixFingerprint(points, mode, bucket, originsOnly);
+
+  /* ONE KEY, ONE PLACE. Two stops at one address (a Senior's three deliveries) are one place:
+     their legs are bought once and the leg between them is zero. */
+  const keys = points.map(matrixKeyFor);
+  const keyIds = [], keyPoints = [], idOfKey = new Map();
+  points.forEach((p, i) => {
+    if (!idOfKey.has(keys[i])) { idOfKey.set(keys[i], keyPoints.length); keyPoints.push(p); }
+    keyIds.push(idOfKey.get(keys[i]));
+  });
+  const distinctKeys = keyPoints.map(matrixKeyFor);
+  /* The distinct key pairs these points need. */
+  const wantedPairs = new Map();
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    if (!needs(i, j) || keyIds[i] === keyIds[j]) continue;
+    wantedPairs.set(keyIds[i] + ',' + keyIds[j], [keyIds[i], keyIds[j]]);
+  }
+  const wanted = [...wantedPairs.values()];
 
   /* THE CHEAPEST REQUEST IS THE ONE NOBODY MAKES.
 
      Identical inputs must not produce a second call. Re-planning a Saturday
      because a customer's phone number changed is normal and must be free; the
      roads between the same houses have not moved. */
-  if (!force) {
-    const cached = await cachedMatrixFor(db, points, bucket, 'GOOGLE');
-    if (cached && cached.ok) {
-      return { ok: true, status: 'OK', called_provider: false, from_cache: true,
-               basis: 'REAL_ROAD_DATA', matrix: cached.matrix, bucket, mode,
-               elements: elementCount, fingerprint };
+  const known = force ? new Map() : await knownLegs(db, keyPoints, distinctKeys, wanted, bucket, 'GOOGLE');
+  const rowFor = (a, b) => known.get(pairKey(distinctKeys[a], distinctKeys[b])) || null;
+  const missing = wanted.filter(([a, b]) => !rowFor(a, b));
+  const cachedCount = wanted.length - missing.length;
+
+  const assemble = () => {
+    const legs = [];
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      if (!needs(i, j)) continue;
+      if (keyIds[i] === keyIds[j]) { legs.push({ from: i, to: j, status: 'OK', duration_seconds: 0, distance_meters: 0 }); continue; }
+      const row = rowFor(keyIds[i], keyIds[j]);
+      if (row) legs.push({ from: i, to: j, status: row.status || 'OK',
+        duration_seconds: row.duration_seconds, distance_meters: row.distance_meters });
     }
-    if (inFlight.has(fingerprint)) return inFlight.get(fingerprint);
+    return buildRealMatrix(legs, { count: n, needs: originsOnly.size ? needs : null });
+  };
+  const unroutable = () => wanted.filter(([a, b]) => { const r = rowFor(a, b); return r && r.status && r.status !== 'OK'; })
+    .length;
+
+  if (!missing.length) {
+    const built = assemble();
+    await recordMatrixUsage(db, { screen, date, outcome: built.ok ? 'CACHE_HIT' : 'CACHE_UNROUTABLE',
+      points: n, needed: wanted.length, cached: cachedCount });
+    if (built.ok) {
+      return { ok: true, status: 'OK', called_provider: false, from_cache: true,
+               basis: 'REAL_ROAD_DATA', matrix: built.matrix, bucket, mode,
+               elements: elementCount, elements_needed: wanted.length, elements_billed: 0, fingerprint };
+    }
+    /* Every leg is on file and some of them are Google saying "no road". Asking again within
+       that answer's expiry buys the same answer. */
+    return { ok: false, status: 'INCOMPLETE', called_provider: false, have: built.have, needed: built.needed,
+      unroutable_legs: unroutable(), reason: 'Google found no road for ' + unroutable() + ' of the legs this day needs.',
+      falls_back_to: 'ESTIMATED' };
   }
+  if (!force && inFlight.has(fingerprint)) return inFlight.get(fingerprint);
 
   const run = (async () => {
-  const doFetch = fetchImpl || fetch;
+    const requests = planMatrixPurchase(missing);
+    const toBuy = requests.reduce((s, r) => s + r.origins.length * r.dests.length, 0);
 
-  let elements = null;
-  try {
-    const res = await doFetch(MATRIX_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': env.HSF_MAPS_API_KEY,
-        'X-Goog-FieldMask': 'originIndex,destinationIndex,duration,distanceMeters,condition'
-      },
-      body: JSON.stringify(buildMatrixRequest(points, { departAt, mode }))
-    });
-    /* Only an explicit failure is a failure: a stubbed fetch in a test has no
-       `ok`, and treating "absent" as "failed" would make every injected
-       provider look like an outage. */
-    if (res && res.ok === false) {
-      /* A 4xx/5xx is not road data. Say which, and fall back honestly. */
-      let detail = '';
-      try { detail = (await res.text()).slice(0, 200); } catch { detail = ''; }
-      return { ok: false, status: 'ERROR', called_provider: true, http_status: res.status,
-        reason: 'Google answered ' + res.status + '. ' + detail, falls_back_to: 'ESTIMATED' };
+    /* PAST THE MONTH'S CEILING: plan from what HSF already has, and say so. */
+    const ceiling = matrixCeiling(env);
+    const spent = await matrixElementsThisMonth(db);
+    if (spent + toBuy > ceiling) {
+      const note = 'HSF has used this month’s road-data budget (' + spent.toLocaleString('en-US') + ' of ' +
+        ceiling.toLocaleString('en-US') + ' road lookups), so drive times to anything new are estimates; ' +
+        'roads already looked up are still used. Read the stop order before sending. The budget starts again ' +
+        nextMonthWords() + '.';
+      await recordMatrixUsage(db, { screen, date, outcome: 'CEILING', points: n, needed: wanted.length,
+        cached: cachedCount, note: 'would have bought ' + toBuy });
+      const fallback = cachedOrEstimatedMatrix(n, (i, j) => {
+        if (keyIds[i] === keyIds[j]) return { status: 'OK', duration_seconds: 0, distance_meters: 0 };
+        const r = rowFor(keyIds[i], keyIds[j]);
+        return r && (r.status || 'OK') === 'OK' ? r : null;
+      });
+      return { ok: false, status: 'BUDGET_CEILING', called_provider: false, reason: note, note,
+               spent, ceiling, would_buy: toBuy, elements_needed: wanted.length,
+               fallback_matrix: fallback, falls_back_to: 'ESTIMATED' };
     }
-    elements = await res.json();
-  } catch (err) {
-    return { ok: false, status: 'ERROR', called_provider: true,
-      reason: 'The travel-time service could not be reached: ' + String((err && err.message) || err),
-      falls_back_to: 'ESTIMATED' };
-  }
 
-  const legs = [];
-  for (const el of (Array.isArray(elements) ? elements : [])) {
-    const from = Number(el.originIndex), to = Number(el.destinationIndex);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || from === to) continue;
-    const parsed = interpretMatrixElement(el);
-    legs.push({ from, to, ...parsed });
-  }
+    const doFetch = fetchImpl || fetch;
+    let billed = 0, httpStatus = null, failedRequests = 0, lastReason = '';
+    const fresh = [];                            /* { a, b, status, duration_seconds, distance_meters } */
+    await Promise.all(requests.map(async (rq) => {
+      let elements = null;
+      try {
+        const res = await doFetch(MATRIX_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': env.HSF_MAPS_API_KEY,
+            'X-Goog-FieldMask': 'originIndex,destinationIndex,duration,distanceMeters,condition'
+          },
+          body: JSON.stringify(buildRectRequest(rq.origins.map((k) => keyPoints[k]),
+            rq.dests.map((k) => keyPoints[k]), { departAt, mode }))
+        });
+        /* Only an explicit failure is a failure: a stubbed fetch in a test has no
+           `ok`, and treating "absent" as "failed" would make every injected
+           provider look like an outage. */
+        if (res && res.ok === false) {
+          /* A 4xx/5xx is not road data. Say which, and fall back honestly. */
+          let detail = '';
+          try { detail = (await res.text()).slice(0, 200); } catch { detail = ''; }
+          failedRequests++; httpStatus = res.status;
+          lastReason = 'Google answered ' + res.status + '. ' + detail;
+          return;
+        }
+        elements = await res.json();
+      } catch (err) {
+        failedRequests++;
+        lastReason = 'The travel-time service could not be reached: ' + String((err && err.message) || err);
+        return;
+      }
+      /* Google bills a request it answered, element by element. */
+      billed += rq.origins.length * rq.dests.length;
+      for (const el of (Array.isArray(elements) ? elements : [])) {
+        const oi = Number(el.originIndex), di = Number(el.destinationIndex);
+        if (!Number.isInteger(oi) || !Number.isInteger(di)) continue;
+        const a = rq.origins[oi], b = rq.dests[di];
+        if (a === undefined || b === undefined || a === b) continue;
+        fresh.push({ a, b, ...interpretMatrixElement(el) });
+      }
+    }));
 
-  /* HALF REAL IS WORSE THAN ESTIMATED. A matrix with some real legs and some
-     guessed ones produces a plan that looks road-aware and is not — which is
-     precisely the failure the CAPACITY DRAFT labelling exists to prevent. */
-  const built = buildRealMatrix(legs, { count: points.length });
-  if (!built.ok) {
+    /* PARTIAL ANSWERS ARE KEPT (maps-cost-1). Every good leg Google sold is cached and every
+       "no road" is recorded, whatever else in the answer failed: discarding a paid answer because
+       one house was unroutable bought the whole grid again on the next plan, and the next. The
+       plan itself still fails closed below. */
+    await persistLegs(db, fresh, keyPoints, bucket);
+    for (const f of fresh) {
+      if (f.status === 'OK' || f.status === 'UNROUTABLE') {
+        known.set(pairKey(distinctKeys[f.a], distinctKeys[f.b]), { status: f.status,
+          duration_seconds: f.duration_seconds, distance_meters: f.distance_meters ?? null });
+      }
+    }
+
+    /* HALF REAL IS WORSE THAN ESTIMATED. A matrix with some real legs and some
+       guessed ones produces a plan that looks road-aware and is not — which is
+       precisely the failure the CAPACITY DRAFT labelling exists to prevent. */
+    const built = assemble();
+    const outcome = built.ok ? 'FETCHED' : (fresh.length ? 'PARTIAL' : 'FAILED');
+    await recordMatrixUsage(db, { screen, date, outcome, points: n, needed: wanted.length, cached: cachedCount,
+      billed, requests: requests.length, http: httpStatus,
+      note: failedRequests ? failedRequests + ' of ' + requests.length + ' requests failed' : null });
+    if (built.ok) {
+      return { ok: true, status: 'OK', called_provider: true, from_cache: false, basis: 'REAL_ROAD_DATA',
+               matrix: built.matrix, bucket, mode, elements: elementCount, elements_needed: wanted.length,
+               elements_cached: cachedCount, elements_billed: billed, requests: requests.length, fingerprint,
+               sku: (ROAD_MODES[mode] || ROAD_MODES.ROAD_NETWORK).sku };
+    }
+    if (!fresh.length && failedRequests) {
+      return { ok: false, status: 'ERROR', called_provider: true, http_status: httpStatus,
+        reason: lastReason, falls_back_to: 'ESTIMATED', elements_billed: billed };
+    }
     return { ok: false, status: 'INCOMPLETE', called_provider: true,
-      have: built.have, needed: built.needed, reason: built.reason,
+      have: built.have, needed: built.needed, reason: built.reason, unroutable_legs: unroutable(),
+      kept_legs: fresh.filter((f) => f.status === 'OK').length, elements_billed: billed,
       falls_back_to: 'ESTIMATED' };
-  }
-
-  await persistLegs(db, legs, points, bucket);
-  return { ok: true, status: 'OK', called_provider: true, basis: 'REAL_ROAD_DATA',
-           matrix: built.matrix, bucket, mode, elements: elementCount, fingerprint,
-           sku: (ROAD_MODES[mode] || ROAD_MODES.ROAD_NETWORK).sku };
   })();
 
   inFlight.set(fingerprint, run);
@@ -391,25 +739,51 @@ export async function computeTravelMatrix(env, db, points, opts = {}) {
    not changed, and HSF replans weekly, so almost every Saturday is served from
    cache and almost none of them are billable. */
 export const GOOGLE_CONTENT_TTL_DAYS = 30;
+/* A truck's position (gps: keys) is kept a day: it is where a person was, and nothing after the
+   day it was driven needs it. "No road" is kept a day too, so a fixed address or a Google hiccup
+   is asked again tomorrow, not in a month. */
+export const GPS_CONTENT_TTL_HOURS = 24;
+export const UNROUTABLE_TTL_HOURS = 24;
 
-async function persistLegs(db, legs, points, bucket) {
+/* REFRESHED, NOT IGNORED (maps-cost-1). This was ON CONFLICT DO NOTHING: a leg past its thirty
+   days stopped being served (correctly) and the new answer bought for it was thrown away at the
+   unique index, so the leg stayed expired and every plan of every day that used it bought the
+   grid again. Saturday 11/7 cost about $50-80 this way. The conflict now writes the new answer
+   and its new expiry. */
+async function persistLegs(db, legs, keyPoints, bucket) {
   const ts = nowIso();
-  const expires = new Date(Date.now() + GOOGLE_CONTENT_TTL_DAYS * 86400000).toISOString();
+  const now = Date.now();
   const statements = [];
+  let gps = false;
   for (const leg of legs) {
-    if (leg.status !== 'OK') continue;
-    const o = matrixKeyFor(points[leg.from]), d = matrixKeyFor(points[leg.to]);
+    if (leg.status !== 'OK' && leg.status !== 'UNROUTABLE') continue;
+    const o = matrixKeyFor(keyPoints[leg.a]), d = matrixKeyFor(keyPoints[leg.b]);
     if (!o || !d) continue;
+    const isGps = o.startsWith('gps:') || d.startsWith('gps:');
+    gps = gps || isGps;
+    const ttlMs = leg.status !== 'OK' ? UNROUTABLE_TTL_HOURS * 3600000
+      : isGps ? GPS_CONTENT_TTL_HOURS * 3600000 : GOOGLE_CONTENT_TTL_DAYS * 86400000;
+    const ok = leg.status === 'OK';
     statements.push(db.prepare(
       `INSERT INTO travel_matrix_cache
          (id, origin_key, dest_key, departure_bucket, provider, duration_seconds,
-          distance_meters, status, created_at,
-          expires_at)
-       VALUES (?, ?, ?, ?, 'GOOGLE', ?, ?, 'OK', ?, ?)
-       ON CONFLICT DO NOTHING`
-    ).bind(newId('mtx'), o, d, bucket, leg.duration_seconds, leg.distance_meters ?? null, ts, expires));
+          distance_meters, created_at, expires_at, status)
+       VALUES (?, ?, ?, ?, 'GOOGLE', ?, ?, ?, ?, ?)
+       ON CONFLICT (origin_key, dest_key, departure_bucket, provider) DO UPDATE SET
+         duration_seconds = excluded.duration_seconds, distance_meters = excluded.distance_meters,
+         status = excluded.status, created_at = excluded.created_at, expires_at = excluded.expires_at`
+    ).bind(newId('mtx'), o, d, bucket, ok ? leg.duration_seconds : null,
+           ok ? (leg.distance_meters ?? null) : null, ts, new Date(now + ttlMs).toISOString(), leg.status));
   }
-  if (statements.length) await db.batch(statements);
+  /* Where trucks were, past its day, is not kept. */
+  if (gps) {
+    statements.push(db.prepare(
+      `DELETE FROM travel_matrix_cache WHERE origin_key LIKE 'gps:%' AND expires_at IS NOT NULL AND expires_at < ?`
+    ).bind(new Date(now).toISOString()));
+  }
+  if (statements.length) {
+    try { await db.batch(statements); } catch { /* a cache write never fails the answer it came with */ }
+  }
 }
 
 /* What the Operator sees about all of this — deliberately blunt. */

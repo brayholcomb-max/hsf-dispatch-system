@@ -55,8 +55,9 @@ import { switchesFor, onboardIsPromisable } from './truck-switch.mjs';
 import { onboardInventory, canServeFromOnboard } from './onboard-inventory.mjs';
 import { classifyWork } from './repair-plan.mjs';
 import { committedPlan } from './committed-plan.mjs';
+import { computeInputHash } from './day-commit.mjs';
 import { loadInputs } from './day-inputs.mjs';
-import { computeTravelMatrix } from './geo-adapter.mjs';
+import { computeTravelMatrix, orderMatrixPoint, gpsPoint } from './geo-adapter.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { commitmentInterval, finishLimit } from './commitments.mjs';
 import { planningCapacityOf } from './trucks.mjs';
@@ -96,7 +97,7 @@ function hhmm(mins) {
  * shape the approval accepts, plus everything a person needs to decide on it.
  */
 export async function rollingRepair(db, env, date, {
-  now = Date.now(), syntheticRoad = false, localTimeMinutes = null
+  now = Date.now(), syntheticRoad = false, localTimeMinutes = null, screen = 'rolling'
 } = {}) {
   const committed = await committedPlan(db, date);
   if (!committed) return null;
@@ -238,12 +239,22 @@ export async function rollingRepair(db, env, date, {
   const indexOfDriver = new Map();
   const indexOfOrder = new Map();
 
-  points.push(barn ? { address: barn.address, latitude: barn.lat, longitude: barn.lng }
-                   : { address: '' });
+  /* THE BARN IS homeBasePoint() ITSELF (maps-cost-1). This read `barn.lat` / `barn.lng`, which
+     homeBasePoint has never returned (it returns latitude / longitude), so the barn went to the
+     road provider as its typed address while the plan sent it as its pin: two cache keys for one
+     barn, and every barn leg the plan had bought was bought again here. */
+  points.push(barn || { address: '' });
+  /* A TRUCK IS AN ORIGIN ONLY, ON A ~100 M GRID (maps-cost-1). Only the rows OUT of a truck are
+     needed (nobody drives to a truck), and a truck that has not left its ~100 m cell is the same
+     point, so its rows are bought once while it is parked. */
+  const truckIdx = [];
   for (const [driverId, r] of routes) {
     if (!anchorUsable(r.anchor)) continue;
+    const at = gpsPoint(r.anchor.lat, r.anchor.lng);
+    if (!at) continue;
     indexOfDriver.set(driverId, points.length);
-    points.push({ latitude: r.anchor.lat, longitude: r.anchor.lng });
+    truckIdx.push(points.length);
+    points.push(at);
   }
   const needed = new Set();
   for (const r of routes.values()) for (const st of r.remaining) needed.add(st.order_id);
@@ -252,29 +263,29 @@ export async function rollingRepair(db, env, date, {
     const o = orderById.get(id);
     if (!o) continue;
     indexOfOrder.set(id, points.length);
-    /* A HOUSE NOBODY HAS GEOCODED IS AN ADDRESS, NOT (0, 0) (rolling-reload-time-1). The order row's
-       geocode_lat is NULL until somebody geocodes it, and Number(null) is 0, so every ungeocoded stop
-       was sent to the road provider as the same point off the coast of Africa. A coordinate outranks an
-       address in the matrix key, so that one new order with no geocode yet was enough to make the whole
-       matrix fail and the repair fall back to the flat estimate: fifteen minutes to the barn and twelve
-       between every pair of houses, which is what 10/17 showed. */
-    const coord = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
-    const lat = coord(o.geocode_lat), lng = coord(o.geocode_lng);
-    points.push({ address: o.address || '',
-      latitude: lat !== undefined && lng !== undefined ? lat : undefined,
-      longitude: lat !== undefined && lng !== undefined ? lng : undefined });
+    /* ONE PLACE, ONE KEY (maps-cost-1): a customer is named exactly as the plan names them, the
+       typed address (the pin only when there is none), so every stop-to-stop and barn leg the plan
+       already bought is read from the cache instead of bought again. A house nobody has geocoded is
+       still an address, never (0, 0) (rolling-reload-time-1): orderMatrixPoint says so. */
+    points.push(orderMatrixPoint(o));
   }
 
   /* TRAFFIC AT THE HOUR THIS WILL ACTUALLY BE DRIVEN. A midday repair costed
      with the morning's road times is the same class of error as planning from
      the barn — the cache is bucketed by departure hour precisely so that this
      can be asked for honestly. */
-  let matrix = null, roadBasis = 'ESTIMATED';
+  /* What is bought: the rows from each truck to the barn and to every stop still to come. The
+     stop-to-stop and barn legs come from the plan's cache; only one nobody has bought yet (a new
+     order) is bought, and only its own legs. Past the month's ceiling the repair is timed from what
+     is on file, labelled ESTIMATED (geo-adapter computeTravelMatrix). */
+  let matrix = null, roadBasis = 'ESTIMATED', roadNote = null;
   try {
     const road = await computeTravelMatrix(env, db, points, {
-      mode: 'ROAD_NETWORK', syntheticRoad, departAt: new Date(now).toISOString()
+      mode: 'ROAD_NETWORK', syntheticRoad, departAt: new Date(now).toISOString(),
+      originsOnly: truckIdx, screen, date
     });
     if (road && road.ok && road.matrix) { matrix = road.matrix; roadBasis = road.matrix.basis || 'ROAD'; }
+    else if (road && road.fallback_matrix) { matrix = road.fallback_matrix; roadBasis = 'ESTIMATED'; roadNote = road.note || null; }
   } catch { matrix = null; }
 
   /* Without road data the engine still runs; it simply says its numbers are
@@ -1016,6 +1027,8 @@ export async function rollingRepair(db, env, date, {
     assignments,
     now_minutes: nowMins,
     road_basis: roadBasis,
+    /* Set only when the month's road-data budget is used up (maps-cost-1). */
+    road_note: roadNote,
     anchors: [...anchors.entries()].map(([driver_id, a]) => ({ driver_id, ...a })),
     inventory: [...inventory.entries()].map(([driver_id, i]) => ({ driver_id, ...i })),
     summary: {
@@ -1060,4 +1073,85 @@ function hhmmToMins(v) {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(v || '').trim());
   if (!m) return null;
   return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/* THE AUTOMATIC REPAIR, AT MOST ONCE IN TEN MINUTES PER DAY WHILE ONLY THE TRUCKS MOVE (maps-cost-1, 2026-11-07).
+ *
+ * plan.js runs the rolling repair on every open of a sent day that has changed, to show "this day
+ * has changed, here is the recommended change". Every run asked the road from where each truck is
+ * now, and a moving truck is a new place every time, so a Saturday of opening the plan bought every
+ * truck's road over and over (the investigation of 11/7: most of that day's ~$50-80).
+ *
+ * Now the automatic answer is kept per day for ten minutes and reused while nothing but the trucks'
+ * positions has changed; a new send, an order change, a delivery or a barn event is a new question
+ * at once (automaticAnswerKey: a cancellation must never leave the screen showing spare wood beside
+ * a recommendation that still drives back to the barn). Only the
+ * automatic look is throttled: REVIEW REPAIR (?replan=1) always computes fresh. The drivers'
+ * positions and what is on their trucks are read fresh on every open (cheap, no Google), so the
+ * dots on the screen are never ten minutes old even when the recommendation is. Nothing about a
+ * driver's position is stored in rolling_auto_answers. */
+export const AUTOMATIC_REPAIR_EVERY_MS = 10 * 60 * 1000;
+/* A placement names the anchor it was costed from; the stored copy keeps what it says, not where. */
+const POSITION_KEYS = new Set(['lat', 'lng', 'latitude', 'longitude', 'accuracy_m']);
+
+/* WHAT THE STORED ANSWER WAS ABOUT. A real change (an order cancelled or added, a delivery made, a
+   load leaving the barn, a driver's hours, a new send) is a new question at once; only a truck moving
+   is absorbed by the ten minutes. The input hash already leaves trucks' road legs out (0119 /
+   day-commit.mjs), and the latest delivery and barn events cover what the hash does not read. */
+async function automaticAnswerKey(db, date, inputHash) {
+  const commit = await db.prepare(
+    `SELECT id FROM plan_commits WHERE delivery_date = ? AND status = 'COMMITTED'
+      ORDER BY created_at DESC LIMIT 1`).bind(date).first().catch(() => null);
+  const hash = inputHash !== undefined && inputHash !== null ? String(inputHash)
+    : await computeInputHash(db, date).then(String).catch(() => '');
+  const facts = await db.prepare(
+    `SELECT (SELECT COUNT(*) || '@' || COALESCE(MAX(e.server_received_at), '') FROM completion_events e
+               JOIN route_stops s ON s.id = e.route_stop_id JOIN routes r ON r.id = s.route_id
+              WHERE r.route_date = ?) AS done,
+            (SELECT COUNT(*) || '@' || COALESCE(MAX(created_at), '') FROM route_load_events
+              WHERE delivery_date = ?) AS loads`).bind(date, date).first().catch(() => null);
+  return [commit && commit.id ? String(commit.id) : '', hash,
+    facts ? String(facts.done || '') : '', facts ? String(facts.loads || '') : ''].join('|');
+}
+
+export async function automaticRollingRepair(db, env, date, { now = Date.now(), inputHash = null } = {}) {
+  const commitId = await automaticAnswerKey(db, date, inputHash);
+  let kept = null;
+  try {
+    kept = await db.prepare(
+      `SELECT commit_id, computed_at, answer_json FROM rolling_auto_answers WHERE delivery_date = ?`
+    ).bind(date).first();
+  } catch { kept = null; }
+  const keptAt = kept ? Date.parse(kept.computed_at) : NaN;
+  if (kept && String(kept.commit_id || '') === commitId && Number.isFinite(keptAt) &&
+      now >= keptAt && now - keptAt < AUTOMATIC_REPAIR_EVERY_MS) {
+    let answer = null;
+    try { answer = JSON.parse(kept.answer_json); } catch { answer = null; }
+    if (answer) {
+      const anchors = await driverAnchors(db, date, { now }).catch(() => null);
+      const inventory = await onboardInventory(db, date).catch(() => null);
+      return { ...answer,
+        anchors: anchors ? [...anchors.entries()].map(([driver_id, a]) => ({ driver_id, ...a })) : null,
+        inventory: inventory ? [...inventory.entries()].map(([driver_id, i]) => ({ driver_id, ...i })) : null,
+        throttled: true, checked_at: kept.computed_at };
+    }
+  }
+  const repaired = await rollingRepair(db, env, date, { now, screen: 'rolling-auto' });
+  const answer = repaired && Array.isArray(repaired.assignments) && repaired.assignments.length
+    ? { has_assignments: true, kind: repaired.kind || 'ROLLING', summary: repaired.summary,
+        road_basis: repaired.road_basis || null, road_note: repaired.road_note || null }
+    : { has_assignments: false };
+  const at = new Date(now).toISOString();
+  try {
+    await db.prepare(
+      `INSERT INTO rolling_auto_answers (delivery_date, commit_id, computed_at, answer_json)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (delivery_date) DO UPDATE SET commit_id = excluded.commit_id,
+         computed_at = excluded.computed_at, answer_json = excluded.answer_json`
+    ).bind(date, commitId, at, JSON.stringify(answer, (k, v) => (POSITION_KEYS.has(k) ? undefined : v))).run();
+  } catch { /* without 0119 the repair simply runs every time, as before */ }
+  return { ...answer,
+    anchors: repaired ? repaired.anchors || null : null,
+    inventory: repaired ? repaired.inventory || null : null,
+    throttled: false, checked_at: at };
 }

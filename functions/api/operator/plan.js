@@ -26,11 +26,11 @@ import { routeView } from '../../_lib/route-view.mjs';
 import { customerTotalInputs } from '../../_lib/customer-total.mjs';
 import { committedPlan, uncommittedOrders, repairSignals } from '../../_lib/committed-plan.mjs';
 import { repairPlan } from '../../_lib/repair-plan.mjs';
-import { rollingRepair } from '../../_lib/rolling-dispatch.mjs';
+import { rollingRepair, automaticRollingRepair } from '../../_lib/rolling-dispatch.mjs';
 import { respectBarnWood, barnWoodConstraints } from '../../_lib/route-repair-auto.mjs';
 import { reloadChoicesFor, planningShape } from '../../_lib/reload-points.mjs';
 import { loadInputs, dayTravelMatrix } from '../../_lib/day-inputs.mjs';
-import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
+import { computeTravelMatrix, orderMatrixPoint } from '../../_lib/geo-adapter.mjs';
 import { driverEvidence, rankDrivers } from '../../_lib/recommend.mjs';
 import { computeInputHash, preflight, buildCommit, assignmentsFingerprint, eligibleOrderIds }
   from '../../_lib/day-commit.mjs';
@@ -231,7 +231,8 @@ async function sentDayHasChanged(db, date) {
     ).bind(date).first();
     if (!commit || !commit.input_hash) return false;
     const now = await computeInputHash(db, date);
-    return String(now) !== String(commit.input_hash);
+    /* The hash itself when changed (truthy), so the automatic repair keys its answer on it (maps-cost-1). */
+    return String(now) !== String(commit.input_hash) ? String(now) : false;
   } catch {
     /* A day that cannot be checked is not declared changed. Offering a repair
        on the strength of a failed query would put a proposal in front of Harlan
@@ -250,14 +251,18 @@ async function sentDayHasChanged(db, date) {
  * needs to be able to open. */
 async function automaticChange(db, env, date) {
   try {
-    if (!(await sentDayHasChanged(db, date))) return {};
-    const repaired = await rollingRepair(db, env, date).catch(() => null);
-    if (!repaired || !repaired.assignments.length) return {};
+    const changedHash = await sentDayHasChanged(db, date);
+    if (!changedHash) return {};
+    /* At most once in ten minutes while only the trucks move (maps-cost-1): see automaticRollingRepair. */
+    const repaired = await automaticRollingRepair(db, env, date, { inputHash: changedHash }).catch(() => null);
+    if (!repaired || !repaired.has_assignments) return {};
     return {
       repair_summary: repaired.summary,
       repair_kind: repaired.kind || 'ROLLING',
       repair_was_automatic: true,
       repair_road_basis: repaired.road_basis || null,
+      repair_checked_at: repaired.checked_at || null,
+      ...(repaired.road_note ? { repair_road_note: repaired.road_note } : {}),
       driver_anchors: repaired.anchors || null,
       onboard_inventory: repaired.inventory || null
     };
@@ -1020,14 +1025,14 @@ export const onRequestGet = handler(async (context) => {
   const reloadChoices = await reloadChoicesFor(db, date);
   const reloadShape = planningShape(reloadChoices, orders.length + 1);
   const travelPoints = barnPoint
-    ? [barnPoint, ...orders.map((o) => ({ address: o.address || '' })),
+    ? [barnPoint, ...orders.map(orderMatrixPoint),
        ...reloadShape.points.map((p) => (
          typeof p.latitude === 'number' && typeof p.longitude === 'number'
            ? { latitude: p.latitude, longitude: p.longitude,
                ...(p.place_id ? { place_id: p.place_id } : {}) }
            : { address: p.address || '' }))]
     : null;
-  let matrix = null, travelNote = 'no home base on file';
+  let matrix = null, travelNote = 'no home base on file', mapBudgetNote = null;
   if (travelPoints) {
     const road = await computeTravelMatrix(context.env, db, travelPoints, {
       mode: 'ROAD_NETWORK',
@@ -1039,9 +1044,15 @@ export const onRequestGet = handler(async (context) => {
          test-controls.test.mjs proves every test-header read in this file sits
          behind the gate, and it recognises that shape. Inventing a second
          idiom would have meant loosening the guard to accommodate it. */
-      syntheticRoad: roadHeader === '1'
+      syntheticRoad: roadHeader === '1',
+      screen: 'plan', date
     });
     if (road && road.ok && road.matrix) { matrix = road.matrix; travelNote = 'real road data'; }
+    else if (road && road.fallback_matrix) {
+      /* PAST THE MONTH'S ROAD-DATA BUDGET (maps-cost-1): roads already on file, estimates for the
+         rest, labelled ESTIMATED so the plan is a CAPACITY DRAFT and says why. Planning never stops. */
+      matrix = road.fallback_matrix; travelNote = road.reason || road.status; mapBudgetNote = road.note || null;
+    }
     else travelNote = (road && (road.reason || road.status)) || 'travel provider unavailable';
   }
 
@@ -1144,6 +1155,8 @@ export const onRequestGet = handler(async (context) => {
     });
   }
   plan.travel_note = travelNote;
+  /* Shown on the send bar and the review details when the month's road budget is used up. */
+  if (mapBudgetNote) plan.map_budget_note = mapBudgetNote;
   /* THE ONE VIEW MODEL (5.0H.48B, Part 4).
 
      Attached to the plan itself so that every screen showing this Saturday —

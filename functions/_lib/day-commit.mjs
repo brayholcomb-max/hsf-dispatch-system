@@ -180,9 +180,14 @@ export async function computeInputHash(db, date) {
         `SELECT driver_id, truck_id FROM driver_day_truck
           WHERE delivery_date = ? AND practice_session_id IS NULL ORDER BY driver_id, truck_id`
       ).bind(date).all().catch(() => ({ results: [] }))),
+    /* A leg out of a truck's position ('gps:', maps-cost-1) is not a planning input: only the rolling
+       repair reads it. In the hash it made every sent day look changed each time a truck moved, which
+       re-ran the automatic repair, which bought the truck's road again. No such rows existed before
+       0119, so every hash already stored is unchanged. */
     legs: quiet(db.prepare(
         `SELECT origin_key, dest_key, departure_bucket, duration_seconds, distance_meters, status
            FROM travel_matrix_cache
+          WHERE origin_key NOT LIKE 'gps:%'
           ORDER BY origin_key, dest_key, departure_bucket`
       ).all().catch(() => ({ results: [] }))),
     pins: quiet(db.prepare(

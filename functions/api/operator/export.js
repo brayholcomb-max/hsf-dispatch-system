@@ -44,6 +44,10 @@ const COUNT_ONLY = {
   travel_matrix_cache: 'road-matrix cache',
   route_geometry_cache: 'route geometry cache',
   route_geometry_usage: 'geometry cache accounting',
+  /* 0119 (maps-cost-1): what each travel-matrix call cost, by screen; no addresses. */
+  travel_matrix_usage: 'road-matrix spend accounting',
+  /* 0119 (maps-cost-1): the automatic repair's last answer per day, reused for ten minutes. */
+  rolling_auto_answers: 'automatic repair throttle',
   write_keys: 'idempotency keys',
   order_cas: 'compare-and-set guard for order writes',
   plan_cas: 'compare-and-set guard for plan writes',

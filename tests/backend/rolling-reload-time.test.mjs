@@ -22,8 +22,11 @@
  *
  *   node tests/backend/rolling-reload-time.test.mjs     (pure: no server)
  */
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { freshDb, ins } from './_memory-db.mjs';
-import { rollingRepair } from '../../functions/_lib/rolling-dispatch.mjs';
+import { rollingRepair, automaticRollingRepair, AUTOMATIC_REPAIR_EVERY_MS } from '../../functions/_lib/rolling-dispatch.mjs';
 import { candidateDay } from '../fixture-day.mjs';
 import { defaultAssumptions } from '../../functions/_lib/optimizer/adapter.mjs';
 
@@ -31,6 +34,7 @@ let failures = 0, passes = 0;
 const ok = (l, c, x) => { if (!c) { failures++; console.log('FAIL ' + l + (x !== undefined ? '  ' + JSON.stringify(x).slice(0, 700) : '')); } else { passes++; console.log('PASS ' + l); } };
 
 /* A far-future Saturday from the shared fixture helper; the memory database is fresh, so it is empty. */
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DAY = candidateDay(4217);
 const FRIDAY_EVENING = Date.parse(DAY + 'T00:00:00.000Z') - 6 * 3600000;   /* the day before, ~6-8 PM Georgia */
 const ts = '2030-01-05T12:00:00.000Z';
@@ -50,10 +54,12 @@ const road = (a, b) => (a === b ? 0 : ROAD[a + '-' + b] ?? ROAD[b + '-' + a]);
 globalThis.fetch = async (url, init) => {
   const body = JSON.parse(init.body);
   const names = body.origins.map((o) => nameOf(o.waypoint.address));
-  if (names.some((n) => !n)) throw new Error('a stop was sent to the road provider without its address: ' + JSON.stringify(body.origins));
+  /* maps-cost-1: a request is the rectangle of missing legs, origins to destinations. */
+  const dests = body.destinations.map((o) => nameOf(o.waypoint.address));
+  if (names.some((n) => !n) || dests.some((n) => !n)) throw new Error('a stop was sent to the road provider without its address: ' + JSON.stringify(body.origins));
   const out = [];
-  names.forEach((a, i) => names.forEach((b, j) => {
-    if (i !== j) out.push({ originIndex: i, destinationIndex: j, duration: (road(a, b) * 60) + 's',
+  names.forEach((a, i) => dests.forEach((b, j) => {
+    if (a !== b) out.push({ originIndex: i, destinationIndex: j, duration: (road(a, b) * 60) + 's',
       distanceMeters: road(a, b) * 900, condition: 'ROUTE_EXISTS' });
   }));
   return { ok: true, json: async () => out };
@@ -110,8 +116,10 @@ function world({ newt = null } = {}) {
     planned_departure_min: depart, status: 'PENDING',
     operational_snapshot_json: JSON.stringify({ name: oid, time_commitment: oid === 'o_newt' && newt.window || null }),
     created_at: ts, updated_at: ts }));
+  db.__raw = raw;
   return db;
 }
+const raw0 = (db) => db.__raw;
 
 const repair = (db, env = ROAD_ENV) => rollingRepair(db, env, DAY, { now: FRIDAY_EVENING });
 const willStops = (rep) => ((rep && rep.assignments) || []).find((a) => a.driver_id === 'd_warrick')?.stops || [];
@@ -228,6 +236,58 @@ console.log('\n== no road data at all: the barn trips are still in the times, la
   const gap = shortGap(stops, (id) => loads.get(id), (l) => jeByLoad.get(l), estimated);
   ok('every load change is still a drive to the barn, the loading and a drive out (never twelve minutes)', gap === null, gap);
   console.log('   ' + stops.map((s) => s.order_id.slice(2) + ' ' + clock(s.planned_arrival_min)).join(' | '));
+}
+
+console.log('\n== maps-cost-1: the second look buys nothing, and the automatic one runs once in ten minutes ==');
+{
+  const realFetch = globalThis.fetch;
+  let billed = 0, calls = 0;
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    const b = JSON.parse(init.body); billed += b.origins.length * b.destinations.length;
+    return realFetch(url, init);
+  };
+  const db = world({ newt: {} });
+  const first = await repair(db);
+  const firstBilled = billed;
+  ok('the first repair of the day buys its road', firstBilled > 0 && first.road_basis !== 'ESTIMATED', { firstBilled, basis: first.road_basis });
+  const again = await repair(db);
+  ok('  asking again buys nothing: every leg is on file under the same keys', billed === firstBilled, { firstBilled, billed });
+  ok('  and it is the same answer', JSON.stringify(order(again)) === JSON.stringify(order(first)), [order(first), order(again)]);
+  const usage = await db.prepare(`SELECT screen, outcome FROM travel_matrix_usage ORDER BY created_at, rowid`).all();
+  ok('  both calls are metered as the rolling screen', usage.results.length === 2 && usage.results.every((u) => u.screen === 'rolling') &&
+    usage.results[1].outcome === 'CACHE_HIT', usage.results);
+
+  const t0 = FRIDAY_EVENING;
+  const a1 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 });
+  ok('the automatic look computes', a1.throttled === false && a1.has_assignments === true, a1);
+  const metered = async () => (await db.prepare(`SELECT COUNT(*) AS n FROM travel_matrix_usage WHERE screen = 'rolling-auto'`).first()).n;
+  const n1 = await metered();
+  const a2 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 + 5 * 60000 });
+  ok('  five minutes later it is reused, not re-run', a2.throttled === true && (await metered()) === n1, { a2: a2.throttled, n1 });
+  ok('  with the same recommendation', JSON.stringify(a2.summary.placed.map((x) => [x.order_id, x.driver_id])) === JSON.stringify(a1.summary.placed.map((x) => [x.order_id, x.driver_id])));
+  ok('  and the trucks read fresh (anchors and inventory are not stored)', Array.isArray(a2.anchors) && Array.isArray(a2.inventory));
+  const stored = await db.prepare(`SELECT answer_json FROM rolling_auto_answers WHERE delivery_date = ?`).bind(DAY).first();
+  ok('  no driver position is kept in the stored answer', !!stored && !/"lat"|"lng"|anchors/.test(stored.answer_json));
+  const a3 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 + AUTOMATIC_REPAIR_EVERY_MS + 1000 });
+  ok('  after ten minutes it runs again', a3.throttled === false && (await metered()) === n1 + 1, { a3: a3.throttled });
+  /* A real change is a new question at once: a delivery recorded. */
+  const r5 = raw0(db);
+  const stopId = r5.prepare(`SELECT id FROM route_stops WHERE order_id = 'o_abbot'`).get().id;
+  ins(r5, 'completion_events', { event_id: 'ce_mc', route_stop_id: stopId, event_type: 'ARRIVED', server_received_at: new Date(t0 + AUTOMATIC_REPAIR_EVERY_MS + 2000).toISOString() });
+  const a35 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 + AUTOMATIC_REPAIR_EVERY_MS + 3000 });
+  ok('  a delivery event is a new question at once, inside the ten minutes', a35.throttled === false, a35.throttled);
+  const a36 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 + AUTOMATIC_REPAIR_EVERY_MS + 4000 });
+  ok('  and then the trucks alone are absorbed again', a36.throttled === true, a36.throttled);
+  /* A new send is a new question at once. */
+  ins(raw0(db), 'plan_commits', { id: 'pc_new', delivery_date: DAY, status: 'COMMITTED', created_at: new Date(t0 + 11 * 60000).toISOString() });
+  const a4 = await automaticRollingRepair(db, ROAD_ENV, DAY, { now: t0 + 12 * 60000 });
+  ok('  and a new send is not served the answer from before it', a4.throttled === false, a4.throttled);
+  ok('REVIEW REPAIR (?replan=1) is never throttled: plan.js still calls rollingRepair for it',
+    /let repaired = await rollingRepair\(db, context\.env, date\)/.test(readFileSync(join(ROOT, 'functions/api/operator/plan.js'), 'utf8')));
+  ok('  and the automatic look goes through the throttle',
+    /await automaticRollingRepair\(db, env, date, \{ inputHash: changedHash \}\)/.test(readFileSync(join(ROOT, 'functions/api/operator/plan.js'), 'utf8')));
+  globalThis.fetch = realFetch;
 }
 
 console.log(`\nPASSED ${passes}   FAILED ${failures}`);

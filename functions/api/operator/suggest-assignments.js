@@ -40,7 +40,7 @@ import { buildOptInput, recommendPlan } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
 import { loadInputs } from '../../_lib/day-inputs.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
-import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
+import { computeTravelMatrix, orderMatrixPoint } from '../../_lib/geo-adapter.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { draftRouteRow } from '../../_lib/route-row.mjs';
 
@@ -264,9 +264,10 @@ export const onRequestPost = handler(async (context) => {
   let matrix = null;
   if (barnPoint) {
     const road = await computeTravelMatrix(context.env, db,
-      [barnPoint, ...orders.map((o) => ({ address: o.address || '' }))],
-      { mode: 'ROAD_NETWORK', syntheticRoad: roadHeader === '1' });
+      [barnPoint, ...orders.map(orderMatrixPoint)],
+      { mode: 'ROAD_NETWORK', syntheticRoad: roadHeader === '1', screen: 'suggest', date });
     if (road && road.ok && road.matrix) matrix = road.matrix;
+    else if (road && road.fallback_matrix) matrix = road.fallback_matrix;
   }
 
   const planInput = buildOptInput({

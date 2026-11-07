@@ -23,7 +23,7 @@ import { handler, ok, badRequest, readJson, testControlsEnabled } from '../../_l
 import { requireOperator } from '../../_lib/guard.mjs';
 import { loadInputs } from '../../_lib/day-inputs.mjs';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
-import { computeTravelMatrix } from '../../_lib/geo-adapter.mjs';
+import { computeTravelMatrix, orderMatrixPoint } from '../../_lib/geo-adapter.mjs';
 import { buildOptInput, recommendPlan, defaultAssumptions } from '../../_lib/optimizer/adapter.mjs';
 import { judgeOrders } from '../../_lib/priority.mjs';
 import { commitmentInterval } from '../../_lib/commitments.mjs';
@@ -43,13 +43,14 @@ async function planWith(env, db, date, choices) {
   let matrix = null;
   if (barn) {
     const road = await computeTravelMatrix(env, db,
-      [barn, ...orders.map((o) => ({ address: o.address || '' })),
+      [barn, ...orders.map(orderMatrixPoint),
        ...shape.points.map((p) => (
          typeof p.latitude === 'number' && typeof p.longitude === 'number'
            ? { latitude: p.latitude, longitude: p.longitude }
            : { address: p.address || '' }))],
-      { mode: 'ROAD_NETWORK' });
+      { mode: 'ROAD_NETWORK', screen: 'reload-point', date });
     if (road && road.ok && road.matrix) matrix = road.matrix;
+    else if (road && road.fallback_matrix) matrix = road.fallback_matrix;
   }
   const plan = recommendPlan(buildOptInput({
     orders, drivers: planDrivers, trucks, availability, standards: std,

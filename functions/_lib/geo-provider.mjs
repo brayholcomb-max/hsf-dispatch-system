@@ -190,8 +190,31 @@ export function interpretGeocodeResponse(body) {
    TRAVEL MATRIX
    --------------------------------------------------------------------------- */
 
+/* A TRUCK'S POSITION, ON A ~100 M GRID (maps-cost-1, 2026-11-07).
+
+   A rolling repair asks the road from where each truck IS. A phone fix at five decimals is a new
+   place every time the truck moves a metre, so every repair bought every truck's row again. Three
+   decimals is about 111 m north-south and 92 m east-west in Georgia: a truck parked at a customer,
+   or idling at the barn, is the same point for the whole stop and its row is bought once. The
+   road time from 50 m away is the same road time.
+
+   `gps:` is its own key prefix on purpose: a truck's position is not a planning input. Migration
+   0119 keeps those rows out of the planning-authority triggers and day-commit.mjs keeps them out of
+   the input hash, so buying a truck's row never makes a sent day look changed (which used to
+   re-run the automatic repair, which bought the row again). They expire after a day
+   (geo-adapter GPS_CONTENT_TTL_HOURS): where a truck was is location data. */
+export const GPS_GRID_DECIMALS = 3;
+const snap = (v) => Math.round(Number(v) * 1000) / 1000;
+export function gpsPoint(lat, lng) {
+  if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) return null;
+  return { latitude: snap(lat), longitude: snap(lng), gps: true };
+}
+
 export function matrixKeyFor(point) {
   if (point && point.place_id) return 'place:' + point.place_id;
+  if (point && point.gps && typeof point.latitude === 'number' && typeof point.longitude === 'number') {
+    return 'gps:' + snap(point.latitude).toFixed(GPS_GRID_DECIMALS) + ',' + snap(point.longitude).toFixed(GPS_GRID_DECIMALS);
+  }
   if (point && typeof point.latitude === 'number' && typeof point.longitude === 'number') {
     /* Five decimals is about a metre — precise enough to be the same driveway,
        coarse enough that two lookups of one house share a cache row. */
@@ -263,14 +286,24 @@ export function interpretMatrixElement(el) {
    FAIL CLOSED. Every leg of every supplied bucket must be present. A matrix
    that is 90% real is not road data; it is estimated data wearing a badge, and
    the caller falls back to the honest estimator instead. */
-export function buildRealMatrix(legs, { count, distances = null } = {}) {
+/* `needs(i, j)` (maps-cost-1): which legs this matrix must have. Absent, every leg between two
+   different points. A rolling repair's trucks are ORIGINS only: nobody drives to a truck, so the
+   legs into one are never bought, never counted as missing, and read back as null (a caller that
+   asks for one gets "no answer", never a made-up number). */
+export function buildRealMatrix(legs, { count, distances = null, needs = null } = {}) {
   const byBucket = Array.isArray(legs) ? { ALL: legs } : (legs || {});
   const bucketNames = Object.keys(byBucket);
+  const want = typeof needs === 'function' ? needs : null;
+  let pairs = count * count - count;
+  if (want) {
+    pairs = 0;
+    for (let i = 0; i < count; i++) for (let j = 0; j < count; j++) if (i !== j && want(i, j)) pairs++;
+  }
   if (!bucketNames.length) {
-    return { ok: false, have: 0, needed: count * count - count, reason: 'No legs supplied' };
+    return { ok: false, have: 0, needed: pairs, reason: 'No legs supplied' };
   }
 
-  const needed = (count * count - count) * bucketNames.length;
+  const needed = pairs * bucketNames.length;
   const tables = {};
   const mileTables = {};
   let have = 0;
@@ -284,6 +317,8 @@ export function buildRealMatrix(legs, { count, distances = null } = {}) {
     }
     for (const leg of byBucket[name] || []) {
       if (leg.status !== 'OK') continue;
+      if (want && !want(leg.from, leg.to)) continue;
+      if (mins[leg.from][leg.to] !== null) continue;      /* one leg counted once */
       mins[leg.from][leg.to] = leg.duration_seconds / 60;
       /* Real road distance when the provider gave it. Deriving miles from
          minutes was a guess that got worse the more traffic there was — the

@@ -184,7 +184,12 @@ eq('and named INCOMPLETE', partial.status, 'INCOMPLETE');
 eq('it falls back to estimates rather than mixing', partial.falls_back_to, 'ESTIMATED');
 ok('and says how much was missing', partial.needed > partial.have,
   { have: partial.have, needed: partial.needed });
-eq('nothing was cached from a refused matrix', fakeDb.batched.length, 0);
+/* maps-cost-1: a refused matrix still KEEPS what Google sold. The two good legs and the "no road"
+   answer are cached, so the next plan does not buy them again; the plan itself still falls back. */
+eq('what Google did answer is kept, in one write', fakeDb.batched.length, 1);
+ok('two good legs and the unroutable one', (fakeDb.batched[0] || []).length === 3, (fakeDb.batched[0] || []).length);
+eq('and the answer says how many legs were kept', partial.kept_legs, 2);
+eq('and how many have no road', partial.unroutable_legs, 1);
 
 /* A complete one is accepted. */
 const two = [{ place_id: 'a' }, { place_id: 'b' }];
@@ -197,7 +202,7 @@ eq('a complete matrix is accepted', complete.ok, true);
 eq('and reports real road data', complete.basis, 'REAL_ROAD_DATA');
 eq('reading back in minutes', complete.matrix.minutes(0, 1), 5);
 eq('zero to itself', complete.matrix.minutes(1, 1), 0);
-ok('and the legs were cached', fakeDb.batched.length === 1);
+ok('and the legs were cached', fakeDb.batched.length === 2);
 
 /* A stop with no verified location cannot be in a real matrix at all. */
 const unlocated = await geo.computeTravelMatrix(LIVE, fakeDb,

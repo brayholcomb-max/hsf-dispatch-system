@@ -24,7 +24,7 @@
 import { geometryUsage } from '../../_lib/route-geometry.mjs';
 import { handler, ok, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { mapsMode } from '../../_lib/geo-adapter.mjs';
+import { mapsMode, matrixUsage } from '../../_lib/geo-adapter.mjs';
 import { trialStatus, MAINTENANCE } from '../../_lib/maintenance.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { orderSourceHealth } from '../../_lib/order-sync-health.mjs';
@@ -204,6 +204,11 @@ export const onRequestGet = handler(async (context) => {
     geometry: await (async () => {
       const m = new Date(); m.setUTCDate(1); m.setUTCHours(0, 0, 0, 0);
       try { return await geometryUsage(db, m.toISOString()); } catch { return null; }
+    })(),
+    /* What the travel matrix has cost this month, measured, by screen, against its ceiling (maps-cost-1). */
+    matrix: await (async () => {
+      const m = new Date(); m.setUTCDate(1); m.setUTCHours(0, 0, 0, 0);
+      try { return await matrixUsage(db, m.toISOString(), context.env); } catch { return null; }
     })(),
   });
 });

@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.166.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.167.0';
 
   var state = {
     screen: 'today',
@@ -10978,7 +10978,8 @@
         (t.labor_display ? ', about ' + esc(t.labor_display) + ' of labour' : '') +
         '. ' + esc(t.service_display || '') + ' with customers.</p>' +
       (degraded
-        ? '<p class="sub">Road data was not available, so drive times are estimates. Read the stop order before sending.</p>'
+        /* maps-cost-1: past the month's road-data budget the plan says so, in the server's words. */
+        ? '<p class="sub">' + esc(pl.map_budget_note || 'Road data was not available, so drive times are estimates. Read the stop order before sending.') + '</p>'
         : '<p class="sub">Stop order uses real driving times.</p>') +
       (degraded ? missingInputsHtml(m.env && m.env.missing_inputs) : '');
   }
@@ -11020,6 +11021,8 @@
     var draft = m.plan && m.plan.plan_kind === 'CAPACITY_DRAFT';
     var check = draft ? '<label class="check-inline rvbar-check"><input type="checkbox" id="orderChecked"> ' +
       'I have read the stop order and it makes sense</label>' : '';
+    /* WHY THESE TIMES ARE ESTIMATES, when it is the month's road-data budget (maps-cost-1). */
+    if (draft && m.plan.map_budget_note) check = '<p class="sendbox-note" data-map-budget>' + esc(m.plan.map_budget_note) + '</p>' + check;
     var note = state.sendNote && state.sendNote.date === m.date
       ? '<p class="sendbox-note' + (state.sendNote.keep ? ' sendbox-note--keep' : '') + '" data-send-note>' + esc(state.sendNote.text) + '</p>' : '';
     var blockers = m.blockers || [];
