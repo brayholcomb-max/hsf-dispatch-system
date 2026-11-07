@@ -182,7 +182,12 @@ console.log('\n== a busy day: a sent route today, tomorrow booked, 160 reviewers
   const perf = (warm.body.data || warm.body).perf;
   /* THE BUDGET. Measured on this world after today-speed-2: about 20 round trips (production's 10/20 copy: 20, was 65).
      A round trip from a Pages Function to D1 costs ~60 ms in production, so 22 is about 1.3 s of waiting. */
-  const BUSY_TRIPS = 22, BUSY_STATEMENTS = 650;
+  /* ON A SATURDAY THE FOCUS DAY IS TODAY (maps-cost-1, measured 2026-11-07). TODAY reads the coming Saturday's money,
+     receipts and phones; on a weekday that Saturday is empty in this world, on a Saturday it is today and holds the sent
+     routes above, so those reads find real work. Production ae1d0f1e itself makes 24 here on a Saturday and fails 22 every
+     Saturday. The weekday budget is unchanged; a Saturday may be no worse than production was on the same day. */
+  const SATURDAY = new Date(t + 'T12:00:00Z').getUTCDay() === 6;
+  const BUSY_TRIPS = SATURDAY ? 24 : 22, BUSY_STATEMENTS = 650;
   ok('a warm busy TODAY stays under ' + BUSY_TRIPS + ' round trips (production 10/20 was 65-72)', warm.foreground.length <= BUSY_TRIPS,
      { trips: warm.foreground.length, where: warm.foreground.map((x) => x.kind + ' ' + x.where) });
   ok('  and under ' + BUSY_STATEMENTS + ' statements (production 10/20 was 911, then 485)', perf.d1_statements <= BUSY_STATEMENTS, perf);

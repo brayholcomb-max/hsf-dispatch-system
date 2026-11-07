@@ -123,31 +123,33 @@ export async function withToldBarnTimes(db, rows) {
   const dates = [...new Set(list.map((r) => r.route_date).filter(Boolean))];
   if (!dates.length) return rows;
   const packets = new Map(), plans = new Map(), frozen = new Map();
-  try {
-    const found = await selectIn(db, (q) =>
-      `SELECT route_date, driver_id, planned_schedule_json FROM routes
+  /* THE FOUR READS ARE ASKED TOGETHER (maps-cost-1 gate, 11/7). They are independent, and awaited one after another they were
+     four D1 round trips on every TODAY once on-time-1 read told barn times there (today-round-trips: 24 against 22). Asked at
+     once they coalesce into one; each still fails alone, exactly as before. */
+  const read = (sql) => selectIn(db, sql, dates).then((v) => v, () => null);
+  const [routesFound, packetsFound, plansFound, editsFound] = await Promise.all([
+    read((q) => `SELECT route_date, driver_id, planned_schedule_json FROM routes
         WHERE status = 'APPROVED' AND planned_schedule_json IS NOT NULL AND route_date IN (${q})
-        ORDER BY version ASC, rowid ASC`, dates);
-    for (const r of found) {
+        ORDER BY version ASC, rowid ASC`),
+    read((q) => `SELECT delivery_date, COALESCE(sent_text, text) AS t FROM day_packets
+        WHERE kind = 'DRIVER_GROUP' AND status = 'SENT' AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'
+          AND delivery_date IN (${q}) ORDER BY sent_at ASC, rowid ASC`),
+    read((q) => `SELECT delivery_date, plan_json FROM plan_versions
+        WHERE status = 'APPROVED' AND delivery_date IN (${q}) ORDER BY version ASC`),
+    read((q) => `SELECT delivery_date, driver_id, told_start_at FROM day_closeout_drivers
+        WHERE told_start_at IS NOT NULL AND delivery_date IN (${q})`)
+  ]);
+  try {
+    for (const r of routesFound || []) {
       const clock = toldClockOfSchedule(r.planned_schedule_json);
       if (clock) frozen.set(r.route_date + '|' + r.driver_id, clock);
     }
   } catch { /* no schedule column or an unreadable row: the texts and the plan stand */ }
-  try {
-    const found = await selectIn(db, (q) =>
-      `SELECT delivery_date, COALESCE(sent_text, text) AS t FROM day_packets
-        WHERE kind = 'DRIVER_GROUP' AND status = 'SENT' AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION'
-          AND delivery_date IN (${q}) ORDER BY sent_at ASC, rowid ASC`, dates);
-    /* Every sent text, newest first: a crew update says only the drivers who changed (crew-text-1), so a driver it
-       does not name was told by the text before it. */
-    for (const p of found) packets.set(p.delivery_date, [p.t, ...(packets.get(p.delivery_date) || [])]);
-  } catch { /* no packet table or an unreadable row: no told time from it */ }
-  try {
-    const found = await selectIn(db, (q) =>
-      `SELECT delivery_date, plan_json FROM plan_versions
-        WHERE status = 'APPROVED' AND delivery_date IN (${q}) ORDER BY version ASC`, dates);
-    for (const p of found) plans.set(p.delivery_date, p.plan_json);
-  } catch { /* the same: pay never fails because the plan could not be read */ }
+  /* Every sent text, newest first: a crew update says only the drivers who changed (crew-text-1), so a driver it
+     does not name was told by the text before it. (No packet table or an unreadable row: no told time from it.) */
+  for (const p of packetsFound || []) packets.set(p.delivery_date, [p.t, ...(packets.get(p.delivery_date) || [])]);
+  /* The same for the plan: pay never fails because the plan could not be read. */
+  for (const p of plansFound || []) plans.set(p.delivery_date, p.plan_json);
   for (const r of list) {
     let clock = null, source = null;
     if (packets.has(r.route_date)) {
@@ -170,16 +172,13 @@ export async function withToldBarnTimes(db, rows) {
   }
   /* THE BARN TIME BRAY SET ON THE DAY CLOSE-OUT WINS (owner 2026-10-12: "told start, editable"). The sent text or the plan is
      what he told the driver; when that is wrong or was said another way, he types the real one there, and every reader of
-     the told time (pay, the money screen, the close-out) sees it. */
+     the told time (pay, the money screen, the close-out) sees it. (No table yet, or unreadable: the sent text and the plan stand.) */
   try {
-    const edits = await selectIn(db, (q) =>
-      `SELECT delivery_date, driver_id, told_start_at FROM day_closeout_drivers
-        WHERE told_start_at IS NOT NULL AND delivery_date IN (${q})`, dates);
-    const by = new Map(edits.map((e) => [e.delivery_date + '|' + e.driver_id, e.told_start_at]));
+    const by = new Map((editsFound || []).map((e) => [e.delivery_date + '|' + e.driver_id, e.told_start_at]));
     for (const r of list) {
       const at = by.get(r.route_date + '|' + r.driver_id);
       if (at) { r.told_barn_at = at; r.told_barn_clock = businessClock(at); r.told_barn_source = TOLD_SOURCE.CLOSEOUT_EDIT; }
     }
-  } catch { /* no table yet, or unreadable: the sent text and the plan stand */ }
+  } catch { /* unreadable: the sent text and the plan stand */ }
   return rows;
 }

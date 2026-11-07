@@ -210,11 +210,14 @@ export async function barnWatch(db, { date, nowMs = Date.now(), actor = null }) 
   facts = facts.filter((f) => !f.departed_at && !f.closed_route_id && Number(f.open_stops) > 0 && !Number(f.done_stops) &&
     String(f.said || '').toUpperCase() !== 'NO');
   if (!facts.length) return [];
-  await withToldBarnTimes(db, facts);
+  /* The told times and the running-late reports are independent: asked together, one round trip (maps-cost-1 gate, 11/7). */
+  const [, reports] = await Promise.all([
+    withToldBarnTimes(db, facts),
+    selectIn(db, (q) =>
+      `SELECT route_id, eta_minutes, expected_at, client_at, recorded_at, created_at FROM driver_time_reports
+        WHERE kind = 'RUNNING_LATE' AND route_id IN (${q}) ORDER BY created_at ASC, rowid ASC`, facts.map((f) => f.route_id)).catch(() => [])
+  ]);
   const nowMin = businessMinutes(nowMs);
-  const reports = await selectIn(db, (q) =>
-    `SELECT route_id, eta_minutes, expected_at, client_at, recorded_at, created_at FROM driver_time_reports
-      WHERE kind = 'RUNNING_LATE' AND route_id IN (${q}) ORDER BY created_at ASC, rowid ASC`, facts.map((f) => f.route_id)).catch(() => []);
   const latest = new Map();
   for (const r of reports) latest.set(r.route_id, r);
 

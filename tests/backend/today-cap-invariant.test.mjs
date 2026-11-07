@@ -152,7 +152,13 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      The twelfth, made out loud (day close-out, owner 2026-10-12): CASH_HANDOVER, "Silas is back: cash he handed you?", Lyle's one
      money card. A driver in hand with cash Lyle has not taken is something TODAY must not hide behind a busy morning's forty-card
      cap. It is bounded by six cards in back-office.mjs (the drivers back in the last week), and RESCUE_LIMIT still caps the rescue. */
-  ok('  the set stays small enough to mean something', members.length <= 12, members.length);
+  /* The thirteenth, made out loud (on-time-1, owner 2026-11-06 "we need to make it so the drivers have to be more on time"):
+     DRIVER_LATE_TO_BARN, a driver not at the barn by his told time, with the customers it puts past their windows. It is the
+     card a not-left push opens, so a busy morning's cap must not hide it. Bounded: one per driver on the business day
+     (barn-on-time.mjs barnWatch), and RESCUE_LIMIT still caps the rescue. Recorded here by maps-cost-1 when the combined
+     head (split-order-1 + on-time-1 + maps-cost-1) was qualified, 2026-11-07; on-time-1 added it to NEVER_CUT. */
+  ok('  the set stays small enough to mean something', members.length <= 13, members.length);
+  ok('  and the thirteenth is the one decided above', members.includes('DRIVER_LATE_TO_BARN'), members);
   ok('  and the twelfth is Lyle’s one cash card, bounded at six', members.includes('CASH_HANDOVER'), members);
   /* followups-card-1 (owner 2026-10-17): the day-after line left the list altogether. The follow-up texts are the top card
      of TODAY and NOW, drawn outside this capped list (RENDERED_ELSEWHERE), so nothing here can cut them; the set is eleven.

@@ -133,8 +133,10 @@ if (!already) {
     if (dow === 0 || dow === 6) ins('driver_availability', { id: 'av_sc_eo' + d, driver_id: 'drv_sc_eli', delivery_date: d, response: 'NO',
       note: 'Broken ankle, out until January. Do not text or plan.', created_at: TS, updated_at: TS });
   }
-  /* Next weekend: who said yes (the suggested crew). */
-  const sat = (() => { for (let k = 1; k <= 7; k++) { const d = ahead(k); if (new Date(d + 'T12:00:00Z').getUTCDay() === 6) return d; } return ahead(1); })();
+  /* Next weekend: who said yes (the suggested crew). The app suggests the EARLIEST day with a YES, and dev-seed books its demo
+     crew on today when today is a Saturday (scripts/seed-day.mjs), so on a Saturday this fixture's crew must be today's too,
+     or the screen rightly shows the demo crew and this failed every Saturday, on production's own head (maps-cost-1, 11/7). */
+  const sat = (() => { for (let k = 0; k <= 7; k++) { const d = ahead(k); if (new Date(d + 'T12:00:00Z').getUTCDay() === 6) return d; } return ahead(1); })();
   ins('driver_availability', { id: 'av_sc_ws', driver_id: 'drv_sc_warrick', delivery_date: sat, response: 'YES', created_at: TS, updated_at: TS });
   ins('driver_availability', { id: 'av_sc_ms', driver_id: 'drv_sc_mason', delivery_date: sat, response: 'YES', requested_start: '09:00', estimated_end: '15:00',
     end_is_hard: 1, end_basis: 'STATED', created_at: TS, updated_at: TS });
