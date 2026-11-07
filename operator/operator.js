@@ -10166,6 +10166,15 @@
           block: false });
       });
     }
+    /* AN ARRIVAL THAT NEEDS AN ASK (no-idle-1, owner defaults 11/7): before what a customer was told, or outside their
+       flexible all-day window (the website's 8-6). The plan may go there; somebody asks first. Never a blocker. */
+    var asks = (m.plan && m.plan.asks) || [];
+    if (asks.length && !m.sent) {
+      asks.forEach(function (q) {
+        out.push({ key: 'ask-' + q.order_id, idleAsk: q.kind, title: q.says || 'Ask this customer first', says: '',
+          act: 'order-edit', id: q.order_id, label: 'OPEN ORDER', block: false });
+      });
+    }
     if (m.refused && !m.sent) {
       out.push({ key: 'refused', title: 'Your change could not be kept',
         says: (m.refused.says || '') + ' HSF is showing its own plan.',
@@ -10715,7 +10724,8 @@
           !!m.primary && m.primary.key === 'overcap') + '</div>';
       }
       var ordId = a.ord || (a.act === 'order-edit' || a.act === 'order-move' ? a.id : null);
-      return '<div class="attn-item"' + (a.idle ? ' data-idle-gap="' + esc(a.key) + '"' : '') + '>' +
+      return '<div class="attn-item"' + (a.idle ? ' data-idle-gap="' + esc(a.key) + '"' : '') +
+        (a.idleAsk ? ' data-arrival-ask="' + esc(a.idleAsk) + '"' : '') + '>' +
         '<strong>' + esc(a.title) + '</strong>' +
         (ordId && referrals[ordId] ? '<p class="ref-line">' + refBadge(ordId) + '</p>' : '') +
         (a.says ? '<p class="sub">' + esc(a.says) + '</p>' : '') +

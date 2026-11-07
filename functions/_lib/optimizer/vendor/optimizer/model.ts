@@ -41,6 +41,9 @@ export interface OptStop {
    */
   toldStart?: number | null;
   toldEnd?: number | null;
+  /** A FLEXIBLE window (the website's all-day 8-6): arriving outside it is an ask, priced, never a hard bound. */
+  flexStart?: number | null;
+  flexEnd?: number | null;
   presenceRequired: boolean;
   /**
    * True when this stop's pin is a town-centroid guess or a failed geocode.

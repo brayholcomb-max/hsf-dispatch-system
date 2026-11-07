@@ -55,6 +55,7 @@ import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
+import { hardCommitmentText } from './time-windows.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
 import { getActiveStandards, priceStop, forWood } from './standards.mjs';
 import { woodContext, hashPartForDay } from './wood-type.mjs';
@@ -879,7 +880,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
     const check = checkCommitments(
       mineStops.map((x) => ({ id: stopKey(x), customer_name: x.o.customer_name,
         service_minutes: x.visit ? visitMinutes(x) : pfMinutes(x.o),
-        time_commitment: (!x.visit || x.visit.split || Number(x.visit.key) === 1) ? x.o.time_commitment : null })),
+        /* no-idle-1: the website's all-day default is flexible (an ask, on the plan), so only a hard promise refuses. */
+        time_commitment: (!x.visit || x.visit.split || Number(x.visit.key) === 1) ? hardCommitmentText(x.o) : null })),
       { bandOf: (id) => packed.bands.get(id) || 1 });
     for (const c of check.conflicts) {
       const owner = orderOfKey.get(c.stop_id);

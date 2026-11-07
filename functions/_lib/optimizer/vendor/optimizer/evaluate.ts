@@ -43,6 +43,9 @@ export interface Evaluation {
   toldEarlyMinutes: number;
   toldLateMinutes: number;
   toldPenalty: number;
+  flexEarlyMinutes: number;
+  flexLateMinutes: number;
+  flexPenalty: number;
   miles: number;
   loadCount: number;
   stopCount: number;
@@ -141,6 +144,8 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   let idleOverGraceMinutes = 0;
   let toldEarlyMinutes = 0;
   let toldLateMinutes = 0;
+  let flexEarlyMinutes = 0;
+  let flexLateMinutes = 0;
   let miles = 0;
   let loadCount = 0;
   let stopCount = 0;
@@ -164,6 +169,8 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     idleOverGraceMinutes += schedule.idleOverGraceMinutes || 0;
     toldEarlyMinutes += schedule.toldEarlyMinutes || 0;
     toldLateMinutes += schedule.toldLateMinutes || 0;
+    flexEarlyMinutes += schedule.flexEarlyMinutes || 0;
+    flexLateMinutes += schedule.flexLateMinutes || 0;
     miles += schedule.miles;
     loadCount += schedule.loads.length;
     for (const l of schedule.loads) stopCount += l.stops.length;
@@ -220,6 +227,10 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   const idlePenalty = idleOverGraceMinutes * (Number(a.idlePenaltyPerMinute) || 0);
   const toldPenalty = toldEarlyMinutes * (Number(a.toldEarlyPenaltyPerMinute) || 0) +
     toldLateMinutes * (Number(a.toldLatePenaltyPerMinute) || 0);
+  /* OUTSIDE A FLEXIBLE WINDOW (the website's 8-6, owner default 11/7): allowed, as an ask, and priced so the plan only
+     goes there when it saves real waiting or serves somebody. */
+  const flexPenalty = flexEarlyMinutes * (Number(a.flexEarlyPenaltyPerMinute) || 0) +
+    flexLateMinutes * (Number(a.flexLatePenaltyPerMinute) || 0);
 
   const spread = day.drivers.length > 1 ? maxHours - minHours : 0;
   const fairnessPenalty =
@@ -261,7 +272,8 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     ownerOutPenalty +
     afterDarkPenalty +
     idlePenalty +
-    toldPenalty;
+    toldPenalty +
+    flexPenalty;
 
   return {
     feasible: day.feasible,
@@ -280,6 +292,9 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     toldEarlyMinutes,
     toldLateMinutes,
     toldPenalty,
+    flexEarlyMinutes,
+    flexLateMinutes,
+    flexPenalty,
     miles,
     loadCount,
     stopCount,

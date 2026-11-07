@@ -25,7 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { ins } from './_memory-db.mjs';
 import { conradDay, DATE, TS, matrix } from './_no-idle-day.mjs';
 import { parseCommitment, commitmentInterval } from '../../functions/_lib/commitments.mjs';
-import { timeWindowsView, toldFor, provenanceOf, formWindowOf } from '../../functions/_lib/time-windows.mjs';
+import { timeWindowsView, toldFor, provenanceOf, formWindowOf, isFlexibleDefaultWindow, hardCommitmentText, planningWindowsOf } from '../../functions/_lib/time-windows.mjs';
 import { promiseWindow } from '../../functions/_lib/day-before.mjs';
 import { durationWords } from '../../functions/_lib/optimizer/idle-report.mjs';
 import { addPullForward } from '../../functions/_lib/idle-fill.mjs';
@@ -158,13 +158,14 @@ console.log('\n== 3. two windows per order, never confused ==');
     body: { kind: 'ASKED', text: 'evening', firmness: 'FLEXIBLE', source: 'CUSTOMER_TEXT', quote: 'Tomorrow evening works, nobody is home to pay before then' } });
   eq('recording what Dan asked: 200', put.status, 200);
   const tw = put.data.time_windows;
-  eq('  asked: the evening, flexible, his text, his words', [tw.asked.words, tw.asked.firmness, tw.asked.source, tw.asked.quote],
-    ['the evening', 'FLEXIBLE', 'CUSTOMER_TEXT', 'Tomorrow evening works, nobody is home to pay before then']);
+  eq('  asked: the evening (not before 4:00 PM), flexible, his text, his words', [tw.asked.words, tw.asked.firmness, tw.asked.source, tw.asked.quote],
+    ['the evening (not before 4:00 PM)', 'FLEXIBLE', 'CUSTOMER_TEXT', 'Tomorrow evening works, nobody is home to pay before then']);
   eq('  told stays the day-before text, a soft promise', tw.told.words, '5:00 PM–6:30 PM');
-  eq('  planned against: no hard time, flexible, no question left', [tw.planned_against.hard, tw.hard_or_flexible, tw.question], [false, 'FLEXIBLE', null]);
+  eq('  planned against: the 4:00 PM floor only (owner default: evening = hard floor at 4, a preference after), as asked, no question',
+    [tw.planned_against.words, tw.planned_against.provenance, tw.hard_or_flexible, tw.question], ['after 4:00 PM', 'ASKED', 'FLEXIBLE', null]);
   const row = d.raw.prepare(`SELECT time_commitment, time_window, revision FROM orders WHERE id = ?`).get(d.ids.DAN);
-  eq('  the order’s hard time is cleared through the ordinary edit (revision moved)', [row.time_commitment, row.time_window, row.revision > 0],
-    [null, null, true]);
+  eq('  the order\u2019s hard time becomes the floor, through the ordinary edit (revision moved)', [row.time_commitment, row.time_window, row.revision > 0],
+    ['after 4:00pm', 'after 4:00pm', true]);
   eq('  the ask row keeps what it replaced', d.raw.prepare(`SELECT replaced_commitment, kind FROM order_time_windows`).get(),
     { replaced_commitment: '5:00pm-6:30pm', kind: 'ASKED' });
   ok('  an open plan goes stale (the ask is planner input)', (await computeInputHash(d.db, DATE)) !== hashBefore);
@@ -173,7 +174,10 @@ console.log('\n== 3. two windows per order, never confused ==');
 
   const p1 = (await d.plan()).plan;
   const x1 = dan(p1);
-  ok('after: Dan is planned when Conrad gets there, with no wait', x1.s.planned_wait_min <= 15 && x1.s.planned_arrival_min < 1020, x1.s);
+  ok('after: Dan is planned at or after the 4:00 PM floor, before the told 5:00 PM, with no long wait', x1.s.planned_wait_min <= 15 &&
+    x1.s.planned_arrival_min >= 960 && x1.s.planned_arrival_min < 1020, x1.s);
+  ok('  and plan.asks names it: before what he was told, an ask', (p1.asks || []).some((q) => q.order_id === d.ids.DAN && q.kind === 'EARLY_VS_TOLD' &&
+    /before the 5:00 PM\u20136:30 PM they were told/.test(q.says)), p1.asks);
   ok('  arriving before the told window: an ask (early_vs_told_min), never a promise', x1.s.early_vs_told_min > 0 && x1.s.late_vs_told_min === null, x1.s);
   ok('  and the 2.5-hour wait is gone from the plan', !(p1.idle.gaps || []).length && p1.idle.total_minutes <= 15, p1.idle);
 
@@ -209,6 +213,38 @@ console.log('\n== 3. two windows per order, never confused ==');
     flex.start <= 885 && flex.end >= 885, flex);
   const four = promiseWindow({ plannedArrivalMin: 1000, plannedDepartureMin: 1065, commitmentText: 'after 4:00pm' });
   ok('  a hard "after 4" is told the customer’s own wide window, never narrower', four.start === 960 && four.minutes_wide >= 150, four);
+}
+
+console.log('\n== 3b. owner defaults: evening has a 4 PM floor; the website 8-6 is flexible, outside it is an ask ==');
+{
+  const e = parseCommitment('tomorrow evening'), w = parseCommitment('after work');
+  eq('"tomorrow evening" / "after work": not before 4:00 PM (a hard floor), the evening preferred', [e.kind, e.earliestMinutes, e.floor,
+    w.earliestMinutes, commitmentInterval('evening').start], ['AFTER', 960, true, 960, 960]);
+  eq('  a time the customer said wins: "evening after 6" is after 6:00 PM', commitmentInterval('evening after 6').start, 1080);
+  eq('  "morning" is still only a preference', commitmentInterval('morning'), null);
+  eq('the website\u2019s all-day window is flexible; an appointment and a done-by are not', [isFlexibleDefaultWindow('8:00am-6:00pm'),
+    isFlexibleDefaultWindow('10:00am-6:00pm'), isFlexibleDefaultWindow('8:00am-10:00am'), isFlexibleDefaultWindow('8am-6pm, not after 3pm'),
+    isFlexibleDefaultWindow('anytime except 12-2')], [true, true, false, false, false]);
+  eq('  approval only refuses a hard promise', [hardCommitmentText({ time_commitment: '8:00am-6:00pm' }), hardCommitmentText({ time_commitment: '1:00pm-2:30pm' })],
+    [null, '1:00pm-2:30pm']);
+  eq('  an Operator\u2019s HARD 8-6 stays hard for the planner', planningWindowsOf({ time_commitment: '8:00am-6:00pm',
+    asked_window: { firmness: 'HARD', text: '8:00am-6:00pm' } }).hard, '8:00am-6:00pm');
+  /* A driver free only 6:00 to 8:40 AM (hard) and one website order, 8-6: it used to be left out; now it is planned, as an ask. */
+  const d = conradDay({ orders: [{ key: 'GWEN', name: 'Gwen Late', window: '8:00am-6:00pm', form: '8:00am-6:00pm' }] });
+  d.raw.prepare(`UPDATE driver_availability SET requested_start = '06:00', estimated_end = '08:40', end_is_hard = 1 WHERE driver_id = 'd_conrad'`).run();
+  const { plan } = await d.plan();
+  const st = (plan.assignments[0] || { stops: [] }).stops[0] || {};
+  ok('a driver free 6:00-8:40 AM: Gwen (8-6) is planned before 8:00 AM, not left out', st.order_id === d.ids.GWEN && st.planned_arrival_min < 480 &&
+    !plan.unassigned.length, { st, un: plan.unassigned });
+  ok('  never silently: plan.asks says "before their 8:00 AM\u20136:00 PM window. Ask them before the day is sent."',
+    (plan.asks || []).some((q) => q.order_id === d.ids.GWEN && q.kind === 'EARLY_VS_FLEXIBLE' && /before their 8:00 AM\u20136:00 PM window\. Ask them/.test(q.says)), plan.asks);
+  eq('  the stop says it too', st.outside_flexible && st.outside_flexible.kind, 'EARLY');
+  ok('  and his hard 8:40 AM end, the drive back included, is kept', /^[78]:\d\d AM$/.test((plan.assignments[0] || {}).finishes || ''), plan.assignments[0]);
+  const env = { HSF_DB: d.db, HSF_OPERATOR_TOKEN: ADMIN };
+  const tw = (await call(orderGet, env, '/api/operator/orders/' + d.ids.GWEN, { params: { orderId: d.ids.GWEN } })).data.time_windows;
+  eq('  the order sheet: asked 8-6 on her form (flexible), planned flexible, no question', [tw.asked.firmness, tw.hard_or_flexible,
+    tw.planned_against.hard, tw.question], ['FLEXIBLE', 'FLEXIBLE', false, null]);
+  ok('  in words', /all-day window: flexible/.test(tw.planned_against.provenance_words), tw.planned_against);
 }
 
 console.log('\n== 4. the driver’s "Ask to come early" ==');

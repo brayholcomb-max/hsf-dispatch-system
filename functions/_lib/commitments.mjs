@@ -110,6 +110,8 @@ const orUnknown = (raw, parsed) => {
    Overlapping or touching intervals with the SAME meaning may be unioned —
    "8-10" and "9-11" really is "8-11" — because that loses nothing.
    --------------------------------------------------------------------------- */
+/* The floor of an evening-type ask with no clock time (owner default 2026-11-07). */
+export const EVENING_FLOOR_MINUTES = 16 * 60;
 export const OPERATING_DAY_START = 6 * 60;
 export const OPERATING_DAY_END = 20 * 60;
 
@@ -322,9 +324,14 @@ export function parseCommitment(text) {
     return { kind: 'PREFERENCE', text: raw, preferred: 'AFTERNOON',
              earliestMinutes: 12 * 60, deadlineMinutes: 17 * 60 };
   }
-  if (/\bevening\b/.test(s)) {
-    return { kind: 'PREFERENCE', text: raw, preferred: 'EVENING',
-             earliestMinutes: 17 * 60, deadlineMinutes: 20 * 60 };
+  /* "EVENING" HAS A HARD FLOOR (no-idle-1, owner default 2026-11-07). An evening-type ask with no clock time in it
+     ("tomorrow evening", "after work", "after school", "tonight") means nobody is home before then: the visit may not
+     start before EVENING_FLOOR_MINUTES (4:00 PM), and after that the evening is a soft preference (softWindowOf).
+     It used to be a preference only, which let a plan arrive at 2 PM at a house with nobody home to pay. A time the
+     customer actually said is read above, by the ranges / after / before patterns, and wins. */
+  if (/\bevening\b|\bafter work\b|\bafter school\b|\btonight\b/.test(s)) {
+    return { kind: 'AFTER', text: raw, preferred: 'EVENING', floor: true,
+             earliestMinutes: EVENING_FLOOR_MINUTES, deadlineMinutes: null };
   }
   if (/\bnone\b|\banytime\b|\bany time\b|\bno preference\b/.test(s)) {
     return { kind: 'NONE', text: raw, earliestMinutes: null, deadlineMinutes: null };

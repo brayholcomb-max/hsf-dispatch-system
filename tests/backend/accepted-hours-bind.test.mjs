@@ -74,6 +74,10 @@ function juniors(raw, n) {
       requested_date: DATE, time_window: '8:00am-6:00pm', time_commitment: '8:00am-6:00pm', amount_due_cents: 29500,
       created_at: ts, updated_at: ts, data_mode: 'PRODUCTION' });
     ins(raw, 'order_items', { id: 'oi_ah' + seq, order_id: id, seq: 1, package: 'JUNIOR', quantity: 1, created_at: ts, updated_at: ts });
+    /* no-idle-1: the website's all-day 8-6 is FLEXIBLE by default (an hour either side, as an ask). This suite is about
+       driver hours, so its customers have said 8-6 is HARD (recorded asks), and the day is as tight as it was. */
+    ins(raw, 'order_time_windows', { id: 'otw_ah' + seq, order_id: id, kind: 'ASKED', window_text: '8:00am-6:00pm', firmness: 'HARD',
+      source: 'CALL', recorded_at: ts, created_at: ts });
   }
 }
 const planOf = async (db) => { const w = await dayWorld(db, ENV, DATE, { syntheticRoad: true }); return w.planWith(w.inputs.planDrivers, w.inputs.availability); };

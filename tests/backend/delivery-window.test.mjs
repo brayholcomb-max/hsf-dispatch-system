@@ -40,10 +40,12 @@ function eq(label, a, b) { ok(label + '  got=' + JSON.stringify(a), a === b, { e
 
 console.log('\n== "morning" was never a delivery window ==');
 {
-  for (const word of ['MORNING', 'AFTERNOON', 'EVENING']) {
+  for (const word of ['MORNING', 'AFTERNOON']) {
     eq('the planner reads "' + word + '" as no constraint at all',
        commitmentInterval(word), null);
   }
+  /* no-idle-1 (owner default 11/7): "evening" means nobody is home before then, so it holds a hard 4:00 PM floor. */
+  eq('the planner reads "EVENING" as not before 4:00 PM (a hard floor)', commitmentInterval('EVENING') && commitmentInterval('EVENING').start, 960);
   /* Which is exactly why the dropdown had to go rather than be relabelled. */
   const src = readFileSync('operator/operator.js', 'utf8');
   ok('the Operator no longer offers those as a time',

@@ -160,14 +160,14 @@ try {
   ok('  "the evening", flexible, their text, their words', /the evening/.test(after) && /flexible/.test(after) && /their text/.test(after) &&
     /nobody is home to pay/.test(after), after);
   eq('  no question left', await js(`!!document.querySelector('#o_tw [data-tw-question]')`), false);
-  eq('  the time boxes are clear, so SAVE never writes 5:00-6:30 back', await js(`[document.getElementById('o_from').value, document.getElementById('o_to').value]`), ['', '']);
-  eq('  stored: no hard time on the order', sql(`SELECT COALESCE(time_commitment, '-') FROM orders WHERE id = ${lit(dan.order_id)}`), '-');
+  eq('  the time boxes now say not before 4:00 PM (the evening floor), so SAVE never writes 5:00-6:30 back', await js(`[document.getElementById('o_from').value, document.getElementById('o_to').value]`), ['16:00', '']);
+  eq('  stored: the 4:00 PM floor is the only hard time (owner default for an evening ask)', sql(`SELECT COALESCE(time_commitment, '-') FROM orders WHERE id = ${lit(dan.order_id)}`), 'after 4:00pm');
   eq('  nothing sideways at 390', await sideways(), false);
   await chrome.screenshot('no-idle-4-asked-saved');
   const again = await api('/api/operator/plan?date=' + D);
   const g2 = ((again.data.plan.idle && again.data.plan.idle.gaps) || []).find((g) => g.order_id === dan.order_id);
   const dStop = again.data.plan.assignments.flatMap((a) => a.stops).find((s) => s.order_id === dan.order_id) || {};
-  ok('the plan no longer waits for Dan: he is planned early, as an ask', !g2 && dStop.early_vs_told_min > 0, { g2, dStop });
+  ok('the plan waits less for Dan (' + (gap && gap.minutes) + ' -> ' + (g2 ? g2.minutes : 0) + ' min): he is planned from 4:00 PM, before his told 5:00, as an ask', (!g2 || g2.minutes < gap.minutes) && dStop.planned_arrival_min >= 960 && dStop.early_vs_told_min > 0 && (again.data.plan.asks || []).some((q) => q.order_id === dan.order_id && q.kind === 'EARLY_VS_TOLD'), { g2, dStop });
 
   console.log('\n== Driver: Ask to come early ==');
   /* The day as the owner sent it before the ask (Dan at 5:00), so the phone holds the case: put the hard time back. */

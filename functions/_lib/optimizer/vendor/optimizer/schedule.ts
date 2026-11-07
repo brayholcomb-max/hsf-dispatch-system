@@ -87,6 +87,9 @@ export interface DriverSchedule {
   /** Minutes of arrival before / after the window HSF told the customer (OptStop.toldStart/toldEnd). */
   toldEarlyMinutes: number;
   toldLateMinutes: number;
+  /** Minutes of arrival before / after a FLEXIBLE window (OptStop.flexStart/flexEnd: the website's 8-6). */
+  flexEarlyMinutes: number;
+  flexLateMinutes: number;
   miles: number;
   juniorEquivalents: number;
   softMissMinutes: number;
@@ -641,6 +644,8 @@ function runDriver(
     ? Number((a as { idleGraceMinutes?: number }).idleGraceMinutes) : 15;
   let toldEarly = 0;
   let toldLate = 0;
+  let flexEarly = 0;
+  let flexLate = 0;
   let miles = 0;
   let softMiss = 0;
 
@@ -770,6 +775,10 @@ function runDriver(
       softMiss += softMissMinutes(stop, arrival);
       if (stop.toldStart !== null && stop.toldStart !== undefined && arrival < stop.toldStart) toldEarly += stop.toldStart - arrival;
       if (stop.toldEnd !== null && stop.toldEnd !== undefined && arrival > stop.toldEnd) toldLate += arrival - stop.toldEnd;
+      /* Priced past the same short grace as idle: a few minutes either side of an all-day window is rounding (the ask
+         is still listed on the plan, from the times). */
+      if (stop.flexStart !== null && stop.flexStart !== undefined && arrival < stop.flexStart - idleGrace) flexEarly += stop.flexStart - idleGrace - arrival;
+      if (stop.flexEnd !== null && stop.flexEnd !== undefined && arrival > stop.flexEnd + idleGrace) flexLate += arrival - stop.flexEnd - idleGrace;
 
       scheduled.stops.push({
         stopIndex,
@@ -864,6 +873,8 @@ function runDriver(
     idleOverGraceMinutes: idleOver,
     toldEarlyMinutes: toldEarly,
     toldLateMinutes: toldLate,
+    flexEarlyMinutes: flexEarly,
+    flexLateMinutes: flexLate,
     miles,
     juniorEquivalents: loads.reduce((n, l) => n + l.juniorEquivalents, 0),
     softMissMinutes: softMiss,

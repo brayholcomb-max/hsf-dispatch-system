@@ -17,7 +17,7 @@ import { requireOperator } from '../../../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../../../_lib/db.mjs';
 import { validateDeliveryWindow } from '../../../../_lib/delivery-window.mjs';
 import { parseCommitment } from '../../../../_lib/commitments.mjs';
-import { timeWindowsView, askedStatement, FIRMNESS, ASK_SOURCES } from '../../../../_lib/time-windows.mjs';
+import { timeWindowsView, askedStatement, hardFloorOf, FIRMNESS, ASK_SOURCES } from '../../../../_lib/time-windows.mjs';
 import { onRequestPatch as patchOrder } from '../[orderId].js';
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,7 +73,8 @@ export const onRequestPut = handler(async (context) => {
       }
     }
     /* The planner's hard time follows the ask, through the ordinary order edit (its own checks, revision and flags). */
-    const nextCommitment = firmness === FIRMNESS.HARD ? canonical : null;
+    /* owner default 11/7: a flexible evening-type ask ("evening", "after work") keeps a HARD 4:00 PM floor. */
+    const nextCommitment = firmness === FIRMNESS.HARD ? canonical : hardFloorOf(text);
     const before = String(order.time_commitment || '').trim() || null;
     if ((before || null) !== (nextCommitment || null) || (String(order.time_window || '').trim() || null) !== (nextCommitment || null)) {
       const url = new URL(context.request.url);
@@ -95,7 +96,8 @@ export const onRequestPut = handler(async (context) => {
     return ok({ order_id: orderId, revision: v.order.revision, time_windows: v.windows,
       says: firmness === FIRMNESS.HARD
         ? 'Saved. HSF plans ' + v.windows.planned_against.words + ' as what they asked for.'
-        : 'Saved. ' + (text ? 'Their preference is scored, never a hard time.' : 'Any time works for them.') });
+        : 'Saved. ' + (hardFloorOf(text) ? 'Nobody is planned there before 4:00 PM; after that the evening is a preference.'
+          : (text ? 'Their preference is scored, never a hard time.' : 'Any time works for them.')) });
   }
 
   if (kind === 'TOLD') {

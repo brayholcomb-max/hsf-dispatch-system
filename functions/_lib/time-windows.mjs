@@ -43,6 +43,7 @@ export function windowWords(text) {
   const c = parseCommitment(raw);
   if (!c || c.kind === 'NONE') return 'any time';
   if (c.kind === 'PREFERENCE') return 'the ' + String(c.preferred || raw).toLowerCase();
+  if (c.floor) return 'the evening (not before ' + clock(c.earliestMinutes) + ')';
   if (c.kind === 'AFTER') return 'after ' + clock(c.earliestMinutes);
   if (c.kind === 'BEFORE') return 'done by ' + clock(c.deadlineMinutes);
   if (c.kind === 'WINDOW' && Array.isArray(c.intervals) && c.intervals.length) {
@@ -58,7 +59,8 @@ export function formWindowOf(sources) {
     let p = {};
     try { p = typeof s.raw_payload_json === 'string' ? JSON.parse(s.raw_payload_json || '{}') : (s.raw_payload_json || {}); } catch { p = {}; }
     const text = String(p.time_window || p.time_commitment || '').trim();
-    if (text) return { text, quote: text, source: 'FORM', firmness: FIRMNESS.HARD, recorded_at: s.source_timestamp || s.imported_at || null,
+    if (text) return { text, quote: text, source: 'FORM', firmness: isFlexibleDefaultWindow(text) ? FIRMNESS.FLEXIBLE : FIRMNESS.HARD,
+      recorded_at: s.source_timestamp || s.imported_at || null,
       from_form: true };
   }
   return null;
@@ -134,7 +136,8 @@ export async function toldFor(db, orderIds, date) {
 export function provenanceOf(order, asked, form) {
   const tc = String((order && order.time_commitment) || '').trim();
   if (asked) {
-    const hard = asked.firmness === FIRMNESS.HARD ? String(asked.window_text || '').trim() : '';
+    const hard = asked.firmness === FIRMNESS.HARD ? String(asked.window_text || '').trim()
+      : (hardFloorOf(asked.window_text) || '');
     if (sameWindow(tc, hard)) return 'ASKED';
   }
   if (!tc) return 'NONE';
@@ -158,26 +161,31 @@ export async function timeWindowsView(db, order, { sources = [], date = null } =
     source: asked.source, source_words: SOURCE_WORDS[asked.source] || asked.source, quote: asked.quote || null,
     recorded_at: asked.recorded_at, recorded_by: asked.recorded_by || null, replaced_commitment: asked.replaced_commitment || null,
     from_form: false
-  } : (form ? { text: form.text, words: windowWords(form.text), firmness: FIRMNESS.HARD, source: 'FORM',
+  } : (form ? { text: form.text, words: windowWords(form.text), firmness: form.firmness, source: 'FORM',
     source_words: SOURCE_WORDS.FORM, quote: form.quote, recorded_at: form.recorded_at, recorded_by: null, from_form: true } : null);
   const toldView = told ? { start_min: told.start_min, end_min: told.end_min,
     words: clock(told.start_min) + '–' + clock(told.end_min), source: told.source,
     source_words: SOURCE_WORDS[told.source] || told.source, at: told.at, early_yes: !!told.early_yes, date: day } : null;
+  const defaultFlex = !asked && tc && isFlexibleDefaultWindow(tc);
   const planned = {
     text: tc || null, words: tc ? windowWords(tc) : (asked && asked.firmness === FIRMNESS.FLEXIBLE
       ? 'no hard time (prefers ' + windowWords(asked.window_text) + ')' : 'any time'),
-    hard: !!tc, provenance: prov,
+    hard: !!tc && !defaultFlex, flexible: !!defaultFlex || !!(asked && asked.firmness === FIRMNESS.FLEXIBLE),
+    provenance: prov,
     provenance_words: prov === 'ASKED' ? 'what the customer asked for'
-      : prov === 'FORM' ? 'the window on their order form'
+      : prov === 'FORM' ? (defaultFlex ? 'their order form\u2019s all-day window: flexible, any time outside it is asked first'
+        : 'the window on their order form')
       : prov === 'NONE' ? (asked && asked.firmness === FIRMNESS.FLEXIBLE ? 'their preference, not a hard time' : 'no time given')
+      : defaultFlex ? 'the website\u2019s all-day window: flexible, and any time outside it is asked first'
       : 'typed on the order; not marked as what they asked for'
   };
   const first = String(order.customer_name || 'the customer').trim().split(/\s+/)[0];
-  const question = prov === 'UNKNOWN'
+  const question = prov === 'UNKNOWN' && !defaultFlex
     ? 'Is ' + planned.words + ' what ' + first + ' asked for, or what HSF told them? HSF plans it as a hard time until you say.'
     : null;
   return { asked: askedView, told: toldView, planned_against: planned, question,
-    hard_or_flexible: tc ? 'HARD' : (asked && asked.firmness === FIRMNESS.FLEXIBLE ? 'FLEXIBLE' : null) };
+    hard_or_flexible: asked && asked.firmness === FIRMNESS.FLEXIBLE ? 'FLEXIBLE'
+      : (defaultFlex ? 'FLEXIBLE' : (tc ? 'HARD' : null)) };
 }
 
 /* The planner's view, attached by loadInputs: o.asked_window ({ text, firmness }) and o.told_window
@@ -199,4 +207,48 @@ export function askedStatement(db, { orderId, text = null, firmness, source, quo
   return db.prepare(`INSERT INTO order_time_windows (id, order_id, kind, window_text, firmness, source, quote, delivery_date,
       replaced_commitment, recorded_by, recorded_at, created_at) VALUES (?, ?, 'ASKED', ?, ?, ?, ?, NULL, ?, ?, ?, ?)`)
     .bind(id, orderId, text, firmness, source, quote, replaced, by, at, at);
+}
+
+/* ---------------------------------------------------------------------------
+   WHAT THE PLANNER HOLDS HARD, AND WHAT IT HOLDS AS AN ASK (no-idle-1, owner defaults 2026-11-07)
+
+   - An evening-type ask with no clock time ("evening", "after work", "tonight") has a HARD floor of 4:00 PM
+     (commitments.mjs EVENING_FLOOR_MINUTES); after that the evening is a soft preference.
+   - The website's day-long default (a single window of six hours or more, the 8-6 every website order carries) is
+     FLEXIBLE: the customer's availability, not a promise. The plan may go outside it, but every arrival outside it
+     is an ASK the Operator sees before sending (plan.asks), never silent. An Operator who records it as what the
+     customer asked, HARD, makes it hard again.
+   - Anything else on time_commitment stays the hard promise it always was.
+   --------------------------------------------------------------------------- */
+export const FLEXIBLE_DEFAULT_MINUTES = 6 * 60;
+
+/* A single clock window of six hours or more, nothing cut out of it, not a done-by: the website default shape. */
+export function isFlexibleDefaultWindow(text) {
+  const c = parseCommitment(text);
+  if (!c || c.kind !== 'WINDOW' || c.doneBy || (c.excluded && c.excluded.length)) return false;
+  const iv = Array.isArray(c.intervals) ? c.intervals : [];
+  return iv.length === 1 && iv[0].end - iv[0].start >= FLEXIBLE_DEFAULT_MINUTES;
+}
+
+/* The hard floor an evening-type ask carries, in the planner's shape, or null. */
+export function hardFloorOf(text) {
+  const c = parseCommitment(text);
+  return c && c.floor ? 'after 4:00pm' : null;
+}
+
+/* { hard, flexible, basis } for one order (asked_window attached by loadInputs, else read from the text alone). */
+export function planningWindowsOf(order) {
+  const tc = String((order && order.time_commitment) || '').trim() || null;
+  const a = order && order.asked_window;
+  if (a && a.firmness === FIRMNESS.HARD) return { hard: tc, flexible: null, basis: 'ASKED_HARD' };
+  if (a && a.firmness === FIRMNESS.FLEXIBLE) return { hard: tc, flexible: a.text || null, basis: 'ASKED_FLEXIBLE' };
+  if (tc && isFlexibleDefaultWindow(tc)) return { hard: null, flexible: tc, basis: 'DEFAULT_FLEXIBLE' };
+  return { hard: tc, flexible: null, basis: tc ? 'HARD' : 'NONE' };
+}
+
+/* The hard promise approval checks, from the order row alone (no asked row in hand): a website-default window is
+   flexible, everything else is what it says. Lenient only where the planner itself may be stricter. */
+export function hardCommitmentText(order) {
+  const tc = String((order && order.time_commitment) || '').trim() || null;
+  return tc && isFlexibleDefaultWindow(tc) ? null : tc;
 }
