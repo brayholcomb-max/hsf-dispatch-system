@@ -297,10 +297,10 @@ console.log('\n== 8. migration, export, labels, CSS ==');
   ok('0116 is additive (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig) && /CREATE TABLE IF NOT EXISTS order_extra_work/.test(mig) && /ALTER TABLE orders ADD COLUMN extra_work_cents INTEGER/.test(mig));
   ok('the export registers order_extra_work', /order_extra_work: 'SELECT \* FROM order_extra_work/.test(readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('Operator 5.0H.166.0, driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1, split-order-1, on-time-1', /OPERATOR_BUILD = 'Operator 5\.0H\.166\.0'/.test(op));
-  ok('Driver 4.34.0 / hsf-driver-v111', /Driver build 4\.34\.0 \/ hsf-driver-v111/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
-    /HSF_CACHE = 'hsf-driver-v111'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-    /APP_BUILD = 'Driver build 4\.34\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')));
+  ok('Operator 5.0H.167.0, driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1, split-order-1, on-time-1, no-idle-1', /OPERATOR_BUILD = 'Operator 5\.0H\.167\.0'/.test(op));
+  ok('Driver 4.35.0 / hsf-driver-v112', /Driver build 4\.35\.0 \/ hsf-driver-v112/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
+    /HSF_CACHE = 'hsf-driver-v112'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+    /APP_BUILD = 'Driver build 4\.35\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
   const block = css.slice(css.indexOf('/* extra-work-hourly-1'));
   ok('operator.css: the extra-work block is rem only (no px font size)', block.length > 100 && !/font-size:\s*[\d.]+px/.test(block));

@@ -187,6 +187,34 @@ export function parseCommitment(text) {
   if (!raw) return null;
   const s = raw.toLowerCase();
 
+  /* "NOT AFTER 3 PM" IS A DEADLINE (no-idle-1, 2026-11-07).
+     The exclusion word "not" sent it into the exclusion branch, which found no range and fell through to the
+     earliest pattern, whose "after 3" then matched: a customer who said "not after 3" was planned AFTER 3, the exact
+     opposite. And "8am-6pm, not after 3pm" cut the customer's own 8-6 out of the day (the "not" made 8-6 the
+     excluded range). Read here, before either: "not after" / "not later than" / "no later than" is the latest the
+     visit may finish, and a range in the same words is kept up to it. */
+  {
+    const na = /\b(?:not\s+after|not\s+later\s+than|no\s+later\s+than)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(s);
+    if (na) {
+      const deadline = HHMM(na[1], na[2], na[3]);
+      const head = s.slice(0, na.index);
+      const ranges = allRanges(head);
+      if (deadline !== null && ranges.length) {
+        const kept = normalizeIntervals(ranges.map((iv) => ({ start: iv.start, end: Math.min(iv.end, deadline) })));
+        if (!kept.length) return { kind: 'UNKNOWN', text: raw, intervals: [], earliestMinutes: null, deadlineMinutes: null };
+        return orUnknown(raw, { kind: 'WINDOW', text: raw, intervals: kept, doneBy: true,
+          earliestMinutes: kept[0].start, deadlineMinutes: kept[kept.length - 1].end });
+      }
+      const nb = /\b(?:after|not before|no earlier than|from)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(head);
+      const earliest = nb ? HHMM(nb[1], nb[2], nb[3]) : null;
+      if (earliest !== null && deadline !== null) {
+        return orUnknown(raw, { kind: 'WINDOW', text: raw, intervals: [{ start: earliest, end: deadline }], doneBy: true,
+          earliestMinutes: earliest, deadlineMinutes: deadline });
+      }
+      return orUnknown(raw, { kind: 'BEFORE', text: raw, earliestMinutes: null, deadlineMinutes: deadline });
+    }
+  }
+
   /* ANYTIME EXCEPT ... — the customer said when they are NOT available.
 
      This used to match the range pattern below and come back as an ALLOWED
@@ -404,7 +432,7 @@ export function commitmentInterval(text) {
 export const WIDE_WINDOW_MINUTES = 6 * 60;
 export const MEASURES = Object.freeze({ ARRIVAL: 'ARRIVAL', FINISH: 'FINISH' });
 function measuresOf(c, intervals) {
-  if (!c || c.kind !== 'WINDOW' || (c.excluded && c.excluded.length)) return MEASURES.FINISH;
+  if (!c || c.kind !== 'WINDOW' || (c.excluded && c.excluded.length) || c.doneBy) return MEASURES.FINISH;
   if (!Array.isArray(intervals) || intervals.length !== 1) return MEASURES.FINISH;
   return intervals[0].end - intervals[0].start >= WIDE_WINDOW_MINUTES ? MEASURES.ARRIVAL : MEASURES.FINISH;
 }

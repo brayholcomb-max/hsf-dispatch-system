@@ -40,6 +40,7 @@ import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split
 import { navPointFor } from '../../../_lib/address-truth.mjs';
 import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
 import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.mjs';
+import { toldFor } from '../../../_lib/time-windows.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -397,6 +398,22 @@ export const onRequestGet = handler(async (context) => {
       /* EXTRA WORK BY THE HOUR, READ LIVE (extra-work-hourly-1, migration 0116). Not frozen: a line Lyle adds after the
          route was sent reaches the phone on its next sync, like a photo. One query for the whole route. */
       const extraOf = await extraWorkByOrder(db, stops.map((s) => s.order_id)).catch(() => new Map());
+      /* WHAT EACH CUSTOMER WAS TOLD FOR TODAY (no-idle-1): the window the day-before or update text named, so the phone
+         can see a driver on track to arrive before it and offer "Ask to come early". A told window is a soft promise;
+         the customer's own hard window still travels as promise_open_min / promise_close_min. One read for the route. */
+      const toldOf = await toldFor(db, stops.map((s) => s.order_id), route.route_date).catch(() => new Map());
+      const earlyOf = new Map();
+      {
+        const { results: asks = [] } = await db.prepare(
+          `SELECT route_stop_id, kind, proposed_min, answer, recorded_at FROM early_arrival_asks WHERE route_id = ?
+            ORDER BY recorded_at, rowid`).bind(route.id).all().catch(() => ({ results: [] }));
+        for (const a of asks) {
+          const e = earlyOf.get(a.route_stop_id) || { asked_min: null, answer: null };
+          if (a.kind === 'ASKED') e.asked_min = Number(a.proposed_min);
+          if (a.kind === 'ANSWER') e.answer = a.answer;
+          earlyOf.set(a.route_stop_id, e);
+        }
+      }
       /* The current/next stop is the first one still PENDING. */
       const currentIdx = stops.findIndex((s) => s.status === 'PENDING');
       /* THE FIRST TRUCKLOAD OF A HAND-SPLIT ORDER (split-trips.mjs: two orders naming each other, this one at $0).
@@ -486,6 +503,14 @@ export const onRequestGet = handler(async (context) => {
              promise's END is the latest COMPLETION, not the latest arrival (P2R). */
           planned_arrival_min: s.planned_arrival_min == null ? null : Number(s.planned_arrival_min),
           planned_departure_min: s.planned_departure_min == null ? null : Number(s.planned_departure_min),
+          /* no-idle-1: the wait the plan built in before this stop (frozen at approval), the window the customer was
+             TOLD (start/end minutes, or null), and the driver's early ask for it so far. Not personal data. */
+          planned_wait_min: snap.planned_wait_min == null ? null : Number(snap.planned_wait_min),
+          told_window: (() => {
+            const t = toldOf.get(String(s.order_id));
+            return t ? { start_min: t.start_min, end_min: t.end_min, early_yes: !!t.early_yes } : null;
+          })(),
+          early_ask: earlyOf.get(s.id) || null,
           status: s.status,
           stop_version: s.version,
           /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1): which trip, of how many, and whether this

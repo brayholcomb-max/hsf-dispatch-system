@@ -953,6 +953,16 @@ function reportGapReason({ routeStopId, reason, gapMinutes = null, plannedDriveM
   return reportOnTime({ kind: 'GAP_REASON', route_stop_id: routeStopId, reason, gap_minutes: gapMinutes,
     planned_drive_minutes: plannedDriveMinutes, write_key: 'gap:' + routeStopId });
 }
+/* ASK TO COME EARLY (no-idle-1): he opened the ready text proposing a time, and what the customer said. Kept and sent
+   like the two above (same outbox, one row per key on the server). */
+function reportEarlyAsk({ routeStopId, proposedMin }) {
+  return reportOnTime({ kind: 'EARLY_ASK', route_stop_id: routeStopId, proposed_min: Number(proposedMin),
+    write_key: 'early:' + routeStopId + ':' + Number(proposedMin) });
+}
+function reportEarlyAnswer({ routeStopId, answer }) {
+  return reportOnTime({ kind: 'EARLY_ANSWER', route_stop_id: routeStopId, answer: String(answer || '').toUpperCase(),
+    write_key: 'early-answer:' + routeStopId + ':' + String(answer || '').toUpperCase() });
+}
 async function flushOnTime() {
   const store = onTimeStore();
   const list = store.outbox || [];
@@ -4102,6 +4112,8 @@ const api = {
   loadDayTruck, pickDayTruck, flushDayTruck, dayTruckState,
   /* on-time-1 */
   reportRunningLate, reportGapReason, flushOnTime, lateReportFor,
+  /* no-idle-1 */
+  reportEarlyAsk, reportEarlyAnswer,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,
   correctionRemoveLine, submitCorrection, flushCorrections,
   loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,

@@ -11,6 +11,7 @@
    order_changes and flagged for re-approval instead of silently mutating a
    route a phone already downloaded. */
 
+import { timeWindowsView } from '../../../_lib/time-windows.mjs';
 import { quietOptions, sendWindowFor } from '../../../_lib/quiet-hours.mjs';
 import { handler, ok, badRequest, notFound, fail, readJson, testControlsEnabled } from '../../../_lib/http.mjs';
 import { requireOperator } from '../../../_lib/guard.mjs';
@@ -210,7 +211,12 @@ export const onRequestGet = handler(async (context) => {
      (.../split), like the photos and the extra work. */
   const splitOn = order.planned_date || order.requested_date || null;
   const liveSplit = splitOn ? ((await liveSplits(db, splitOn, [order.id]).catch(() => new Map())).get(order.id) || null) : null;
+  /* TWO WINDOWS, NEVER CONFUSED (no-idle-1): what the customer asked for (form or their words, with source and
+     quote), what HSF told them (the day-before or update text), and what the planner holds, hard or flexible. Saved on
+     its own endpoint (.../time-windows). A database without 0119 yet is no windows, never a failed sheet. */
+  const timeWindows = await timeWindowsView(db, order, { sources }).catch(() => null);
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
+    time_windows: timeWindows,
     photos, photo_storage_bound: !!context.env.HSF_PHOTOS,
     extra_work: extraWork, extra_work_default_rate_cents: EXTRA_WORK_DEFAULT_RATE_CENTS,
     split: liveSplit ? { collects: liveSplit.collects, parts: liveSplit.parts.map((p) => ({ part: p.key, driver_id: p.driver_id,

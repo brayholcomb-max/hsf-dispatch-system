@@ -42,6 +42,8 @@ export interface ScheduledStop {
   waitMinutes: number;
   driveMinutes: number;
   miles: number;
+  /** no-idle-1: when the driver could have been there with no wait (arrival minus the window wait). */
+  readyAt?: number;
 }
 
 export interface ScheduledLoad {
@@ -75,6 +77,16 @@ export interface DriverSchedule {
   helpingMinutes: number;
   /** Paid, doing nothing: waiting for a window to open. */
   waitMinutes: number;
+  /**
+   * IDLE (no-idle-1, owner 2026-11-07: "I do not want a driver to ever be waiting around"): the part of waitMinutes
+   * spent parked for a CUSTOMER'S window to open. Not the reload queue, not a loading point's hours, not driving.
+   */
+  idleMinutes: number;
+  /** The priced part: each wait's minutes past assumptions.idleGraceMinutes (a few minutes early is not idle). */
+  idleOverGraceMinutes: number;
+  /** Minutes of arrival before / after the window HSF told the customer (OptStop.toldStart/toldEnd). */
+  toldEarlyMinutes: number;
+  toldLateMinutes: number;
   miles: number;
   juniorEquivalents: number;
   softMissMinutes: number;
@@ -623,6 +635,12 @@ function runDriver(
   let service = 0;
   let barnMinutes = a.barnStartupMinutes;
   let wait = 0;
+  let idle = 0;
+  let idleOver = 0;
+  const idleGrace = Number.isFinite(Number((a as { idleGraceMinutes?: number }).idleGraceMinutes))
+    ? Number((a as { idleGraceMinutes?: number }).idleGraceMinutes) : 15;
+  let toldEarly = 0;
+  let toldLate = 0;
   let miles = 0;
   let softMiss = 0;
 
@@ -741,12 +759,17 @@ function runDriver(
       }
       const stopWait = fitted - t;
       wait += stopWait;
+      idle += stopWait;
+      if (stopWait > idleGrace) idleOver += stopWait - idleGrace;
+      const readyAt = t;
       t = fitted;
 
       const arrival = t;
       t += stop.serviceMinutes;
       service += stop.serviceMinutes;
       softMiss += softMissMinutes(stop, arrival);
+      if (stop.toldStart !== null && stop.toldStart !== undefined && arrival < stop.toldStart) toldEarly += stop.toldStart - arrival;
+      if (stop.toldEnd !== null && stop.toldEnd !== undefined && arrival > stop.toldEnd) toldLate += arrival - stop.toldEnd;
 
       scheduled.stops.push({
         stopIndex,
@@ -756,6 +779,7 @@ function runDriver(
         waitMinutes: stopWait,
         driveMinutes: legMinutes,
         miles: legMiles,
+        readyAt,
       });
 
       cursor = stop.pointIndex;
@@ -836,6 +860,10 @@ function runDriver(
     barnMinutes,
     helpingMinutes: helping,
     waitMinutes: wait,
+    idleMinutes: idle,
+    idleOverGraceMinutes: idleOver,
+    toldEarlyMinutes: toldEarly,
+    toldLateMinutes: toldLate,
     miles,
     juniorEquivalents: loads.reduce((n, l) => n + l.juniorEquivalents, 0),
     softMissMinutes: softMiss,

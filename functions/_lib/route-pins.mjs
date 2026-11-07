@@ -13,6 +13,7 @@
  */
 
 import { keepsPromise } from './route-view.mjs';
+import { whyPinNotKept } from './optimizer/why-unplaced.mjs';
 
 export const PIN_FIRST = 'FIRST';
 /* 5.0H.81D: the Operator's other two route decisions. See migration 0066. */
@@ -508,11 +509,38 @@ export function pinNotKeptWords(p, { customer = null, driverName = null, because
   return what + ': ' + why + '. Your pin stays until you change or remove it.';
 }
 
-function notKeptWords(keep) {
+/* The customer's and the driver's names for a pin's sentence, from the pinned day's own input. */
+function pinNames(pinnedPlan, orderId, driverId) {
+  const inp = pinnedPlan && pinnedPlan._input;
+  if (!inp) return {};
+  return {
+    customer: ((inp.stops || []).find((s) => s && (s.orderId === orderId || s.parentOrderId === orderId)) || {}).customerName || null,
+    driver: String(((inp.drivers || []).find((d) => d && d.driverId === driverId) || {}).driverName || '').split(' ')[0] || null
+  };
+}
+/* The first "who delivers it" pin the pinned driver's day cannot hold, with the physical reason (no-idle-1). */
+function driverPinWhy(pinnedPlan, extras) {
+  const inp = pinnedPlan && pinnedPlan._input, sol = pinnedPlan && pinnedPlan._solution;
+  if (!inp || !sol) return null;
+  for (const p of ((extras && extras.driverPins) || [])) {
+    let because = null;
+    try { because = whyPinNotKept(inp, sol, p.orderId, p.driverId); } catch { because = null; }
+    if (!because || because.code === 'FITS' || because.code === 'UNKNOWN') continue;
+    return { because, names: pinNames(pinnedPlan, p.orderId, p.driverId),
+      not_kept: { order_id: p.orderId, driver_id: p.driverId, why: 'NOT_PLACED', because: because.code, because_says: because.says } };
+  }
+  return null;
+}
+export function notKeptWords(keep, because = null, names = {}) {
   if (keep.why === 'DRIVER_NOT_ON_DAY') {
     return 'That driver is not driving this day, so the change cannot be kept.';
   }
   if (keep.why === 'ORDER') return 'HSF could not keep the stops in that order.';
+  /* THE REASON, NOT JUST THE REFUSAL (no-idle-1): what the pinned driver's day breaks when the delivery is put on it. */
+  if (because && because.says) {
+    return (names.customer || 'That delivery') + ' cannot go with ' + (names.driver || 'that driver') + ': ' +
+      String(because.says).replace(/\.$/, '') + '.';
+  }
   return 'HSF could not put that delivery with that driver.';
 }
 
@@ -642,15 +670,28 @@ export function planWithPins({ build, recommend, pins, suggested: given }) {
      more useful sentence when both are true. */
   const early = pinIsSafe(suggested, pinnedPlan);
   if (!early.safe && early.reason !== 'UNSERVED') {
+    /* THE PHYSICAL REASON FOR A "WHO DELIVERS IT" PIN (no-idle-1). A pin the driver's day cannot hold comes back as a
+       day with no times, so the safety check named whichever promise came first ("It would miss Patrick's promised
+       time") when the truth was that Dan cannot go with Warrick. Said as that, when the pinned driver's day says why. */
+    const why = driverPinWhy(pinnedPlan, extras);
     return { plan: suggested, suggested, pinned: false, applied: [],
-             refused: { ...early, order_ids: decided },
+             refused: { ...early, order_ids: decided,
+               ...(why ? { says: notKeptWords({ why: 'NOT_PLACED' }, why.because, why.names), not_kept: why.not_kept } : {}) },
              conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
   }
   const keep = decisionsKept(pinnedPlan, extras, drivingIds);
   if (!keep.kept) {
+    let because = null;
+    try {
+      because = keep.why === 'NOT_PLACED' && pinnedPlan && pinnedPlan._input
+        ? whyPinNotKept(pinnedPlan._input, pinnedPlan._solution, keep.order_id, keep.driver_id) : null;
+    } catch { because = null; }
+    const names = pinNames(pinnedPlan, keep.order_id, keep.driver_id);
     return { plan: suggested, suggested, pinned: false, applied: [],
              refused: { safe: false, reason: 'NOT_KEPT', lost_order_ids: [],
-                        says: notKeptWords(keep), order_ids: decided },
+                        says: notKeptWords(keep, because, names), order_ids: decided,
+                        not_kept: { order_id: keep.order_id || null, driver_id: keep.driver_id || null, why: keep.why || null,
+                          because: because ? because.code : null, because_says: because ? because.says : null } },
              conflicts: extras.conflicts, unplaced: extras.unplaced, cost: null };
   }
   const check = pinIsSafe(suggested, pinnedPlan);

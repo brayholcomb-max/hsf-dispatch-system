@@ -229,7 +229,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.34.0';
+  var APP_BUILD = 'Driver build 4.35.0';
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */
@@ -3928,9 +3928,68 @@
     return SOP.MESSAGES.preArrival({ partOfDay: partOfDay(told, true), title: s.title, name: s.name,
       driver: shift.driverName || '[DRIVER NAME]', eta: fmtTime12(told) || '[ETA]', pays: paymentDue(s) });
   }
+  /* ASK TO COME EARLY (no-idle-1, owner 2026-11-07: "If a driver gets there earlier, they can send a text: 'Hey, is it
+     okay if I come a little bit earlier?'"). When the time his map gives gets him to a customer EARLY_ASK_OVER minutes
+     or more before the window they were told (the day-before text; else their promised window opens), the page offers
+     one tap: the ready text opens in Messages and HSF is told he asked; then "Did they say yes?". A yes is a possibility
+     for this stop, never a promise HSF made; a no keeps the time. Never in Practice. */
+  var EARLY_ASK_OVER = 10;
+  function earlyOpenMin(s) {
+    if (s && s.toldStartMin !== null && s.toldStartMin !== undefined && isFinite(Number(s.toldStartMin))) return Number(s.toldStartMin);
+    if (s && s.promiseOpenMin !== null && s.promiseOpenMin !== undefined && isFinite(Number(s.promiseOpenMin))) return Number(s.promiseOpenMin);
+    return null;
+  }
+  function earlyClockShort(m) { var t = fmtTime12(minutesToHHMM(m)); return t.replace(/\s?[AP]M$/, ''); }
+  function earlyAskOf(s, told) {
+    var open = earlyOpenMin(s);
+    var arr = told ? hhmmToMinutes(told) : null;
+    if (open === null || arr === null || open - arr < EARLY_ASK_OVER) return null;
+    var at = Math.ceil(arr / 5) * 5;
+    return { open: open, at: at, by: open - arr };
+  }
+  function earlyAskText(s, at) {
+    var greet = SOP.greetName(s.title, s.name);
+    return 'Hi' + (greet ? ' ' + greet : '') + ', this is ' + rdDriverFirst() + ' with High School Firewood. ' +
+      'Is it okay if I come a little earlier, around ' + earlyClockShort(at) + '?';
+  }
+  function earlyAnswerOf(s) {
+    var f = s && s.flow;
+    if (f && f.earlyAnswer) return f.earlyAnswer;
+    var srv = s && s.earlyAskServer;
+    return srv && srv.answer ? srv.answer : null;
+  }
+  function rdEarlyAsk(s, told) {
+    var e = earlyAskOf(s, told);
+    var answer = earlyAnswerOf(s);
+    var who = SOP.greetName(s.title, s.name) || rdFirst(s);
+    if (answer === 'YES') {
+      return '<div class="rd-box" data-early-ask="YES"><span class="rd-check-row"><b>' + esc(who) + ' said yes</b> to you coming early' +
+        (s.flow.earlyAsk && s.flow.earlyAsk.at ? ', around ' + esc(fmtTime12(minutesToHHMM(s.flow.earlyAsk.at))) : '') + '.</span></div>';
+    }
+    if (!e) return '';
+    if (answer === 'NO') {
+      return '<div class="rd-box" data-early-ask="NO"><span class="rd-check-row">' + esc(who) + ' said no to early. Their time starts ' +
+        '<b>' + esc(fmtTime12(minutesToHHMM(e.open))) + '</b>.</span></div>';
+    }
+    var asked = s.flow.earlyAsk && s.flow.earlyAsk.askedAt;
+    var text = earlyAskText(s, e.at);
+    return '<div class="rd-box rd-early" data-early-ask="' + (asked ? 'ASKED' : 'OFFER') + '" data-early-at="' + esc(String(e.at)) + '">' +
+      '<p class="rd-strong">You\u2019d be about ' + esc(String(e.by)) + ' min early for ' + esc(who) + '</p>' +
+      '<p class="rd-sub">Their time starts ' + esc(fmtTime12(minutesToHHMM(e.open))) + '. Ask if you can come around ' +
+        esc(earlyClockShort(e.at)) + ' instead of waiting.</p>' +
+      '<p class="rd-sub" data-early-text="1">\u201c' + esc(text) + '\u201d</p>' +
+      (asked
+        ? '<p class="rd-label">Did ' + esc(who) + ' say yes?</p><div class="rd-two" data-early-answer="1">' +
+            btn('Yes, come early', 'early-answer', 'btn--ghost', { id: s.id, v: 'YES' }) +
+            btn('No, keep the time', 'early-answer', 'btn--ghost', { id: s.id, v: 'NO' }) + '</div>'
+        : btn('Ask to come early', 'early-ask', 'btn--ghost rd-quiet', { id: s.id, v: e.at })) +
+    '</div>';
+  }
   function rdPromiseCall(s, told) {
     var breach = told ? promiseBreach(s, told) : null;
     if (!breach) return '';
+    /* no-idle-1: early is an ask, not a call (rdEarlyAsk above); only a LATE promise is a call. */
+    if (breach.kind === 'EARLY') return '';
     return rdBanner('promise', 'Call ' + rdFirst(s) + ' instead',
       'You will get there at ' + fmtTime12(told) + '. They were promised ' + promiseWords(s) +
         (breach.kind === 'LATE' ? '. This runs about ' + breach.by + ' minutes past it.'
@@ -3994,6 +4053,7 @@
             ? rdQuiet('Reset to standard wording', 'prearrival-reset', { id: s.id }) : '') + '</div>' : '',
         told ? lastNameFlagHtml(s) : '',
         rdPromiseCall(s, told),
+        practiceState.active ? '' : rdEarlyAsk(s, told),
         stopAddrHtml(s, addr, 'margin-top:14px'),
         '<p class="rd-label">' + (told ? 'The map' : '1. Open your map to see when you get there') + '</p>',
         /* THE ONE BUTTON BEFORE THE TEXT (driver-flow-next-1): until a time is in, his map app is the thing to tap. */
@@ -11675,6 +11735,30 @@
         render();
       });
       go('home');
+    },
+    /* no-idle-1: Ask to come early -> the ready text in Messages, and HSF told he asked; then what they said. */
+    'early-ask': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var at = Number(d.v);
+      if (!(at > 0)) return;
+      s.flow.earlyAsk = { at: at, askedAt: Date.now() };
+      textCustomer(s.phone, earlyAskText(s, at), { stopId: s.id, kind: 'EARLY_ASK' });
+      if (!practiceState.active && s.sharedStopId && window.HSF && HSF.shared && HSF.shared.reportEarlyAsk) {
+        HSF.shared.reportEarlyAsk({ routeStopId: s.sharedStopId, proposedMin: at });
+      }
+      saveShift();
+      render();
+    },
+    'early-answer': function (d) {
+      withStop(d.id, function (s) {
+        var v = d.v === 'YES' ? 'YES' : 'NO';
+        s.flow.earlyAnswer = v;
+        if (!practiceState.active && s.sharedStopId && window.HSF && HSF.shared && HSF.shared.reportEarlyAnswer) {
+          HSF.shared.reportEarlyAnswer({ routeStopId: s.sharedStopId, answer: v });
+        }
+      });
+      toast(d.v === 'YES' ? 'Great. Text them your arrival time and go.' : 'Okay. Keep their time.');
     },
     'gap-why': function (d) {
       withStop(d.id, function (s) {

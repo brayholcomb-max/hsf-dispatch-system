@@ -45,6 +45,7 @@ import { notePlan, lastCommitView, withDriverNames, sendOutcome } from '../../_l
 import { crewReport } from '../../_lib/crew-intent.mjs';
 import { ensureDayPackets } from '../../_lib/day-packet-store.mjs';
 import { timeHandArrangement, HAND_ORDER_BASIS } from '../../_lib/manual-times.mjs';
+import { addPullForward } from '../../_lib/idle-fill.mjs';
 const planOrderIds = (p) => ((p && p.assignments) || []).flatMap((a) => (a.stops || []).map((st) => st.order_id));
 
 
@@ -1158,6 +1159,8 @@ export const onRequestGet = handler(async (context) => {
   /* Stated so a screen or a test can tell which question was being answered,
      without having to infer it from whether anybody was left out. */
   plan.objective_mode = objectiveUsed;
+  /* A LATER DAY'S ORDER COULD FILL A WAIT (no-idle-1): the third fix the planner can see, read from other days. */
+  await addPullForward(db, date, plan).catch(() => {});
 
   /* MINIMUM NEEDED AGAINST OWNER SELECTED (SAT-CREW). When the owner chose a crew or a barn deadline,
      the cheapest plan from the same drivers (today's behaviour: nobody selected, no deadline priced) is
@@ -1264,6 +1267,8 @@ export const onRequestGet = handler(async (context) => {
       order_id: st.order_id,
       planned_arrival_min: st.planned_arrival_min === undefined ? null : st.planned_arrival_min,
       planned_departure_min: st.planned_departure_min === undefined ? null : st.planned_departure_min,
+      /* no-idle-1: the wait before this stop, frozen into its snapshot for the phone's early-arrival ask. */
+      planned_wait_min: st.planned_wait_min === undefined ? null : st.planned_wait_min,
       /* One trip of a split order (order-split-trips-1): the portion approval freezes. */
       ...(st.visit ? { visit: st.visit } : {})
     }))
