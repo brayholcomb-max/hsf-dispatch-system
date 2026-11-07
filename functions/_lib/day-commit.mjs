@@ -463,6 +463,25 @@ export async function eligibleOrderIds(db, date) {
         AND order_status NOT IN ('CANCELED', 'COMPLETED')
         AND COALESCE(pre_cutover, 0) = 0`, list))
     .filter((r) => !(r.deferred_from_date === date && r.on_date && r.on_date !== date));
+  /* AND EXCEPT AN ORDER MOVED OFF THIS DAY WITH ITS STOP CLOSED (live-dispatch-1, Aubrey 11/7). POST /orders/:id/move
+     now takes the stop it leaves behind off this day in the same batch (moved-stop.mjs: removed with a tombstone, or
+     kept closed as MOVED). An order whose date is now another day and whose stop here was taken off that way is not
+     promised here any more, or the old day could never be approved again. */
+  const movedOff = new Set();
+  {
+    const away = live.filter((r) => r.on_date && r.on_date !== date).map((r) => r.id);
+    if (away.length) {
+      const tomb = await selectIn(db, (q) =>
+        `SELECT DISTINCT t.order_id FROM route_stop_tombstones t JOIN routes r ON r.id = t.route_id
+          WHERE r.route_date = ? AND t.order_id IN (${q})`, away, [date]).catch(() => []);
+      const kept = await selectIn(db, (q) =>
+        `SELECT DISTINCT s.order_id FROM route_stops s JOIN routes r ON r.id = s.route_id
+          WHERE r.route_date = ? AND s.door_outcome = 'MOVED' AND s.order_id IN (${q})`, away, [date]).catch(() => []);
+      for (const r of [...tomb, ...kept]) movedOff.add(r.order_id);
+    }
+  }
+  const stillPromised = live.filter((r) => !movedOff.has(r.id));
+  live.length = 0; live.push(...stillPromised);
   live.sort((a, b) => String(a.id).localeCompare(String(b.id)));
   return live.map((r) => r.id);
 }
@@ -498,7 +517,7 @@ export function withoutClosedStops(assignments, closed) {
   const out = assignments.map((a) => {
     const stops = (a.stops || []).filter((st) => {
       const hit = closed.byOrder.get(String((st && st.order_id) || '').trim());
-      if (hit) dropped.push({ order_id: hit.order_id, customer_name: hit.customer_name || null, driver_id: a.driver_id });
+      if (hit) dropped.push({ order_id: hit.order_id, customer_name: hit.customer_name || null, driver_id: a.driver_id, door_outcome: hit.door_outcome || null });
       return !hit;
     });
     return stops.length === (a.stops || []).length ? a : { ...a, stops };
@@ -521,7 +540,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
     assignments = cut.assignments;
     for (const d of cut.dropped) {
       warnings.push({ kind: 'KEPT_CLOSED_AT_DOOR', order_id: d.order_id, customer_name: d.customer_name,
-        what: (d.customer_name || 'A customer') + ' was closed at the door. The stop stays on the route as it is.' });
+        what: (d.customer_name || 'A customer') + (d.door_outcome === 'MOVED' ? ' moved to another day after a driver had started on it.'
+          : ' was closed at the door.') + ' The stop stays on the route as it is.' });
     }
   }
 

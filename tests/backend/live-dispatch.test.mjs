@@ -57,7 +57,8 @@ const MODS = {
   '/api/operator/crew-intent': '../../functions/api/operator/crew-intent.js',
   '/api/operator/orders': '../../functions/api/operator/orders.js',
   '/api/driver/events': '../../functions/api/driver/events.js',
-  '/api/driver/route/current': '../../functions/api/driver/route/current.js'
+  '/api/driver/route/current': '../../functions/api/driver/route/current.js',
+  '/api/operator/route-insert': '../../functions/api/operator/route-insert.js'
 };
 let seq = 0;
 async function world(date) {
@@ -71,6 +72,7 @@ async function world(date) {
   const call = async (path, { body = null, method = null, token = null, params = {} } = {}) => {
     const key = path.split('?')[0];
     const mod = await import(MODS[key] || (/^\/api\/operator\/orders\/[^/]+$/.test(key) ? '../../functions/api/operator/orders/[orderId].js'
+      : /^\/api\/operator\/orders\/[^/]+\/move$/.test(key) ? '../../functions/api/operator/orders/[orderId]/move.js'
       : /^\/api\/operator\/routes\/[^/]+\/stops$/.test(key) ? '../../functions/api/operator/routes/[routeId]/stops.js'
       : ('../../functions' + key + '.js')));
     const m = method || (body ? 'POST' : 'GET');
@@ -350,6 +352,62 @@ async function main() {
   ok('START UNLOAD and STACKED are taken from the phone', u.data.results[0].ok && st.data.results[0].ok, [u.raw, st.raw]);
   ok('  and change nothing else: the stop is still open, no money moved', w.raw.prepare(`SELECT status FROM route_stops WHERE id = ?`).get(target.id).status === 'PENDING' &&
     !w.raw.prepare(`SELECT 1 FROM payment_status WHERE route_stop_id = ?`).get(target.id), null);
+
+  console.log('\n==== 6. MOVING AN ORDER OFF A DAY THAT HOLDS A CLOSED STOP (Aubrey, 11/7) ====');
+  /* Bowman's route still holds Dan's worked, canceled stop. Aubrey's stop on it has work (ETA sent, driving), and she
+     moves to Sunday. On 11/7 she stayed PENDING on Saturday, Sunday could not plan her, and Saturday could not drop her. */
+  const D2 = '2031-06-15';
+  const aub = mine(bowman).find((s) => s.status === 'PENDING');
+  ok('(an open stop on Bowman’s route, next to Dan’s closed one)', !!aub && danRow().status === 'CANCELED', mine(bowman));
+  for (const t of ['ETA_SENT', 'STARTED_DRIVING']) await w.tap(bowman, aub.id, t);
+  const TS2 = new Date().toISOString();
+  ins(w.raw, 'driver_availability', { id: 'av_ld_d2', driver_id: brax, delivery_date: D2, response: 'YES',
+    requested_start: '09:00', estimated_end: '18:00', end_is_hard: 0, created_at: TS2, updated_at: TS2 });
+  const sun = w.order('JUNIOR', { requested_date: D2, customer_name: 'ZZ Sunday Anchor' });
+  await w.call('/api/operator/crew-intent', { body: { date: D2, mode: 'USE_ALL' } });
+  const sunSent = await approveDay(w.call, D2);
+  ok('Sunday is sent (one order on Barrett)', sunSent.ok, sunSent);
+  const revA = w.raw.prepare(`SELECT revision FROM orders WHERE id = ?`).get(aub.order_id).revision;
+  const mv = await w.call('/api/operator/orders/' + aub.order_id + '/move', { params: { orderId: aub.order_id },
+    body: { date: D2, expected_revision: revA } });
+  ok('POST /orders/:id/move to Sunday: moved', mv.status === 200 && mv.data.moved === true, mv.raw);
+  const aubRow = w.raw.prepare(`SELECT status, door_outcome, door_outcome_reason, finalized_amount_cents FROM route_stops WHERE id = ?`).get(aub.id);
+  ok('  the Saturday stop (worked on) is kept CLOSED as MOVED, $0, with the reason', aubRow && aubRow.status === 'CANCELED' &&
+    aubRow.door_outcome === 'MOVED' && /Moved to 2031-06-15/.test(aubRow.door_outcome_reason) && aubRow.finalized_amount_cents === 0, aubRow);
+  ok('  the order is not canceled, and is dated Sunday', (() => { const o = w.raw.prepare(`SELECT order_status, planned_date FROM orders WHERE id = ?`).get(aub.order_id);
+    return o.order_status !== 'CANCELED' && o.planned_date === D2; })(), null);
+  const late = await w.tap(bowman, aub.id, 'PARKED');
+  ok('  a late tap from Bowman’s phone is told she moved to another day', late.data.results[0].code === 'STOP_CANCELED' &&
+    /moved to another day/.test(late.data.results[0].message), late.raw);
+  const ri = await w.call('/api/operator/route-insert', { body: { date: D2, driver_id: brax, order_ids: [aub.order_id], after_order_id: sun } });
+  ok('Sunday SEES her: route-insert times her on Barrett instead of refusing her as off the day or on a route', ri.status === 200 ||
+    !/NOT_ON_THIS_DAY|ALREADY_ON_A_ROUTE/.test(JSON.stringify(ri.raw)), ri.raw);
+  const sunAdd = await w.call('/api/operator/live-add', { body: { date: D2, driver_id: brax, order_id: aub.order_id } });
+  const sunSend = await w.call('/api/operator/live-add', { body: { date: D2, driver_id: brax, order_id: aub.order_id, send: true,
+    route_version: sunAdd.data && sunAdd.data.route_version, reason: 'Moved from Saturday at her request' } });
+  ok('  and goes on Barrett’s Sunday route (Add to driver now)', sunSend.status === 200 && w.raw.prepare(
+    `SELECT COUNT(*) AS n FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE r.route_date = ? AND s.order_id = ? AND s.status = 'PENDING'`).get(D2, aub.order_id).n === 1,
+    { preview: sunAdd.raw, send: sunSend.raw });
+  setClock('2031-06-14T21:00:00.000Z');
+  const sat = await approveSentDay(w.call, D, 'ld-saturday-after-move');
+  const { eligibleOrderIds } = await import('../../functions/_lib/day-commit.mjs');
+  const satEligible = await eligibleOrderIds(w.db, D);
+  ok('Saturday no longer holds her as promised (the whole-day check will not demand her back)', !satEligible.includes(aub.order_id), satEligible);
+  const satProblems = JSON.stringify((sat.data && sat.data.error) || {});
+  ok('  a Saturday re-approval is not refused over Dan or Aubrey (only over what is really wrong)', sat.ok ||
+    (!satProblems.includes(aub.order_id) && !/COMMIT_FAILED|CANCELED_ORDER|INCOMPLETE_DAY/.test(satProblems)), sat);
+  ok('  and both stay closed on Bowman’s route', danRow().status === 'CANCELED' &&
+    w.raw.prepare(`SELECT status FROM route_stops WHERE id = ?`).get(aub.id).status === 'CANCELED', null);
+  const notWorked = mine(bowman).find((s) => s.status === 'PENDING' && s.order_id !== evening && s.order_id !== aub.order_id) ||
+    mine(brax).find((s) => s.status === 'PENDING' && s.order_id !== tight);
+  if (notWorked) {
+    const revB = w.raw.prepare(`SELECT revision FROM orders WHERE id = ?`).get(notWorked.order_id).revision;
+    const mv2 = await w.call('/api/operator/orders/' + notWorked.order_id + '/move', { params: { orderId: notWorked.order_id },
+      body: { date: D2, expected_revision: revB } });
+    ok('a stop NOBODY worked on is simply taken off the old day (remembered for the phone)', mv2.status === 200 &&
+      !w.raw.prepare(`SELECT id FROM route_stops WHERE id = ?`).get(notWorked.id) &&
+      !!w.raw.prepare(`SELECT stop_id FROM route_stop_tombstones WHERE stop_id = ?`).get(notWorked.id), mv2.raw);
+  }
 
   console.log('\n==== 5. the migration and the export ====');
   const mig = readFileSync(join(ROOT, 'migrations/0121_live_dispatch.sql'), 'utf8').replace(/--.*$/gm, '');

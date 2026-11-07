@@ -289,6 +289,9 @@ console.log('\n== the defect cannot come back one file at a time ==');
     'functions/_lib/location.mjs',
     'functions/_lib/delivery-window.mjs',
     'functions/api/reviews/bridge.js',
+    /* pay-later-1 (5.0H.168.0): "link sent 1:45 PM" / "Sat, Nov 7" in words, a display reader. It reached this
+       integrated head without being listed here (found qualifying live-dispatch-1). */
+    'functions/_lib/pay-later.mjs',
     /* 5.0H.71, once this guard began covering the client too. */
     'business-date-client.js',   // the client half of the policy — it IS the rule
     'operator/operator.js'       // localTime(): formats a stored instant for a

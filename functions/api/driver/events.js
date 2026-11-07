@@ -107,7 +107,7 @@ export const onRequestPost = handler(async (context) => {
 
     /* Ownership check: the stop must be on a route belonging to this driver. */
     const stop = await db.prepare(
-      `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json, s.wood_type,
+      `SELECT s.id, s.order_id, s.status, s.standards_rev, s.operational_snapshot_json, s.wood_type, s.door_outcome,
               COALESCE(s.data_mode, 'PRODUCTION') AS data_mode,
               r.driver_id, r.route_date, r.practice_session_id AS route_practice_session_id,
               s.finalized_amount_cents,
@@ -147,7 +147,9 @@ export const onRequestPost = handler(async (context) => {
     if (stop && String(stop.status).toUpperCase() === 'CANCELED') {
       results.push({ event_id: eventId, ok: false, code: 'STOP_CANCELED',
         retry: false,
-        message: (stop.customer_name || 'That customer') + ' cancelled. This stop ' +
+        message: String(stop.door_outcome || '') === 'MOVED'
+          ? (stop.customer_name || 'That customer') + ' was moved to another day. This stop is no longer on your route today.'
+          : (stop.customer_name || 'That customer') + ' cancelled. This stop ' +
           'is no longer on your route — do not deliver to them.' });
       continue;
     }

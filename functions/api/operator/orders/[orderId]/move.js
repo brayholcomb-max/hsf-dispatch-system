@@ -25,6 +25,7 @@
 import { handler, ok, badRequest, notFound, fail, readJson, requireDb } from '../../../../_lib/http.mjs';
 import { requireOperator } from '../../../../_lib/guard.mjs';
 import { newId, nowIso, auditStatement } from '../../../../_lib/db.mjs';
+import { closeStopsLeftBehind } from '../../../../_lib/moved-stop.mjs';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -96,6 +97,11 @@ export const onRequestPost = handler(async (context) => {
     })
   ];
 
+  /* THE STOP IT LEAVES BEHIND IS CLOSED IN THE SAME BATCH (live-dispatch-1, Aubrey 11/7): removed when nobody worked
+     on it, kept as a closed MOVED stop when somebody did. Without this the order stayed off its new day. */
+  const leftBehind = await closeStopsLeftBehind(db, { orderId, newDate: date, ts });
+  statements.push(...leftBehind.statements);
+
   try {
     await db.batch(statements);
   } catch (err) {
@@ -128,9 +134,11 @@ export const onRequestPost = handler(async (context) => {
     revision: after ? after.revision : null,
     customer_name: before.customer_name,
     affects_route: !!stop,
+    old_stops_closed: leftBehind.closed.length, old_stops_removed: leftBehind.removed.length,
     note: stop
       ? 'Moved. It was on a route for ' + (effectiveBefore || 'no date') +
-        ' — that day needs planning again.'
+        '. That stop is off the old day' + (leftBehind.closed.length ? ' (kept there as moved, for the record)' : '') +
+        ', and the order can be planned on ' + date + ' now.'
       : 'Moved to ' + date + '.'
   });
 });
