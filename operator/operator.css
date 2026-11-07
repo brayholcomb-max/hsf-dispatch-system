@@ -4412,3 +4412,30 @@ a.btn-text { display: inline-flex; align-items: center; }
 .otw .seg { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.5rem 0; }
 .otw .seg label { display: flex; gap: 0.5rem; align-items: center; font-size: 1rem; min-height: 2.75rem; }
 .otw .rowcard-actions .btn { min-height: 2.75rem; }
+
+/* live-dispatch-1: Add to a driver now (one task per screen), and the door outcome. rem only (large text). */
+.la-list { display: grid; gap: 0.6rem; margin: 0.5rem 0 1rem; }
+.la-pick { display: grid; gap: 0.15rem; text-align: left; width: 100%; min-height: 3.25rem; padding: 0.7rem 0.9rem;
+  border: 2px solid var(--line, #ccc); border-radius: 0.6rem; background: var(--card, #fff); color: inherit; font: inherit; cursor: pointer; }
+.la-pick strong { font-size: 1.1rem; }
+.la-pick-sub { font-size: 0.95rem; opacity: 0.85; }
+.la-label { margin: 0.9rem 0 0.35rem; font-weight: 700; }
+.la-slots { display: grid; gap: 0.45rem; }
+.la-slot { text-align: left; min-height: 2.9rem; padding: 0.55rem 0.8rem; border: 2px solid var(--line, #ccc); border-radius: 0.6rem;
+  background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.la-slot--on { border-color: currentColor; font-weight: 700; }
+.la-stops { margin: 0.3rem 0 0.6rem; padding-left: 1.4rem; display: grid; gap: 0.5rem; }
+.la-stop { display: grid; gap: 0.1rem; }
+.la-stop-name { font-weight: 700; }
+.la-stop-eta, .la-stop-promise { font-size: 0.95rem; }
+.la-stop--new .la-stop-name strong { padding: 0 0.3rem; border: 1px solid currentColor; border-radius: 0.3rem; font-size: 0.85rem; }
+.la-stop--late .la-stop-promise b { text-decoration: underline; }
+.la-barn { list-style: none; margin-left: -1.4rem; font-style: italic; }
+.la-warn { margin: 0.8rem 0; padding: 0.7rem 0.9rem; border: 2px solid currentColor; border-radius: 0.6rem; }
+.la-warn ul { margin: 0.2rem 0 0.6rem; padding-left: 1.2rem; }
+.la-warn textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.la-ok { font-weight: 700; margin: 0.6rem 0; }
+.la-today { display: grid; gap: 0.5rem; }
+.la-today-line { margin: 0; }
+.la-order { margin-top: 0.9rem; }
+.la-today-btn { font-weight: 700; }

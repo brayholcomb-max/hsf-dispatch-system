@@ -284,14 +284,14 @@ console.log('\n== the privacy policy and support page are never answered with th
   eq('  and a page that only starts with the word does too', nav('/privacy-old.html'), true);
 }
 
-console.log('\n== the release markers agree (Driver 4.36.0 / hsf-driver-v113) ==');
+console.log('\n== the release markers agree (Driver 4.37.0 / hsf-driver-v114) ==');
 {
   const sw = readFileSync(join(ROOT, 'service-worker.js'), 'utf8');
   const man = readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8');
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('the manifest names v113', /self\.HSF_CACHE = 'hsf-driver-v113'/.test(man));
-  ok('the worker marker says 4.36.0 / v113', /Driver build 4\.36\.0 \/ hsf-driver-v113/.test(sw));
-  ok('the app says 4.36.0', /var APP_BUILD = 'Driver build 4\.36\.0'/.test(app));
+  ok('the manifest names v114', /self\.HSF_CACHE = 'hsf-driver-v114'/.test(man));
+  ok('the worker marker says 4.37.0 / v114', /Driver build 4\.37\.0 \/ hsf-driver-v114/.test(sw));
+  ok('the app says 4.37.0', /var APP_BUILD = 'Driver build 4\.37\.0'/.test(app));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

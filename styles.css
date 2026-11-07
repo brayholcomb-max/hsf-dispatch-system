@@ -1283,3 +1283,15 @@ html:has(.paycode) { overflow: hidden; }
 .rd-paylink { margin-top: 14px; border-left: 6px solid var(--ink); }
 .rd-paylink .rd-strong { margin-top: 0; }
 .rd-paylink textarea { width: 100%; box-sizing: border-box; }
+
+/* live-dispatch-1: the Junior goal on the stop screen (calm: no red, no buzzer), and "Customer canceled or refused". */
+.rd-goal { margin: 8px 0 12px; padding: 10px 12px; border: 2px solid var(--line); border-radius: var(--r); }
+.rd-goal-line { margin: 0; font-size: 18px; }
+.rd-goal-clock { margin: 4px 0 0; font-size: 17px; }
+.rd-goal--past { border-color: var(--ink); }
+.rd-goal--past .rd-goal-clock { font-weight: 700; }
+.rd-goal-btn { margin-top: 10px; width: 100%; min-height: 48px; }
+.rd-doorcx-link { margin: 0 0 12px; }
+.rd-doorcx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.rd-doorcx-opt { white-space: normal; line-height: 1.2; min-height: 56px; }
+.rd-doorcx-q { margin-top: 18px; }

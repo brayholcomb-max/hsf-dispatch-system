@@ -194,6 +194,12 @@
    thank-you says "this is <driver> with High School Firewood" and ends with the ask (or points at the pay link); the
    review link is its own text right under it; one tap sends the Zelle or Venmo code (also Help > Send a payment code).
    v110-v112 are split-order-1, on-time-1, no-idle-1.
+   v114: 4.37.0 - live-dispatch-1 (owner 2026-11-07: Dan canceled at the door after Bowman had parked, and the phone had no
+   way to say so; "Junior time is too long, especially unloading"). Before the wood is stacked, "Customer canceled or
+   refused" opens one short screen (canceled / refused, why, did wood come off) and closes the stop at $0 with the reason:
+   HSF hears it at once (DOOR_CANCELED) and the stop stays on his route as closed. On a Junior stop, after I'm parked:
+   "Goal: 50 min for a Junior" and the minutes so far (every 20 s), a gentle word past the goal (no buzzer, no red),
+   "Start unloading" one tap (UNLOAD_STARTED), and the count's "N stacked" is the STACKED tap. Coaching only.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -201,7 +207,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v113';
+self.HSF_CACHE = 'hsf-driver-v114';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

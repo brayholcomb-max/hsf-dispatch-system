@@ -85,8 +85,10 @@ export const onRequestGet = handler(async (context) => {
   ).bind(order.id).all();
 
   const stop = await db.prepare(
-    `SELECT s.id AS route_stop_id, s.status, s.standards_rev, r.id AS route_id, r.route_date, r.status AS route_status, r.version
-       FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.order_id = ?`
+    `SELECT s.id AS route_stop_id, s.status, s.standards_rev, r.id AS route_id, r.route_date, r.status AS route_status, r.version,
+            s.version AS stop_version, s.door_outcome, r.driver_id
+       FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.order_id = ?
+      ORDER BY CASE s.status WHEN 'PENDING' THEN 0 ELSE 1 END, r.route_date DESC`
   ).bind(order.id).first();
 
   const pricingView = await priceView(db, order);

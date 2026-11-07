@@ -3730,7 +3730,8 @@
     var total = stepTotalFor(s);
     var trip = tripWords(s);
     return '<p class="rd-step" data-step-label="' + (i + 1) + '/' + total + '">Step ' + (i + 1) + ' of ' +
-      total + (trip && (s.flow.step === 'payment' || s.flow.step === 'nopay') ? ' · ' + esc(trip) : '') + '</p>';
+      total + (trip && (s.flow.step === 'payment' || s.flow.step === 'nopay') ? ' · ' + esc(trip) : '') + '</p>' +
+      rdGoalHtml(s) + rdDoorCancelHtml(s);
   }
 
   /* A STOP SAVED BY AN OLDER BUILD lands on the page that now holds its step. Nothing recorded moves. */
@@ -4374,7 +4375,64 @@
         message: 'Count far from the package: ' + total + ' stacked, about ' + target + ' expected.' });
     }
     maybeRecordDelivered(s);
+    /* STACKED (live-dispatch-1): the count's "420 stacked" IS the stacked tap, said once, for the speed report. */
+    if (!f.stackedAt) {
+      f.stackedAt = Date.now();
+      sharedMirror('STACKED', s, { at: nowHHMM() }, { eventId: milestoneEventId(s, 'STACKED') });
+    }
     rdAdvance(s);
+  }
+  /* THE JUNIOR GOAL ON THE STOP SCREEN (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading").
+     A simple target and the minutes since he tapped I'm parked; past the goal the words change, gently: no buzzer,
+     no red. START UNLOAD is one tap here; STACKED is the count's own button. Coaching only: nothing is planned from it. */
+  function juniorGoalOf(s) {
+    var lines = stopLines(s) || [];
+    if (!lines.length || lines.some(function (l) { return String(l.package || '').toUpperCase() !== 'JUNIOR'; })) return null;
+    var n = lines.reduce(function (a, l) { return a + (Number(l.quantity) || 1); }, 0);
+    return n > 0 ? { juniors: n, minutes: JUNIOR_GOAL_MINUTES * n } : null;
+  }
+  var RD_GOAL_STEPS = { wood: 1, door: 1, agenda: 1, moisture: 1, placement: 1, count: 1, photomatch: 1, photo: 1, final: 1, video: 1 };
+  function goalWords(goal, sinceMs) {
+    var min = Math.max(0, Math.floor((Date.now() - Number(sinceMs)) / 60000));
+    if (min >= goal.minutes) return { past: true, words: min + ' min so far. Past the goal: keep it steady and safe, and finish strong.' };
+    return { past: false, words: min + ' min so far' + (goal.minutes - min <= 10 ? ', ' + (goal.minutes - min) + ' to go' : '') };
+  }
+  function rdGoalHtml(s) {
+    var f = s && s.flow;
+    if (!f || s.status !== 'PENDING' || !f.serviceStartedAt || !RD_GOAL_STEPS[f.step] || f.present === false) return '';
+    var goal = juniorGoalOf(s);
+    if (!goal) return '';
+    var w = goalWords(goal, f.serviceStartedAt);
+    var unloadBtn = !f.unloadStartedAt && !f.stackedAt && (f.step === 'wood' || f.step === 'door' || f.step === 'agenda' ||
+      f.step === 'moisture' || f.step === 'placement' || f.step === 'count')
+      ? btn('Start unloading', 'rd-unload-start', 'btn--ghost btn--sm rd-goal-btn', { id: s.id }) : '';
+    return '<div class="rd-goal' + (w.past ? ' rd-goal--past' : '') + '" data-junior-goal="' + goal.minutes + '">' +
+      '<p class="rd-goal-line"><strong>Goal: ' + goal.minutes + ' min for ' + (goal.juniors === 1 ? 'a Junior' : goal.juniors + ' Juniors') +
+      '</strong></p><p class="rd-goal-clock" data-goal-clock="' + esc(String(f.serviceStartedAt)) + '" data-goal-min="' + goal.minutes + '">' +
+      esc(w.words) + '</p>' +
+      (f.unloadStartedAt && !f.stackedAt ? '<p class="rd-sub" data-unloading-since="1">Unloading since ' + esc(hhmmOf(f.unloadStartedAt)) + '</p>' : '') +
+      unloadBtn + '</div>';
+  }
+  var goalClockInterval = null;
+  function startGoalClockIfNeeded() {
+    if (goalClockInterval) { clearInterval(goalClockInterval); goalClockInterval = null; }
+    if (!document.querySelector('[data-goal-clock]')) return;
+    goalClockInterval = setInterval(function () {
+      var node = document.querySelector('[data-goal-clock]');
+      if (!node) { clearInterval(goalClockInterval); goalClockInterval = null; return; }
+      var w = goalWords({ minutes: Number(node.getAttribute('data-goal-min')) }, Number(node.getAttribute('data-goal-clock')));
+      node.textContent = w.words;
+      var box = node.parentNode;
+      if (box && box.classList) box.classList.toggle('rd-goal--past', !!w.past);
+    }, 20000);
+  }
+  /* CUSTOMER CANCELED OR REFUSED AT THE DOOR (live-dispatch-1): one quiet button on the pages before the wood is
+     stacked, into its own short screen. */
+  var RD_DOORCX_STEPS = { wood: 1, door: 1, agenda: 1, moisture: 1, placement: 1, count: 1 };
+  function rdDoorCancelHtml(s) {
+    var f = s && s.flow;
+    if (!f || s.status !== 'PENDING' || !RD_DOORCX_STEPS[f.step] || isEarlierTrip(s)) return '';
+    return btn('Customer canceled or refused', 'rd-doorcx-open', 'btn--quiet btn--sm rd-doorcx-link', { id: s.id });
   }
   /* WHICH WOOD ARE YOU STACKING? ASKED AT THE DOOR, BEFORE THE STACKING (wood-early-1, owner 2026-10-26: "the piece
      count for each one is going to change"). Right after "I'm parked", before he walks up: one question, the wood
@@ -8793,6 +8851,40 @@
     }
   }
 
+  /* CUSTOMER CANCELED OR REFUSED AT THE DOOR (live-dispatch-1, production 11/7: Dan canceled after Bowman had parked, and
+     the phone had no way to tell HSF, so the whole day jammed). Three short questions, one screen, then the stop is
+     closed at $0 with the reason and HSF hears it at once (DOOR_CANCELED). */
+  Screens.doorcx = function (id) {
+    var s = getStop(id);
+    if (!s) return notFound();
+    var c = s.flow.doorCx || { outcome: '', code: '', after: '' };
+    var first = rdFirst(s);
+    var pick = function (k, v, label, on) {
+      return btn(label, 'rd-doorcx-pick', 'btn--big ' + (on ? 'btn--dark' : 'btn--ghost') + ' rd-doorcx-opt', { id: id, k: k, v: v });
+    };
+    var REASONS = [['CHANGED_MIND', 'Changed their mind'], ['NOT_WHAT_ORDERED', 'Not what they ordered'],
+      ['WOOD_QUALITY', 'Did not want this wood'], ['CANT_PAY', 'Could not pay'], ['NO_ROOM', 'No place to put it'], ['OTHER', 'Something else']];
+    return {
+      title: 'Canceled or refused',
+      showBack: true,
+      html:
+        '<h1 class="rd-h1" data-doorcx="1">What happened at ' + esc(first) + '’s door?</h1>' +
+        '<p class="rd-sub">No fee, and you do not need permission to stop. Stay calm and polite.</p>' +
+        '<p class="rd-label rd-doorcx-q">1. What did they do?</p>' +
+        '<div class="rd-two">' + pick('outcome', 'CANCELED_AT_DOOR', 'They canceled', c.outcome === 'CANCELED_AT_DOOR') +
+          pick('outcome', 'REFUSED_AT_DOOR', 'They refused the wood', c.outcome === 'REFUSED_AT_DOOR') + '</div>' +
+        '<p class="rd-label rd-doorcx-q">2. Why?</p>' +
+        '<div class="rd-doorcx-grid">' + REASONS.map(function (r) { return pick('code', r[0], r[1], c.code === r[0]); }).join('') + '</div>' +
+        field(c.code === 'OTHER' ? 'Say why (needed)' : 'Anything to add (optional)',
+          textArea('stop.' + id + '.flow.cancelNote', s.flow.cancelNote || '', { rows: 2, placeholder: 'Short and factual' })) +
+        '<p class="rd-label rd-doorcx-q">3. Did any wood come off the truck?</p>' +
+        '<div class="rd-two">' + pick('after', 'no', 'No', c.after === 'no') + pick('after', 'yes', 'Yes, some', c.after === 'yes') + '</div>' +
+        (c.after === 'yes' ? '<p class="rd-sub" data-doorcx-reload="1">Stop unloading and load HSF’s wood back on your truck before you leave.</p>' : ''),
+      actionbar: btn('Close this stop at $0', 'rd-doorcx-confirm', 'btn--danger btn--big', { id: id },
+        !(c.outcome && c.code && c.after))
+    };
+  };
+
   Screens.change = function (id) {
     var s = getStop(id);
     if (!s) return notFound();
@@ -11393,6 +11485,7 @@
     startTimerIfNeeded();
     startExtraClockIfNeeded();
     startBarnClockIfNeeded();
+    startGoalClockIfNeeded();
   
     /* 5.0C: let the shared-data module paint its own panel. Never in Practice
        Mode — practice must stay completely offline and self-contained. */
@@ -13022,6 +13115,61 @@
       });
     },
 
+    /* START UNLOAD (live-dispatch-1): one tap, said once, for the speed report. Nothing else moves. */
+    'rd-unload-start': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.unloadStartedAt) return;
+        s.flow.unloadStartedAt = Date.now();
+        sharedMirror('UNLOAD_STARTED', s, { at: nowHHMM() }, { eventId: milestoneEventId(s, 'UNLOAD_STARTED') });
+      });
+    },
+
+    /* CUSTOMER CANCELED OR REFUSED AT THE DOOR (live-dispatch-1). */
+    'rd-doorcx-open': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      s.flow.doorCx = { outcome: '', code: '', after: '' };
+      saveShift();
+      go('doorcx/' + s.id);
+    },
+    'rd-doorcx-pick': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var c = s.flow.doorCx || (s.flow.doorCx = { outcome: '', code: '', after: '' });
+      if (d.k === 'outcome') c.outcome = d.v;
+      if (d.k === 'code') c.code = d.v;
+      if (d.k === 'after') c.after = d.v;
+      saveShift();
+      render();
+    },
+    'rd-doorcx-confirm': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      var c = s.flow.doorCx || {};
+      var note = String(s.flow.cancelNote || '').trim();
+      if (!c.outcome || !c.code || !c.after) { toast('Answer the three questions first'); return; }
+      if (c.code === 'OTHER' && !note) { toast('Say why, in a few words'); return; }
+      var first = rdFirst(s);
+      openModal({
+        title: 'Close this stop at $0?',
+        bodyHtml: '<p>' + esc(first) + (c.outcome === 'REFUSED_AT_DOOR' ? ' refused the wood' : ' canceled') +
+          '. HSF is told now. No payment, no review ask. ' + (c.after === 'yes' ? 'Load the wood back on your truck.' : 'The wood stays on your truck.') + '</p>',
+        confirmLabel: 'Close this stop',
+        danger: true,
+        onConfirm: function () {
+          var after = c.after === 'yes';
+          cancelStop(s, after, note);
+          sharedMirror('DOOR_CANCELED', s, { outcome: c.outcome, reason_code: c.code, reason: note, after_unload: after },
+            { eventId: milestoneEventId(s, 'DOOR_CANCELED') });
+          saveShift();
+          closeModal();
+          if (practiceState.active) { finishPracticeScenario(s); return; }
+          toast(first + ': closed at $0. HSF has it.');
+          go('stops');
+        }
+      });
+    },
+
     'rd-moisture': function (d) {
       withStop(d.id, function (s) {
         s.flow.checks.moisture = true;
@@ -13867,6 +14015,11 @@
         danger: true,
         onConfirm: function () {
           cancelStop(s, after, s.flow.cancelNote || '');
+          /* The server closes the stop too (live-dispatch-1): it used to hear only an ORDER_CHANGE, so the stop stayed
+             open on HSF's side until somebody canceled the order by hand. */
+          sharedMirror('DOOR_CANCELED', s, { outcome: 'CANCELED_AT_DOOR', reason_code: 'OTHER',
+            reason: String(s.flow.cancelNote || '').trim() || (after ? 'Canceled after unloading began' : 'Canceled before unloading'),
+            after_unload: after }, { eventId: milestoneEventId(s, 'DOOR_CANCELED') });
           saveShift();
           closeModal();
           if (practiceState.active) { finishPracticeScenario(s); return; }

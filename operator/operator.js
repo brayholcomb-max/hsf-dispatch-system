@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.168.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.169.0';
 
   var state = {
     screen: 'today',
@@ -7142,6 +7142,8 @@
         '<h1 class="pg-title">Today</h1>' +
         /* THE FEW THINGS THAT CANNOT WAIT (OCP1), drawn as problem banners above the paths. */
         '<div id="urgentBody"></div>' +
+        /* ADD TO A DRIVER NOW (live-dispatch-1): on a day already out, the way to put a same-day order on a phone. */
+        '<div id="liveAddBody"></div>' +
         '<div id="todayBlocks" class="paths"><p class="empty">Loading…</p></div>' +
         /* VIEW ALL (notify-deeplink-1): the other owner's cards, one tap, and back. */
         '<div id="viewAllBody"></div>' +
@@ -7192,6 +7194,7 @@
       loadTodayLeads();
       loadTodayOwed();
       loadTodayReorders();
+      loadTodayLiveAdd();
     }, 0); };
     todayP.then(afterToday, afterToday);
     todayP.then(function (d) {
@@ -9460,6 +9463,18 @@
              * out of a normal day. The reason is asked for because a
              * cancellation is a thing you will want to explain in November.
              */
+            /* live-dispatch-1: a same-day order on no phone goes to a driver now; a stop the driver worked can be
+               closed at the door ($0, with the reason) and stays on his route. */
+            (!finished && (o.planned_date || o.requested_date) === HSFBusinessDate.today() &&
+              !(d.assignment && d.assignment.status === 'PENDING' && Number(d.assignment.stop_version) > 0)
+              ? '<div class="la-order"><button type="button" class="btn btn--sm" data-act="live-add" data-order="' + esc(o.id) +
+                  '" data-date="' + esc(HSFBusinessDate.today()) + '">ADD TO A DRIVER NOW</button>' +
+                  '<p class="sub">Today’s order, on nobody’s phone yet.</p></div>' : '') +
+            (d.assignment && d.assignment.route_status === 'APPROVED' && !d.assignment.door_outcome &&
+              (d.assignment.status === 'PENDING' || d.assignment.status === 'CANCELED')
+              ? '<div class="la-order"><button type="button" class="btn btn--quiet btn--sm" data-act="door-outcome" data-id="' + esc(o.id) +
+                  '" data-date="' + esc(d.assignment.route_date) + '">CANCELED OR REFUSED AT THE DOOR</button>' +
+                  '<p class="sub">The driver was there and they called it off. The stop closes at $0 and stays on his route.</p></div>' : '') +
             '<details class="det" style="margin-top:14px">' +
               '<summary>This delivery is not happening</summary>' +
               '<p class="sub" style="margin-top:8px">The customer called it off, or it is ' +
@@ -9700,8 +9715,182 @@
     return first;
   }
 
+  /* ADD TO DRIVER NOW (live-dispatch-1, owner 11/7: "We need to be able to adjust as demand increases during the
+     days"). Saturday 11/7 two same-day orders never reached a phone. ONE flow, one task per screen:
+       1. which order (today's orders on no phone; or a new phone order for today),
+       2. which driver (today's drivers, how many stops he has left),
+       3. where in his route (the app suggests one), and every stop he still has with its new time against what that
+          customer was promised (a window is kept by the arrival). Anything that breaks is said in words; sending it
+          anyway needs a typed reason. SEND puts it on HIS phone only: nobody else moves.
+     The server does the timing and the checks (functions/_lib/live-add.mjs); this only shows them. */
+  var LA_VERDICT = { ON_TIME: 'On time', EARLY: 'Early', LATE: 'LATE', NONE: 'No time promised' };
+  function liveAddFirst(n) { return String(n || '').trim().split(/\s+/)[0] || 'the driver'; }
+  function openLiveAdd(opts) {
+    opts = opts || {};
+    var date = opts.date || HSFBusinessDate.today();
+    state.liveAdd = { date: date, order_id: opts.order_id || null, driver_id: opts.driver_id || null,
+      position: null, new_load: null, preview: null, reason: '' };
+    if (state.liveAdd.order_id && state.liveAdd.driver_id) return liveAddPreviewStep();
+    return api('/operator/live-add?date=' + date).then(function (c) {
+      state.liveAdd.choices = c;
+      if (!c.sent) {
+        if (opts.quietIfNotSent) return null;
+        return openSheet({ title: 'Add to a driver now', okLabel: null, cancelLabel: 'Close', staticActions: true,
+          body: '<p class="sub" data-la-not-sent="1">This day has not been sent to the drivers yet. Arrange it on ROUTES and send it there.</p>' });
+      }
+      return state.liveAdd.order_id ? liveAddDriverStep() : liveAddOrderStep();
+    }).catch(function (e) { toast((e && e.message) || 'That did not load.'); });
+  }
+  function liveAddOrderStep() {
+    var c = state.liveAdd.choices || { orders: [] };
+    var rows = (c.orders || []).map(function (o) {
+      return '<button type="button" class="la-pick" data-act="la-order" data-id="' + esc(o.order_id) + '">' +
+        '<strong>' + esc(o.customer_name || 'Order') + '</strong>' +
+        '<span class="la-pick-sub">' + esc([o.items, o.window ? 'wants ' + o.window : null].filter(Boolean).join(' · ')) + '</span>' +
+        (o.address ? '<span class="la-pick-sub">' + esc(o.address) + '</span>' : '') + '</button>';
+    }).join('');
+    return openSheet({ title: 'Add to a driver now', subtitle: 'Step 1 of 3: which order?', okLabel: null, cancelLabel: 'Close',
+      staticActions: true,
+      body: '<div class="la-list" data-la-step="order">' + (rows ||
+          '<p class="empty" data-la-no-orders="1">Every order for today is already on a driver’s phone.</p>') + '</div>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="la-new-order">+ A new order that came in by phone or text</button>' });
+  }
+  function liveAddDriverStep() {
+    var c = state.liveAdd.choices || { drivers: [], orders: [] };
+    var o = (c.orders || []).filter(function (x) { return x.order_id === state.liveAdd.order_id; })[0] || {};
+    var rows = (c.drivers || []).map(function (d) {
+      var bits = [d.has_route ? (d.stops_left === 1 ? '1 stop left' : d.stops_left + ' stops left') : 'not out yet',
+        d.stated_end ? 'done by ' + d.stated_end + (d.end_is_hard ? ' (he said)' : ' (about)') : null];
+      return '<button type="button" class="la-pick" data-act="la-driver" data-id="' + esc(d.driver_id) + '">' +
+        '<strong>' + esc(d.name) + '</strong><span class="la-pick-sub">' + esc(bits.filter(Boolean).join(' · ')) + '</span></button>';
+    }).join('');
+    return openSheet({ title: 'Add ' + (o.customer_name || 'this order'), subtitle: 'Step 2 of 3: which driver?', okLabel: null,
+      cancelLabel: 'Close', staticActions: true,
+      body: '<div class="la-list" data-la-step="driver">' + (rows || '<p class="empty">Nobody is driving today.</p>') + '</div>' });
+  }
+  function liveAddPreviewStep() {
+    var la = state.liveAdd;
+    return api('/operator/live-add', { method: 'POST', body: { date: la.date, driver_id: la.driver_id, order_id: la.order_id,
+      position: la.position, new_load: la.new_load } })
+      .then(function (p) {
+        la.preview = p; la.position = p.position; la.new_load = p.new_load;
+        var sheet = el('opSheet');
+        if (sheet && sheet.querySelector('[data-la-step="preview"]')) { el('sheetBody').innerHTML = liveAddPreviewHtml(p); syncLiveAddOk(); return; }
+        openSheet({ title: (p.order.customer_name || 'The order') + ' on ' + liveAddFirst(p.driver.name) + '’s route',
+          subtitle: 'Step 3 of 3: check the times, then send', okLabel: 'SEND TO ' + liveAddFirst(p.driver.name).toUpperCase() + '’S PHONE',
+          body: liveAddPreviewHtml(p),
+          onSave: function () { return liveAddSend(); } });
+        syncLiveAddOk();
+      })
+      .catch(function (e) { toast((e && e.message) || 'That could not be worked out.'); });
+  }
+  function liveAddPreviewHtml(p) {
+    var la = state.liveAdd;
+    var slots = (p.slots || []).map(function (s) {
+      var on = s.position === p.position;
+      return '<button type="button" class="la-slot' + (on ? ' la-slot--on' : '') + '" data-act="la-slot" data-id="' + s.position + '"' +
+        ' aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(s.label) + (s.suggested ? ' <em>(suggested)</em>' : '') + '</button>';
+    }).join('');
+    var rows = (p.stops || []).map(function (r) {
+      var verdict = r.verdict === 'LATE' ? 'LATE ' + r.late_min + ' min' : r.verdict === 'EARLY' && r.wait_min
+        ? 'Early: waits ' + r.wait_min + ' min' : (LA_VERDICT[r.verdict] || '');
+      return (r.barn_before ? '<li class="la-barn">Barn trip: load ' + esc(String(r.load_index)) + '</li>' : '') +
+        '<li class="la-stop' + (r.is_new ? ' la-stop--new' : '') + (r.verdict === 'LATE' ? ' la-stop--late' : '') + '" data-la-stop="' + esc(r.order_id) + '"' +
+        ' data-verdict="' + esc(r.verdict) + '">' +
+        '<span class="la-stop-name">' + (r.is_new ? '<strong>NEW</strong> ' : '') + esc(r.customer_name || 'Customer') + '</span>' +
+        '<span class="la-stop-eta">about ' + esc(r.arrive || '?') + (r.was_arrive && r.was_arrive !== r.arrive ? ' (was ' + esc(r.was_arrive) + ')' : '') + '</span>' +
+        '<span class="la-stop-promise">' + (r.promise ? 'promised ' + esc(r.promise.text) + (r.promise.measures === 'ARRIVAL' ? ' (arrival)' : ' (done by)') : '') +
+        ' <b>' + esc(verdict) + '</b></span></li>';
+    }).join('');
+    var warns = (p.warnings || []).map(function (w) { return '<li data-la-warn="' + esc(w.kind) + '">' + esc(w.what) + '</li>'; }).join('');
+    return '<div data-la-step="preview">' +
+      '<p class="sub" data-la-anchor="' + esc(p.anchor && p.anchor.kind || '') + '">' + esc(liveAddFirst(p.driver.name)) + ': ' + esc(p.anchor && p.anchor.says || '') + '</p>' +
+      '<p class="la-label">Where in his route?</p><div class="la-slots">' + slots + '</div>' +
+      '<label class="field field--check"><input type="checkbox" id="laNewLoad"' + (p.new_load ? ' checked' : '') + ' data-act="la-barn">' +
+        '<span>Barn trip first (load the wood for it)</span></label>' +
+      '<p class="la-label">His stops still to come</p><ol class="la-stops">' + rows + '</ol>' +
+      '<p class="sub" data-la-finish="1">Last delivery done about <strong>' + esc(p.last_finish || '?') + '</strong>' +
+        (p.stated_end ? '. He said ' + esc(p.stated_end) + (p.stated_end_is_hard ? ' at the latest' : ' or so') : '') +
+        (p.added_minutes ? '. This adds about ' + p.added_minutes + ' min to his day' : '') + '.</p>' +
+      (p.notes || []).map(function (n) { return '<p class="sub">' + esc(n) + '</p>'; }).join('') +
+      (warns ? '<div class="la-warn" data-la-warnings="' + p.warnings.length + '"><p class="la-label">This breaks:</p><ul>' + warns + '</ul>' +
+          '<label class="field"><span>Why is it OK to send anyway? (needed)</span>' +
+          '<textarea id="laReason" rows="2" placeholder="For example: Bowman said yes by phone">' + esc(la.reason || '') + '</textarea></label></div>'
+        : '<p class="la-ok" data-la-ok="1">Every promise holds.</p>') +
+      (p.road_basis === 'ESTIMATED' ? '<p class="sub">Drive times are estimates (no road data for some of these).</p>' : '') +
+      '</div>';
+  }
+  function syncLiveAddOk() {
+    var sheet = el('opSheet');
+    var okb = sheet && sheet.querySelector('[data-sheet-ok]');
+    var r = el('laReason');
+    if (r) r.addEventListener('input', function () { state.liveAdd.reason = r.value; });
+    if (okb && state.liveAdd && state.liveAdd.preview) {
+      okb.textContent = (state.liveAdd.preview.needs_reason ? 'SEND ANYWAY TO ' : 'SEND TO ') +
+        liveAddFirst(state.liveAdd.preview.driver.name).toUpperCase() + '’S PHONE';
+    }
+  }
+  function liveAddSend() {
+    var la = state.liveAdd, p = la.preview;
+    if (!p) return Promise.reject(new Error('Nothing to send yet.'));
+    var reason = (el('laReason') && el('laReason').value || la.reason || '').trim();
+    if (p.needs_reason && reason.length < 8) return Promise.reject(new Error('Say why it is OK to send it anyway.'));
+    return api('/operator/live-add', { method: 'POST', body: { date: la.date, driver_id: la.driver_id, order_id: la.order_id,
+      position: p.position, new_load: p.new_load, route_version: p.route_version, reason: reason || undefined, send: true } })
+      .then(function (r) {
+        toast(r.says || 'Sent to his phone.');
+        state.liveAdd = null;
+        if (state.screen === 'today') renderToday({ quiet: true });
+      }, function (e) {
+        var code = e && e.payload && e.payload.error && e.payload.error.code;
+        var fresh = e && e.payload && e.payload.error && e.payload.error.preview;
+        if (code === 'ROUTE_CHANGED' && fresh) {
+          la.preview = fresh; la.position = fresh.position; la.new_load = fresh.new_load;
+          el('sheetBody').innerHTML = liveAddPreviewHtml(fresh); syncLiveAddOk();
+        }
+        throw e;
+      });
+  }
+  /* TODAY's way in: only on a day already sent, and loud only when an order for today is on no phone. */
+  function loadTodayLiveAdd() {
+    var box = el('liveAddBody');
+    if (!box) return;
+    var today = HSFBusinessDate.today();
+    api('/operator/live-add?date=' + today).then(function (c) {
+      box = el('liveAddBody');
+      if (!box || state.screen !== 'today') return;
+      if (!c || !c.sent) { box.innerHTML = ''; return; }
+      var n = (c.orders || []).length;
+      box.innerHTML = '<section class="card la-today" data-la-today="' + n + '">' +
+        (n ? '<p class="la-today-line"><strong>' + (n === 1 ? '1 order for today is' : n + ' orders for today are') +
+            ' not on a driver’s phone.</strong></p>' : '') +
+        '<button type="button" class="btn ' + (n ? 'la-today-btn' : 'btn--quiet btn--sm') + '" data-act="live-add" data-date="' + esc(today) + '">' +
+          (n ? 'ADD TO A DRIVER NOW' : 'Add an order to a driver now') + '</button></section>';
+    }).catch(function () { /* TODAY stands without it */ });
+  }
+  /* CANCELED OR REFUSED AT THE DOOR, said by the Operator (live-dispatch-1): when the driver calls instead of tapping,
+     or for a stop HSF canceled first (production's Dan, 11/7). The stop closes at $0 with the reason and stays on his
+     route; every approval keeps it as it is. */
+  function openDoorOutcomeSheet(orderId, date) {
+    var REASONS = [['CHANGED_MIND', 'Changed their mind'], ['NOT_WHAT_ORDERED', 'Not what they ordered'],
+      ['WOOD_QUALITY', 'Did not want this wood'], ['CANT_PAY', 'Could not pay'], ['NO_ROOM', 'No place to put it'], ['OTHER', 'Something else']];
+    return openSheet({ title: 'Canceled or refused at the door', subtitle: 'The stop closes at $0 and stays on his route',
+      okLabel: 'CLOSE THE STOP AT $0', danger: true,
+      body: selectHtml('dx_outcome', 'What did they do?', 'CANCELED_AT_DOOR', [{ value: 'CANCELED_AT_DOOR', label: 'They canceled' },
+          { value: 'REFUSED_AT_DOOR', label: 'They refused the wood' }]) +
+        selectHtml('dx_reason', 'Why?', 'CHANGED_MIND', REASONS.map(function (r) { return { value: r[0], label: r[1] }; })) +
+        fieldHtml('dx_words', 'In a few words (needed for "Something else")', '', { help: true }),
+      onSave: function () {
+        return api('/operator/door-outcome', { method: 'POST', body: { order_id: orderId, date: date,
+          outcome: val('dx_outcome'), reason_code: val('dx_reason'), reason: val('dx_words') || undefined } })
+          .then(function (r) { toast(r.says || 'Closed.'); loadOrders(); });
+      } });
+  }
+
   function openNewOrderSheet() {
     var draft = loadDraft() || {};
+    /* A phone order for TODAY (live-dispatch-1): opened from "Add to a driver now", the date is today already. */
+    if (state.newOrderToday) { draft.n_requested = HSFBusinessDate.today(); state.newOrderToday = false; }
     var hasDraft = Object.keys(draft).some(function (k) {
       return k === 'n_items' ? (draft.n_items || []).length > 0 : String(draft[k] || '').trim();
     });
@@ -9733,6 +9922,7 @@
            Lyle switches to DUMPED when the customer asks for it). */
         selectHtml('n_service', 'Stacked or dumped', draft.n_service || 'STACKED', SERVICES, { req: true }) +
         fieldHtml('n_requested', 'Delivery date', draft.n_requested, { type: 'date', req: true }) +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="order-today" data-order-today="1">Deliver today</button>' +
         /* TIMING IS THE ONE THAT NEEDS NUANCE (Part 24). Most customers are
            flexible, and making them invent a window is how a plan ends up
            carrying promises nobody made. Blank means flexible. Tick the box and
@@ -9830,6 +10020,11 @@
             : 'Order created' + (farNew ? '. ' + res.distance.says : ''));
           saveDraft(null);
           loadOrders();
+          /* A SAME-DAY ORDER GOES STRAIGHT ON (live-dispatch-1): for today, on a day already out, the next screen is
+             "which driver?" with this order chosen. Before the day is sent it waits for the plan, as always. */
+          if (res.decision !== 'DUPLICATE' && res.order_id && body.requested_date === HSFBusinessDate.today()) {
+            setTimeout(function () { openLiveAdd({ order_id: res.order_id, quietIfNotSent: true }); }, 50);
+          }
         });
       }
     });
@@ -15461,6 +15656,16 @@
     if (act === 'rec-keep') return decideRecommendation(t, false);
     if (act === 'past-delivery') return openPastDeliverySheet(id);
     if (act === 'cancel-order') return cancelOrder(id);
+    /* live-dispatch-1: Add to driver now, and canceled / refused at the door. */
+    if (act === 'live-add') return openLiveAdd({ date: t.getAttribute('data-date') || null, order_id: t.getAttribute('data-order') || null });
+    if (act === 'la-order') { state.liveAdd.order_id = id; return liveAddDriverStep(); }
+    if (act === 'la-driver') { state.liveAdd.driver_id = id; state.liveAdd.position = null; state.liveAdd.new_load = null; closeSheet(); return liveAddPreviewStep(); }
+    if (act === 'la-slot') { state.liveAdd.position = Number(id); state.liveAdd.new_load = null; return liveAddPreviewStep(); }
+    if (act === 'la-barn') { state.liveAdd.position = state.liveAdd.preview ? state.liveAdd.preview.position : null;
+      state.liveAdd.new_load = !!t.checked; return liveAddPreviewStep(); }
+    if (act === 'la-new-order') { closeSheet(); state.newOrderToday = true; return openNewOrderSheet(); }
+    if (act === 'door-outcome') return openDoorOutcomeSheet(id, t.getAttribute('data-date'));
+    if (act === 'order-today') { var ot = el('n_requested'); if (ot) { ot.value = HSFBusinessDate.today(); ot.dispatchEvent(new Event('change')); } return; }
     if (act === 'go-paid') { state.screen = 'paid'; render(); window.scrollTo(0, 0); return; }
     if (act === 'paid-confirm') {
       return api('/operator/money', { method: 'POST', body: { route_stop_id: t.getAttribute('data-stop'), action: 'ELECTRONIC_VERIFIED',
