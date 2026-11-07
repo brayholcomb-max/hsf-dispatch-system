@@ -52,7 +52,7 @@ import { liveSplits, numberParts, partWords, firstNameOf, splitMatchesOrder } fr
 import { itemsSummary } from './order-items.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
-import { isWorked, isCanceled, workEventCountSql } from './worked.mjs';
+import { isWorked, isCanceled, workEventCountSql, closedAtDoorSql } from './worked.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { hardCommitmentText } from './time-windows.mjs';
@@ -468,11 +468,62 @@ export async function eligibleOrderIds(db, date) {
 }
 
 /* ---------------------------------------------------------------------------
+   STOPS CLOSED AT THE DOOR STAY WHERE THEY ARE (live-dispatch-1, production Sat 2026-11-07)
+   ---------------------------------------------------------------------------
+   Dan canceled at the door after Bowman had tapped PARKED, and the Operator set his order CANCELED. From then on no
+   whole-day approval could land: a plan that carried Dan was refused (CANCELED_ORDER), and every plan that did not
+   carry him tried to DELETE his stop, which 0029's trigger refuses for a stop with work on it (COMMIT_FAILED). Two
+   same-day orders never reached a phone.
+
+   A closed stop (CANCELED, and worked on or given a door outcome: worked.mjs isClosedAtDoor) is part of the day's
+   history, like a delivered one. Every approval takes it OUT of the plan it judges and writes (whatever the plan
+   says about it), keeps the row exactly as it is, never deletes it, and never blocks on it. */
+export async function closedAtDoorOn(db, date) {
+  const { results = [] } = await db.prepare(
+    `SELECT s.id AS stop_id, s.order_id, s.route_id, r.driver_id, o.customer_name, s.door_outcome
+       FROM route_stops s
+       JOIN routes r ON r.id = s.route_id
+       LEFT JOIN orders o ON o.id = s.order_id
+      WHERE r.route_date = ? AND r.status != 'CANCELED' AND ${closedAtDoorSql('s')}`
+  ).bind(date).all().catch(() => ({ results: [] }));
+  const byOrder = new Map();
+  for (const r of results) byOrder.set(String(r.order_id), r);
+  return { byOrder, stopIds: new Set(results.map((r) => r.stop_id)) };
+}
+
+/* The plan without its closed stops, and which ones it carried. Never mutates the caller's plan. */
+export function withoutClosedStops(assignments, closed) {
+  const dropped = [];
+  if (!closed || !closed.byOrder || !closed.byOrder.size || !Array.isArray(assignments)) return { assignments, dropped };
+  const out = assignments.map((a) => {
+    const stops = (a.stops || []).filter((st) => {
+      const hit = closed.byOrder.get(String((st && st.order_id) || '').trim());
+      if (hit) dropped.push({ order_id: hit.order_id, customer_name: hit.customer_name || null, driver_id: a.driver_id });
+      return !hit;
+    });
+    return stops.length === (a.stops || []).length ? a : { ...a, stops };
+  });
+  return { assignments: out, dropped };
+}
+
+/* ---------------------------------------------------------------------------
    PREFLIGHT — decide the whole final state, and refuse before writing
    --------------------------------------------------------------------------- */
 export async function preflight(db, { date, assignments, manual = false }) {
   const problems = [];
   const warnings = [];
+
+  /* A STOP CLOSED AT THE DOOR is history, not a delivery to plan (live-dispatch-1): out of the plan before any check,
+     said once as a warning, never a refusal. */
+  const closedDay = await closedAtDoorOn(db, date);
+  {
+    const cut = withoutClosedStops(assignments, closedDay);
+    assignments = cut.assignments;
+    for (const d of cut.dropped) {
+      warnings.push({ kind: 'KEPT_CLOSED_AT_DOOR', order_id: d.order_id, customer_name: d.customer_name,
+        what: (d.customer_name || 'A customer') + ' was closed at the door. The stop stays on the route as it is.' });
+    }
+  }
 
   if (!Array.isArray(assignments) || !assignments.length) {
     problems.push({ kind: 'EMPTY_PLAN', what: 'The plan has no assignments.' });
@@ -1037,6 +1088,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
 
   const keep = new Set(ids);
   for (const s of current) {
+    /* Closed at the door: kept as it is by the commit, so never removed and never moved (live-dispatch-1). */
+    if (closedDay.stopIds.has(s.stop_id)) continue;
     /* One shared predicate — see _lib/worked.mjs. `status != PENDING` counted a
        CANCELED stop as worked, so a customer who called off made re-planning
        the rest of the Saturday impossible. */
@@ -1072,8 +1125,17 @@ export async function preflight(db, { date, assignments, manual = false }) {
 /* ---------------------------------------------------------------------------
    BUILD EVERY STATEMENT, THEN COMMIT THEM AS ONE
    --------------------------------------------------------------------------- */
-export async function buildCommit(db, { date, assignments, actorId }) {
+export async function buildCommit(db, { date, assignments, actorId, onlyDriverIds = null }) {
   const ts = nowIso();
+  /* Closed at the door: never re-written, never deleted (live-dispatch-1). */
+  const closedDay = await closedAtDoorOn(db, date);
+  assignments = withoutClosedStops(assignments, closedDay).assignments;
+  /* ONE DRIVER'S ROUTE, NOBODY ELSE'S (live-dispatch-1 "Add to driver now"): when the caller names the drivers it is
+     changing, only their routes and stops are read, kept or removed here. Every other route of the day is not
+     touched. Null is the whole day, as every approval before this. */
+  const scoped = Array.isArray(onlyDriverIds) && onlyDriverIds.length
+    ? new Set(onlyDriverIds.map((x) => String(x))) : null;
+  const inScope = (driverId) => !scoped || scoped.has(String(driverId));
   const std = await getActiveStandards(db);
   /* THE WOOD EACH STOP GOES OUT AS (wood-type-1, 2026-10-24). Resolved per order (its own, else
      the day's, else the default, else NORMAL), measured and priced with that wood's counts, and
@@ -1088,16 +1150,18 @@ export async function buildCommit(db, { date, assignments, actorId }) {
   const statements = [];
   const committedState = { delivery_date: date, routes: [] };
 
-  const { results: existingRoutes = [] } = await db.prepare(
+  const { results: allRoutes = [] } = await db.prepare(
     `SELECT * FROM routes WHERE route_date = ? AND status != 'CANCELED'`
   ).bind(date).all();
+  const existingRoutes = allRoutes.filter((r) => inScope(r.driver_id));
   const routeByDriver = new Map(existingRoutes.map((r) => [r.driver_id, r]));
 
-  const { results: existingStops = [] } = await db.prepare(
+  const { results: allStops = [] } = await db.prepare(
     `SELECT s.*, r.driver_id FROM route_stops s
        JOIN routes r ON r.id = s.route_id
       WHERE r.route_date = ? AND r.status != 'CANCELED'`
   ).bind(date).all();
+  const existingStops = allStops.filter((s) => inScope(s.driver_id));
 
   /* A DRIVER WHO COMES BACK GETS HIS ROUTE BACK (replan-after-drop-1). A route this commit empties is
      canceled (below), and a date has one route per driver (UNIQUE route_date, driver_id), so a driver
@@ -1110,7 +1174,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
     const { results: canceled = [] } = await db.prepare(
       `SELECT * FROM routes WHERE route_date = ? AND status = 'CANCELED'`).bind(date).all().catch(() => ({ results: [] }));
     for (const r of canceled) {
-      if (!wanted.has(String(r.driver_id)) || routeByDriver.has(r.driver_id)) continue;
+      if (!wanted.has(String(r.driver_id)) || routeByDriver.has(r.driver_id) || !inScope(r.driver_id)) continue;
       routeByDriver.set(r.driver_id, r);
       const { results: left = [] } = await db.prepare(
         `SELECT s.*, r.driver_id FROM route_stops s JOIN routes r ON r.id = s.route_id WHERE s.route_id = ?`
@@ -1282,7 +1346,8 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       }
     }
     const jeByKey = new Map(bandItems.map((b) => [b.id, b.je]));
-    const maxLoad = Math.max(1, banded.loads);
+    const maxLoad = Math.max(1, banded.loads, ...(a.explicit_loads
+      ? stops.map((st) => Math.round(Number(st.load_index) || 1)) : []));
 
     let seq = 0;
     for (const st of stops) {
@@ -1393,7 +1458,10 @@ export async function buildCommit(db, { date, assignments, actorId }) {
       /* This stop's junior-equivalents and its band, both from the one shared
          packing above. */
       const stopJe = jeByKey.get(stopKeyOf(st)) || 0;
-      const loadIndex = banded.bands.get(stopKeyOf(st)) || 1;
+      /* A LIVE ADD SAYS WHICH LOAD EACH STOP GOES ON (live-dispatch-1): the loads already driven are history, so the
+         Operator's "Add to driver now" sends the bands it showed instead of re-packing the whole day from load 1. */
+      const loadIndex = a.explicit_loads && Number(st.load_index) > 0 ? Math.round(Number(st.load_index))
+        : (banded.bands.get(stopKeyOf(st)) || 1);
       const visitIndex = visit ? (Number(visit.index) || null) : null;
       const visitCount = visit ? (Number(visit.count) || null) : null;
 
@@ -1627,6 +1695,8 @@ export async function buildCommit(db, { date, assignments, actorId }) {
   const removed = [];
   for (const s of existingStops) {
     if (movedAway.has(s.id)) continue;
+    /* A STOP CLOSED AT THE DOOR IS NEVER REMOVED (live-dispatch-1): it is the record of a visit, kept as it is. */
+    if (closedDay.stopIds.has(s.id)) continue;
     /* Wanted means this order AND this portion of it (order-split-trips-1). */
     const portion = s.visit_key === null || s.visit_key === undefined ? 1 : Number(s.visit_key);
     const stillWanted = assignments.some((a) =>
@@ -1663,7 +1733,7 @@ export async function buildCommit(db, { date, assignments, actorId }) {
   for (const r of existingRoutes) {
     if (plannedStops.get(String(r.driver_id)) > 0) continue;
     const had = existingStops.filter((x) => x.route_id === r.id);
-    if (!had.length || had.some((x) => String(x.status).toUpperCase() === 'COMPLETE')) continue;
+    if (!had.length || had.some((x) => String(x.status).toUpperCase() === 'COMPLETE' || closedDay.stopIds.has(x.id))) continue;
     statements.push(db.prepare(
       `UPDATE routes SET status = 'CANCELED', version = version + 1, updated_at = ?
         WHERE id = ? AND status != 'CANCELED'

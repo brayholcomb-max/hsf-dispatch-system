@@ -56,6 +56,7 @@ import { acceptedSurchargeCents, isComplimentary } from './price-truth.mjs';
 import { PLAUSIBLE } from './learning.mjs';
 import { CUSTOM_COUNT_DEVIATION } from './custom-count-review.mjs';
 import { driverHourlyCents } from './back-office.mjs';
+import { JUNIOR_GOAL_MINUTES, juniorGoalFor, stopSplit } from './junior-goal.mjs';
 
 /* ------------------------------------------------------------------ ASSUMPTIONS (stated, returned with every answer) */
 export const WOOD_CENTS_PER_JE = 8800;
@@ -91,6 +92,8 @@ export const DEFINITIONS = {
   gross_profit: 'Estimate: revenue - wood - labor - incentives, on the days his hours are known.',
   profit_per_hour: 'That estimated profit divided by those paid hours.',
   minutes_per_stop: 'PARKED (else ARRIVED) to COMPLETE on his phone. Values under 3 or over 240 minutes are set aside.',
+  junior_goal: 'Junior-only stops finished inside the owner’s goal (50 min a Junior), PARKED to COMPLETE. Coaching, not planning.',
+  stop_split: 'Where a stop’s time goes: PARKED to START UNLOAD, START UNLOAD to STACKED, STACKED to COMPLETE (medians).',
   loading_minutes_per_je: 'LOAD STARTED to LOAD CONFIRMED, per Junior-equivalent on that load. Who helped load is not recorded.',
   drive_minutes: 'STARTED DRIVING to arriving at that customer.',
   on_time_pct: 'Arrived inside the range the customer was told the night before, else inside the promised time window. ' +
@@ -493,6 +496,10 @@ export async function driverFacts(db, { lo, hi, today, concurrency = 6 }) {
       try { plannedSvc = linesP.length ? serviceMinutesForItems(linesP, snapP.service, ASSUMPTIONS, await stdFor(s.standards_rev)) : null; }
       catch { plannedSvc = null; }
       f.planned_service_minutes = Number(plannedSvc) > 0 ? r1(Number(plannedSvc)) : null;
+      /* THE JUNIOR GOAL AND THE SPLIT (live-dispatch-1, owner 11/7): PARKED -> START UNLOAD -> STACKED -> COMPLETE. */
+      const goal = juniorGoalFor(linesP);
+      f.junior_goal_minutes = goal ? goal.minutes : null;
+      f.split = stopSplit({ parkedAt: parked, unloadAt: first(['UNLOAD_STARTED']), stackedAt: first(['STACKED']), completeAt });
       const drive = minutesBetween(startedAt, arrivalAt);
       f.drive_minutes = drive;
       f.drive_ok = drive !== null && drive >= DRIVE_PLAUSIBLE.min && drive <= DRIVE_PLAUSIBLE.max;
@@ -737,6 +744,21 @@ export function driverCard(id, w, { stops, loads, days, avail, noShows, name, re
   const svcAside = done.filter((s) => s.service_minutes !== null && !s.service_ok).length;
   f.minutes_per_stop = svc.length ? known_(median(svc), median(svc) + ' min', { average: mean(svc), n: svc.length, set_aside: svcAside })
     : unknownFig(deliveries ? 'No delivery has an arrival and a COMPLETE tap' + (svcAside ? ' that is plausible (' + svcAside + ' set aside)' : '') + '.' : 'No deliveries.');
+  /* THE JUNIOR GOAL (coaching, live-dispatch-1): how many of his Junior-only stops were done inside the goal, and where
+     the time went when he tapped START UNLOAD and STACKED. Never a planning number. */
+  const juniorStops = done.filter((s) => s.service_ok && s.junior_goal_minutes);
+  const inGoal = juniorStops.filter((s) => s.service_minutes <= s.junior_goal_minutes).length;
+  f.junior_goal = juniorStops.length
+    ? known_(Math.round((inGoal / juniorStops.length) * 100), inGoal + ' of ' + juniorStops.length + ' Junior stops in ' + JUNIOR_GOAL_MINUTES + ' min',
+      { in_goal: inGoal, n: juniorStops.length, goal_minutes: JUNIOR_GOAL_MINUTES, median_minutes: median(juniorStops.map((s) => s.service_minutes)) })
+    : unknownFig(deliveries ? 'No Junior-only delivery has a PARKED and a COMPLETE tap.' : 'No deliveries.');
+  const splitOf = (k) => done.map((s) => s.split && s.split[k]).filter((v) => v !== null && v !== undefined && v >= 0 && v <= 240);
+  const sb = splitOf('before_unload'), su = splitOf('unload_and_stack'), sa = splitOf('after_stack');
+  f.stop_split = su.length
+    ? known_(median(su), 'unloading + stacking ' + median(su) + ' min', { before_unload: sb.length ? median(sb) : null,
+      unload_and_stack: median(su), after_stack: sa.length ? median(sa) : null, n: su.length,
+      note: 'PARKED -> START UNLOAD -> STACKED -> COMPLETE taps on his phone (medians).' })
+    : unknownFig(deliveries ? 'No delivery has both a START UNLOAD and a STACKED tap yet.' : 'No deliveries.');
   const okLoads = loads.filter((l) => l.minutes_ok);
   const loadMin = okLoads.reduce((n, l) => n + l.minutes, 0), loadJe = okLoads.reduce((n, l) => n + l.je, 0);
   f.loading_minutes_per_je = okLoads.length ? known_(r1(loadMin / loadJe), r1(loadMin / loadJe) + ' min/JE', { n: okLoads.length,

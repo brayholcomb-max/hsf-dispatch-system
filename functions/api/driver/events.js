@@ -32,6 +32,7 @@ import { routeIsBehind, writeInstant, quarantineDriverWrite, etClock } from '../
 import { businessDate } from '../../_lib/business-date.mjs';
 import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 import { recordExtraWorkStatements, liveExtraWork, parseMinutes } from '../../_lib/extra-work.mjs';
+import { readDoorOutcome, closeAtDoorStatements } from '../../_lib/door-outcome.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -70,7 +71,11 @@ const EVENT_TYPES = new Set([
   /* 5.0F: the optional barn load count. Raw observation only — it is what a
      driver counted onto the truck, never what was delivered, and it never
      rewrites a truck's recorded capacity on its own. */
-  'LOAD_CHECK'
+  'LOAD_CHECK',
+  /* live-dispatch-1: "Customer canceled / refused at the door" closes the stop with $0 and a reason
+     (door-outcome.mjs); START UNLOAD and STACKED are coaching taps the speed report splits the stop with (no side
+     effects: they change no status and move no money). */
+  'DOOR_CANCELED', 'UNLOAD_STARTED', 'STACKED'
 ]);
 
 export const onRequestPost = handler(async (context) => {
@@ -126,6 +131,19 @@ export const onRequestPost = handler(async (context) => {
        told the customer cancelled so they know why the stop vanished, and the
        0029 triggers enforce the same thing at the database in case this read
        and the cancellation cross. */
+    if (stop && String(stop.status).toUpperCase() === 'CANCELED' && type === 'DOOR_CANCELED' &&
+        stop.driver_id === who.driverId) {
+      /* HSF canceled it first (the Operator, as on 11/7); the driver's door outcome and reason are still the record of
+         what happened at the door, so they are added to the closed stop. Nothing else moves. */
+      const said = readDoorOutcome(ev.payload || {});
+      if (!said.error) {
+        const ts = nowIso();
+        await db.batch(closeAtDoorStatements(db, { stop, outcome: said.outcome, reason: said.reason, by: 'DRIVER', ts,
+          name: stop.customer_name })).catch(() => null);
+      }
+      results.push({ event_id: eventId, ok: true, status: 'ALREADY_CANCELED' });
+      continue;
+    }
     if (stop && String(stop.status).toUpperCase() === 'CANCELED') {
       results.push({ event_id: eventId, ok: false, code: 'STOP_CANCELED',
         retry: false,
@@ -512,6 +530,22 @@ export const onRequestPost = handler(async (context) => {
         stopId, orderId: stop.order_id, type: t, severity: sev,
         message: p.message ? String(p.message) : msg
       }));
+    }
+
+    /* CLOSED AT THE DOOR (live-dispatch-1): the stop is CANCELED with $0 and the reason, the order is canceled, and the
+       Operator gets one card. In THIS event's batch, after its receipt (the receipt goes in while the stop is still
+       PENDING, so 0031's trigger lets it in; the stop is then closed). A completed stop is refused by the guard below. */
+    if (type === 'DOOR_CANCELED') {
+      const said = readDoorOutcome(p);
+      if (said.error || String(stop.status).toUpperCase() !== 'PENDING') {
+        results.push({ event_id: eventId, ok: false, code: said.error ? 'BAD_DOOR_OUTCOME' : 'STOP_NOT_OPEN', retry: false,
+          message: said.error || 'That stop is already finished, so it cannot be canceled at the door. Tell HSF.' });
+        continue;
+      }
+      const nameRow = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`).bind(who.driverId).first()
+        .catch(() => null);
+      fx.push(...closeAtDoorStatements(db, { stop, outcome: said.outcome, reason: said.reason, by: 'DRIVER', ts: received,
+        name: stop.customer_name, driverName: nameRow && nameRow.display_name }));
     }
 
     /* An order change is only a problem when it actually moves logistics or

@@ -136,6 +136,8 @@ const ENTITIES = {
   /* split-order-1 (0117) and on-time-1 (0118), registered here so no table is silently out of the export. */
   order_split_parts: 'SELECT * FROM order_split_parts ORDER BY created_at',
   driver_time_reports: 'SELECT * FROM driver_time_reports ORDER BY created_at',
+  /* live-dispatch-1 (0121): every "Add to driver now" that was sent, with its warnings and the typed reason. */
+  live_adds: 'SELECT * FROM live_adds ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',
   drivers: 'SELECT id, display_name, active, training_status, driver_tier, created_at, updated_at FROM drivers ORDER BY created_at',
   trucks: 'SELECT * FROM trucks ORDER BY created_at',

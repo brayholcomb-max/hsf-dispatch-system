@@ -237,7 +237,11 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.36.0';
+  var APP_BUILD = 'Driver build 4.37.0';
+  /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
+     the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
+     functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
+  var JUNIOR_GOAL_MINUTES = 50;
   /* Release card (Settings → About) — the owner's on-phone check that a
      deployment actually reached this phone. Short by design: build, cache,
      release label. Update together with the cache name and the SW marker. */

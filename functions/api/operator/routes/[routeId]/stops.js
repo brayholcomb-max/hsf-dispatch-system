@@ -14,7 +14,7 @@
 
 import { handler, ok, badRequest, unauthorized, notFound, conflict, fail, readJson, requireDb }
   from '../../../../_lib/http.mjs';
-import { isWorked } from '../../../../_lib/worked.mjs';
+import { isWorked, isClosedAtDoor } from '../../../../_lib/worked.mjs';
 import { requireOperator } from '../../../../_lib/guard.mjs';
 import { operatorGuard, OPERATOR_ACTOR } from '../../../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../../../_lib/db.mjs';
@@ -97,7 +97,7 @@ export const onRequestPost = handler(async (context) => {
   if (replaceWholeRoute) {
     const keep = new Set(normalized.map((s) => s.orderId));
     const { results: current = [] } = await db.prepare(
-      `SELECT s.id, s.order_id, s.status,
+      `SELECT s.id, s.order_id, s.status, s.door_outcome,
               (SELECT COUNT(*) FROM completion_events e
                 WHERE e.route_stop_id = s.id
                   AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE')) AS event_count
@@ -116,6 +116,8 @@ export const onRequestPost = handler(async (context) => {
       });
     }
     for (const s of current) {
+      /* A stop closed at the door stays on the route as it is (live-dispatch-1): never deleted, never refused. */
+      if (isClosedAtDoor(s.status, s.event_count, s.door_outcome)) continue;
       if (!keep.has(s.order_id)) {
         statements.push(db.prepare(`DELETE FROM route_stops WHERE id = ?`).bind(s.id));
       }
