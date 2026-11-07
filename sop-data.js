@@ -471,6 +471,20 @@ HSF.cashLine = function (who) {
 };
 HSF.CASH_LINE = HSF.cashLine();
 HSF.ZELLE_FALLBACK = 'We prefer cash. If cash won\'t work, you can Zelle ' + HSF.ZELLE_EMAIL + '.';
+/* HOW WOULD YOU LIKE TO PAY? (pay-later-1, owner 2026-11-07: "When they send a text to these guys, they say, 'Hey, how
+   would you like to pay? We can send you a QR code accordingly.'"). The driver's done text to a customer who did not pay
+   at the door ends with this ask, cash first; whatever they answer, he sends that code (Help > Send a payment code). */
+HSF.PAY_ASK = 'How would you like to pay? We prefer cash, but we can send you a Zelle or Venmo QR code.';
+/* NOT HOME, PAYING LATER (owner 2026-11-07, Bowman and Alton: customers who want Venmo and were not home). Nobody is there
+   to hand cash to, so this ask leads with Zelle and Venmo, not cash. */
+HSF.payLaterAsk = function (notHome) {
+  return (notHome ? 'Since you weren\'t home, Zelle or Venmo is easiest.' : 'Zelle or Venmo is easiest.') +
+    ' How would you like to pay? We can send you a Zelle or Venmo QR code.';
+};
+/* The thank-you after the pay link went: no second ask, it points at the link text. */
+HSF.payLinkSentLine = function (venmo) {
+  return 'The ' + (venmo ? 'Zelle and Venmo details are' : 'Zelle details are') + ' in my earlier text.';
+};
 
 HSF.MESSAGES = {
   /* v4.6: sent only as a remote-start exception — the ETA segment appears

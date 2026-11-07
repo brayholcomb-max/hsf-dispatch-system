@@ -42,6 +42,8 @@ import { dayCard, foldDayCards, planStageLabel, nextDeliveryDay } from '../../_l
 import { storedStaffing } from '../../_lib/staffing-refresh.mjs';
 import { properFirstName, customerSalutation } from '../../_lib/customer-name.mjs';
 import { zelleCheck, ZELLE_EMAIL } from '../../_lib/zelle.mjs';
+import { payLaterAtSql, payLinkAtSql, awaitingWords } from '../../_lib/pay-later.mjs';
+import { unpaidFollowUpText } from '../../_lib/money-texts.mjs';
 import { senderPhrase } from '../../_lib/sender-identity.mjs';
 import { noPackageText, fillHint, hasNoPackage } from '../../_lib/no-package.mjs';
 import { locationProblems } from '../../_lib/location-permission.mjs';
@@ -283,6 +285,7 @@ export const onRequestGet = handler(async (context) => {
             o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
             s.finalized_amount_cents,
             p.method, p.verified_amount_cents, p.custody_state,
+            ${payLaterAtSql('s.id')} AS pay_later_at, ${payLinkAtSql('s.id')} AS pay_link_at,
             ${ADJUSTED_SQL} AS adjusted_cents
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
@@ -440,6 +443,34 @@ export const onRequestGet = handler(async (context) => {
             phone: r.phone || null, text: z.late ? z.text : null };
         }
       } catch { /* the plain payment card still draws */ }
+    }
+  }
+  /* AWAITING PAYMENT FOR 24 HOURS (pay-later-1, owner 2026-11-07): the follow-up card for a customer paying later
+     carries the customer's phone and the reminder text, signed by whoever is looking. One read, only when such a card
+     is open. */
+  {
+    const pIds = needs.filter((n) => n.obligation_type === 'FOLLOW_UP_UNPAID' && n.entity_type === 'revenue_entry' && n.entity_id &&
+      /^Awaiting payment: /.test(String(n.title || n.summary || ''))).map((n) => String(n.entity_id));
+    if (pIds.length) {
+      try {
+        const { results: pr = [] } = await db.prepare(
+          `SELECT re.id, re.amount_cents, re.received_cents, re.occurred_date, re.order_id, o.customer_name, o.title, o.phone,
+                  ${payLinkAtSql('re.route_stop_id')} AS pay_link_at
+             FROM revenue_entries re LEFT JOIN orders o ON o.id = re.order_id
+            WHERE re.id IN (${pIds.map(() => '?').join(',')})`
+        ).bind(...pIds).all();
+        const byId = new Map(pr.map((r) => [String(r.id), r]));
+        for (const n of needs) {
+          const r = n.obligation_type === 'FOLLOW_UP_UNPAID' ? byId.get(String(n.entity_id)) : null;
+          if (!r) continue;
+          const sal = customerSalutation(r.customer_name, { title: r.title });
+          const owed = Math.max(0, Number(r.amount_cents || 0) - Number(r.received_cents || 0));
+          n.order_id = n.order_id || r.order_id || null;
+          n.pay_later = { phone: r.phone || null, customer_name: r.customer_name || null, owed_cents: owed,
+            link_sent_at: r.pay_link_at || null,
+            text: sal && sal.ok ? unpaidFollowUpText({ greeting: sal.salutation, actor, owedCents: owed, deliveryDate: r.occurred_date, zelleFirst: true }) : null };
+        }
+      } catch { /* the plain follow-up card still draws */ }
     }
   }
   /* WHERE THE BUTTON GOES (today-focus-1). A route-approval card's entity is a route; its day is read
@@ -993,7 +1024,13 @@ export const onRequestGet = handler(async (context) => {
     /* A $0 delivery (a COMPLIMENTARY make-good, or an amount corrected to 0) owes nothing: no payment row is not
        "unpaid" (production 2026-10-22: CRITICAL "Unpaid delivery · 0.00"). An unknown amount still asks. */
     const owesNothing = due !== null && due !== undefined && Number(due) <= 0;
-    if ((!method || method === 'UNPAID') && !owesNothing) {
+    if (method === 'UNPAID' && row.pay_later_at && !owesNothing) {
+      /* PAYING LATER (pay-later-1, owner 2026-11-07): not an unpaid-at-the-door alarm. Awaiting payment, with the time the
+         driver texted the pay link and the amount; still owed until a person records the money. */
+      add('INFO', 'MONEY_AWAITING', awaitingWords({ linkSentAt: row.pay_link_at }),
+        row.customer_name + ' · ' + dollarStringFromCents(due), { route_stop_id: row.route_stop_id, pay_link_sent_at: row.pay_link_at || null,
+          amount_cents: due });
+    } else if ((!method || method === 'UNPAID') && !owesNothing) {
       add('CRITICAL', 'MONEY_UNPAID', 'Unpaid delivery',
         row.customer_name + ' · ' + dollarStringFromCents(due), { route_stop_id: row.route_stop_id });
     } else if (verified !== null && verified !== undefined && verified !== due) {

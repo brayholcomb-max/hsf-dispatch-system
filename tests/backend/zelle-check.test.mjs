@@ -123,7 +123,7 @@ console.log('\n== 3. TODAY draws each Zelle check on its own ==');
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('the Operator draws it as its own card, with COPY THE TEXT when late', /function zelleCardHtml\(nx\)/.test(op) && /if \(nx\.zelle\) return zelleCardHtml\(nx\);/.test(op) &&
     /data-act="zelle-copy">COPY THE TEXT</.test(op) && /act === 'zelle-copy'/.test(op));
-  ok('  and never sweeps it into the one money card', /return !n\.zelle && !!CUSTOMER_MONEY\[/.test(op));
+  ok('  and never sweeps it into the one money card', /return !n\.zelle && (!n\.pay_later && )?!!CUSTOMER_MONEY\[/.test(op));
   const today = readFileSync(join(ROOT, 'functions/api/operator/today.js'), 'utf8');
   ok('TODAY reads the Zelle entries and signs the resend text by whoever looks', /UPPER\(COALESCE\(re\.payment_method, ''\)\) = 'ZELLE'/.test(today) && /sender: senderPhrase\(actor\)/.test(today));
 }

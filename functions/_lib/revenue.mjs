@@ -76,7 +76,11 @@ export function statusFor(amountCents, receivedCents, opts = {}) {
        in its own status, so it reads as "waiting on me to look" rather than as
        a customer who has not paid. Both are unpaid; only one is the customer's
        fault, and they need different follow-up. */
-    return opts.reportedMethod ? 'AWAITING_CONFIRMATION' : 'UNPAID';
+    /* A DRIVER'S "UNPAID" IS NOT A REPORTED PAYMENT (pay-later-1, production 2026-11-07). COMPLETE passed the door's
+       method straight in, so a stop the driver marked UNPAID (Hilger 11/7, Kranz 11/1) was booked AWAITING_CONFIRMATION:
+       "a payment to confirm" on the verify pile, never chased, no money text. money-truth.mjs already excluded it. */
+    const reported = String(opts.reportedMethod || '').toUpperCase();
+    return reported && reported !== 'UNPAID' ? 'AWAITING_CONFIRMATION' : 'UNPAID';
   }
   if (got >= amt) return 'RECEIVED';
   return 'PARTIAL';

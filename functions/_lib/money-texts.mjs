@@ -37,6 +37,9 @@ import { ZELLE_EMAIL, ZELLE_FALLBACK } from './zelle.mjs';
 export { ZELLE_EMAIL };
 /* The owner's Google review link: the one canonical constant (review-request.mjs). */
 import { REVIEW_LINK } from './review-request.mjs';
+/* pay-later-1: what the driver's phone said about a customer paying later (the pay link, the ask). */
+import { payLaterFacts, awaitingWords, FOLLOW_UP_HOURS, zelleFirstLine } from './pay-later.mjs';
+export { payLaterFacts };
 export const REVIEW_LINK_URL = REVIEW_LINK;
 
 export const KINDS = Object.freeze({
@@ -158,21 +161,22 @@ const tidy = (t) => withoutEmDash(String(t).replace(/[ \t]+\n/g, '\n').replace(/
    highschool.firewood@gmail.com.\n\nThank you!" */
 export function unpaidAfterDeliveryText({ greeting, actor = null, driverFirst = null, verb = 'stacked',
                                           packageText = 'firewood', where = null, when = 'today', missed = true,
-                                          owedCents }) {
+                                          owedCents, zelleFirst = false }) {
   const who = driverFirst || 'Our driver';
   return tidy(hi(greeting, actor) + ' ' + who + ' ' + verb + ' your ' + packageText + (where ? ' ' + where : '') +
     (when ? ' ' + when : '') + '.' + (missed ? ' Sorry we missed you!' : '') + '\n\n' +
-    'Your total is ' + dollars(owedCents) + '. ' + payLine() + '\n\n' +
+    'Your total is ' + dollars(owedCents) + '. ' + (zelleFirst ? zelleFirstLine(ZELLE_EMAIL) : payLine()) + '\n\n' +
     'Thank you!');
 }
 
 /* b. The friendly reminder: no pressure, and a way to say it already went. */
-export function unpaidFollowUpText({ greeting, actor = null, owedCents, deliveryDate, today = null, packageText = null }) {
+/* `zelleFirst` (pay-later-1, owner 2026-11-07): a customer who was not home / is paying later hears Zelle first, not cash. */
+export function unpaidFollowUpText({ greeting, actor = null, owedCents, deliveryDate, today = null, packageText = null, zelleFirst = false }) {
   const day = longDay(deliveryDate);
   const me = senderIsAPerson(actor) ? 'me' : 'us';
   return tidy(hi(greeting, actor) + ' Just a friendly reminder that ' + dollars(owedCents) +
     ' is still open from your firewood delivery' + (day ? ' on ' + day : '') + '.\n\n' +
-    payLine() + '\n\n' +
+    (zelleFirst ? zelleFirstLine(ZELLE_EMAIL) : payLine()) + '\n\n' +
     'If you already sent it, thank you! Just let ' + me + ' know so ' + (me === 'me' ? 'I' : 'we') + ' can check.');
 }
 
@@ -211,7 +215,10 @@ export function owedState(e) {
   const reported = e.door_cents === null || e.door_cents === undefined ? null : Math.max(0, Number(e.door_cents) || 0);
   if (due <= 0) return { owed: false };
   if (status === 'RECEIVED') return { owed: false, settled: true, due, received };
-  if (status === 'UNPAID' || status === 'PAYMENT_UNKNOWN') {
+  /* A line booked AWAITING_CONFIRMATION for a driver's UNPAID with nothing reported (before pay-later-1 fixed
+     revenue.mjs statusFor) is the same debt: not paid. */
+  if (status === 'UNPAID' || status === 'PAYMENT_UNKNOWN' ||
+      (status === 'AWAITING_CONFIRMATION' && door === 'UNPAID' && reported === null && received <= 0)) {
     /* NOT PAID IS SOMETHING SOMEBODY SAID: the driver's UNPAID at the door, or a person's. A delivery whose ledger line
        reads UNPAID only because no payment was ever recorded is "nobody said" (no money text: a customer who paid is
        never told they owe). */
@@ -300,9 +307,13 @@ async function readMoneyFacts(db, today) {
         WHERE order_id IN (${inList(part.length)}) AND status = 'SENT'
           AND type IN (${inList(MONEY_SENT_TYPES.length)})
         ORDER BY occurred_at ASC`).bind(...part, ...MONEY_SENT_TYPES).all().catch(() => ({ results: [] }))).results || []),
+    /* pay-later-1: the PAYMENT (did the driver say "not home, will pay later") and his note that his thank-you asked how
+       they would like to pay (NOTE PAY_ASK_SENT). */
     chunked(stopIds, async (part) => (await db.prepare(
-      `SELECT route_stop_id, event_type, event_payload_json AS payload FROM completion_events
-        WHERE route_stop_id IN (${inList(part.length)}) AND event_type IN ('COMPLETE', 'REVIEW_STATUS')
+      `SELECT route_stop_id, event_type, event_payload_json AS payload, server_received_at AS at FROM completion_events
+        WHERE route_stop_id IN (${inList(part.length)})
+          AND (event_type IN ('COMPLETE', 'REVIEW_STATUS', 'PAYMENT')
+               OR (event_type = 'NOTE' AND (event_payload_json LIKE '%PAY_ASK_SENT%' OR event_payload_json LIKE '%PAY_LINK_SENT%')))
         ORDER BY server_received_at ASC`).bind(...part).all().catch(() => ({ results: [] }))).results || []),
     orderIds.length ? prefetchItems(db, orderIds) : Promise.resolve(new Map())
   ]);
@@ -447,6 +458,8 @@ export async function moneyMessages(db, actor = null, { today: asOf = null } = {
       ? 'dropped off' : 'delivered');
     const lines = facts.items.get(e.order_id) || [];
     const pkg = packageWords(lines, e.package);
+    const pl = payLaterFacts(evs);
+    const driverFirst = firstWord(e.driver_name);
     const base = {
       revenue_id: e.id, order_id: e.order_id, route_stop_id: e.route_stop_id, customer_name: e.customer_name || null,
       title: e.title || null, phone: e.phone || null, delivery_date: deliveryDate,
@@ -454,7 +467,7 @@ export async function moneyMessages(db, actor = null, { today: asOf = null } = {
     };
     const ctx = { greeting: base.greeting, actor, driverFirst: firstWord(e.driver_name), verb, packageText: pkg,
       where: service === 'STACKED' ? placementPhrase(e.placement_access) : null,
-      when: whenWords(deliveryDate, today), missed: !present, deliveryDate, today };
+      when: whenWords(deliveryDate, today), missed: !present, deliveryDate, today, zelleFirst: !!(pl.pay_later && st.state === 'UNPAID') };
 
     /* d. THE THANK-YOU: a settled delivery HSF had to chase. */
     if (st.settled) {
@@ -471,27 +484,46 @@ export async function moneyMessages(db, actor = null, { today: asOf = null } = {
     }
     if (!st.owed) continue;
 
-    const chaseSends = sends.filter((s) => CHASE_SENT.includes(s.type));
+    /* THE DRIVER ALREADY ASKED (pay-later-1): he texted the pay link, or his thank-you asked how they would like to pay.
+       That is the first money text; Lyle's reminder is due 24 hours later (owner 2026-11-07), never a second ask the
+       same day. Only while nothing was paid. */
+    const driverAt = [pl.link_sent_at, pl.asked_at].filter(Boolean).sort()[0] || null;
+    const askSend = st.state === 'UNPAID' && driverAt && !sends.some((x) => CHASE_SENT.includes(x.type))
+      ? { type: SENT_TYPES.UNPAID_AFTER_DELIVERY, occurred_at: driverAt, actor_id: driverFirst || 'the driver', by_driver: true,
+          link: !!pl.link_sent_at && pl.link_sent_at === driverAt } : null;
+    const chaseSends = (askSend ? [askSend] : []).concat(sends.filter((s) => CHASE_SENT.includes(s.type)));
     const last = chaseSends[chaseSends.length - 1] || null;
-    const next = nextChase({ state: st.state, deliveryDate, sends, today });
+    const next = nextChase({ state: st.state, deliveryDate, sends: askSend ? [askSend].concat(sends) : sends, today });
+    if (next && askSend && chaseSends.length === 1 && next.kind === KINDS.UNPAID_FOLLOW_UP) {
+      next.due_date = businessDate(Date.parse(askSend.occurred_at) + FOLLOW_UP_HOURS * 3600 * 1000) || next.due_date;
+    }
     let nextItem = null;
     if (next) {
       const draft = draftFor(next.kind, { ...ctx, owedCents: st.owed_cents, receivedCents: st.received, dueCents: st.due });
       nextItem = { ...base, kind: next.kind, due_date: next.due_date, draft, owed_cents: st.owed_cents,
         why: (next.kind === KINDS.BALANCE_DUE ? 'Short ' + dollars(st.owed_cents) + ' from ' + (longDay(deliveryDate) || deliveryDate)
-          : (next.kind === KINDS.UNPAID_AFTER_DELIVERY ? 'Not paid at the door ' + whenWords(deliveryDate, today) + ' (' + dollars(st.owed_cents) + ')'
+          : (next.kind === KINDS.UNPAID_AFTER_DELIVERY
+            ? (pl.pay_later ? 'Not home ' + whenWords(deliveryDate, today) + ', will pay later' : 'Not paid at the door ' + whenWords(deliveryDate, today)) +
+              ' (' + dollars(st.owed_cents) + ')'
             : dollars(st.owed_cents) + ' still owed from ' + (longDay(deliveryDate) || deliveryDate) +
               (last ? ', last texted ' + whenWords(businessDate(Date.parse(last.occurred_at)), today) : ''))) };
       if (next.due_date <= today) texts.push(nextItem);
     }
     owed.push({
-      ...base, state: st.state, state_words: st.words, due_cents: st.due, received_cents: st.received,
+      ...base, state: st.state,
+      state_words: pl.pay_later && st.state === 'UNPAID'
+        ? (pl.link_sent_at ? awaitingWords({ linkSentAt: pl.link_sent_at }) : 'not home, will pay later') : st.words,
+      pay_later: !!(pl.pay_later && st.state === 'UNPAID'), driver_asked_at: askSend ? askSend.occurred_at : null,
+      pay_link_sent_at: pl.pay_later && st.state === 'UNPAID' ? pl.link_sent_at : null,
+      pay_link_methods: pl.pay_later && st.state === 'UNPAID' ? pl.link_methods : [],
+      due_cents: st.due, received_cents: st.received,
       owed_cents: st.owed_cents, method: st.method || (e.door_method || e.payment_method || null),
       reported_cents: st.reported === undefined ? null : st.reported, status: e.status,
       days_since: Math.max(0, daysBetween(deliveryDate, today) || 0),
       delivery_words: longDay(deliveryDate),
-      last_text: last ? { type: last.type, kind: kindOfSentType(last.type), words: KIND_WORDS[kindOfSentType(last.type)] || 'Text',
-        at: last.occurred_at, by: last.actor_id || null, day: businessDate(Date.parse(last.occurred_at)) } : null,
+      last_text: last ? { type: last.type, kind: kindOfSentType(last.type),
+        words: last.by_driver ? (last.link ? 'Pay link texted' : 'Asked how they would like to pay') : (KIND_WORDS[kindOfSentType(last.type)] || 'Text'),
+        at: last.occurred_at, by: last.actor_id || null, by_driver: !!last.by_driver, day: businessDate(Date.parse(last.occurred_at)) } : null,
       texts_sent: chaseSends.length,
       next: nextItem ? { kind: nextItem.kind, words: KIND_WORDS[nextItem.kind], due_date: nextItem.due_date,
         due_now: nextItem.due_date <= today, draft: nextItem.draft,

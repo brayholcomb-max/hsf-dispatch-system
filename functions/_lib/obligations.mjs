@@ -18,6 +18,7 @@
       cannot drift from the truth. */
 
 import { zelleCheck } from './zelle.mjs';
+import { payLaterAtSql, payLinkAtSql, FOLLOW_UP_HOURS as PAY_LATER_FOLLOW_UP_HOURS, dayClockWords } from './pay-later.mjs';
 import { newId, nowIso } from './db.mjs';
 import { suppressedKeys, suppressKey } from './task-actions.mjs';
 import { businessToday, businessDayRange, businessStamp, addDays } from './business-date.mjs';
@@ -428,7 +429,9 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
                 p.verified_amount_cents, re.amount_cents, re.created_at
            FROM revenue_entries re
            LEFT JOIN payment_status p ON p.route_stop_id = re.route_stop_id
-          WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'`
+          WHERE re.data_mode = 'PRODUCTION' AND re.status = 'AWAITING_CONFIRMATION'
+            /* pay-later-1: a driver's UNPAID booked as awaiting (before the statusFor fix) is a debt, not a payment to confirm. */
+            AND NOT (UPPER(COALESCE(re.payment_method, '')) = 'UNPAID' AND COALESCE(re.received_cents, 0) <= 0)`
       ).all()),
     openUnpaid: quiet(db.prepare(
         `SELECT b.entity_id, re.status, re.amount_cents, re.received_cents FROM operator_obligations b
@@ -436,8 +439,12 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
           WHERE b.type = 'FOLLOW_UP_UNPAID' AND b.entity_type = 'revenue_entry' AND b.completed_at IS NULL`
       ).all()),
     unpaid: quiet(db.prepare(
-        `SELECT id, customer_name, occurred_date FROM revenue_entries
-          WHERE data_mode = 'PRODUCTION' AND status IN ('UNPAID', 'PARTIAL')
+        `SELECT id, customer_name, occurred_date, status, created_at,
+                ${payLaterAtSql('revenue_entries.route_stop_id')} AS pay_later_at,
+                ${payLinkAtSql('revenue_entries.route_stop_id')} AS pay_link_at
+           FROM revenue_entries
+          WHERE data_mode = 'PRODUCTION' AND (status IN ('UNPAID', 'PARTIAL')
+                 OR (status = 'AWAITING_CONFIRMATION' AND UPPER(COALESCE(payment_method, '')) = 'UNPAID' AND COALESCE(received_cents, 0) <= 0))
             AND route_stop_id IS NOT NULL
             /* nothing charged is nothing to chase (production 2026-10-22) */
             AND COALESCE(amount_cents, 0) > 0 AND COALESCE(charge_kind, '') <> 'COMPLIMENTARY'`
@@ -745,6 +752,20 @@ export async function deriveObligations(db, { date = null, noPackageSettleMinute
     }
   }
   for (const u of unpaid) {
+    /* PAYING LATER (pay-later-1, owner 2026-11-07): the driver texted the pay link (or said they will pay later). If no
+       payment is recorded within 24 hours of it, Lyle is asked to follow up, with the reminder text (today.js). */
+    const laterAt = String(u.status || '').toUpperCase() !== 'PARTIAL' ? (u.pay_link_at || u.pay_later_at) : null;
+    if (laterAt) {
+      if (hoursSince(laterAt) < PAY_LATER_FOLLOW_UP_HOURS) continue;
+      pending.push({
+        type: 'FOLLOW_UP_UNPAID', entityType: 'revenue_entry', entityId: u.id,
+        urgency: 'HIGH',
+        summary: 'Awaiting payment: ' + (u.customer_name || 'a delivery'),
+        detail: (u.pay_link_at ? 'The driver texted the pay link ' + dayClockWords(u.pay_link_at) + '.'
+          : 'Not home on ' + u.occurred_date + ', paying later.') + ' No payment recorded in 24 hours. Text a reminder.'
+      });
+      continue;
+    }
     if (hoursSince(u.occurred_date + 'T12:00:00.000Z') < GRACE_HOURS.FOLLOW_UP_UNPAID) continue;
     pending.push({
       type: 'FOLLOW_UP_UNPAID', entityType: 'revenue_entry', entityId: u.id,

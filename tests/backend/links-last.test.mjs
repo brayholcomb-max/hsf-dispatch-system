@@ -70,7 +70,10 @@ const REVIEW_LINK = 'https://g.page/r/CfjM3MezTkQxEBM/review';
 function thankYou({ include = false, detail = '', unpaid = false, topic = '' } = {}) {
   const ctx = {
     SOP: sandbox.HSF || sandbox.SOP, settings: { reviewLink: REVIEW_LINK },
-    rdReviewedThanks: () => false, rdReferralIncluded: () => include, paymentDue: () => unpaid
+    rdReviewedThanks: () => false, rdReferralIncluded: () => include, paymentDue: () => unpaid,
+    /* pay-later-1: what the unpaid thank-you reads (the driver's name, the amount, the stop's payment state). */
+    serverOnlyDone: () => false, stopDueCents: () => 29500, isPayLater: () => false, payLinkMethods: () => ['ZELLE'],
+    rdDriverFirst: () => 'Ansel', laterTripFollows: () => false
   };
   vm.createContext(ctx);
   vm.runInContext(body + '\nthis.composeThankYou = composeThankYou;', ctx);
@@ -86,8 +89,9 @@ const sharePhone = '(404) 698-1463';
     'If you have a friend or neighbor who could use some firewood, we\'d be grateful if you passed along our info:|' + sharePhone + '|highschoolfirewood.com', L);
   ok('  nothing about the driver, no discount', !/discount|% off|Ansel|tell them/i.test(t), t);
   const t2 = thankYou({ include: true, unpaid: true, topic: 'his dog' });
-  linkLast('Driver: the thank-you with our info and the Zelle fallback', t2);
-  ok('  the Zelle line comes before our info', t2.indexOf('Zelle') !== -1 && t2.indexOf('Zelle') < t2.indexOf(sharePhone), t2);
+  linkLast('Driver: the thank-you with our info and the payment ask (pay-later-1)', t2);
+  ok('  the payment ask (cash first at the door) comes before our info, so the website stays last', t2.indexOf('How would you like to pay? We prefer cash') !== -1 &&
+    t2.indexOf('How would you like to pay?') < t2.indexOf(sharePhone) && /this is Ansel with High School Firewood\./.test(t2), t2);
 }
 {
   const t = thankYou({ include: true, detail: 'NEEDS_LINK' });

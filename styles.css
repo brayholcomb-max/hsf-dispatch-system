@@ -1262,3 +1262,16 @@ html:has(.paycode) { overflow: hidden; }
 .rd-photo-wait { position: absolute; left: 0; right: 0; top: 0; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center;
   padding: 8px; text-align: center; font-size: 15px; font-weight: 600; color: var(--muted); }
 .rd-photo-cap { padding: 8px 10px; font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+
+/* pay-later-1: "Customer not home / will pay later" (one full-width, unmistakable button), the review link text under
+   the thank-you, and the two payment codes to send. */
+.rd-paylater { margin-top: 14px; }
+.rd-paylater-btn { width: 100%; border: 3px solid var(--ink); font-size: 19px; white-space: normal; line-height: 1.25; padding: 10px 14px; }
+.rd-paylater .rd-sub { margin-top: 6px; }
+.rd-reviewlink { margin-top: 18px; border-left: 6px solid var(--ink); }
+.rd-reviewlink .rd-strong { margin-top: 0; }
+.rd-reviewlink textarea { width: 100%; box-sizing: border-box; }
+.rd-paycodes .rd-two > .btn { white-space: normal; line-height: 1.2; }
+.rd-paylink { margin-top: 14px; border-left: 6px solid var(--ink); }
+.rd-paylink .rd-strong { margin-top: 0; }
+.rd-paylink textarea { width: 100%; box-sizing: border-box; }

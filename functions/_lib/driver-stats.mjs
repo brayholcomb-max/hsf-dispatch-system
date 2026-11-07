@@ -41,6 +41,7 @@
  *   reliability           days he said YES; of those, days he changed to NO (late = from the day before on) and possible
  *                         no-shows (an approved route on a past day with no tap of any kind and nothing completed).
  */
+import { payLaterAtSql } from './pay-later.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { payLinesBetween } from './day-money.mjs';
 import { earnedReferralRows } from './referral-bonus.mjs';
@@ -163,7 +164,8 @@ async function readStops(db, from, to) {
     `SELECT s.id, s.route_id, s.order_id, s.status, s.load_index, s.load_je, s.standards_rev, s.wood_type, s.operational_snapshot_json,
             o.customer_name, o.package, o.custom_pieces, o.time_commitment, o.amount_due_cents, o.amount_override_cents,
             o.distance_state, o.distance_fee_cents, o.extra_work_cents, o.pricing_treatment, o.service_recovery_id,
-            p.method, p.verified_amount_cents, p.route_stop_id AS payment_row
+            p.method, p.verified_amount_cents, p.route_stop_id AS payment_row,
+            ${payLaterAtSql('s.id')} AS pay_later_at
        FROM route_stops s
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
@@ -499,7 +501,9 @@ export async function driverFacts(db, { lo, hi, today, concurrency = 6 }) {
       /* Payment: what the driver reported, against what the delivery was worth. */
       const method = String(s.method || '').toUpperCase();
       const owes = (f.expected_cents || 0) > 0;
-      f.pay_unpaid = owes && method === 'UNPAID';
+      /* pay-later-1 (owner 2026-11-07): "Customer not home / will pay later" is not the driver failing to collect. */
+      f.pay_later = owes && method === 'UNPAID' && !!s.pay_later_at;
+      f.pay_unpaid = owes && method === 'UNPAID' && !f.pay_later;
       f.pay_method_missing = owes && !method;
       f.pay_short = owes && !f.written_off && method && method !== 'UNPAID' && f.reported_cents !== null && f.reported_cents !== undefined &&
         Number(f.reported_cents) < Number(f.expected_cents);
