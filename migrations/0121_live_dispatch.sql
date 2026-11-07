@@ -20,7 +20,7 @@
 -- at which position, the route version it made, the ETAs it showed, and the typed reason when the Operator sent it over a
 -- warning (a promise it breaks, past the driver's stated end, the barn closed). Evidence only; nothing plans from it.
 --
--- Rollback: drop the table; the four columns are ignored by older code.
+-- Rollback: drop live_adds; the route_stops and orders columns are ignored by older code.
 
 ALTER TABLE route_stops ADD COLUMN door_outcome TEXT;
 ALTER TABLE route_stops ADD COLUMN door_outcome_reason TEXT;

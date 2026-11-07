@@ -87,6 +87,9 @@ export interface DriverSchedule {
   /** Minutes of arrival before / after the window HSF told the customer (OptStop.toldStart/toldEnd). */
   toldEarlyMinutes: number;
   toldLateMinutes: number;
+  /** live-dispatch-1: minutes short of the room the plan should leave before a window's end (30 / 45 / 60 for a 1st /
+   *  2nd / 3rd-or-later stop, 60 right after a reload; assumptions.windowEndSlackMinutes). Priced, never a bound. */
+  slackShortMinutes?: number;
   /** Minutes of arrival before / after a FLEXIBLE window (OptStop.flexStart/flexEnd: the website's 8-6). */
   flexEarlyMinutes: number;
   flexLateMinutes: number;
@@ -330,8 +333,9 @@ function feasibleOnBestMorning(entry: ActiveDriver, input: OptInput): boolean {
   const driver = input.drivers[entry.driverIndex];
   const home = pointById(input, input.homeBaseId);
   const eps = RESCUE_BOUND_SLACK;
-  let t = Math.max(driver.availableStart, a.dayEarliestStartMin) + a.barnStartupMinutes;
+  let t = Math.max(driver.availableStart, a.dayEarliestStartMin) + a.barnStartupMinutes + (Number(driver.extraStartupMinutes) || 0);
   let cursor = home.pointIndex;
+  let firstExtraLeft = Number(driver.firstStopExtraMinutes) || 0;
   for (let li = 0; li < entry.loads.length; li++) {
     const load = entry.loads[li];
     const point = pointById(input, load.loadPointId);
@@ -355,9 +359,11 @@ function feasibleOnBestMorning(entry: ActiveDriver, input: OptInput): boolean {
       const stop = input.stops[stopIndex];
       t += input.matrix.minutes(cursor, stop.pointIndex, t);
       if (!Number.isFinite(t)) return true;
-      const fitted = fitIntoIntervals(stop.hardIntervals, t - eps, stop.serviceMinutes);
+      const svc0 = stop.serviceMinutes + firstExtraLeft;
+      firstExtraLeft = 0;
+      const fitted = fitIntoIntervals(stop.hardIntervals, t - eps, svc0);
       if (fitted === null) return false;
-      t = Math.max(t - eps, fitted) + stop.serviceMinutes;
+      t = Math.max(t - eps, fitted) + svc0;
       cursor = stop.pointIndex;
     }
   }
@@ -591,6 +597,7 @@ function runDay(
         ),
         urgency: earliestDeadline(d.loads, input),
         routeMinutes: roughRouteMinutes(d.loads, input),
+        extraStartupMinutes: Number(input.drivers[d.driverIndex].extraStartupMinutes) || 0,
       };
     });
 
@@ -636,7 +643,12 @@ function runDriver(
   const loads: ScheduledLoad[] = [];
   let drive = 0;
   let service = 0;
-  let barnMinutes = a.barnStartupMinutes;
+  /* A DRIVER ON HIS FIRST ROUTES (live-dispatch-1, Barrett 11/7: 91 min at the barn with a trainer, 73 at his first
+     stop): extra barn minutes after the time he is told, and extra minutes at his first stop (OptDriver fields, set by
+     the adapter from the trainee rule). Zero for everybody else. */
+  const extraStartup = Number(driver.extraStartupMinutes) || 0;
+  let firstStopExtraLeft = Number(driver.firstStopExtraMinutes) || 0;
+  let barnMinutes = a.barnStartupMinutes + extraStartup;
   let wait = 0;
   let idle = 0;
   let idleOver = 0;
@@ -644,12 +656,16 @@ function runDriver(
     ? Number((a as { idleGraceMinutes?: number }).idleGraceMinutes) : 15;
   let toldEarly = 0;
   let toldLate = 0;
+  let slackShort = 0;
+  let stopOrdinal = 0;
+  const slackRule = Array.isArray((a as { windowEndSlackMinutes?: number[] }).windowEndSlackMinutes)
+    ? (a as { windowEndSlackMinutes?: number[] }).windowEndSlackMinutes as number[] : null;
   let flexEarly = 0;
   let flexLate = 0;
   let miles = 0;
   let softMiss = 0;
 
-  let t = arriveBarn + a.barnStartupMinutes;
+  let t = arriveBarn + a.barnStartupMinutes + extraStartup;
   let cursor = home.pointIndex;
 
   for (let li = 0; li < entry.loads.length; li++) {
@@ -753,7 +769,9 @@ function runDriver(
       // that; the planner that actually builds the day did not, so the two
       // authorities disagreed and the optimistic one was the one drivers were
       // sent out on.
-      const fitted = fitIntoIntervals(stop.hardIntervals, t, stop.serviceMinutes);
+      const svc = stop.serviceMinutes + firstStopExtraLeft;
+      firstStopExtraLeft = 0;
+      const fitted = fitIntoIntervals(stop.hardIntervals, t, svc);
       if (fitted === null) {
         violations.push({
           kind: "HARD_WINDOW",
@@ -770,11 +788,24 @@ function runDriver(
       t = fitted;
 
       const arrival = t;
-      t += stop.serviceMinutes;
-      service += stop.serviceMinutes;
+      t += svc;
+      service += svc;
       softMiss += softMissMinutes(stop, arrival);
       if (stop.toldStart !== null && stop.toldStart !== undefined && arrival < stop.toldStart) toldEarly += stop.toldStart - arrival;
       if (stop.toldEnd !== null && stop.toldEnd !== undefined && arrival > stop.toldEnd) toldLate += arrival - stop.toldEnd;
+      /* ROOM BEFORE THE WINDOW ENDS (live-dispatch-1, Mr. Mullingham 11/7: planned 16 min before his 4:30 end, 4th stop after a
+         reload; the season's median day ends 30 min after plan, the 80th percentile 86). */
+      stopOrdinal += 1;
+      if (slackRule) {
+        const hit = (stop.hardIntervals || []).find((iv) => arrival >= iv.start - 1e-6 && arrival <= iv.end + 1e-6);
+        const end = stop.toldEnd !== null && stop.toldEnd !== undefined ? stop.toldEnd : (hit ? hit.end : null);
+        if (end !== null && end !== undefined && arrival <= end) {
+          const afterReload = li > 0 && scheduled.stops.length === 0;
+          const need = afterReload ? slackRule[2] : slackRule[Math.min(stopOrdinal, 3) - 1];
+          const room = end - arrival;
+          if (Number.isFinite(need) && room < need) slackShort += need - room;
+        }
+      }
       /* Priced past the same short grace as idle: a few minutes either side of an all-day window is rounding (the ask
          is still listed on the plan, from the times). */
       if (stop.flexStart !== null && stop.flexStart !== undefined && arrival < stop.flexStart - idleGrace) flexEarly += stop.flexStart - idleGrace - arrival;
@@ -784,7 +815,7 @@ function runDriver(
         stopIndex,
         arrival,
         departure: t,
-        serviceMinutes: stop.serviceMinutes,
+        serviceMinutes: svc,
         waitMinutes: stopWait,
         driveMinutes: legMinutes,
         miles: legMiles,
@@ -873,6 +904,7 @@ function runDriver(
     idleOverGraceMinutes: idleOver,
     toldEarlyMinutes: toldEarly,
     toldLateMinutes: toldLate,
+    slackShortMinutes: slackShort,
     flexEarlyMinutes: flexEarly,
     flexLateMinutes: flexLate,
     miles,
@@ -927,7 +959,7 @@ function latestArrivalFor(schedule: DriverSchedule, input: OptInput): number {
     latestFinish = loadStart - load.travelToLoadPoint;
   }
 
-  return latestFinish - a.barnStartupMinutes;
+  return latestFinish - a.barnStartupMinutes - (Number(input.drivers[schedule.driverIndex]?.extraStartupMinutes) || 0);
 }
 
 // ---------------------------------------------------------------------------

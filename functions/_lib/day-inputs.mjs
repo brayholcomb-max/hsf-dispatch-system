@@ -30,6 +30,8 @@ import { applyReferralPins } from './referral-pins.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 import { isCanDrive } from './availability-state.mjs';
 import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
+import { readPlannerTuning } from './planner-tuning.mjs';
+import { firstRouteDriverIds } from './first-routes.mjs';
 import { daylightFor } from './sunset.mjs';
 import { liveSplits, splitMatchesOrder } from './order-splits.mjs';
 import { attachTimeWindows } from './time-windows.mjs';
@@ -44,6 +46,8 @@ export async function loadInputs(db, date) {
   const dayTruckP = qp(trucksByDriver(db, { date }));
   const intentP = qp(readCrewIntent(db, date));
   const barnP = qp(readBarnSettings(db));
+  /* live-dispatch-1: the owner's planner_tuning switch (planner-tuning.mjs), read with the others. */
+  const tuningP = qp(readPlannerTuning(db));
 
   /* Unassigned orders, plus orders already on a route for this date (so a
      re-plan sees the whole day, not just the leftovers).
@@ -218,9 +222,15 @@ export async function loadInputs(db, date) {
   /* THE OWNER'S BARN (planner-fit-1): how many trucks load at once and when every truck is back. Read once here
      so every planner that loads the day plans the same barn. See barn-settings.mjs. */
   const barn = await barnP.catch(() => null);
+  const tuning = await tuningP.catch(() => ({ on: false, overrides: {} }));
+  /* First routes, only when the tuning is on (the trainee numbers): one read, nothing otherwise. */
+  if (tuning.on) {
+    const firsts = await firstRouteDriverIds(db, planDrivers.map((d) => d.id), date).catch(() => new Set());
+    for (const d of planDrivers) d.first_routes = firsts.has(String(d.id));
+  }
   const inputs = { std, orders, drivers, planDrivers, availability: yes, availAll, trucks,
            allTrucks, dayTruck, truckChoicesNeeded, plannability,
-           barn, assumptionOverrides: { ...assumptionOverrides(barn), daylight: daylightFor(date) } };
+           barn, planner_tuning: tuning.on, assumptionOverrides: { ...assumptionOverrides(barn), ...tuning.overrides, daylight: daylightFor(date) } };
   /* THE OWNER'S CREW FOR THIS DAY (SAT-CREW). Applied here, once, so every planner that reads the day
      plans the crew the owner chose: excluded drivers leave the solve, selected ones are marked on their
      availability row. A day with no stored intent is untouched. See crew-intent.mjs. */

@@ -42,6 +42,7 @@ export interface Evaluation {
   /** no-idle-1: minutes of arrival outside what customers were TOLD, and what it was priced. */
   toldEarlyMinutes: number;
   toldLateMinutes: number;
+  slackShortMinutes?: number;
   toldPenalty: number;
   flexEarlyMinutes: number;
   flexLateMinutes: number;
@@ -144,6 +145,7 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
   let idleOverGraceMinutes = 0;
   let toldEarlyMinutes = 0;
   let toldLateMinutes = 0;
+  let slackShortMinutes = 0;
   let flexEarlyMinutes = 0;
   let flexLateMinutes = 0;
   let miles = 0;
@@ -169,6 +171,7 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     idleOverGraceMinutes += schedule.idleOverGraceMinutes || 0;
     toldEarlyMinutes += schedule.toldEarlyMinutes || 0;
     toldLateMinutes += schedule.toldLateMinutes || 0;
+    slackShortMinutes += schedule.slackShortMinutes || 0;
     flexEarlyMinutes += schedule.flexEarlyMinutes || 0;
     flexLateMinutes += schedule.flexLateMinutes || 0;
     miles += schedule.miles;
@@ -226,7 +229,9 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
      another driver. Every wait over the grace is priced from its first minute past it. */
   const idlePenalty = idleOverGraceMinutes * (Number(a.idlePenaltyPerMinute) || 0);
   const toldPenalty = toldEarlyMinutes * (Number(a.toldEarlyPenaltyPerMinute) || 0) +
-    toldLateMinutes * (Number(a.toldLatePenaltyPerMinute) || 0);
+    toldLateMinutes * (Number(a.toldLatePenaltyPerMinute) || 0) +
+    /* live-dispatch-1: too little room before a window's end, priced below a broken told window. */
+    slackShortMinutes * (Number((a as { windowEndSlackPenaltyPerMinute?: number }).windowEndSlackPenaltyPerMinute) || 0);
   /* OUTSIDE A FLEXIBLE WINDOW (the website's 8-6, owner default 11/7): allowed, as an ask, and priced so the plan only
      goes there when it saves real waiting or serves somebody. */
   const flexPenalty = flexEarlyMinutes * (Number(a.flexEarlyPenaltyPerMinute) || 0) +
@@ -291,6 +296,7 @@ export function evaluate(sol: Solution, input: OptInput, detail = true): Evaluat
     idlePenalty,
     toldEarlyMinutes,
     toldLateMinutes,
+    slackShortMinutes,
     toldPenalty,
     flexEarlyMinutes,
     flexLateMinutes,

@@ -31,6 +31,8 @@ import { JUNIOR_GOAL_MINUTES, juniorGoalFor, stopSplit } from '../../functions/_
 import { isClosedAtDoor } from '../../functions/_lib/worked.mjs';
 import { routeProgress, runningLateCustomers, STALL_AFTER_MIN } from '../../functions/_lib/stalled-drivers.mjs';
 import { tightStops, slackRequired } from '../../functions/_lib/window-slack.mjs';
+import { PLANNER_TUNING, tunedMatrix } from '../../functions/_lib/planner-tuning.mjs';
+import { serviceMinutesForItems, defaultAssumptions, estimateMatrix } from '../../functions/_lib/optimizer/adapter.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,7 +63,8 @@ const MODS = {
   '/api/driver/events': '../../functions/api/driver/events.js',
   '/api/driver/route/current': '../../functions/api/driver/route/current.js',
   '/api/operator/route-insert': '../../functions/api/operator/route-insert.js',
-  '/api/operator/today': '../../functions/api/operator/today.js'
+  '/api/operator/today': '../../functions/api/operator/today.js',
+  '/api/operator/settings': '../../functions/api/operator/settings.js'
 };
 let seq = 0;
 async function world(date) {
@@ -484,6 +487,44 @@ async function main() {
   const skipX = await w3.tap(sawyer, sStop.id, 'EXCEPTION', { severity: 'INFO', type: 'STEP_SKIPPED', message: 'Skipped the arrival text at Sara Stockhouse: The office is handling it.' });
   ok('a driver’s skip reaches HSF: the NOTE and an INFO problem the Operator sees', skipNote.data.results[0].ok && skipX.data.results[0].ok &&
     w3.raw.prepare(`SELECT COUNT(*) AS n FROM exceptions WHERE type = 'STEP_SKIPPED' AND route_stop_id = ?`).get(sStop.id).n === 1, [skipNote.raw, skipX.raw]);
+
+  console.log('\n==== 10. THE 11/7 PLANNER NUMBERS, BEHIND THE OWNER’S SWITCH ====');
+  {
+    const m = tunedMatrix(estimateMatrix(3), PLANNER_TUNING.driveTimeFactor, PLANNER_TUNING.legPadMinutes);
+    ok('drive x1.2 + 5 min a leg (a 12-min leg plans as 19.4), a zero leg stays zero', m.minutes(1, 2, 480) === 19.4 && m.minutes(1, 1, 480) === 0, m.minutes(1, 2, 480));
+    const std = { packages: { JUNIOR: { count: 210 }, SOPHOMORE: { count: 70 }, FRESHMAN: { count: 20 } } };
+    const plain = serviceMinutesForItems([{ package: 'CUSTOM', quantity: 1, custom_pieces: 123 }], 'STACKED', defaultAssumptions(), std);
+    const tuned = serviceMinutesForItems([{ package: 'CUSTOM', quantity: 1, custom_pieces: 123 }], 'STACKED', defaultAssumptions(PLANNER_TUNING), std);
+    ok('custom fill 123 pieces: 19 + 45 x JE when on (Mr. Stanbury: planned 26, took 48)', tuned >= 44 && tuned <= 46 && plain < tuned, { plain, tuned });
+  }
+  setClock('2031-06-27T01:00:00.000Z');
+  const D4 = '2031-06-28';
+  const w4 = await world(D4);
+  const rookie = await w4.driver('ZZ Rookiewell', 2.45, { requested_start: '09:00', estimated_end: '18:00' });
+  w4.order('JUNIOR', { customer_name: 'Ann Firststop' });
+  w4.order('JUNIOR', { customer_name: 'Ben Secondstop' });
+  await w4.call('/api/operator/crew-intent', { body: { date: D4, mode: 'USE_ALL' } });
+  const firstArrival = async () => {
+    const p = await w4.call('/api/operator/plan?date=' + D4);
+    const a = ((p.data && p.data.plan && p.data.plan.assignments) || []).find((x) => x.driver_id === rookie);
+    if (!(a && a.stops.length)) return null;
+    const first = Math.min(...a.stops.map((x) => Number(x.planned_arrival_min)));
+    const m = /(\d{1,2}):(\d{2})\s*(AM|PM)?/i.exec(String(a.starts_at_barn || ''));
+    if (!m) return null;
+    const barn = (Number(m[1]) % 12 + (m[3] && m[3].toUpperCase() === 'PM' ? 12 : (m[3] ? 0 : Math.floor(Number(m[1]) / 12) * 12))) * 60 + Number(m[2]);
+    return first - (m[3] ? barn : Number(m[1]) * 60 + Number(m[2]));   /* barn to first customer, in minutes */
+  };
+  const tOff = await firstArrival();
+  const setOn = await w4.call('/api/operator/settings', { body: { key: 'planner_tuning', value: { on: true } } });
+  ok('the owner’s switch saves (planner_tuning.on)', setOn.status === 200 && setOn.data.settings.on === true, setOn.raw);
+  const bad = await w4.call('/api/operator/settings', { body: { key: 'planner_tuning', value: { on: 'yes' } } });
+  ok('  and refuses anything but true or false', bad.status === 400, bad.raw);
+  const tOn = await firstArrival();
+  ok('ON: a driver on his first routes gets 30+ more minutes from the barn to his first customer (+30 at the barn, slower legs)',
+    tOff !== null && tOn !== null && tOn - tOff >= 30, { tOff, tOn });
+  await w4.call('/api/operator/settings', { body: { key: 'planner_tuning', value: { on: false } } });
+  const back = await firstArrival();
+  ok('OFF again: exactly the plan it was', back === tOff, { tOff, back });
 
   console.log('\n==== 5. the migration and the export ====');
   const mig = readFileSync(join(ROOT, 'migrations/0121_live_dispatch.sql'), 'utf8').replace(/--.*$/gm, '');

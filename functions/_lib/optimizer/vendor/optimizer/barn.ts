@@ -28,6 +28,8 @@ export interface BarnLoadRequest {
   workMinutes: number;
   /** Earliest this driver could be at the barn. */
   earliestArrival: number;
+  /** live-dispatch-1: a driver on his first routes needs extra barn minutes after his told time (trainee rule). */
+  extraStartupMinutes?: number;
   /**
    * Ordering key: the earliest hard deadline anywhere on his route, or Infinity.
    * The truck that has somewhere to be goes out first.
@@ -58,6 +60,11 @@ export interface BarnSchedule {
  * that is fully captured here. Making it searchable would multiply the
  * optimizer's work for a decision an operator can already see and override.
  */
+/* The startup at the barn for one request: the assumption, plus a first-routes driver's extra (live-dispatch-1). */
+function su(a: Assumptions, r?: BarnLoadRequest): number {
+  return a.barnStartupMinutes + (Number(r && r.extraStartupMinutes) || 0);
+}
+
 export function barnOrder(requests: BarnLoadRequest[]): number[] {
   return [...requests]
     .sort((a, b) => {
@@ -118,7 +125,7 @@ export const READY_ORDER = { enabled: true };
 
 function readyOrder(requests: BarnLoadRequest[], arrivals: Map<number, number>, a: Assumptions, priority: number[]): number[] {
   const byDriver = new Map(requests.map((r) => [r.driverIndex, r]));
-  const readyAt = (d: number) => (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + a.barnStartupMinutes;
+  const readyAt = (d: number) => (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + su(a, byDriver.get(d));
   const left = priority.slice();
   const out: number[] = [];
   let free = -Infinity;
@@ -168,7 +175,7 @@ export function simulateBarnWith(
   /* Ready times by queue position, read once (planner-speed-2: this loop runs about ten times for
      every day the search scores, and the two map reads per pair were a sixth of the planner). */
   const ready: number[] = order.map((d) =>
-    (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + a.barnStartupMinutes);
+    (arrivals.get(d) ?? byDriver.get(d)!.earliestArrival) + su(a, byDriver.get(d)));
   for (let k = 0; k < order.length; k++) {
     const d = order[k];
     const request = byDriver.get(d)!;
@@ -196,7 +203,7 @@ export function simulateBarnWith(
   for (const d of order) {
     const arrive = arrivals.get(d) ?? byDriver.get(d)!.earliestArrival;
     const own = depart.get(d)! - loadStart.get(d)!;
-    helping.set(d, Math.max(0, depart.get(d)! - arrive - a.barnStartupMinutes - own));
+    helping.set(d, Math.max(0, depart.get(d)! - arrive - su(a, byDriver.get(d)) - own));
   }
 
   return { order, arrival: new Map(arrivals), loadStart, depart, helpers, helping, strategy: "POOLED" };
@@ -217,7 +224,7 @@ function simulateParallel(
 
   for (const d of order) {
     const request = byDriver.get(d)!;
-    const start = (arrivals.get(d) ?? request.earliestArrival) + a.barnStartupMinutes;
+    const start = (arrivals.get(d) ?? request.earliestArrival) + su(a, request);
     const hands = Math.max(1, 1 + a.loadingBaseHelpers / Math.max(1, requests.length));
     const elapsed = loadElapsedMinutes(request.workMinutes, hands, a);
     loadStart.set(d, start);
@@ -253,7 +260,7 @@ function simulateSplit(
     let previousEnd = -Infinity;
     for (const d of queue) {
       const request = byDriver.get(d)!;
-      const readyAt = (arrivals.get(d) ?? request.earliestArrival) + a.barnStartupMinutes;
+      const readyAt = (arrivals.get(d) ?? request.earliestArrival) + su(a, request);
       const start = Math.max(previousEnd, readyAt);
 
       // Hands: the members of THIS queue who are present and not yet departed,
@@ -262,7 +269,7 @@ function simulateSplit(
       for (const other of queue) {
         if (depart.has(other)) continue;
         const otherReady = (arrivals.get(other) ?? byDriver.get(other)!.earliestArrival) +
-          a.barnStartupMinutes;
+          su(a, byDriver.get(other));
         if (otherReady <= start + 1e-9) hands += 1;
       }
       hands = Math.max(1, hands);
@@ -278,7 +285,7 @@ function simulateSplit(
   for (const d of order) {
     const arrive = arrivals.get(d) ?? byDriver.get(d)!.earliestArrival;
     const own = depart.get(d)! - loadStart.get(d)!;
-    helping.set(d, Math.max(0, depart.get(d)! - arrive - a.barnStartupMinutes - own));
+    helping.set(d, Math.max(0, depart.get(d)! - arrive - su(a, byDriver.get(d)) - own));
   }
 
   return { order, arrival: new Map(arrivals), loadStart, depart, helpers, helping, strategy: "SPLIT2" };

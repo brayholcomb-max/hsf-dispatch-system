@@ -65,7 +65,9 @@ const DEFAULTS = {
   /* THE DRIVER SCORECARD'S WEIGHTS (driver-scorecard-1, owner 2026-11-01). How much each category counts in a driver's
      composite on "Drivers: who's best": whole numbers 0-100 (they need not add to 100; the composite divides by their sum).
      All four at zero reads as the defaults. See _lib/driver-scorecard.mjs. */
-  scorecard: { ...SCORECARD_WEIGHTS }
+  scorecard: { ...SCORECARD_WEIGHTS },
+  /* THE 11/7 ON-TIME PLANNER NUMBERS (live-dispatch-1, planner-tuning.mjs): off until the owner turns them on. */
+  planner_tuning: { on: false }
 };
 
 const NUMERIC = { ack_due_hours: [1, 72] };
@@ -160,6 +162,9 @@ export const onRequestPost = handler(async (context) => {
       const why = weightProblem(k, v);
       if (why) return badRequest(why);
       merged[k] = Number(v);
+    } else if (key === 'planner_tuning' && k === 'on') {
+      if (v !== true && v !== false) return badRequest('planner_tuning.on must be true or false');
+      merged[k] = v;
     } else if (k === 'day_before_send_by') {
       if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
       merged[k] = String(v);

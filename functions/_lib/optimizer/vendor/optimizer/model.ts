@@ -74,6 +74,9 @@ export interface OptDriver {
   truckId: string;
   capacityJuniors: number;
   availableStart: number;
+  /** live-dispatch-1: a driver on his first routes: extra barn minutes after his told time, and extra at his first stop. */
+  extraStartupMinutes?: number;
+  firstStopExtraMinutes?: number;
   /** HSF schedule-calendar-1: the second part of a two-window driver's day. Its first load is queued at the barn
    *  like a reload instead of joining the pooled morning session. Absent for every ordinary driver. */
   soloFirstLoad?: boolean;

@@ -15,6 +15,7 @@
    Anything the engine needs that HSF cannot yet observe (real travel times) is
    supplied explicitly and LABELLED as an estimate, never presented as fact. */
 
+import { tunedMatrix } from '../planner-tuning.mjs';
 import { planningCapacityOf } from '../trucks.mjs';
 import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
@@ -143,6 +144,16 @@ export function defaultAssumptions(overrides = {}) {
        11/1 shape, logistics-next); late is priced like breaking a told window. */
     flexEarlyPenaltyPerMinute: 0.05,
     flexLatePenaltyPerMinute: 2.0,
+    /* live-dispatch-1 (planner-tuning.mjs): the 11/7 on-time numbers. Neutral here; the owner's planner_tuning switch
+       supplies the real ones through loadInputs(). */
+    driveTimeFactor: 1,
+    legPadMinutes: 0,
+    customFillBaseMinutes: null,
+    customFillPerJEMinutes: null,
+    traineeExtraBarnMinutes: 0,
+    traineeFirstStopExtraMinutes: 0,
+    windowEndSlackMinutes: null,
+    windowEndSlackPenaltyPerMinute: 0,
     /* A wait longer than this is a plan warning before approval ("Conrad waits 2 h 47 min before Dan"). */
     idleWarnMinutes: 15,
     unassignedOrderPenalty: 400,
@@ -323,6 +334,10 @@ export function serviceMinutesForItems(items, service, assumptions, standards) {
       if (je > 0) {
         const juniorHandling = Math.max(0, a.serviceMinutesByPackage.JUNIOR - arrival);
         lineHandling = juniorHandling * je;
+        /* live-dispatch-1 (planner_tuning on): a custom fill takes 19 + 45 x JE in all (Mr. Stanbury 11/7). */
+        if (Number.isFinite(Number(a.customFillBaseMinutes)) && a.customFillBaseMinutes !== null && Number(a.customFillPerJEMinutes) > 0) {
+          lineHandling = Math.max(0, Number(a.customFillBaseMinutes) + Number(a.customFillPerJEMinutes) * je - arrival);
+        }
       }
     }
     handling += lineHandling * Math.max(1, Number(line.quantity) || 1);
@@ -586,7 +601,11 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       capacityEvidence: String(truck.capacity_evidence || 'UNKNOWN').toUpperCase(),
       /* THE OWNER SELECTED HIM (SAT-CREW). Marked on his availability row by crew-intent.mjs, so every
          caller that plans from loadInputs() carries the owner's crew without knowing about it. */
-      ownerRequired: !!(av && Number(av.owner_required))
+      ownerRequired: !!(av && Number(av.owner_required)),
+      /* live-dispatch-1 (planner_tuning on): a driver on his first routes (loadInputs marks first_routes). */
+      ...(d.first_routes && (Number(a.traineeExtraBarnMinutes) || Number(a.traineeFirstStopExtraMinutes))
+        ? { extraStartupMinutes: Number(a.traineeExtraBarnMinutes) || 0, firstStopExtraMinutes: Number(a.traineeFirstStopExtraMinutes) || 0 }
+        : {})
     };
   }).filter(Boolean);
 
@@ -797,9 +816,9 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
      that does not answer for every leg falls back to the estimator and is
      labelled ESTIMATED. Silently serving guesses under a road-aware banner is
      the one failure mode this seam exists to prevent. */
-  const usable = matrix && typeof matrix.minutes === 'function' && typeof matrix.miles === 'function'
+  const usable = tunedMatrix(matrix && typeof matrix.minutes === 'function' && typeof matrix.miles === 'function'
     ? matrix
-    : estimateMatrix(stops.length + 1);
+    : estimateMatrix(stops.length + 1), a.driveTimeFactor, a.legPadMinutes);
 
   /* WHERE ELSE WOOD CAN BE PICKED UP TODAY (5.0H.49).
 
