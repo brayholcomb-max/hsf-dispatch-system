@@ -157,7 +157,10 @@ console.log('\n== the badge counts decisions, not what fitted on the screen ==')
      card a not-left push opens, so a busy morning's cap must not hide it. Bounded: one per driver on the business day
      (barn-on-time.mjs barnWatch), and RESCUE_LIMIT still caps the rescue. Recorded here by maps-cost-1 when the combined
      head (split-order-1 + on-time-1 + maps-cost-1) was qualified, 2026-11-07; on-time-1 added it to NEVER_CUT. */
-  ok('  the set stays small enough to mean something', members.length <= 13, members.length);
+  /* The fourteenth (live-dispatch-1, ON_TIME_ROOT_CAUSE 11/7 fix #1): DRIVER_STALLED, a driver who has not moved on 20+
+     minutes after his last stop. The two silent mid-route gaps of 11/7 made two of three customers late; the card is what
+     catches them. Bounded: one per driver on the business day (stalled-drivers.mjs). */
+  ok('  the set stays small enough to mean something', members.length <= 14, members.length);
   ok('  and the thirteenth is the one decided above', members.includes('DRIVER_LATE_TO_BARN'), members);
   ok('  and the twelfth is Lyle’s one cash card, bounded at six', members.includes('CASH_HANDOVER'), members);
   /* followups-card-1 (owner 2026-10-17): the day-after line left the list altogether. The follow-up texts are the top card

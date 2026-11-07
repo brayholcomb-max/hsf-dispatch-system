@@ -97,18 +97,25 @@ export async function toldFor(db, orderIds, date) {
   for (let i = 0; i < ids.length; i += 80) {
     const slice = ids.slice(i, i + 80);
     const q = slice.map(() => '?').join(',');
-    const { results: snaps = [] } = await db.prepare(
+    /* The three reads travel together (live-dispatch-1: one round trip on a coalescing binding, not three). */
+    const snapsP = db.prepare(
       `SELECT order_id, route_stop_id, range_start_min, range_end_min, sent_at FROM customer_message_snapshots
         WHERE delivery_date = ? AND order_id IN (${q}) AND range_start_min IS NOT NULL AND range_end_min IS NOT NULL
         ORDER BY sent_at, created_at`).bind(date, ...slice).all().catch(() => ({ results: [] }));
+    const rowsP = db.prepare(
+      `SELECT order_id, window_text, source, recorded_at FROM order_time_windows
+        WHERE kind = 'TOLD' AND delivery_date = ? AND order_id IN (${q}) ORDER BY recorded_at, created_at, rowid`)
+      .bind(date, ...slice).all().catch(() => ({ results: [] }));
+    const yesP = db.prepare(
+      `SELECT a.order_id, q.proposed_min, a.recorded_at FROM early_arrival_asks a
+         JOIN early_arrival_asks q ON q.route_stop_id = a.route_stop_id AND q.kind = 'ASKED'
+        WHERE a.kind = 'ANSWER' AND a.answer = 'YES' AND a.route_date = ? AND a.order_id IN (${q})
+        ORDER BY a.recorded_at, q.recorded_at`).bind(date, ...slice).all().catch(() => ({ results: [] }));
+    const [{ results: snaps = [] }, { results: rows = [] }, { results: yes = [] }] = await Promise.all([snapsP, rowsP, yesP]);
     for (const r of snaps) {
       out.set(String(r.order_id), { start_min: Number(r.range_start_min), end_min: Number(r.range_end_min),
         source: 'DAY_BEFORE_TEXT', at: r.sent_at || null, route_stop_id: r.route_stop_id || null });
     }
-    const { results: rows = [] } = await db.prepare(
-      `SELECT order_id, window_text, source, recorded_at FROM order_time_windows
-        WHERE kind = 'TOLD' AND delivery_date = ? AND order_id IN (${q}) ORDER BY recorded_at, created_at, rowid`)
-      .bind(date, ...slice).all().catch(() => ({ results: [] }));
     for (const r of rows) {
       const c = parseCommitment(r.window_text);
       const prev = out.get(String(r.order_id));
@@ -117,11 +124,6 @@ export async function toldFor(db, orderIds, date) {
       out.set(String(r.order_id), { start_min: c.earliestMinutes, end_min: c.deadlineMinutes, source: r.source,
         at: r.recorded_at || null, route_stop_id: null });
     }
-    const { results: yes = [] } = await db.prepare(
-      `SELECT a.order_id, q.proposed_min, a.recorded_at FROM early_arrival_asks a
-         JOIN early_arrival_asks q ON q.route_stop_id = a.route_stop_id AND q.kind = 'ASKED'
-        WHERE a.kind = 'ANSWER' AND a.answer = 'YES' AND a.route_date = ? AND a.order_id IN (${q})
-        ORDER BY a.recorded_at, q.recorded_at`).bind(date, ...slice).all().catch(() => ({ results: [] }));
     for (const r of yes) {
       const t = out.get(String(r.order_id));
       const p = Number(r.proposed_min);

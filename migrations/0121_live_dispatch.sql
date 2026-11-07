@@ -44,3 +44,12 @@ CREATE TABLE IF NOT EXISTS live_adds (
   created_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_live_adds_date ON live_adds (delivery_date, created_at);
+
+-- orders.office_contact_reason (live-dispatch-1, owner 11/7: Barrett was stuck on "Call the customer" while Lyle was
+-- already texting Mr. Mullingham): NULL on every ordinary order. Set by the Operator ("Office handles customer contact": the
+-- customer is texting with Lyle, has no working phone, is out of the country) with when and who; the driver's phone
+-- then skips the arrival text and every call prompt for that stop and says "Office is in touch with this customer, just
+-- deliver". Read live by /api/driver/route/current, so it reaches a route already sent.
+ALTER TABLE orders ADD COLUMN office_contact_reason TEXT;
+ALTER TABLE orders ADD COLUMN office_contact_at TEXT;
+ALTER TABLE orders ADD COLUMN office_contact_by TEXT;

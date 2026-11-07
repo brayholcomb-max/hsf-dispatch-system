@@ -36,6 +36,7 @@ import { dayMoneyOpen, openMoneyWords } from '../../_lib/day-money.mjs';
 import { oneCardPerCustomer, alsoWords, concernKeyOf } from '../../_lib/customer-concern.mjs';
 import { routesNotStarted } from '../../_lib/route-not-started.mjs';
 import { barnWatch, lateBarnCardWords } from '../../_lib/barn-on-time.mjs';
+import { routeProgress, stalledCardWords, runningLateCustomers } from '../../_lib/stalled-drivers.mjs';
 import { cardKeysOfNeed } from '../../_lib/notify-rules.mjs';
 import { snoozedTasks, isSnoozed } from '../../_lib/task-actions.mjs';
 import { dueTodayCount, dueWords } from '../../_lib/reorder-notify.mjs';
@@ -226,6 +227,8 @@ export const onRequestGet = handler(async (context) => {
   /* LATE TO THE BARN (on-time-1, owner 2026-11-06): no check-in by the told time + 10, a driver who said he is running
      late, or a late check-in he has not left from; with the customers it puts past their window. The business today only. */
   const lateBarnP = quiet(date === bizToday ? barnWatch(db, { date, nowMs: testNowMs(context), actor: identity }) : Promise.resolve([]));
+  /* live-dispatch-1: a driver who has not moved on 20+ minutes after his last stop (one read, started with the others). */
+  const progressP = quiet(date === bizToday ? routeProgress(db, { date, nowMs: testNowMs(context) }) : Promise.resolve({ rows: [], stalled: [] }));
   /* The reorder batch count, started with the other reads (today-speed-2). */
   const dueTodayP = quiet(date === bizToday ? dueTodayCount(db, date) : Promise.resolve(0));
   /* release-c location: a driver on this day's or the next day's route whose phone is not sharing location
@@ -812,6 +815,14 @@ export const onRequestGet = handler(async (context) => {
     add(w.state === 'NO_CHECK_IN' && w.minutes_late >= 45 ? 'CRITICAL' : 'HARD', 'DRIVER_LATE_TO_BARN', words.headline, words.detail,
       { route_id: w.route_id, driver_id: w.driver_id, route_date: w.route_date, driver_phone: w.driver_phone,
         minutes_late: w.minutes_late, late_barn: w, recommended_action: words.action });
+  }
+  /* STALLED BETWEEN STOPS (live-dispatch-1, ON_TIME_ROOT_CAUSE 11/7 fix #1): Sawyer's 2 h 25 min and Bowman's ~2 h were
+     silent. One card per driver, a one-tap check-in text and a call. */
+  for (const w of ((await progressP) || {}).stalled || []) {
+    const words = stalledCardWords(w);
+    add(w.level, 'DRIVER_STALLED', words.headline, words.detail,
+      { route_id: w.route_id, driver_id: w.driver_id, route_date: date, driver_phone: w.driver_phone, minutes: w.minutes,
+        stalled: w, recommended_action: words.action });
   }
   /* NOT LEFT THE BARN (notify-lyle-1, OWNER_LIGHT_AUTOMATION_SPEC "Route not started"). Twenty
      minutes after the planned leave time with no departure recorded, Lyle hears about it; at
@@ -1490,6 +1501,39 @@ export const onRequestGet = handler(async (context) => {
             : (r.level === 'MISS' ? 'A few minutes over. Watching it; no customer update yet.'
               : 'Nothing to send the customer. Worth a call to the driver if it keeps slipping.')) });
   }
+  /* A LATE ROUTE'S CUSTOMERS, AGAINST THE WINDOW THEY WERE TEXTED (live-dispatch-1, ON_TIME_ROOT_CAUSE fix #3): Ms. Stoddard's
+     delay text went out 25 minutes after her window closed, Mr. Mullingham got none. The moment a route's delay (from the last
+     stop finished, or a driver not moving on since) puts a customer past the end of the window we texted, the update is
+     written on the same PROMISE_AT_RISK card (COPY, Lyle sends it). Only stops the live forecast did not already flag. */
+  try {
+    const flagged = new Set(promise.risks.map((r) => r.route_stop_id));
+    const lateCs = date === bizToday ? await runningLateCustomers(db, (await progressP) || {}, { date, actor: identity }) : [];
+    for (const c of lateCs) {
+      if (flagged.has(c.route_stop_id)) {
+        /* The live forecast flagged it but held the text (a report "too old to give a customer a time": exactly how the
+           11/7 texts went out late or never). The route's delay already says they will be late, so the text is written
+           now, on the same card; the advice to call the driver stays beside it. */
+        const card = needs.find((n) => n.type === 'PROMISE_AT_RISK' && n.route_stop_id === c.route_stop_id);
+        if (card && c.text && !(card.customer_update && card.customer_update.text)) {
+          card.customer_update = { reason: 'RUNNING_LATE', text: c.text, why: (card.customer_update && card.customer_update.why) || null,
+            sends_itself: false };
+          card.running_late = true;
+          card.recommended_action = 'Text ' + (properFirstName(c.name) || 'them') + ' now, before it gets later. The update is written below.' +
+            (card.customer_update.why ? ' ' + card.customer_update.why : '');
+        }
+        continue;
+      }
+      const first = properFirstName(c.name) || 'A customer';
+      const dfirst = String(c.driver_name || 'the driver').split(' ')[0];
+      add('HARD', 'PROMISE_AT_RISK', first + ' \u2014 running late by about ' + c.minutes_over + ' min',
+        'Told: ' + c.window_start_clock + ' to ' + c.window_end_clock + '. ' + dfirst + ' is about ' + c.delay_min +
+          ' min behind his plan, so about ' + c.now_clock + '. The plan had them at ' + c.planned_clock + '.',
+        { route_stop_id: c.route_stop_id, order_id: c.order_id, driver_id: c.driver_id, promise_level: 'MISS',
+          minutes_over: c.minutes_over, promise_basis: c.window_basis, promise_measures: 'ARRIVAL', running_late: true,
+          customer_update: { reason: 'RUNNING_LATE', text: c.text || null, why: c.why || null, sends_itself: false },
+          recommended_action: c.text ? 'Text ' + first + ' now, before the window ends. The update is written below.' : (c.why || 'Text them.') });
+    }
+  } catch { /* the live forecast's cards stand */ }
   if (promise.activated && promise.activated.length && typeof context.waitUntil === 'function') {
     context.waitUntil(dispatchPushes(rawDb, context.env, promise.activated).catch(() => null));
   }
@@ -1740,6 +1784,8 @@ export const onRequestGet = handler(async (context) => {
     'ROUTE_NOT_STARTED', 'OBLIGATION_DRIVER_TRUCK_CHANGE', 'OBLIGATION_DRIVER_NEEDS_TRUCK',
     /* on-time-1: a driver late to the barn, one per driver on the day, the card a not-left push opens. */
     'DRIVER_LATE_TO_BARN',
+    /* live-dispatch-1: a driver stalled between stops, one per driver on the day. */
+    'DRIVER_STALLED',
     /* FIRST ROUTES: RIDE-ALONG WITH LYLE (release-c-1). It replaced DRIVER_NOT_TRAINED, which was CRITICAL and
        sorted to the top; as a WARN it sorted below forty older HARD cards in the gate's crowded database and fell
        off Lyle's TODAY on the one day it is true. Bounded: one per new driver on the day's routes. */

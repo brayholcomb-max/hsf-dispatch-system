@@ -379,6 +379,8 @@ export async function decorateOrders(db, orders, date, std) {
   /* THE OPERATOR'S SPLIT ACROSS DRIVERS (split-order-1, migration 0117): an order he split carries its parts, and
      buildOptInput plans each part as its own stop on its own driver. Read here, once, so every planner that loads
      the day honours it. An order nobody split has none and plans exactly as before. */
+  /* Asked with the split read, not after it (live-dispatch-1: no-idle-1's windows added round trips to TODAY's budget). */
+  const windowsP = attachTimeWindows(db, orders, date).catch(() => {});
   const splits = await liveSplits(db, date, dayOrderIds);
   for (const o of orders) {
     const sp = splits.get(o.id) || null;
@@ -386,6 +388,6 @@ export async function decorateOrders(db, orders, date, std) {
   }
   /* WHAT THEY ASKED FOR AND WHAT THEY WERE TOLD (no-idle-1, time-windows.mjs): a FLEXIBLE ask is scored as a
      preference, a told window is a soft promise. A HARD ask is already the time_commitment. Read here, once. */
-  await attachTimeWindows(db, orders, date).catch(() => {});
+  await windowsP;
   return orders;
 }

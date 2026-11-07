@@ -1295,3 +1295,9 @@ html:has(.paycode) { overflow: hidden; }
 .rd-doorcx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 10px; margin: 8px 0 12px; }
 .rd-doorcx-opt { white-space: normal; line-height: 1.2; min-height: 56px; }
 .rd-doorcx-q { margin-top: 18px; }
+/* live-dispatch-1: never stuck on a screen (one quiet way past, with why), and the office handles this customer. */
+.rd-skip-link { margin: 0 0 12px; }
+.rd-skip-reasons { display: grid; gap: 10px; margin: 12px 0; }
+.rd-skip-opt { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 18px; }
+.rd-office { border-left: 6px solid var(--ink); }
+.rd-office .rd-strong { margin-top: 0; }

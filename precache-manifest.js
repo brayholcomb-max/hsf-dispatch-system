@@ -200,6 +200,11 @@
    HSF hears it at once (DOOR_CANCELED) and the stop stays on his route as closed. On a Junior stop, after I'm parked:
    "Goal: 50 min for a Junior" and the minutes so far (every 20 s), a gentle word past the goal (no buzzer, no red),
    "Start unloading" one tap (UNLOAD_STARTED), and the count's "N stacked" is the STACKED tap. Coaching only.
+   Never stuck (Barrett 11/7, stuck on "Call the customer" while the office texted Mr. Mullingham): the arrival text, the call
+   banner, the not-home text, the photo match, the after photo, showing the result and the video each have one quiet
+   "Office is handling it / Skip" with why (NOTE STEP_SKIPPED + an INFO problem for HSF); a stop the Operator marked
+   "Office handles customer contact" asks for no text or call ("Office is in touch with X. Just deliver."); the review's
+   "Why didn't you ask?" has one-tap reasons.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or

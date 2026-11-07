@@ -175,6 +175,7 @@ export const onRequestGet = handler(async (context) => {
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
             o.geocode_lat, o.geocode_lng,
             o.notes AS live_notes, o.placement_access AS live_placement, o.updated_at AS live_updated_at,
+            o.office_contact_reason AS live_office_contact,
             a.items_json      AS amend_items,
             a.items_summary   AS amend_summary,
             a.amount_due_cents AS amend_amount,
@@ -647,6 +648,9 @@ export const onRequestGet = handler(async (context) => {
           /* The customer's photos of where the wood goes, oldest first. Each url is this driver's own photo endpoint
              (device token, own route only); never a bucket URL. */
           photos: photosOf.get(s.order_id) || [],
+          /* live-dispatch-1: "Office handles customer contact" (the reason in words), read live; null otherwise. The phone
+             skips the arrival text and every call prompt for this stop and says the office is in touch. */
+          office_contact: s.live_office_contact || null,
           /* { id, description, rate_cents, estimate_minutes, minutes, minutes_source, charge_cents } or null. `minutes` is
              what HSF already has (a phone that downloads again keeps the time); amount_due_display never includes it. */
           extra_work: extraWorkForDriver(xwRow),

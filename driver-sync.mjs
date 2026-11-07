@@ -161,6 +161,9 @@ export function refreshStopLive(localStops, remote) {
        the minutes he timed live in the stop's flow and are not touched. */
     const xw = extraWorkSeed(rs);
     if (JSON.stringify(xw) !== JSON.stringify(ls.extraWork || null)) { ls.extraWork = xw; out.changed += 1; }
+    /* live-dispatch-1: "Office handles customer contact" set or cleared after the route was sent. */
+    const oc = rs.office_contact ? String(rs.office_contact) : null;
+    if (oc !== (ls.officeContact || null)) { ls.officeContact = oc; out.changed += 1; }
   }
   return out;
 }
@@ -362,7 +365,9 @@ export function stopSeedFromSnapshot(remoteStop) {
     liveUpdate: liveUpdateSeed(remoteStop),
     orderPhotos: orderPhotosSeed(remoteStop),
     /* extra-work-hourly-1: the order's extra work by the hour, on the stop that collects; timed at the door. */
-    extraWork: extraWorkSeed(remoteStop)
+    extraWork: extraWorkSeed(remoteStop),
+    /* live-dispatch-1: the office handles this customer's texts and calls (the reason in words), or null. */
+    officeContact: remoteStop.office_contact ? String(remoteStop.office_contact) : null
   };
 }
 

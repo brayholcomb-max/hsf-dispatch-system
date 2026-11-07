@@ -3731,7 +3731,7 @@
     var trip = tripWords(s);
     return '<p class="rd-step" data-step-label="' + (i + 1) + '/' + total + '">Step ' + (i + 1) + ' of ' +
       total + (trip && (s.flow.step === 'payment' || s.flow.step === 'nopay') ? ' · ' + esc(trip) : '') + '</p>' +
-      rdGoalHtml(s) + rdDoorCancelHtml(s);
+      rdGoalHtml(s) + rdDoorCancelHtml(s) + rdSkipHtml(s);
   }
 
   /* A STOP SAVED BY AN OLDER BUILD lands on the page that now holds its step. Nothing recorded moves. */
@@ -4022,13 +4022,16 @@
   function rdPromiseCall(s, told) {
     var breach = told ? promiseBreach(s, told) : null;
     if (!breach) return '';
+    /* live-dispatch-1: never when the office handles this customer, and never a dead end: one tap past it. */
+    if (s.officeContact || (s.flow.skipped && s.flow.skipped.CALL)) return '';
     /* no-idle-1: early is an ask, not a call (rdEarlyAsk above); only a LATE promise is a call. */
     if (breach.kind === 'EARLY') return '';
     return rdBanner('promise', 'Call ' + rdFirst(s) + ' instead',
       'You will get there at ' + fmtTime12(told) + '. They were promised ' + promiseWords(s) +
         (breach.kind === 'LATE' ? '. This runs about ' + breach.by + ' minutes past it.'
           : '. This is about ' + breach.by + ' minutes early.') + ' A text is not enough when a promise moves.',
-      phoneAction('Call ' + esc(rdFirst(s)), s.phone, 'btn--primary rd-main'));
+      phoneAction('Call ' + esc(rdFirst(s)), s.phone, 'btn--primary rd-main') +
+        btn('Office is handling it / Skip call', 'rd-skip-call', 'btn--quiet btn--sm rd-skip-link', { id: s.id }));
   }
   var RD_ETA_MINUTES = [5, 10, 15, 20, 25, 30, 40, 50];
   function rdEtaMinutesHtml(s) {
@@ -4053,6 +4056,17 @@
   function rdEtaPage(s) {
     var f = s.flow;
     var first = rdFirst(s);
+    /* THE OFFICE IS IN TOUCH WITH THIS CUSTOMER (live-dispatch-1): no arrival text, no call, just the map and go. */
+    if (s.officeContact && !f.startedDriving) {
+      return {
+        html: rdPage('', [rdJustDoneHtml(s), rdRouteChangedHtml(), stepLabelHtml(s),
+          '<h1 class="rd-h1" data-eta-page="office">Drive to ' + esc(first) + '</h1>', rdOfficeHtml(s),
+          stopAddrHtml(s, String(s.address || '').trim(), 'margin-top:14px'),
+          navButtonsHtml(stopDest(s, String(s.address || '').trim()), 'btn--ghost rd-quiet rd-nav-big'),
+          promiseWords(s) ? '<p class="rd-sub" data-promised="1">Promised: <b>' + esc(promiseWords(s)) + '</b></p>' : '']),
+        actionbar: rdMain('Start driving', 'rd-office-go', { id: s.id })
+      };
+    }
     var told = rdEtaTold(s);
     var addr = String(s.address || '').trim();
     var text = '', stale = false;
@@ -4433,6 +4447,44 @@
     var f = s && s.flow;
     if (!f || s.status !== 'PENDING' || !RD_DOORCX_STEPS[f.step] || isEarlierTrip(s)) return '';
     return btn('Customer canceled or refused', 'rd-doorcx-open', 'btn--quiet btn--sm rd-doorcx-link', { id: s.id });
+  }
+  /* NEVER STUCK ON A SCREEN (live-dispatch-1, owner 11/7: Barrett was stuck on "Call the customer" while the office was
+     already texting Mr. Mullingham). Every step that waits on something outside his hands (a text or call to the customer, a
+     photo, the video, showing them the result) has one quiet way forward that says why. The skip is recorded (a NOTE
+     STEP_SKIPPED and an INFO problem for the Operator), and the stop goes on. Money, the count and the wood are not
+     skippable: each already has its own answer for "it did not happen" (Didn't pay, will pay later, the counter). */
+  var RD_SKIPPABLE = { navigate: 'the arrival text', absent: 'the not-home text', photomatch: 'the photo match',
+    photo: 'the after photo', final: 'showing them the result', video: 'the video' };
+  var RD_SKIP_REASONS = {
+    contact: [['OFFICE', 'The office is handling it'], ['NO_PHONE', 'No working phone number'], ['ASKED_NOT', 'Customer asked us not to'], ['OTHER', 'Something else']],
+    photo: [['CAMERA', 'Phone camera not working'], ['NO_PHOTOS', 'Customer did not want photos'], ['DARK', 'Too dark to see'], ['OTHER', 'Something else']],
+    show: [['LEFT', 'Customer left or went inside'], ['NOT_NEEDED', 'Customer said no need'], ['OTHER', 'Something else']]
+  };
+  function skipKind(step) { return step === 'navigate' || step === 'absent' ? 'contact' : step === 'final' ? 'show' : 'photo'; }
+  function rdSkipHtml(s) {
+    var f = s && s.flow;
+    if (!f || s.status !== 'PENDING' || !RD_SKIPPABLE[f.step] || (f.skipped && f.skipped[f.step])) return '';
+    if (stepGate(s).ok) return '';
+    if (f.step === 'navigate' && (f.startedDriving || f.etaTextSent)) return '';
+    return btn(f.step === 'navigate' || f.step === 'absent' ? 'Office is handling it / Skip the text' : 'Can\u2019t do this? Skip it and say why',
+      'rd-skip-step', 'btn--quiet btn--sm rd-skip-link', { id: s.id, step: f.step });
+  }
+  function recordSkip(s, step, code, words) {
+    var f = s.flow;
+    if (!f.skipped) f.skipped = {};
+    var label = (RD_SKIP_REASONS[skipKind(step === 'CALL' ? 'navigate' : step)].filter(function (r) { return r[0] === code; })[0] || [code, code])[1];
+    f.skipped[step] = { code: code, words: words || '', at: Date.now() };
+    var what = step === 'CALL' ? 'the call' : (RD_SKIPPABLE[step] || step);
+    sharedMirror('NOTE', s, { kind: 'STEP_SKIPPED', step: step, reason_code: code, reason: label + (words ? ': ' + words : ''),
+      at: new Date().toISOString() }, { eventId: milestoneEventId(s, 'SKIP_' + step) });
+    sharedMirror('EXCEPTION', s, { severity: 'INFO', type: 'STEP_SKIPPED',
+      message: 'Skipped ' + what + ' at ' + (s.name || 'a stop') + ': ' + label + (words ? ' (' + words + ')' : '') + '.' },
+      { eventId: milestoneEventId(s, 'SKIPX_' + step) });
+  }
+  function rdOfficeHtml(s) {
+    if (!s || !s.officeContact) return '';
+    return '<div class="rd-box rd-office" data-office-contact="1"><p class="rd-strong">Office is in touch with ' + esc(rdFirst(s)) +
+      '. Just deliver.</p><p class="rd-sub">No text or call from you. (' + esc(s.officeContact) + ')</p></div>';
   }
   /* WHICH WOOD ARE YOU STACKING? ASKED AT THE DOOR, BEFORE THE STACKING (wood-early-1, owner 2026-10-26: "the piece
      count for each one is going to change"). Right after "I'm parked", before he walks up: one question, the wood
@@ -5074,6 +5126,10 @@
           '<h1 class="rd-h1">Why didn’t you ask?</h1>',
           '<p class="rd-sub">Something not right yet, or they already reviewed? Say so. The owner reads this.</p>',
           rdQuiet('They said they already left a review', 'rd-review', { id: s.id, v: 'said' }),
+          /* ONE TAP FOR THE USUAL REASONS (live-dispatch-1 friction pass): typing on a phone in a driveway was the slow way
+             past this page. The words still go to the owner; he can add to them. */
+          '<div class="rd-two" data-review-why="1">' + ['They were in a hurry', 'Something was not right yet', 'The office will ask them']
+            .map(function (w) { return rdQuiet(w, 'rd-review-why', { id: s.id, v: w }); }).join('') + '</div>',
           textArea('stop.' + s.id + '.result.issue', r.issue, { rows: 3, placeholder: 'A short, true reason' }),
           rdReferralOfferHtml(s)
         ]),
@@ -8026,6 +8082,10 @@
      decide whether CONTINUE is enabled. */
   function stepGate(s) {
     var f = s.flow;
+    /* A STEP HE SKIPPED, WITH WHY (live-dispatch-1): never stuck on a screen; the skip is recorded for HSF. */
+    if (f.skipped && f.skipped[f.step]) return { ok: true };
+    /* The office is in touch with this customer: no arrival text is owed (live-dispatch-1). */
+    if (f.step === 'navigate' && s.officeContact) return { ok: true };
     switch (f.step) {
       case 'navigate': return {
         ok: !!f.etaTextSent,
@@ -13115,6 +13175,55 @@
       });
     },
 
+    /* NEVER STUCK (live-dispatch-1): one quiet tap past a step that waits on the customer, a photo or the video. */
+    'rd-skip-step': function (d) {
+      var s = getStop(d.id);
+      if (!s || !RD_SKIPPABLE[d.step]) return;
+      var kind = skipKind(d.step);
+      var picked = RD_SKIP_REASONS[kind][0][0];
+      openModal({
+        title: d.step === 'navigate' || d.step === 'absent' ? 'Skip the text?' : 'Skip ' + RD_SKIPPABLE[d.step] + '?',
+        bodyHtml: '<p>Say why. HSF sees it, and you keep going.</p>' +
+          '<div class="rd-skip-reasons" data-skip-reasons="1">' + RD_SKIP_REASONS[kind].map(function (r, i) {
+            return '<label class="rd-skip-opt"><input type="radio" name="skipWhy" value="' + esc(r[0]) + '"' + (i === 0 ? ' checked' : '') +
+              '> ' + esc(r[1]) + '</label>'; }).join('') + '</div>' +
+          '<label class="field"><span>Anything to add (optional)</span><input type="text" id="skipWords" autocomplete="off"></label>',
+        confirmLabel: 'Skip and keep going',
+        onConfirm: function () {
+          var r = document.querySelector('input[name="skipWhy"]:checked');
+          var code = r ? r.value : picked;
+          var words = String((el('skipWords') || {}).value || '').trim();
+          if (code === 'OTHER' && !words) { toast('Say why in a few words'); return; }
+          recordSkip(s, d.step, code, words);
+          if (d.step === 'navigate') {
+            s.flow.etaTextSent = true;
+            s.flow.etaSkipped = true;
+            saveShift(); closeModal();
+            Actions['start-driving']({ id: s.id });
+            return;
+          }
+          if (d.step === 'absent') { s.flow.infoSufficient = true; s.flow.absentTextSent = true; }
+          var seq = stepSequence(s), i = seq.indexOf(s.flow.step);
+          if (i !== -1 && i < seq.length - 1) s.flow.step = seq[i + 1];
+          saveShift(); closeModal(); render();
+        }
+      });
+    },
+    'rd-skip-call': function (d) {
+      withStop(d.id, function (s) { recordSkip(s, 'CALL', 'OFFICE', ''); });
+    },
+    /* The office is in touch with this customer: no text owed, he just drives (STARTED_DRIVING, as always). */
+    'rd-office-go': function (d) {
+      var s = getStop(d.id);
+      if (!s) return;
+      s.flow.etaTextSent = true;
+      s.flow.etaSkipped = true;
+      if (!s.flow.skipped) s.flow.skipped = {};
+      s.flow.skipped.navigate = { code: 'OFFICE_CONTACT', words: s.officeContact || '', at: Date.now() };
+      saveShift();
+      Actions['start-driving']({ id: s.id });
+    },
+
     /* START UNLOAD (live-dispatch-1): one tap, said once, for the speed report. Nothing else moves. */
     'rd-unload-start': function (d) {
       withStop(d.id, function (s) {
@@ -13245,6 +13354,9 @@
       });
     },
 
+    'rd-review-why': function (d) {
+      withStop(d.id, function (s) { s.result.issue = String(d.v || '').trim(); });
+    },
     'rd-review': function (d) {
       var s = getStop(d.id);
       if (!s) return;

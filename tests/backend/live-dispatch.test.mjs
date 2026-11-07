@@ -29,6 +29,8 @@ import { preflight, buildCommit } from '../../functions/_lib/day-commit.mjs';
 import { promiseOf, judgePromise } from '../../functions/_lib/live-add.mjs';
 import { JUNIOR_GOAL_MINUTES, juniorGoalFor, stopSplit } from '../../functions/_lib/junior-goal.mjs';
 import { isClosedAtDoor } from '../../functions/_lib/worked.mjs';
+import { routeProgress, runningLateCustomers, STALL_AFTER_MIN } from '../../functions/_lib/stalled-drivers.mjs';
+import { tightStops, slackRequired } from '../../functions/_lib/window-slack.mjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +60,8 @@ const MODS = {
   '/api/operator/orders': '../../functions/api/operator/orders.js',
   '/api/driver/events': '../../functions/api/driver/events.js',
   '/api/driver/route/current': '../../functions/api/driver/route/current.js',
-  '/api/operator/route-insert': '../../functions/api/operator/route-insert.js'
+  '/api/operator/route-insert': '../../functions/api/operator/route-insert.js',
+  '/api/operator/today': '../../functions/api/operator/today.js'
 };
 let seq = 0;
 async function world(date) {
@@ -72,6 +75,7 @@ async function world(date) {
   const call = async (path, { body = null, method = null, token = null, params = {} } = {}) => {
     const key = path.split('?')[0];
     const mod = await import(MODS[key] || (/^\/api\/operator\/orders\/[^/]+$/.test(key) ? '../../functions/api/operator/orders/[orderId].js'
+      : /^\/api\/operator\/orders\/[^/]+\/office-contact$/.test(key) ? '../../functions/api/operator/orders/[orderId]/office-contact.js'
       : /^\/api\/operator\/orders\/[^/]+\/move$/.test(key) ? '../../functions/api/operator/orders/[orderId]/move.js'
       : /^\/api\/operator\/routes\/[^/]+\/stops$/.test(key) ? '../../functions/api/operator/routes/[routeId]/stops.js'
       : ('../../functions' + key + '.js')));
@@ -408,6 +412,78 @@ async function main() {
       !w.raw.prepare(`SELECT id FROM route_stops WHERE id = ?`).get(notWorked.id) &&
       !!w.raw.prepare(`SELECT stop_id FROM route_stop_tombstones WHERE stop_id = ?`).get(notWorked.id), mv2.raw);
   }
+
+  console.log('\n==== 7. THE ROOM BEFORE A WINDOW ENDS (Mr. Mullingham: 16 min) ====');
+  ok('the rule: 30 for a 1st stop, 45 for a 2nd, 60 for a 3rd or after a reload', slackRequired(1, false) === 30 &&
+    slackRequired(2, false) === 45 && slackRequired(3, false) === 60 && slackRequired(1, true) === 60, null);
+  const mundy = tightStops([{ order_id: 'a', customer_name: 'Post', planned_arrival_min: H('10:37'), load_index: 1, window_text: '10:30am-12:30pm' },
+    { order_id: 'b', customer_name: 'Gibson', planned_arrival_min: H('11:04'), load_index: 1, window_text: '11:30am-2:00pm' },
+    { order_id: 'c', customer_name: 'Scarlett', planned_arrival_min: H('14:20'), load_index: 2, window_text: '2:30pm-4:00pm' },
+    { order_id: 'd', customer_name: 'Mundy', planned_arrival_min: H('16:14'), load_index: 2, window_text: '2:30pm-4:30pm' }]);
+  ok('  11/7 as planned: Mr. Mullingham (4:14 against 4:30, 4th stop) is under the rule, said in words', mundy.some((t) => t.order_id === 'd' && t.room === 16 &&
+    t.required === 60 && /16 min before the end/.test(t.what)), mundy);
+  ok('  Mr. Post (1st stop, 113 min of room) is not', !mundy.some((t) => t.order_id === 'a'), mundy);
+
+  console.log('\n==== 8. A DRIVER WHO HAS NOT MOVED ON, AND THE CUSTOMERS IT MAKES LATE (Sawyer, Ms. Stoddard) ====');
+  setClock('2031-06-20T23:00:00.000Z');                  // Friday 7 PM, the evening before
+  const D3 = '2031-06-21';
+  const w3 = await world(D3);
+  const sawyer = await w3.driver('ZZ Sawyerfield', 3.5, { requested_start: '06:00', estimated_end: '18:00' });
+  const hensley = w3.order('JUNIOR', { customer_name: 'Hal Hendersen', time_commitment: '8:00am-10:30am', time_window: '8:00am-10:30am' });
+  const stoddard = w3.order('SOPHOMORE', { customer_name: 'Sara Stockhouse', time_commitment: '9:00am-11:00am', time_window: '9:00am-11:00am' });
+  await w3.call('/api/operator/crew-intent', { body: { date: D3, mode: 'USE_ALL' } });
+  const s3 = await approveDay(w3.call, D3);
+  ok('the day is sent (Hensley, then Stoddard)', s3.ok, s3);
+  const st3 = w3.stops();
+  const hStop = st3.find((x) => x.order_id === hensley), sStop = st3.find((x) => x.order_id === stoddard);
+  ok('  both on Sawyer, Hensley first', hStop && sStop && hStop.stop_sequence < sStop.stop_sequence, st3);
+  const doneAt = new Date(Date.UTC(2031, 5, 21, 13, 22)).toISOString();   // 9:22 AM EDT
+  setClock(doneAt);
+  for (const t of ['ETA_SENT', 'STARTED_DRIVING', 'PARKED', 'DELIVERED']) await w3.tap(sawyer, hStop.id, t, {}, doneAt);
+  await w3.tap(sawyer, hStop.id, 'PAYMENT', { method: 'CASH', verified_amount_cents: 29500 }, doneAt);
+  await w3.tap(sawyer, hStop.id, 'COMPLETE', {}, doneAt);
+  setClock(new Date(Date.parse(doneAt) + 10 * 60000).toISOString());
+  const p10 = await routeProgress(w3.db, { date: D3, nowMs: Date.now() });
+  ok('10 min after Hensley: not stalled yet', p10.stalled.length === 0, p10.stalled);
+  setClock(new Date(Date.parse(doneAt) + (STALL_AFTER_MIN + 3) * 60000).toISOString());   // 9:45
+  const p23 = await routeProgress(w3.db, { date: D3, nowMs: Date.now() });
+  const sw = p23.stalled[0];
+  ok('23 min after Hensley with no tap: STALLED, with a check-in text written', sw && sw.driver_id === sawyer && sw.minutes === 23 &&
+    /Hal Hendersen/.test(sw.last_customer || '') && /^Hi ZZ, checking in\. You finished Hal’s at 9:22 AM\./.test(sw.check_in_text), sw);
+  const today = await w3.call('/api/operator/today?date=' + D3);
+  const stallCard = ((today.data && today.data.needs_you) || []).find((n) => n.type === 'DRIVER_STALLED');
+  ok('  TODAY carries one DRIVER_STALLED card (shared Lyle + Bray) with the check-in', stallCard && stallCard.stalled && stallCard.stalled.check_in_text &&
+    /has not moved on from Hal Hendersen/.test(stallCard.title), (today.data && today.data.needs_you || []).map((n) => n.type));
+  /* Push the clock to where Ms. Stoddard's window is at risk: the delay carries to her stop. */
+  setClock(new Date(Date.parse(doneAt) + 100 * 60000).toISOString());   // 11:02, still no tap
+  const pLate = await routeProgress(w3.db, { date: D3, nowMs: Date.now() });
+  const lateCs = await runningLateCustomers(w3.db, pLate, { date: D3, actor: 'OPERATOR' });
+  const sl = lateCs.find((c) => c.order_id === stoddard);
+  ok('Ms. Stoddard is past the window she was told: the heads-up is drafted (Ms. + last name, no "barn")', sl && sl.level === 'LATE' &&
+    /Stockhouse/.test(sl.text || '') && !/\bbarn\b/i.test(sl.text || ''), { lateCs, delay: pLate.rows.map((r) => r.delay_min) });
+  const today2 = await w3.call('/api/operator/today?date=' + D3);
+  const risk = ((today2.data && today2.data.needs_you) || []).find((n) => n.type === 'PROMISE_AT_RISK' && n.order_id === stoddard);
+  if (!(risk && risk.customer_update && risk.customer_update.text)) console.log('   (debug) ' + JSON.stringify(((today2.data && today2.data.needs_you) || []).filter((n) => n.type === 'PROMISE_AT_RISK')).slice(0, 1500));
+  ok('  TODAY shows it as a PROMISE_AT_RISK card with the text to copy', risk && risk.customer_update && risk.customer_update.text, today2.data && (today2.data.needs_you || []).map((n) => n.type));
+  await w3.tap(sawyer, sStop.id, 'STARTED_DRIVING');
+  const pMoved = await routeProgress(w3.db, { date: D3, nowMs: Date.now() });
+  ok('the moment his phone says anything, the stalled card goes', pMoved.stalled.length === 0, pMoved.stalled);
+
+  console.log('\n==== 9. OFFICE HANDLES CUSTOMER CONTACT (Barrett stuck on "Call the customer") ====');
+  const ocNoWhy = await w3.call('/api/operator/orders/' + stoddard + '/office-contact', { params: { orderId: stoddard }, body: { on: true, reason: 'OTHER' } });
+  ok('"Something else" with no words is refused', ocNoWhy.status === 400, ocNoWhy.raw);
+  const oc = await w3.call('/api/operator/orders/' + stoddard + '/office-contact', { params: { orderId: stoddard }, body: { on: true, reason: 'TEXTING_WITH_LYLE' } });
+  ok('the Operator marks it: saved, audited', oc.status === 200 && w3.raw.prepare(`SELECT office_contact_reason FROM orders WHERE id = ?`).get(stoddard).office_contact_reason === 'Texting with the office' &&
+    w3.raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'OFFICE_CONTACT' AND entity_id = ?`).get(stoddard).n === 1, oc.raw);
+  const ph = await w3.call('/api/driver/route/current?date=' + D3, { token: w3.tokens.get(sawyer) });
+  const phStop = ((ph.data && ph.data.stops) || []).find((x) => x.order_id === stoddard);
+  ok('  his phone reads it live on the route already sent', phStop && phStop.office_contact === 'Texting with the office', phStop && Object.keys(phStop));
+  const off = await w3.call('/api/operator/orders/' + stoddard + '/office-contact', { params: { orderId: stoddard }, body: { on: false } });
+  ok('  and it can be turned off', off.status === 200 && !w3.raw.prepare(`SELECT office_contact_reason FROM orders WHERE id = ?`).get(stoddard).office_contact_reason, off.raw);
+  const skipNote = await w3.tap(sawyer, sStop.id, 'NOTE', { kind: 'STEP_SKIPPED', step: 'navigate', reason_code: 'OFFICE', reason: 'The office is handling it' });
+  const skipX = await w3.tap(sawyer, sStop.id, 'EXCEPTION', { severity: 'INFO', type: 'STEP_SKIPPED', message: 'Skipped the arrival text at Sara Stockhouse: The office is handling it.' });
+  ok('a driver’s skip reaches HSF: the NOTE and an INFO problem the Operator sees', skipNote.data.results[0].ok && skipX.data.results[0].ok &&
+    w3.raw.prepare(`SELECT COUNT(*) AS n FROM exceptions WHERE type = 'STEP_SKIPPED' AND route_stop_id = ?`).get(sStop.id).n === 1, [skipNote.raw, skipX.raw]);
 
   console.log('\n==== 5. the migration and the export ====');
   const mig = readFileSync(join(ROOT, 'migrations/0121_live_dispatch.sql'), 'utf8').replace(/--.*$/gm, '');

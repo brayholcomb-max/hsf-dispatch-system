@@ -261,7 +261,7 @@ export async function barnWatch(db, { date, nowMs = Date.now(), actor = null }) 
   return out;
 }
 
-async function openStops(db, routeId, date) {
+export async function openStops(db, routeId, date) {
   const { results = [] } = await db.prepare(
     `SELECT s.id, s.order_id, s.planned_arrival_min, s.stop_sequence, o.customer_name, o.title, o.phone,
             o.time_commitment, o.time_window

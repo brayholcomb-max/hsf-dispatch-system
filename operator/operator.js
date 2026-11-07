@@ -8122,6 +8122,16 @@
       actions = '<div class="rowcard-actions">' +
           '<button type="button" class="btn btn--primary" data-act="go-reorders">OPEN REORDER TEXTS</button>' +
         '</div>';
+    } else if (nx.type === 'DRIVER_STALLED' && nx.stalled) {
+      /* STALLED BETWEEN STOPS (live-dispatch-1): one tap opens Messages to him with the check-in written; or call. */
+      var stl = nx.stalled;
+      actions = '<div class="rowcard-actions">' +
+          (stl.driver_phone ? '<button type="button" class="btn btn--primary" data-act="stalled-text" data-phone="' + esc(stl.driver_phone) +
+            '" data-text="' + esc(stl.check_in_text || '') + '" data-stalled="' + esc(nx.route_id || '') + '">CHECK IN WITH ' +
+            esc(String(stl.driver_first || 'him').toUpperCase()) + '</button>' +
+            '<button type="button" class="btn btn--quiet" data-act="call-driver" data-phone="' + esc(stl.driver_phone) + '">CALL</button>' : '') +
+          '<button type="button" class="btn btn--quiet" data-act="go-routes" data-date="' + esc(nx.route_date || '') + '">OPEN THE DAY</button>' +
+        '</div>';
     } else if ((nx.type === 'ROUTE_NOT_STARTED' || nx.type === 'DRIVER_DROPPED_OUT') && nx.driver_id) {
       /* A DRIVER WHO HAS NOT LEFT THE BARN, OR WHO DROPPED OUT (ops-lane-1, notify-lyle-1): the day,
          where his deliveries are — not his truck sheet. Both are what a notification opens. */
@@ -9475,6 +9485,15 @@
               ? '<div class="la-order"><button type="button" class="btn btn--quiet btn--sm" data-act="door-outcome" data-id="' + esc(o.id) +
                   '" data-date="' + esc(d.assignment.route_date) + '">CANCELED OR REFUSED AT THE DOOR</button>' +
                   '<p class="sub">The driver was there and they called it off. The stop closes at $0 and stays on his route.</p></div>' : '') +
+            /* OFFICE HANDLES CUSTOMER CONTACT (live-dispatch-1, Barrett stuck on "Call the customer" 11/7): the driver's
+               phone then skips the arrival text and every call prompt for this stop. */
+            (!finished ? '<div class="la-order" data-office-contact-row="' + (o.office_contact_reason ? '1' : '0') + '">' +
+              (o.office_contact_reason
+                ? '<p class="sub"><strong>Office handles customer contact:</strong> ' + esc(o.office_contact_reason) + '. The driver will not text or call them.</p>' +
+                  '<button type="button" class="btn btn--quiet btn--sm" data-act="office-contact-off" data-id="' + esc(o.id) + '">DRIVER CONTACTS THEM AS USUAL</button>'
+                : '<button type="button" class="btn btn--quiet btn--sm" data-act="office-contact" data-id="' + esc(o.id) + '">OFFICE HANDLES CUSTOMER CONTACT</button>' +
+                  '<p class="sub">For a customer texting with the office, with no working phone, or away. The driver just delivers.</p>') +
+              '</div>' : '') +
             '<details class="det" style="margin-top:14px">' +
               '<summary>This delivery is not happening</summary>' +
               '<p class="sub" style="margin-top:8px">The customer called it off, or it is ' +
@@ -14847,6 +14866,7 @@
       if (lbc && lbc.text) copyText(lbc.text, 'Copied. Paste it in Quo to ' + String(lbc.name || 'the customer').split(' ')[0] + '.');
       return;
     }
+    if (act === 'stalled-text') return textInMessages(t.getAttribute('data-text') || '', t.getAttribute('data-phone') || '');
     if (act === 'call-driver') {
       var cdn = String(t.getAttribute('data-phone') || '').replace(/[^0-9+]/g, '');
       if (cdn) window.location.href = 'tel:' + cdn;
@@ -15665,6 +15685,23 @@
       state.liveAdd.new_load = !!t.checked; return liveAddPreviewStep(); }
     if (act === 'la-new-order') { closeSheet(); state.newOrderToday = true; return openNewOrderSheet(); }
     if (act === 'door-outcome') return openDoorOutcomeSheet(id, t.getAttribute('data-date'));
+    if (act === 'office-contact') {
+      return openSheet({ title: 'Office handles customer contact', subtitle: 'The driver will not be asked to text or call them',
+        okLabel: 'SAVE',
+        body: selectHtml('oc_reason', 'Why?', 'TEXTING_WITH_LYLE', [{ value: 'TEXTING_WITH_LYLE', label: 'Texting with the office' },
+            { value: 'NO_WORKING_PHONE', label: 'No working phone' }, { value: 'OUT_OF_COUNTRY', label: 'Out of the country' },
+            { value: 'OTHER', label: 'Something else' }]) + fieldHtml('oc_note', 'In a few words (needed for "Something else")', '', { help: true }),
+        onSave: function () {
+          return api('/operator/orders/' + encodeURIComponent(id) + '/office-contact', { method: 'POST',
+            body: { on: true, reason: val('oc_reason'), note: val('oc_note') || undefined } })
+            .then(function (r) { toast(r.says || 'Saved.'); loadOrders(); });
+        } });
+    }
+    if (act === 'office-contact-off') {
+      return api('/operator/orders/' + encodeURIComponent(id) + '/office-contact', { method: 'POST', body: { on: false } })
+        .then(function (r) { toast(r.says || 'Saved.'); closeSheet(); loadOrders(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
     if (act === 'order-today') { var ot = el('n_requested'); if (ot) { ot.value = HSFBusinessDate.today(); ot.dispatchEvent(new Event('change')); } return; }
     if (act === 'go-paid') { state.screen = 'paid'; render(); window.scrollTo(0, 0); return; }
     if (act === 'paid-confirm') {

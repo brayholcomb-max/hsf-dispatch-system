@@ -53,6 +53,7 @@ import { itemsSummary } from './order-items.mjs';
 import { deriveBarnEvents } from './optimizer/vendor/optimizer/count.ts';
 import { piecesFor } from './physical-load.mjs';
 import { isWorked, isCanceled, workEventCountSql, closedAtDoorSql } from './worked.mjs';
+import { tightStops } from './window-slack.mjs';
 import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { hardCommitmentText } from './time-windows.mjs';
@@ -636,7 +637,7 @@ export async function preflight(db, { date, assignments, manual = false }) {
 
   const orders = await selectIn(db, (q) =>
     `SELECT id, customer_name, address, order_status, data_mode,
-            package, custom_pieces, service, time_commitment, distance_state,
+            package, custom_pieces, service, time_commitment, time_window, distance_state,
             preferred_driver_id, address_status, address_checked_for, address_provider, address_reasons_json,
             address_suggested
        FROM orders WHERE id IN (${q})`, ids);
@@ -1133,6 +1134,20 @@ export async function preflight(db, { date, assignments, manual = false }) {
             'moved to another driver.'
         });
       }
+    }
+  }
+
+  /* ROOM BEFORE THE END OF THE WINDOW (live-dispatch-1, Mr. Mullingham 11/7: planned 16 min before his 4:30 end, 4th stop,
+     after a reload). Said on the approval, never a refusal: window-slack.mjs. */
+  for (const a of assignments) {
+    const list = (a.stops || []).map((st) => {
+      const o = byId.get(String(st.order_id || '').trim()) || {};
+      return { order_id: o.id || st.order_id, customer_name: o.customer_name || null, planned_arrival_min: plannedPair(st).arrive,
+        load_index: st.load_index ?? null, window_text: o.time_commitment || o.time_window || null };
+    });
+    for (const t of tightStops(list)) {
+      warnings.push({ kind: 'TIGHT_TO_WINDOW_END', order_id: t.order_id, customer_name: t.customer_name, driver_id: a.driver_id,
+        room_minutes: t.room, required_minutes: t.required, what: t.what });
     }
   }
 

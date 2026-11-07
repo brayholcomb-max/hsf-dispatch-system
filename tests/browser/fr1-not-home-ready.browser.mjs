@@ -250,7 +250,7 @@ try {
   eq('  "Paying another way?"', await tap('[data-act="pay-method-change"]'), 'OK');
   await sleep(400);
   const pay = await screen();
-  ok('it asks how they paid', /How did .+ pay\?/i.test(pay), pay.slice(0, 300));
+  ok('it asks how they paid', /How did .+ pay\?|Or, if .+ paid:/i.test(pay), pay.slice(0, 300));
   for (const m of ['CASH', 'CHECK', 'VENMO', 'ZELLE']) ok('  ' + m + ' is offered', new RegExp('\\b' + m + '\\b', 'i').test(pay));
   eq('he picks VENMO', await tap('[data-act="pay-method"][data-v="VENMO"]'), 'OK');
   await sleep(400);

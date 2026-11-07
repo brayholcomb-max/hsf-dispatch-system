@@ -67,10 +67,11 @@ const order = async (name, street, extra = {}) => {
 };
 const A = await order('Grant Whitfield', '14 Invented Maple Run');
 const B = await order('Dana Kessler', '88 Invented Creek Bend');
+const C = await order('Mara Lindqvist', '52 Invented Orchard Way');
 const ap = await approveDay((p, x = {}) => api(p, x), DAY);
 ok('the world: the day is approved and sent', ap.ok, { status: ap.status });
 const stopOf = (oid) => sql(`SELECT id FROM route_stops WHERE order_id = ${lit(oid)}`);
-const SA = stopOf(A), SB = stopOf(B);
+const SA = stopOf(A), SB = stopOf(B), SC = stopOf(C);
 /* The same-day order that comes in after the day is out (Verity, 11/7). */
 const N = await order('Paul Verrett', '305 Invented Ridge Rd', { time_window: '6:30pm-8:00pm', time_commitment: '6:30pm-8:00pm', hard_time: true });
 ok('the world: a same-day order on no phone', !!N && !stopOf(N), N);
@@ -147,6 +148,72 @@ try {
   const row = sql(`SELECT status || '|' || COALESCE(door_outcome,'') || '|' || COALESCE(door_outcome_by,'') || '|' || COALESCE(finalized_amount_cents,'') FROM route_stops WHERE id = ${lit(SB)}`);
   eq('  on HSF: CANCELED, CANCELED_AT_DOOR, by the DRIVER, $0', row, 'CANCELED|CANCELED_AT_DOOR|DRIVER|0');
   ok('  with the reason', /Changed their mind/.test(sql(`SELECT door_outcome_reason FROM route_stops WHERE id = ${lit(SB)}`)));
+
+  console.log('\n== Driver: a whole stop, every optional prompt skipped (never stuck) ==');
+  /* Office handles this customer's contact (Barrett 11/7): set by the Operator, read live by the phone. */
+  const ocSet = await api('/api/operator/orders/' + C + '/office-contact', { body: { on: true, reason: 'TEXTING_WITH_LYLE' } });
+  ok('the Operator marks Mara "Office handles customer contact"', ocSet.status === 200, ocSet.data);
+  await sync(); await sleep(2500);
+  eq('  the phone has it', await stopJs(C, `return s.officeContact || 'NONE';`), 'Texting with the office');
+  await stopJs(C, `if (!sh.startedAt) sh.startedAt = Date.now(); sh.startRouteSent = true; sh.truckConfirmed = true;
+    s.flow.step = 'navigate'; s.flow.enoughWood = true; a.saveShift(); location.hash = '#/stop/' + s.id; a.render(); return 'OK';`);
+  await sleep(700);
+  const officeTxt = String(await js(`(document.getElementById('main') || document.body).innerText`)).replace(/\s+/g, ' ');
+  ok('  the drive page says "Office is in touch with Mara. Just deliver." and asks for no text or call',
+    /Office is in touch with Mara\. Just deliver\./.test(officeTxt) && !(await has('[data-act="rd-eta-text"]')) && !(await has('a[href^="tel:"].rd-main')), officeTxt.slice(0, 400));
+  await shot('live-dispatch-08-office-contact-390');
+  const seen = [];
+  let stuck = null, guard = 0, last = '', same = 0;
+  const modalConfirm = async () => { if (await waitFor(`document.getElementById('modalBackdrop') && !document.getElementById('modalBackdrop').hidden`, 2000)) {
+    await js(`(function(){ var b = document.querySelector('#modalBackdrop [data-modal="confirm"]'); if (b) b.click(); return 1; })()`); await sleep(500); } };
+  while (guard++ < 60) {
+    const st = String(await stopJs(C, `return s.status + '|' + s.flow.step + '|' + (s.flow.startedDriving ? 1 : 0);`));
+    const [status, step] = st.split('|');
+    if (status !== 'PENDING') break;
+    if (st === last) { if (++same >= 4) { stuck = st; break; } } else { same = 0; last = st; seen.push(step); }
+    if (await has('[data-act="rd-skip-step"]')) {
+      await click('[data-act="rd-skip-step"]'); await sleep(400);
+      await js(`(function(){ var r = document.querySelector('input[name="skipWhy"]'); if (r) r.checked = true; return 1; })()`);
+      await modalConfirm(); continue;
+    }
+    if (await has('[data-act="rd-skip-call"]')) { await click('[data-act="rd-skip-call"]'); await sleep(400); continue; }
+    if (await has('[data-act="rd-office-go"]')) { await click('[data-act="rd-office-go"]'); await sleep(600); continue; }
+    if (step === 'wood' && await has('[data-act="rd-wood-door"]')) { await click('[data-act="rd-wood-door"]'); await sleep(500); continue; }
+    if (step === 'count' && !(await stopJs(C, `return s.flow.checks.delivered ? 1 : 0;`))) {
+      /* He types what he stacked into the counter, as a driver does. */
+      await js(`(function(){ var i = document.querySelector('[data-bind$=".flow.countDraft.0"]'); if (!i) return 0; i.value = '210';
+        i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
+      await sleep(500);
+    }
+    if (step === 'payment') {
+      if (!(await stopJs(C, `return s.result.payMethod || '';`))) { await click('[data-act="pay-method"][data-v="CASH"]'); await sleep(400); }
+      if (await has('[data-act="rd-pay-exact"]')) { await click('[data-act="rd-pay-exact"]'); await sleep(400); }
+    }
+    if (step === 'review') {
+      /* "I didn't ask", then one of the one-tap reasons (no typing), then Next. */
+      if (!(await stopJs(C, `return s.result.reviewOutcome || '';`)) && await has('[data-act="rd-review"][data-v="not"]')) {
+        await click('[data-act="rd-review"][data-v="not"]'); await sleep(500); continue;
+      }
+      if (await has('[data-act="rd-review-why"]') && !(await stopJs(C, `return String(s.result.issue || '').trim();`))) {
+        await click('[data-act="rd-review-why"]'); await sleep(500); continue;
+      }
+    }
+    if (await has('[data-act="rd-referral"][data-v="no"]')) { await click('[data-act="rd-referral"][data-v="no"]'); await sleep(500); continue; }
+    if (await has('[data-act="rd-moisture"][data-v="declined"]')) { await click('[data-act="rd-moisture"][data-v="declined"]'); await sleep(500); continue; }
+    const r = await js(`(function(){ var bs = [].slice.call(document.querySelectorAll('#actionbar button, #actionbar a')).filter(function (b) { return !b.disabled; });
+      var m = bs.filter(function (b) { return /rd-main/.test(b.className); })[0] || bs[bs.length - 1]; if (!m) return 'NONE'; m.click(); return m.textContent.trim(); })()`);
+    if (r === 'NONE') await js(`(function(){ var m = document.querySelector('#main .rd-main:not([disabled])'); if (m) m.click(); return 1; })()`);
+    await sleep(700);
+    await modalConfirm();
+  }
+  ok('the whole stop goes through to the end with nothing stuck', !stuck && await stopJs(C, `return s.status;`) === 'COMPLETE',
+    { stuck, seen, status: await stopJs(C, `return s.status + ' ' + s.flow.step;`) });
+  console.log('   (steps walked: ' + seen.join(' > ') + ')');
+  await sync(); await sleep(3000);
+  const skips = Number(sql(`SELECT COUNT(*) FROM completion_events WHERE route_stop_id = ${lit(SC)} AND event_type = 'NOTE' AND event_payload_json LIKE '%STEP_SKIPPED%'`));
+  ok('  every skip reached HSF, with why (NOTE STEP_SKIPPED), and the Operator sees them (INFO problems)', skips >= 1 &&
+    Number(sql(`SELECT COUNT(*) FROM exceptions WHERE route_stop_id = ${lit(SC)} AND type = 'STEP_SKIPPED'`)) === skips, { skips });
+  eq('  and the delivery is recorded COMPLETE on HSF', sql(`SELECT status FROM route_stops WHERE id = ${lit(SC)}`), 'COMPLETE');
 
   /* ================================================================ OPERATOR */
   console.log('\n== Operator: Add to a driver now ==');

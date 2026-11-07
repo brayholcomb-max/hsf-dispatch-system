@@ -134,6 +134,8 @@ const AREA_BY_TYPE = {
   /* on-time-1 (owner 2026-11-06): a driver late to the barn, and the customer texts it calls for. The day and the
      customer texts are Lyle's (lyle-texts-1). */
   DRIVER_LATE_TO_BARN: AREAS.OPERATIONS,
+  /* live-dispatch-1: a driver stalled 20+ minutes after his last stop. Shared with Bray (SHARED_TYPES). */
+  DRIVER_STALLED: AREAS.OPERATIONS,
   /* ops-lane-1: shared with Bray (SHARED_TYPES below); filed under OPERATIONS for the feed. */
   REORDERS_DUE: AREAS.OPERATIONS,
   /* senior-loads-1 (owner 2026-11-02): a Senior's deliveries still owed ("Josh does have two more"). The customer
@@ -390,7 +392,7 @@ export function assignOwnership(needs) {
    is still Bray's to count. On both, whoever texts first. */
 export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
   'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED', 'DRIVER_ROUTE_CHANGED_TEXT',
-  'OBLIGATION_FOLLOW_UP_UNPAID', 'MONEY_AWAITING']);
+  'OBLIGATION_FOLLOW_UP_UNPAID', 'MONEY_AWAITING', 'DRIVER_STALLED', 'CUSTOMER_RUNNING_LATE']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;
