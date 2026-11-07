@@ -223,6 +223,9 @@
      and the public profile venmo.com/u/HighSchoolFirewood carries that same id (checked 11/7). The profile's display
      name is the owner's own (Bray Holcomb), so a customer sees that name on the payment. */
   var OFFICIAL_VENMO_HANDLE = '@HighSchoolFirewood';
+  /* It stays a personal account named "Bray Holcomb" (owner 11/7: no business account; renaming a personal profile
+     risks the account), so wherever Venmo is offered the customer is told whose name they will see. */
+  var VENMO_NAME_NOTE = '(Venmo shows it as Bray Holcomb, our owner)';
   var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
   /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (our phone number) is a VoIP line
      Chase refuses as a Zelle ID: a customer who sends Zelle to it sees "pending" and the bank cancels it after 14
@@ -4632,7 +4635,7 @@
     var zelleTo = zelleRecipient();
     var handle = zelle
       ? 'Shows as <b>' + esc(ZELLE_BUSINESS_NAME) + '</b>'
-      : 'To ' + (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood');
+      : 'To ' + (settings.venmoHandle ? esc(settings.venmoHandle) : 'High School Firewood') + ' ' + esc(VENMO_NAME_NOTE);
     return '<div class="paycode" role="dialog" aria-label="Payment code" data-pay-code="' + esc(r.payMethod) + '">' +
       '<div class="paycode-in">' +
         '<p class="paycode-title">Scan to pay with ' + (zelle ? 'Zelle' : 'Venmo') + '</p>' +
@@ -4682,7 +4685,7 @@
         : (notHome ? 'Since you weren\'t home, Zelle is easiest.' : 'Zelle is easiest.')),
       'Zelle: ' + zelleRecipient() + ' (it shows as High School Firewood LLC)'
     ];
-    if (venmo) lines.push('Or pay with Venmo here:', 'https://venmo.com/u/' + venmo);
+    if (venmo) lines.push('Or pay with Venmo here ' + VENMO_NAME_NOTE + ':', 'https://venmo.com/u/' + venmo);
     return lines.join('\n\n');
   }
   function rdPayLinkHtml(s) {
@@ -5057,7 +5060,7 @@
     var due = s && paymentDue(s) ? stopDueCents(s) : 0;
     var total = due > 0 ? ' Your total is ' + custDollars(due) + '.' : '';
     if (k === 'zelle') return 'Here is our Zelle code. It goes to ' + zelleRecipient() + ' and shows as High School Firewood LLC.' + total + ' Thank you!';
-    return 'Here is our Venmo code' + (settings.venmoHandle ? ' (' + settings.venmoHandle + ')' : '') + '.' + total + ' Thank you!';
+    return 'Here is our Venmo code' + (settings.venmoHandle ? ', ' + settings.venmoHandle : '') + ' ' + VENMO_NAME_NOTE + '.' + total + ' Thank you!';
   }
   /* The customer the codes are most likely for: the latest stop of this route left owing at the door. */
   function lastUnpaidStop() {

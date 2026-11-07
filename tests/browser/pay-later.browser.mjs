@@ -151,7 +151,7 @@ try {
   ok('with the official handle (no setup): "Since you weren\'t home, Zelle or Venmo is easiest", Zelle, then the Venmo link alone on the last line',
     /^Hi Mr\. Hartwell, this is Alton with High School Firewood\. Your firewood is delivered\. Sorry we missed you!/.test(plink) &&
     plink.includes('Your total is ' + DUE$ + '. Since you weren\'t home, Zelle or Venmo is easiest.') &&
-    linkLines[linkLines.length - 1] === 'https://venmo.com/u/HighSchoolFirewood' && linkLines[linkLines.length - 3] === 'Or pay with Venmo here:', plink);
+    linkLines[linkLines.length - 1] === 'https://venmo.com/u/HighSchoolFirewood' && linkLines[linkLines.length - 3] === 'Or pay with Venmo here (Venmo shows it as Bray Holcomb, our owner):', plink);
   ok('  under 600 characters, plain quotes, no em dash, a blank line between lines', plink.length < 600 && !/[\u2014\u2013\u2018\u2019\u201c\u201d]/.test(plink) &&
     !/[^\n]\n[^\n]/.test(plink), { n: plink.length, plink });
   await js(`(function(){ try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {}
@@ -202,7 +202,7 @@ try {
   eq('Send the Venmo code (share sheet)', await click('[data-pay-codes] [data-act="rd-pay-qr"][data-v="venmo"]'), 'OK'); await sleep(500);
   const shared = JSON.parse(String(await js(`JSON.stringify(window.__shared)`)));
   ok('  the Venmo code image goes out with one line: the total, thank you', shared && shared.n === 1 && shared.type === 'image/png' && /venmo/.test(shared.name) &&
-    /^Here is our Venmo code/.test(shared.text) && shared.text.includes('Your total is ' + DUE$ + '.') && !/[—–]/.test(shared.text), shared);
+    /^Here is our Venmo code/.test(shared.text) && shared.text.includes('(Venmo shows it as Bray Holcomb, our owner)') && shared.text.includes('Your total is ' + DUE$ + '.') && !/[—–]/.test(shared.text), shared);
 
   eq('I sent the thank-you', await click('[data-act="flow-absent-check"][data-key="thankYouSent"]'), 'OK'); await sleep(500);
   eq('I sent the review link', await click('[data-act="rd-review-link-sent"]'), 'OK'); await sleep(400);

@@ -254,7 +254,7 @@ console.log('\n== 5. the words and the wiring ==');
     /The driver changed it to: customer not home, paying later/.test(ev));
   ok('the pay link: Messages to the customer, Zelle and Venmo first, the Venmo link alone on the last line, only a valid handle',
     /'rd-pay-link-text': function/.test(app) && /textBoundTextarea\('stop\.' \+ s\.id \+ '\.flow\.payLinkText', s\.id, 'PAY_LINK'\)/.test(app) &&
-    /if \(venmo\) lines\.push\('Or pay with Venmo here:', 'https:\/\/venmo\.com\/u\/' \+ venmo\);/.test(app) &&
+    /if \(venmo\) lines\.push\('Or pay with Venmo here ' \+ VENMO_NAME_NOTE \+ ':', 'https:\/\/venmo\.com\/u\/' \+ venmo\);/.test(app) &&
     /return \/\^\[A-Za-z0-9_-\]\{2,30\}\$\/\.test\(h\) \? h : null;/.test(app));
   ok('  "I sent the pay link" records PAY_LINK_SENT with the methods, once', /kind: 'PAY_LINK_SENT', payment_state: 'PAY_LATER', methods: methods/.test(app) &&
     /milestoneEventId\(s, 'PAY_LINK'\)/.test(app));
@@ -267,7 +267,7 @@ console.log('\n== 5. the words and the wiring ==');
     /* The real payLinkText from app.js, the default handle, a not-home stop: the Venmo link alone on the last line. */
     const start = app.indexOf('  function venmoHandleOk()');
     const end = app.indexOf('  function rdPayLinkHtml(s)');
-    const ctx = { settings: { venmoHandle: '@HighSchoolFirewood' }, SOP: { greetName: () => 'Mr. Hartwell' }, stopDueCents: () => 29500,
+    const ctx = { VENMO_NAME_NOTE: (app.match(/var VENMO_NAME_NOTE = '([^']+)'/) || [])[1], settings: { venmoHandle: '@HighSchoolFirewood' }, SOP: { greetName: () => 'Mr. Hartwell' }, stopDueCents: () => 29500,
       custDollars: (c) => '$' + c / 100, driverIntroName: () => 'Alton', zelleRecipient: () => 'highschool.firewood@gmail.com' };
     vm.createContext(ctx);
     vm.runInContext(app.slice(start, end) + '\nthis.payLinkText = payLinkText; this.payLinkMethods = payLinkMethods;', ctx);
@@ -275,9 +275,20 @@ console.log('\n== 5. the words and the wiring ==');
     const L = t.split('\n\n');
     eq('  the pay link text with the default handle', L, ['Hi Mr. Hartwell, this is Alton with High School Firewood. Your firewood is delivered. Sorry we missed you!',
       'Your total is $295. Since you weren\'t home, Zelle or Venmo is easiest.', 'Zelle: highschool.firewood@gmail.com (it shows as High School Firewood LLC)',
-      'Or pay with Venmo here:', 'https://venmo.com/u/HighSchoolFirewood']);
+      'Or pay with Venmo here (Venmo shows it as Bray Holcomb, our owner):', 'https://venmo.com/u/HighSchoolFirewood']);
     ok('  under 600 characters, plain quotes', t.length < 600 && !/[\u2014\u2013\u2018\u2019\u201c\u201d]/.test(t), t.length);
     eq('  methods offered', [...ctx.payLinkMethods()], ['ZELLE', 'VENMO']);
+    /* Owner 11/7: the Venmo is a personal account named Bray Holcomb. Every place Venmo is offered says so. */
+    eq('  the name note, in the owner\'s words', (app.match(/var VENMO_NAME_NOTE = '([^']+)'/) || [])[1], '(Venmo shows it as Bray Holcomb, our owner)');
+    const qs = app.indexOf('  function payQrWords(s, k) {');
+    const ctx2 = { VENMO_NAME_NOTE: '(Venmo shows it as Bray Holcomb, our owner)', settings: { venmoHandle: '@HighSchoolFirewood' },
+      paymentDue: () => true, stopDueCents: () => 29500, custDollars: (c) => '$' + c / 100, zelleRecipient: () => 'highschool.firewood@gmail.com' };
+    vm.createContext(ctx2);
+    vm.runInContext(app.slice(qs, app.indexOf('\n  }\n', qs) + 4) + '\nthis.payQrWords = payQrWords;', ctx2);
+    eq('  the Venmo code\'s share text says it', ctx2.payQrWords({}, 'venmo'),
+      'Here is our Venmo code, @HighSchoolFirewood (Venmo shows it as Bray Holcomb, our owner). Your total is $295. Thank you!');
+    ok('  the Zelle one does not', !/Bray Holcomb/.test(ctx2.payQrWords({}, 'zelle')));
+    ok('  and the Venmo code on the screen', /'To ' \+ \(settings\.venmoHandle \? esc\(settings\.venmoHandle\) : 'High School Firewood'\) \+ ' ' \+ esc\(VENMO_NAME_NOTE\)/.test(app));
     ctx.settings.venmoHandle = 'not a handle!';
     ok('  an unusable handle is never guessed at: Zelle only', !/venmo/i.test(ctx.payLinkText({ title: 'Mr.', name: 'Brian Hartwell', flow: { present: false } })) &&
       ctx.payLinkMethods().join() === 'ZELLE');
