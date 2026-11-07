@@ -48,6 +48,10 @@ const COUNT_ONLY = {
   travel_matrix_usage: 'road-matrix spend accounting',
   /* 0119 (maps-cost-1): the automatic repair's last answer per day, reused for ten minutes. */
   rolling_auto_answers: 'automatic repair throttle',
+  /* 0117 (split-order-1): how the Operator split one order across drivers; read through its order and route. */
+  order_split_parts: 'order split bookkeeping, read through the order',
+  /* 0118 (on-time-1): a driver's "running late" and drive-gap reasons; per-driver time reports. */
+  driver_time_reports: 'driver running-late and drive-gap reports',
   write_keys: 'idempotency keys',
   order_cas: 'compare-and-set guard for order writes',
   plan_cas: 'compare-and-set guard for plan writes',
