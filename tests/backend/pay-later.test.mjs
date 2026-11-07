@@ -34,7 +34,8 @@ import { businessDate } from '../../functions/_lib/business-date.mjs';
 import { clockWords } from '../../functions/_lib/pay-later.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
 import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import vm from 'node:vm';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -257,6 +258,30 @@ console.log('\n== 5. the words and the wiring ==');
     /return \/\^\[A-Za-z0-9_-\]\{2,30\}\$\/\.test\(h\) \? h : null;/.test(app));
   ok('  "I sent the pay link" records PAY_LINK_SENT with the methods, once', /kind: 'PAY_LINK_SENT', payment_state: 'PAY_LATER', methods: methods/.test(app) &&
     /milestoneEventId\(s, 'PAY_LINK'\)/.test(app));
+  ok('HSF\'s one Venmo is the default and is enforced on every phone (owner 11/7: HighSchoolFirewood)',
+    /var OFFICIAL_VENMO_HANDLE = '@HighSchoolFirewood';/.test(app) && /venmoHandle: OFFICIAL_VENMO_HANDLE,/.test(app) &&
+    /if \(s\.venmoHandle !== OFFICIAL_VENMO_HANDLE\) \{ s\.venmoHandle = OFFICIAL_VENMO_HANDLE;/.test(app));
+  ok('  the same account as the code the app shows (qr-venmo.png decodes to user_id=3916701976495137175, the profile\'s id)',
+    /qr-venmo\.png decodes to venmo\.com\/code\?user_id=3916701976495137175/.test(app) && existsSync(join(ROOT, 'assets/img/qr-venmo.png')));
+  {
+    /* The real payLinkText from app.js, the default handle, a not-home stop: the Venmo link alone on the last line. */
+    const start = app.indexOf('  function venmoHandleOk()');
+    const end = app.indexOf('  function rdPayLinkHtml(s)');
+    const ctx = { settings: { venmoHandle: '@HighSchoolFirewood' }, SOP: { greetName: () => 'Mr. Hartwell' }, stopDueCents: () => 29500,
+      custDollars: (c) => '$' + c / 100, driverIntroName: () => 'Alton', zelleRecipient: () => 'highschool.firewood@gmail.com' };
+    vm.createContext(ctx);
+    vm.runInContext(app.slice(start, end) + '\nthis.payLinkText = payLinkText; this.payLinkMethods = payLinkMethods;', ctx);
+    const t = ctx.payLinkText({ title: 'Mr.', name: 'Brian Hartwell', flow: { present: false } });
+    const L = t.split('\n\n');
+    eq('  the pay link text with the default handle', L, ['Hi Mr. Hartwell, this is Alton with High School Firewood. Your firewood is delivered. Sorry we missed you!',
+      'Your total is $295. Since you weren\'t home, Zelle or Venmo is easiest.', 'Zelle: highschool.firewood@gmail.com (it shows as High School Firewood LLC)',
+      'Or pay with Venmo here:', 'https://venmo.com/u/HighSchoolFirewood']);
+    ok('  under 600 characters, plain quotes', t.length < 600 && !/[\u2014\u2013\u2018\u2019\u201c\u201d]/.test(t), t.length);
+    eq('  methods offered', [...ctx.payLinkMethods()], ['ZELLE', 'VENMO']);
+    ctx.settings.venmoHandle = 'not a handle!';
+    ok('  an unusable handle is never guessed at: Zelle only', !/venmo/i.test(ctx.payLinkText({ title: 'Mr.', name: 'Brian Hartwell', flow: { present: false } })) &&
+      ctx.payLinkMethods().join() === 'ZELLE');
+  }
   ok('the not-home ask leads with Zelle and Venmo', /Since you weren\\'t home, Zelle or Venmo is easiest\./.test(sop));
   ok('Still owed shows the phone and the ready reminder; TODAY counts a pay-later debt', /data-owed-phone="1"/.test(op) && /function owedPayLaterWaiting/.test(op) &&
     /count: owDue \+ owLater\.length/.test(op));

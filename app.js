@@ -218,6 +218,11 @@
   /* Official Zelle enrolment, decoded from the owner-supplied HSF_Zelle_QR.jpeg.
      The QR payload names exactly this token and business name. */
   var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
+  /* THE ONE VENMO (pay-later-1, owner 2026-11-07): venmo.com/u/HighSchoolFirewood, used with a customer on 11/2. It is the
+     same account as the code this app shows: assets/img/qr-venmo.png decodes to venmo.com/code?user_id=3916701976495137175,
+     and the public profile venmo.com/u/HighSchoolFirewood carries that same id (checked 11/7). The profile's display
+     name is the owner's own (Bray Holcomb), so a customer sees that name on the payment. */
+  var OFFICIAL_VENMO_HANDLE = '@HighSchoolFirewood';
   var ZELLE_BUSINESS_NAME = 'HIGH SCHOOL FIREWOOD LLC';
   /* THE ONLY ZELLE RECIPIENT (pay-wood-1, owner 2026-10-25). HSF's texting number (our phone number) is a VoIP line
      Chase refuses as a Zelle ID: a customer who sends Zelle to it sees "pending" and the bank cancels it after 14
@@ -243,7 +248,7 @@
       operatorName: 'Operator',
       operatorPhone: DEFAULT_OPERATOR_PHONE,
       zelleRecipient: OFFICIAL_ZELLE_EMAIL,
-      venmoHandle: '',
+      venmoHandle: OFFICIAL_VENMO_HANDLE,
       reviewLink: OFFICIAL_REVIEW_LINK,
       loadLocation: '',
       operatorPin: '3131',
@@ -355,6 +360,9 @@
     }
     /* pay-wood-1: the one Zelle recipient. An older phone may have saved the texting number here. */
     if (s.zelleRecipient !== OFFICIAL_ZELLE_EMAIL) { s.zelleRecipient = OFFICIAL_ZELLE_EMAIL; writeJSON(SETTINGS_KEY, s); }
+    /* pay-later-1: the one Venmo, the same way. Phones saved before this build hold a blank handle (the old default),
+       which left the pay link Zelle only; a typed handle could send a customer to somebody else's account. */
+    if (s.venmoHandle !== OFFICIAL_VENMO_HANDLE) { s.venmoHandle = OFFICIAL_VENMO_HANDLE; writeJSON(SETTINGS_KEY, s); }
     return s;
   })();
 
@@ -4654,7 +4662,8 @@
   /* TEXT THEM THE PAY LINK (pay-later-1, owner 2026-11-07: Bowman's customers want Venmo and are not home, and the code on
      his screen is no use to nobody). One text, opened in Messages to the customer's number: what they owe, Zelle and
      Venmo first (nobody is home to hand cash to), our official Zelle email, and the Venmo link alone on the last line.
-     Only the configured recipients, never a guess: no valid Venmo handle on this phone means Zelle only. */
+     Only the official recipients, never a guess: the Venmo is OFFICIAL_VENMO_HANDLE (the same account as qr-venmo.png);
+     should it ever be blank or not a username, the text is Zelle only. */
   function venmoHandleOk() {
     var h = String(settings.venmoHandle || '').trim().replace(/^https?:\/\/(www\.)?venmo\.com\/(u\/)?/i, '').replace(/^@/, '').replace(/\/+$/, '');
     return /^[A-Za-z0-9_-]{2,30}$/.test(h) ? h : null;

@@ -143,21 +143,15 @@ try {
   eq('  the phone holds UNPAID + payLater', await stopJs(`return s.result.payMethod + '|' + s.result.payLater;`), 'UNPAID|true');
   await shot('pay-later-03-chosen-390');
 
-  /* TEXT THEM THE PAY LINK (Bowman, 11/7). This phone has no Venmo handle: Zelle only, never a guessed recipient. */
-  const zOnly = String(await js(`(document.querySelector('[data-pay-link] textarea') || {}).value || ''`));
-  ok('the pay link text, no Venmo handle on this phone: Zelle only, the total, Zelle first, the official email', zOnly.length > 0 && !/venmo/i.test(zOnly) &&
-    zOnly.includes('Your total is ' + DUE$ + '. Since you weren\'t home, Zelle is easiest.') && /Zelle: highschool\.firewood@gmail\.com/.test(zOnly) && !/cash/i.test(zOnly), zOnly);
-  /* The owner sets the official handle on the phone (Settings, "Venmo recipient name"); a test handle here. */
-  await js(`(function(){ var k = 'hsf_driver_settings_v1'; var st = JSON.parse(localStorage.getItem(k) || '{}'); st.venmoHandle = '@HSF-Test-Handle';
-    localStorage.setItem(k, JSON.stringify(st)); return 1; })()`);
-  await chrome.goto(API + '/?pl2=' + Date.now()); await sleep(2500);
+  /* TEXT THEM THE PAY LINK (Bowman, 11/7). Out of the box the phone carries HSF's one Venmo (owner 11/7): HighSchoolFirewood. */
+  eq('the phone\'s Venmo is the official one, with no setup', await js(`(JSON.parse(localStorage.getItem('hsf_driver_settings_v1') || '{}').venmoHandle) || ''`), '@HighSchoolFirewood');
   await stopJs(`s.flow.payLinkText = null; location.hash = '#/stop/' + s.id; a.render(); return 'OK';`); await sleep(600);
   const plink = String(await js(`(document.querySelector('[data-pay-link] textarea') || {}).value || ''`));
   const linkLines = plink.split('\n');
-  ok('with the official handle: "Since you weren\'t home, Zelle or Venmo is easiest", Zelle, then the Venmo link alone on the last line',
+  ok('with the official handle (no setup): "Since you weren\'t home, Zelle or Venmo is easiest", Zelle, then the Venmo link alone on the last line',
     /^Hi Mr\. Hartwell, this is Alton with High School Firewood\. Your firewood is delivered\. Sorry we missed you!/.test(plink) &&
     plink.includes('Your total is ' + DUE$ + '. Since you weren\'t home, Zelle or Venmo is easiest.') &&
-    linkLines[linkLines.length - 1] === 'https://venmo.com/u/HSF-Test-Handle' && linkLines[linkLines.length - 3] === 'Or pay with Venmo here:', plink);
+    linkLines[linkLines.length - 1] === 'https://venmo.com/u/HighSchoolFirewood' && linkLines[linkLines.length - 3] === 'Or pay with Venmo here:', plink);
   ok('  under 600 characters, plain quotes, no em dash, a blank line between lines', plink.length < 600 && !/[\u2014\u2013\u2018\u2019\u201c\u201d]/.test(plink) &&
     !/[^\n]\n[^\n]/.test(plink), { n: plink.length, plink });
   await js(`(function(){ try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function () { return Promise.resolve(); } } }); } catch (e) {}

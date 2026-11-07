@@ -172,7 +172,8 @@
    that said they didn't pay"; Bowman's not-home customers want Venmo). The payment page has "Customer not home / will pay
    later" (first on the not-home path): delivered, still owed (UNPAID, pay_later / PAY_LATER). "Text them the pay link"
    opens Messages to the customer: the total, Zelle and Venmo first, the official Zelle email, and the Venmo link alone on
-   the last line (only with a valid handle in Settings, else Zelle only); "I sent the pay link" records when. The
+   the last line (HSF's one Venmo, @HighSchoolFirewood, now the default and enforced like the Zelle email; the same
+   account as qr-venmo.png); "I sent the pay link" records when. The
    thank-you says "this is <driver> with High School Firewood" and ends with the ask (or points at the pay link); the
    review link is its own text right under it; one tap sends the Zelle or Venmo code (also Help > Send a payment code).
    v110-v112 are split-order-1, on-time-1, no-idle-1.
