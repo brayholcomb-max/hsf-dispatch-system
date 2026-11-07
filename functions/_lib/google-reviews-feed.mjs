@@ -355,9 +355,11 @@ export async function feedDeliveries(db, { from, to }) {
         AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION' AND r.status <> 'CANCELED'
         AND r.practice_session_id IS NULL
         /* A part of an Operator split that collected nothing is not where the review is credited (split-order-1). */
-        AND NOT (json_valid(s.operational_snapshot_json)
-                 AND json_extract(s.operational_snapshot_json, '$.visit.split') IN (1, 'true')
-                 AND COALESCE(json_extract(s.operational_snapshot_json, '$.visit.final'), 0) IN (0, 'false'))
+        /* COALESCE, or an ordinary stop (no snapshot, or no visit.split) makes this NULL and NOT NULL drops it: every
+           normal delivery vanished from review matching (maps-cost-1 gate on the combined head, 11/7). */
+        AND NOT COALESCE(json_valid(s.operational_snapshot_json)
+                 AND COALESCE(json_extract(s.operational_snapshot_json, '$.visit.split'), 0) IN (1, 'true')
+                 AND COALESCE(json_extract(s.operational_snapshot_json, '$.visit.final'), 0) IN (0, 'false'), 0)
       ORDER BY r.route_date DESC`
   ).bind(from, to).all().catch(() => ({ results: [] }));
   return results;
