@@ -3730,8 +3730,7 @@
     var total = stepTotalFor(s);
     var trip = tripWords(s);
     return '<p class="rd-step" data-step-label="' + (i + 1) + '/' + total + '">Step ' + (i + 1) + ' of ' +
-      total + (trip && (s.flow.step === 'payment' || s.flow.step === 'nopay') ? ' · ' + esc(trip) : '') + '</p>' +
-      rdGoalHtml(s) + rdDoorCancelHtml(s) + rdSkipHtml(s);
+      total + (trip && (s.flow.step === 'payment' || s.flow.step === 'nopay') ? ' · ' + esc(trip) : '') + '</p>';
   }
 
   /* A STOP SAVED BY AN OLDER BUILD lands on the page that now holds its step. Nothing recorded moves. */
@@ -8481,7 +8480,10 @@
           '">Show customer</button></div>') +
         (oldPage ? stepLabelHtml(s) : '') +
         doorReadyHtml(s) + gapAskHtml(s) +
-        driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html,
+        driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html +
+        /* live-dispatch-1: the Junior goal, "Customer canceled or refused" and the one quiet skip, UNDER the page, so the
+           page's own words and buttons stay where a driver expects them (the first screen is unchanged). */
+        (s.status === 'PENDING' ? '<div class="rd-extras" data-rd-extras="1">' + rdGoalHtml(s) + rdSkipHtml(s) + rdDoorCancelHtml(s) + '</div>' : ''),
       actionbar: body.actionbar || ''
     };
   };
