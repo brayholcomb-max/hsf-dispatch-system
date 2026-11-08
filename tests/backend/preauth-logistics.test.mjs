@@ -309,15 +309,18 @@ ok('a test driver exists', !!driverId && !!driverToken);
 
 const custName = 'ZZ H2 Customer ' + tag;
 const custPhone = '(555) 402-' + String(stamp).slice(-4);
-await call('/api/operator/orders', {
+const createdH2 = await call('/api/operator/orders', {
   body: {
     source_key: 'h2-' + stamp, customer_name: custName, phone: custPhone,
     address: stamp + ' Evidence Rd', package: 'SOPHOMORE', service: 'STACKED',
     requested_date: day, source_timestamp: new Date().toISOString()
   }
 });
+/* The order the POST says it made (live-dispatch-1 gate): the ACTIVE list is capped and sorted by day, and in a crowded
+   gate database a far-future fixture order can fall past the cap, so the list alone is not proof it was not made. */
 const myOrder = (await call('/api/operator/orders')).data.orders
-  .filter((o) => o.customer_name === custName)[0];
+  .filter((o) => o.customer_name === custName)[0] ||
+  (createdH2 && createdH2.data && createdH2.data.order_id ? { id: createdH2.data.order_id, customer_name: custName } : null);
 ok('the order was created', !!myOrder, { custName });
 const orderId = myOrder && myOrder.id;
 

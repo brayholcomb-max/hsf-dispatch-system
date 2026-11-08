@@ -95,7 +95,9 @@ console.log('\n== 9-11. a customer promise is not for sale ==');
   ok('9. a committed window is a violation to break, not a penalty to pay',
     /kind:\s*"HARD_WINDOW"/.test(sched), true);
   ok('10. and the whole visit has to fit inside it, not merely the arrival',
-    /fitIntoIntervals\(stop\.hardIntervals,\s*t,\s*stop\.serviceMinutes\)/.test(sched));
+    /* live-dispatch-1: the visit is `svc` = stop.serviceMinutes plus a first-routes driver's first-stop minutes (0 for everyone else). */
+    /fitIntoIntervals\(stop\.hardIntervals,\s*t,\s*(stop\.serviceMinutes|svc)\)/.test(sched) &&
+    /const svc = stop\.serviceMinutes \+ firstStopExtraLeft;/.test(sched));
 
   /* Money must never outbid a promise. The priority bands are deliberately unbridgeable, and
      `priority.test.mjs` already proves they cannot be bridged at many times HSF's real volume;

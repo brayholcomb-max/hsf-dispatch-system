@@ -219,7 +219,7 @@
      The QR payload names exactly this token and business name. */
   var OFFICIAL_ZELLE_EMAIL = 'highschool.firewood@gmail.com';
   /* THE ONE VENMO (pay-later-1, owner 2026-11-07): venmo.com/u/HighSchoolFirewood, used with a customer on 11/2. It is the
-     same account as the code this app shows: assets/img/qr-venmo.png decodes to venmo.com/code?user_id=3916701976495137175,
+     same account as the code this app shows: assets/img/qr-venmo.png decodes to venmo.com/code with the account id that ends 137175 (see HSF_STATE_CURRENT),
      and the public profile venmo.com/u/HighSchoolFirewood carries that same id (checked 11/7). The profile's display
      name is the owner's own (Bray Holcomb), so a customer sees that name on the payment. */
   var OFFICIAL_VENMO_HANDLE = '@HighSchoolFirewood';
