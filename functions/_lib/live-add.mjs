@@ -190,7 +190,6 @@ async function liveAnchor(db, { date, driverId, routeId, stops, nowMs }) {
    THE DAY AS IT IS, FOR ONE DRIVER
    --------------------------------------------------------------------------------------------------------------- */
 async function readWorld(db, env, { date, driverId, orderId, nowMs, syntheticRoad }) {
-  const sent = await committedPlan(db, date).catch(() => null);
   const driver = await db.prepare(`SELECT id, display_name, active FROM drivers WHERE id = ?`).bind(driverId).first();
   if (!driver) return { refuse: { code: 'UNKNOWN_DRIVER', says: 'That driver is not on the roster.' } };
   const order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(orderId).first();
@@ -221,6 +220,19 @@ async function readWorld(db, env, { date, driverId, orderId, nowMs, syntheticRoa
     }
     if (String(r.driver_id) === String(driverId)) unsentHere.push(r.id); else unsentElsewhere.push(r.id);
   }
+  const day = await readDriverDay(db, env, { date, driverId, extraOrderIds: [orderId], ignoreStopIds: unsentHere, nowMs, syntheticRoad });
+  if (day.refuse) return day;
+  return { ...day, order, unsentElsewhere };
+}
+
+/* ONE DRIVER'S DAY AS IT IS NOW (shared by ADD TO DRIVER NOW and DRIVER IS OUT, day-recovery-1): his route, his stops
+   (worked or not), his stated hours, his truck, where he is, what is on his truck, the promises of his customers and of
+   `extraOrderIds` (orders being brought to him). `ignoreStopIds` are stops of his that the caller is replacing.
+   A driver with no route yet is fine when he said YES (a spare driver brought in for the day). */
+export async function readDriverDay(db, env, { date, driverId, extraOrderIds = [], ignoreStopIds = [], nowMs, syntheticRoad = false }) {
+  const sent = await committedPlan(db, date).catch(() => null);
+  const driver = await db.prepare(`SELECT id, display_name, active FROM drivers WHERE id = ?`).bind(driverId).first();
+  if (!driver) return { refuse: { code: 'UNKNOWN_DRIVER', says: 'That driver is not on the roster.' } };
   const route = await db.prepare(
     `SELECT * FROM routes WHERE route_date = ? AND driver_id = ? AND status != 'CANCELED'`).bind(date, driverId).first();
   if (!sent || !(sent.assignments || []).length) {
@@ -231,7 +243,7 @@ async function readWorld(db, env, { date, driverId, orderId, nowMs, syntheticRoa
   if (route && String(route.status).toUpperCase() !== 'APPROVED') {
     return { refuse: { code: 'ROUTE_NOT_SENT', says: first(driver.display_name) + '’s route is not sent yet. Send the day on ROUTES first.' } };
   }
-  const avail = await db.prepare(`SELECT response, requested_start, estimated_end, end_is_hard FROM driver_availability
+  const avail = await db.prepare(`SELECT response, requested_start, estimated_end, end_is_hard, end_measure FROM driver_availability
     WHERE driver_id = ? AND delivery_date = ?`).bind(driverId, date).first().catch(() => null);
   if (!route && !(avail && String(avail.response).toUpperCase() === 'YES')) {
     return { refuse: { code: 'DRIVER_NOT_ON_DAY', says: first(driver.display_name) + ' is not driving this day (no YES on file). Record his answer first.' } };
@@ -250,34 +262,33 @@ async function readWorld(db, env, { date, driverId, orderId, nowMs, syntheticRoa
     return { refuse: { code: 'SPLIT_ORDER', says: first(driver.display_name) + '’s route carries an order in trips or parts. Add this one with REVIEW REPAIR instead.' } };
   }
   for (const s of stops) { s.started = Number(s.started_n || 0) > 0; s.driving = Number(s.driving_n || 0) > 0; }
-  /* The never-sent stop of THIS order on his route is the one being added, not a stop he already has. */
-  for (let i = stops.length - 1; i >= 0; i--) if (unsentHere.includes(stops[i].id)) stops.splice(i, 1);
+  /* A stop the caller is replacing (the never-sent stop of the order being added) is not a stop he already has. */
+  for (let i = stops.length - 1; i >= 0; i--) if (ignoreStopIds.includes(stops[i].id)) stops.splice(i, 1);
   const truck = (await trucksByDriver(db, { date })).get(driverId) || null;
   const std = await getActiveStandards(db);
   const wood = await woodContext(db);
   const barn = await readBarnSettings(db);
   const assumptions = defaultAssumptions(assumptionOverrides(barn));
-  const ids = [...new Set([...stops.map((s) => s.order_id), orderId])];
-  const items = await selectIn(db, (q) => `SELECT order_id, package, quantity, custom_pieces FROM order_items
-    WHERE order_id IN (${q}) ORDER BY order_id, seq`, ids).catch(() => []);
+  const ids = [...new Set([...stops.map((s) => s.order_id), ...extraOrderIds])];
+  const items = ids.length ? await selectIn(db, (q) => `SELECT order_id, package, quantity, custom_pieces FROM order_items
+    WHERE order_id IN (${q}) ORDER BY order_id, seq`, ids).catch(() => []) : [];
   const itemsOf = new Map();
   for (const it of items) { if (!itemsOf.has(it.order_id)) itemsOf.set(it.order_id, []); itemsOf.get(it.order_id).push(it); }
-  const told = await toldFor(db, ids, date).catch(() => new Map());
+  const told = ids.length ? await toldFor(db, ids, date).catch(() => new Map()) : new Map();
   const anchor = await liveAnchor(db, { date, driverId, routeId: route ? route.id : null, stops, nowMs });
   const inventory = await onboardInventory(db, date, { std }).catch(() => new Map());
-  return { sent, driver, order, route, stops, avail, truck, std, wood, barn, assumptions, itemsOf, told, anchor,
-    unsentElsewhere,
+  return { sent, driver, route, stops, avail, truck, std, wood, barn, assumptions, itemsOf, told, anchor,
     inventory: inventory.get(driverId) || null, syntheticRoad };
 }
 
-function serviceOf(world, o, orderId) {
+export function serviceOf(world, o, orderId) {
   const lines = world.itemsOf.get(orderId) || null;
   return (lines && lines.length
     ? serviceMinutesForItems(lines.map((i) => ({ package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces })),
         o.service, world.assumptions, world.std)
     : serviceMinutesFor(o.package, o.service, world.assumptions)) || 45;
 }
-function jeOf(world, o, orderId) {
+export function jeOf(world, o, orderId) {
   const ostd = forWood(world.std, world.wood.of({ wood_type: o.wood_type || o.order_wood || null, planned_date: null }));
   const lines = world.itemsOf.get(orderId) || null;
   if (lines && lines.length) return lines.reduce((n, it) => n + (Number(it.quantity) || 1) * juniorEquivalent(it.package, ostd, it.custom_pieces), 0);
@@ -287,7 +298,7 @@ function jeOf(world, o, orderId) {
 /* ---------------------------------------------------------------------------------------------------------------
    THE WALK: from where he is now, through the stops in the order given, timed and judged
    --------------------------------------------------------------------------------------------------------------- */
-async function roadFor(env, db, world, nowMs, date, extraOrders) {
+export async function roadFor(env, db, world, nowMs, date, extraOrders) {
   const barnPt = await homeBasePoint(db);
   const points = [barnPt || { address: '' }];
   const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -330,7 +341,7 @@ async function roadFor(env, db, world, nowMs, date, extraOrders) {
 
 /* One arrangement: `open` (the stops still to come, new one inside, each { order_id, load_index, ... }) walked from
    the anchor. Returns per-stop times and verdicts, the warnings, and the finish. */
-function walk(world, road, nowMs, open, { lockedFirst = [] } = {}) {
+export function walk(world, road, nowMs, open, { lockedFirst = [] } = {}) {
   const nowMin = businessMinutes(new Date(nowMs));
   const a = world.anchor;
   let t = nowMin;
@@ -398,23 +409,31 @@ function walk(world, road, nowMs, open, { lockedFirst = [] } = {}) {
     cur = idx;
   }
   const lastFinish = rows.length ? rows[rows.length - 1].finish_min : null;
-  /* HIS END IS HIS LAST DELIVERY DONE (owner pay rule 11/2), checked against the end he said. Only a hard end binds. */
+  /* HIS END IS HIS LAST DELIVERY DONE (owner pay rule 11/2), checked against the end he said. Only a hard end binds.
+     WHERE IT IS MEASURED (day-recovery-1, 0124 end_measure): LAST_DELIVERY (the default: "till 4" and he goes home) at
+     his last stop's finish; BACK_AT_BARN with the drive back to the barn added. */
   const endMin = world.avail && world.avail.estimated_end ? hhmmToMinutes(world.avail.estimated_end, null) : null;
   const hardEnd = !!(world.avail && Number(world.avail.end_is_hard));
+  const atBarn = String((world.avail && world.avail.end_measure) || '').toUpperCase() === 'BACK_AT_BARN';
+  const measured = Number.isFinite(lastFinish) && atBarn ? Math.round(lastFinish + road.leg(cur, 0)) : lastFinish;
   const notes = [];
   const blocks = [];
-  if (Number.isFinite(endMin) && Number.isFinite(lastFinish) && lastFinish > endMin + 0.5) {
+  if (Number.isFinite(endMin) && Number.isFinite(measured) && measured > endMin + 0.5) {
     if (hardEnd) {
       /* OWNER HARD RULE 10/30: a driver's stated end is never exceeded; overflow means ask Bray. Measured at his LAST
-         DELIVERY DONE (the pay rule), never the barn return. A refusal, not a warning: no typed reason gets past it. */
-      blocks.push({ kind: 'PAST_DRIVER_END', stated_end: clock(endMin), needs_until: clock(lastFinish), needs_until_min: lastFinish,
-        what: 'Past ' + first(world.driver.display_name) + '\u2019s stated end ' + clock(endMin) + ': his last delivery would be done about ' +
-          clock(lastFinish) + '. Ask Bray, or ask ' + first(world.driver.display_name) + ' to extend.' });
+         DELIVERY DONE (the pay rule) unless he said he must be back at the barn by it. A refusal, not a warning: no typed
+         reason gets past it. */
+      blocks.push({ kind: 'PAST_DRIVER_END', stated_end: clock(endMin), needs_until: clock(measured), needs_until_min: measured,
+        end_measure: atBarn ? 'BACK_AT_BARN' : 'LAST_DELIVERY',
+        what: 'Past ' + first(world.driver.display_name) + '\u2019s stated end ' + clock(endMin) + ': ' +
+          (atBarn ? 'he would be back at the barn about ' : 'his last delivery would be done about ') +
+          clock(measured) + '. Ask Bray, or ask ' + first(world.driver.display_name) + ' to extend.' });
     } else {
-      notes.push(first(world.driver.display_name) + ' thought he would be done about ' + clock(endMin) + '; this makes it about ' + clock(lastFinish) + '.');
+      notes.push(first(world.driver.display_name) + ' thought he would be done about ' + clock(endMin) + '; this makes it about ' + clock(measured) + '.');
     }
   }
-  return { rows, warnings, blocks, notes, last_finish_min: lastFinish, last_finish: clock(lastFinish) };
+  return { rows, warnings, blocks, notes, last_finish_min: lastFinish, last_finish: clock(lastFinish),
+    end_measure: atBarn ? 'BACK_AT_BARN' : 'LAST_DELIVERY', end_check_min: measured };
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -689,7 +708,9 @@ export async function liveAddChoices(db, { date, nowMs = Date.now() }) {
        LEFT JOIN routes r ON r.driver_id = d.id AND r.route_date = ? AND r.status = 'APPROVED'
        LEFT JOIN driver_availability a ON a.driver_id = d.id AND a.delivery_date = ?
       WHERE d.active = 1 AND (r.id IS NOT NULL OR a.response = 'YES')
-      ORDER BY d.display_name`).bind(date, date).all().catch(() => ({ results: [] }));
+        /* A driver who is out for the day (day-recovery-1 DRIVER IS OUT) takes nothing more. */
+        AND NOT EXISTS (SELECT 1 FROM driver_outs x WHERE x.driver_id = d.id AND x.delivery_date = ?)
+      ORDER BY d.display_name`).bind(date, date, date).all().catch(() => ({ results: [] }));
   const sent = await db.prepare(`SELECT COUNT(*) AS n FROM routes WHERE route_date = ? AND status = 'APPROVED'`).bind(date).first()
     .catch(() => ({ n: 0 }));
   return {

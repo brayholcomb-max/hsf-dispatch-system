@@ -30,6 +30,7 @@
  * ONE EXPENSE LINE PER DAY, kept by HSF as well as by Bray's books: "10/10 - $278.93 (delivery labor), $20.00 (review
  * incentive), $10.00 (referral bonus)". Closing the day writes one row per category into `expenses` (source DAY_CLOSEOUT), so
  * HSF has its own record to compare with the books at year-end. */
+import { activeHolds } from './held-stops.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { dayMoney } from './day-money.mjs';
 import { driverHourlyCents, owedFrom } from './back-office.mjs';
@@ -580,6 +581,12 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
   for (const u of unaccounted) {
     checks.push({ kind: 'DELIVERY_UNACCOUNTED', blocking: true, step: 'customers', order_id: u.order_id,
       text: (u.customer_name || 'A customer') + ' was on a route and nobody recorded the delivery or called it off.' });
+  }
+  /* A DELIVERY HELD FOR A DRIVER (day-recovery-1) is still owed: the day does not close over it. Give it a driver, or say
+     why it no longer needs one (moved to another day, canceled). */
+  for (const h of await activeHolds(db, date).catch(() => [])) {
+    checks.push({ kind: 'HELD_STOP', blocking: true, step: 'customers', order_id: h.order_id,
+      text: (h.customer_name || 'A customer') + ' is still waiting for a driver. Give the delivery a driver, or move it to another day.' });
   }
   const deviations = await openDeviationsOn(db, date).catch(() => []);
   for (const dv of deviations) {

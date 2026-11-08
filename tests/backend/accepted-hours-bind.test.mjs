@@ -215,7 +215,8 @@ console.log('\n== a candidate who stated an end is asked only inside it (no grac
   avail(raw, cand, { response: 'MAYBE', soft_level: 'AVAILABLE', requested_start: '08:00', estimated_end: '11:00', end_basis: 'STATED' });
   const d = await staffingDecision(db, ENV, DATE, { syntheticRoad: true });
   const a = d.ask.find((x) => x.driver_id === cand) || (d.bench || []).find((x) => x.driver_id === cand);
-  ok('his what-if shift ends by 11:00 exactly (or he is not asked)', !a || !a.work || clock(a.work.ends_at) <= HM('11:00'),
+  /* day-recovery-1 (owner 11/8): "till 11" is his LAST DELIVERY done by 11, then he goes home (the drive back is not counted). */
+  ok('his what-if shift has his last delivery done by 11:00 exactly (or he is not asked)', !a || !a.work || clock(a.work.last_delivery_at || a.work.ends_at) <= HM('11:00'),
     a && a.work);
 }
 

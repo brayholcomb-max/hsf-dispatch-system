@@ -30,7 +30,7 @@
  * Copying the words or opening Messages is not asking; the owner saying he sent it is. */
 import { readAvailability, windowWords } from './availability-words.mjs';
 import { effectiveWindow } from './effective-window.mjs';
-import { newId, nowIso, audit } from './db.mjs';
+import { newId, nowIso, audit, auditStatement } from './db.mjs';
 
 export const STATES = Object.freeze(['NOT_ASKED', 'ASKED', 'CAN_DRIVE', 'CANNOT_DRIVE', 'MAYBE']);
 export const ANSWER_STATES = Object.freeze(['CAN_DRIVE', 'CANNOT_DRIVE', 'MAYBE']);
@@ -321,6 +321,26 @@ export async function recordAnswer(db, { date, driverId, state, window = null, t
 const first = (name) => String(name || '').trim().split(/\s+/)[0] || 'there';
 
 /* "Saturday 10/10": the weekday and the date a driver reads in a text. */
+/* WHERE HIS END IS MEASURED (day-recovery-1, 0124): LAST_DELIVERY (the default: his last delivery done by the end he said,
+   then he goes home) or BACK_AT_BARN. The one writer of driver_availability.end_measure; audited. A row with no answer
+   on file is refused (there is no end to measure). Returns { ok, end_measure, changed }. */
+export async function setEndMeasure(db, { date, driverId, measure, actor = 'operator' }) {
+  const m = String(measure || '').toUpperCase();
+  if (m !== 'LAST_DELIVERY' && m !== 'BACK_AT_BARN') throw new AvailabilityError('BAD_END_MEASURE', 'end_measure is LAST_DELIVERY or BACK_AT_BARN');
+  const row = await db.prepare(`SELECT id, end_measure FROM driver_availability WHERE delivery_date = ? AND driver_id = ?`)
+    .bind(date, driverId).first().catch(() => null);
+  if (!row) throw new AvailabilityError('NO_ANSWER', 'He has no answer on file for this day.');
+  const was = String(row.end_measure || '').toUpperCase() === 'BACK_AT_BARN' ? 'BACK_AT_BARN' : 'LAST_DELIVERY';
+  if (was === m) return { ok: true, end_measure: m, changed: false };
+  const ts = nowIso();
+  await db.batch([
+    db.prepare(`UPDATE driver_availability SET end_measure = ?, updated_at = ? WHERE id = ?`).bind(m === 'LAST_DELIVERY' ? null : m, ts, row.id),
+    auditStatement(db, { actorType: 'OPERATOR', actorId: actor, action: 'AVAILABILITY_END_MEASURE', entityType: 'driver', entityId: driverId,
+      before: { date, end_measure: was }, after: { date, end_measure: m } })
+  ]);
+  return { ok: true, end_measure: m, changed: true };
+}
+
 export function askDayWords(date) {
   const d = new Date(date + 'T12:00:00Z');
   if (isNaN(d.getTime())) return date;

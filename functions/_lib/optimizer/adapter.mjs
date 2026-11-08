@@ -592,6 +592,8 @@ export function buildOptInput({ orders, drivers, trucks, availability, standards
       availableStart: win.start_min !== null ? win.start_min : ASSUMED_DRIVER_START_MIN,
       availableEnd: win.end_min !== null ? win.end_min : ASSUMED_DRIVER_END_MIN,
       availableEndIsHard: win.end_is_hard,
+      /* day-recovery-1: a stated end is his LAST DELIVERY done unless he must be back at the barn by it. */
+      endMeasure: win.end_measure,
       maxPaidMinutes: null,
       /* Must be one of the engine's preference values; NORMAL is neutral. */
       preference: 'NORMAL',

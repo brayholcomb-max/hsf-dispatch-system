@@ -62,7 +62,10 @@ function day({ drop = [], ends = null, objective = OBJECTIVE.SERVE_ALL, seed, da
     drivers: ds.map((d) => ({ id: d.driverId, display_name: d.label.split(' (')[0], training_status: 'READY' })),
     trucks: ds.map((d, i) => ({ id: 'trk-' + i, driver_id: d.driverId, name: 'T' + i, capacity_evidence: 'OBSERVED', capacity_juniors: d.cap })),
     availability: ds.map((d) => ({ driver_id: d.driverId, response: 'YES', requested_start: d.start,
-      estimated_end: ends && d.end === '17:30' ? ends : d.end, end_basis: 'STATED' })),
+      estimated_end: ends && d.end === '17:30' ? ends : d.end, end_basis: 'STATED',
+      /* Sunday 11/1 as production had it: every stated end measured BACK AT THE BARN (day-recovery-1 made the last delivery
+         the default on 11/8; this fixture keeps the day it replays). */
+      end_measure: 'BACK_AT_BARN' })),
     matrix: matrix(), judgements: JUDGE, objective, ...extra });
 }
 const placedValue = (plan) => [...new Set(plan.assignments.flatMap((a) => a.stops.map((s) => s.order_id)))].reduce((n, id) => n + PAYS.get(id), 0);

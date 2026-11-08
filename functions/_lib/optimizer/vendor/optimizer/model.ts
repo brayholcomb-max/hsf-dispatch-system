@@ -84,6 +84,11 @@ export interface OptDriver {
   /* True only when the driver actually committed to that finish time. An
      estimated end is costed, not enforced — see schedule.ts. */
   availableEndIsHard?: boolean;
+  /** HSF day-recovery-1 (owner 2026-11-08): what his stated end measures. LAST_DELIVERY (the default, absent): "till 4"
+   *  means his last delivery is done by 4 and he goes home, so a hard end is checked against his last stop's finish.
+   *  BACK_AT_BARN: he must be back at the barn by it (the drive back and shutdown count). The business ceiling
+   *  (dayLatestReturnMin) is unchanged and still measured at the barn. */
+  endMeasure?: "LAST_DELIVERY" | "BACK_AT_BARN";
   /** Hard ceiling on paid minutes, from the driver's max desired hours. */
   maxPaidMinutes: number | null;
   preference: DriverPreference;

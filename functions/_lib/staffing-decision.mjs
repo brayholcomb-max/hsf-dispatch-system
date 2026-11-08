@@ -315,7 +315,8 @@ export function crewCoverage({ crew = [], work = {}, deferred = 0, requiredMore 
   const over = [];
   for (const c of crew) {
     const w = work && work[c.driver_id];
-    const e = w ? clockMin(w.ends_at) : null;
+    /* day-recovery-1: an end is measured at his last delivery unless he must be back at the barn by it. */
+    const e = w ? clockMin(c.end_measure === 'BACK_AT_BARN' ? w.ends_at : (w.last_delivery_at || w.ends_at)) : null;
     if (e === null) continue;
     if (workEnd === null || e > workEnd) workEnd = e;
     const o = Math.max(0, e - Number(c.end_min));
@@ -443,7 +444,10 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
       for (const a of (plan.assignments || [])) {
         if (!a || !a.driver_id || !(a.stops || []).length) continue;
         const paid = Number(a.paid_minutes);
+        /* His last delivery done (day-recovery-1): what a stated end measures unless he must be back at the barn by it. */
+        const lastDep = Math.max(...(a.stops || []).map((st) => Number(st.planned_departure_min)).filter(Number.isFinite));
         sum.work_by_driver[a.driver_id] = { starts_at: a.starts_at_barn || null, ends_at: a.finishes || null,
+          last_delivery_at: Number.isFinite(lastDep) ? twelveClock(lastDep) : null,
           paid_minutes: Number.isFinite(paid) ? Math.round(paid) : null,
           pay_cents: Number.isFinite(paid) && rate ? Math.round(paid / 60 * rate) : null,
           deliveries: (a.stops || []).length, reloads: a.reloads || 0 };
@@ -678,7 +682,8 @@ export async function staffingDecision(db, env, date, { syntheticRoad = false, d
     crew: confirmedDrivers.map((d) => {
       const row = yes.find((a) => a.driver_id === d.id) || {};
       const w = effectiveWindow(row);
-      return { driver_id: d.id, name: d.display_name, end_min: w && w.end_min !== undefined ? w.end_min : null };
+      return { driver_id: d.id, name: d.display_name, end_min: w && w.end_min !== undefined ? w.end_min : null,
+        end_measure: w ? w.end_measure : 'LAST_DELIVERY' };
     }),
     work: (base && base.work_by_driver) || {}, deferred: base ? base.deferred : 0,
     requiredMore: decision.state === 'REQUIRED' ? decision.required_more : null

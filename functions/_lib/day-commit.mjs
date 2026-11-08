@@ -42,6 +42,7 @@ import { operationalSnapshot } from './orders.mjs';
 import { paymentObligationFor, workKindFor } from './payment-obligation.mjs';
 import { customerAmountFor } from './price-truth.mjs';
 import { referralBlockers } from './referral-pins.mjs';
+import { activeHeldOrderIds } from './held-stops.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
@@ -141,7 +142,7 @@ export async function computeInputHash(db, date) {
     avail: quiet(db.prepare(
         /* ST1: end_is_hard and the accepted offer (its window) bind the planner, so they are input. */
         `SELECT a.driver_id, a.response, a.requested_start, a.estimated_end, a.end_is_hard, a.commit_offer_id, a.end_basis,
-                a.second_start, a.second_end,
+                a.second_start, a.second_end, a.end_measure,
                 (SELECT o.window_start || '-' || o.window_end FROM driver_outreach o
                   WHERE o.id = a.commit_offer_id) AS accepted_window
            FROM driver_availability a WHERE a.delivery_date = ? ORDER BY a.driver_id`
@@ -263,7 +264,9 @@ export async function computeInputHash(db, date) {
       (String(a.end_basis || '') === 'STATED' && a.estimated_end ? '|stated' : '') +
       (a.commit_offer_id ? '|offer:' + a.commit_offer_id + '@' + (a.accepted_window || '') : '') +
       /* A second window plans a second part of the day (0107): present only when there is one. */
-      (a.second_start ? '|second:' + a.second_start + '-' + (a.second_end || '') : '');
+      (a.second_start ? '|second:' + a.second_start + '-' + (a.second_end || '') : '') +
+      /* day-recovery-1: an end measured BACK AT THE BARN plans differently; the default (last delivery) hashes as before. */
+      (String(a.end_measure || '').toUpperCase() === 'BACK_AT_BARN' ? '|barn-end' : '');
     parts.push('a:' + a.driver_id + '|' + (a.response || '') + '|' +
       (a.requested_start || '') + '|' + (a.estimated_end || '') + binds);
   }
@@ -481,6 +484,11 @@ export async function eligibleOrderIds(db, date) {
       for (const r of [...tomb, ...kept]) movedOff.add(r.order_id);
     }
   }
+  /* AND EXCEPT A DELIVERY HELD FOR A DRIVER (day-recovery-1, Hinkle on Sunday 11/8). A held stop is still owed today and is
+     shown first on TODAY as "Needs a driver" (held-stops.mjs); it blocks the close-out, not the rest of the day's approval.
+     A plan that DOES carry it is fine too: that is how it gets a driver. */
+  const held = await activeHeldOrderIds(db, date).catch(() => new Set());
+  for (const id of held) movedOff.add(id);
   const stillPromised = live.filter((r) => !movedOff.has(r.id));
   live.length = 0; live.push(...stillPromised);
   live.sort((a, b) => String(a.id).localeCompare(String(b.id)));
@@ -507,7 +515,10 @@ export async function closedAtDoorOn(db, date) {
       WHERE r.route_date = ? AND r.status != 'CANCELED' AND ${closedAtDoorSql('s')}`
   ).bind(date).all().catch(() => ({ results: [] }));
   const byOrder = new Map();
-  for (const r of results) byOrder.set(String(r.order_id), r);
+  /* A STOP CLOSED BECAUSE ITS DRIVER WAS OUT (day-recovery-1, door_outcome DRIVER_OUT) is kept as it is, like any closed
+     stop, but its ORDER is still a delivery to make today (moved to another driver, or held for one): it is not taken out
+     of the plans that carry it. */
+  for (const r of results) if (String(r.door_outcome || '').toUpperCase() !== 'DRIVER_OUT') byOrder.set(String(r.order_id), r);
   return { byOrder, stopIds: new Set(results.map((r) => r.stop_id)) };
 }
 
@@ -1405,6 +1416,8 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
       const absentHere = !stopsHere.some((s) => s.order_id === orderId);
       {
         for (const elsewhere of existingStops.filter((s) => s.order_id === orderId && s.route_id !== routeId &&
+            /* A closed stop stays where it is (live-dispatch-1; a DRIVER_OUT stop of an order now on this route). */
+            !closedDay.stopIds.has(s.id) &&
             (!splitPart || portionOf(s.visit_key) === portionOf(visitKey)) &&
             ((absentHere && !splitPart) || String(s.status || '').toUpperCase() === 'PENDING'))) {
           if (movedAway.has(elsewhere.id)) continue;

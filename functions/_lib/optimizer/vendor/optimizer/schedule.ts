@@ -368,9 +368,15 @@ function feasibleOnBestMorning(entry: ActiveDriver, input: OptInput): boolean {
     }
   }
   let end: number;
+  const lastDone = t;
   if (driver.returnToBarnRequired) end = t + input.matrix.minutes(cursor, home.pointIndex, t) + a.barnShutdownMinutes;
   else end = t + a.noReturnWrapUpMinutes;
   if (!Number.isFinite(end)) return true;
+  /* day-recovery-1: a stated end measured at his LAST DELIVERY (the default) is checked there; the business ceiling at
+     the barn as always. */
+  if (driver.availableEndIsHard && driver.endMeasure !== "BACK_AT_BARN") {
+    return !(lastDone > driver.availableEnd + 1e-6 + eps) && !(end > a.dayLatestReturnMin + 1e-6 + eps);
+  }
   const hardEnd = driver.availableEndIsHard
     ? Math.min(driver.availableEnd, a.dayLatestReturnMin)
     : a.dayLatestReturnMin;
@@ -832,6 +838,8 @@ function runDriver(
   // --- getting home (or not) -------------------------------------------------
   const returnToBarn = driver.returnToBarnRequired;
   let end: number;
+  /* His last delivery done: what a stated end measures unless he must be back at the barn by it (day-recovery-1). */
+  const lastDeliveryDone = t;
 
   if (returnToBarn) {
     const legMinutes = input.matrix.minutes(cursor, home.pointIndex, t);
@@ -863,14 +871,25 @@ function runDriver(
      (`dayLatestReturnMin`) is always hard — nobody is delivering firewood at
      midnight — but a soft end is costed rather than refused, so the optimizer
      still prefers to finish on time without pretending it must. */
-  const hardEnd = driver.availableEndIsHard
+  /* WHERE A STATED END IS MEASURED (day-recovery-1, owner 2026-11-08: "till 4" means his last delivery is done by 4 and
+     he goes home). LAST_DELIVERY (the default): his own hard end against his last stop's finish, the business ceiling
+     against his return as always. BACK_AT_BARN: both against his return, as before. */
+  const atLastDelivery = !!driver.availableEndIsHard && driver.endMeasure !== "BACK_AT_BARN";
+  if (atLastDelivery && lastDeliveryDone > driver.availableEnd + 1e-6) {
+    violations.push({
+      kind: "DRIVER_END",
+      driverIndex: d,
+      detail: `${driver.driverName} said his last delivery is done by ${fmtMin(driver.availableEnd)}, and this route has him delivering until ${fmtMin(lastDeliveryDone)}.`,
+    });
+  }
+  const hardEnd = driver.availableEndIsHard && !atLastDelivery
     ? Math.min(driver.availableEnd, a.dayLatestReturnMin)
     : a.dayLatestReturnMin;
   if (end > hardEnd + 1e-6) {
     violations.push({
       kind: "DRIVER_END",
       driverIndex: d,
-      detail: driver.availableEndIsHard
+      detail: driver.availableEndIsHard && !atLastDelivery
         ? `${driver.driverName} said he has to finish by ${fmtMin(driver.availableEnd)}, and this route runs to ${fmtMin(end)}.`
         : `${driver.driverName} would not be finished until ${fmtMin(end)}, past ${fmtMin(hardEnd)}.`,
     });

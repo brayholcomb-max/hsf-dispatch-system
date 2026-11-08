@@ -18,7 +18,7 @@ import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import { availabilityMessage, alternateWindowMessage } from '../../_lib/recommend.mjs';
-import { canonicalOf, stateOfRow, windowOfRow, auditFor, savedAsWords, SOURCES, STORED } from '../../_lib/availability-state.mjs';
+import { canonicalOf, stateOfRow, windowOfRow, auditFor, savedAsWords, SOURCES, STORED, setEndMeasure } from '../../_lib/availability-state.mjs';
 
 import { repairInBackground } from '../../_lib/route-repair-auto.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
@@ -54,7 +54,7 @@ export const onRequestGet = handler(async (context) => {
                the same reason: it is the difference between "could work" and "not sure", and it
                was equally invisible. (No backticks in this comment: it is inside a template
                literal, and one would end the SQL string.) */
-            a.end_is_hard, a.soft_level, a.end_basis, a.commit_offer_id,
+            a.end_is_hard, a.soft_level, a.end_basis, a.commit_offer_id, a.end_measure,
             a.asked_at AS audit_asked_at, a.response_text, a.response_source, a.override, a.override_reason,
             a.alt_start, a.alt_end, a.alt_status
        FROM drivers d
@@ -507,6 +507,15 @@ export const onRequestPost = handler(async (context) => {
      any plan already on a screen. Endpoint code advancing the counter in a
      second call was the model that left eight writer classes uncovered. */
 
+  /* WHERE HIS END IS MEASURED (day-recovery-1): "till 4 and he goes home" (LAST_DELIVERY, the default) or "back at the
+     barn by 4" (BACK_AT_BARN). Only when the request says which; otherwise what is on file stands. */
+  let endMeasure;
+  if (body.end_measure !== undefined && body.end_measure !== null && body.end_measure !== '' && response === 'YES') {
+    try {
+      endMeasure = (await setEndMeasure(db, { date, driverId, measure: body.end_measure,
+        actor: (actor && actor.identity) || 'operator' })).end_measure;
+    } catch (e) { return badRequest(String((e && e.message) || e)); }
+  }
   await audit(db, { actorType: 'OPERATOR', actorId: (actor && actor.identity) || 'operator', action: 'AVAILABILITY_' + response,
     entityType: 'availability', entityId: driverId, after: { date, response } });
 
@@ -523,6 +532,7 @@ export const onRequestPost = handler(async (context) => {
   refreshStaffingInBackground(context, db, { coalesce: 3, include: [date], only: date });
 
   return ok({ driver_id: driverId, delivery_date: date, response, ...(saved || {}),
+    ...(endMeasure ? { end_measure: endMeasure } : {}),
     must_be_done_by: mustBeDoneBy === undefined ? undefined : mustBeDoneBy,
     says: mustBeDoneBy
       ? 'Recorded. The planner will not build a day that finishes after ' +

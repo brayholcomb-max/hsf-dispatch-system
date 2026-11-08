@@ -82,11 +82,27 @@ export function effectiveWindow(row, offer = null) {
   return {
     start: hhmm(startMin), end: hhmm(endMin), start_min: startMin, end_min: endMin,
     end_is_hard: !!bind, basis, tolerance_min: bind ? bind.tol : 0,
+    /* WHERE HIS END IS MEASURED (day-recovery-1, owner 2026-11-08): LAST_DELIVERY unless he must be back at the barn. */
+    end_measure: endMeasureOf(r),
     availability: { kind: (ticked || stated) ? 'HARD' : (ownStart !== null || ownEnd !== null ? 'SOFT' : 'NONE'),
       start: r.requested_start || null, end: r.estimated_end || null, ticked, stated },
     accepted_work: off && (accStart !== null || accEnd !== null) ? { start: hhmm(accStart), end: hhmm(accEnd) } : null,
     flags
   };
+}
+
+/* WHAT A DRIVER'S STATED END MEASURES (day-recovery-1, owner Sunday 2026-11-08, Warrick F's breakdown: "till 4" means his last
+   delivery is done by 4 and he goes home; the app counted the drive back to the barn and refused a stop that fit).
+     LAST_DELIVERY  his last delivery done by the end he said, then he goes home (the default: NULL reads as this, and it
+                    is also where his pay stops, owner pay rule 11/2);
+     BACK_AT_BARN   he has to be back at the barn by it (the drive back and shutdown count).
+   driver_availability.end_measure (0124). Never confuse with end_basis (who stated the end). */
+export const END_MEASURES = Object.freeze(['LAST_DELIVERY', 'BACK_AT_BARN']);
+export function endMeasureOf(row) {
+  return String((row && row.end_measure) || '').toUpperCase() === 'BACK_AT_BARN' ? 'BACK_AT_BARN' : 'LAST_DELIVERY';
+}
+export function endMeasureWords(measure) {
+  return measure === 'BACK_AT_BARN' ? 'back at the barn by then' : 'last delivery done by then, then he goes home';
 }
 
 /* The words for a flag, so every screen says the same thing and none of them "fixes" the time. */

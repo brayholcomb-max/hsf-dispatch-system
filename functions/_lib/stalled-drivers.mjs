@@ -52,7 +52,7 @@ export async function routeProgress(db, { date, nowMs = Date.now() }) {
                  JOIN orders o ON o.id = s.order_id
                 WHERE s.route_id = r.id AND e.event_type = 'COMPLETE' ORDER BY ${ts('e')} DESC LIMIT 1) AS done_name,
               (SELECT MAX(COALESCE(s.door_outcome_at, s.canceled_at)) FROM route_stops s
-                WHERE s.route_id = r.id AND s.status = 'CANCELED' AND s.door_outcome IS NOT NULL AND s.door_outcome != 'MOVED') AS closed_at,
+                WHERE s.route_id = r.id AND s.status = 'CANCELED' AND s.door_outcome IS NOT NULL AND s.door_outcome NOT IN ('MOVED', 'DRIVER_OUT')) AS closed_at,
               (SELECT MAX(${ts('e')}) FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
                 WHERE s.route_id = r.id AND s.status = 'PENDING' AND e.event_type IN ${MOVE_EVENTS}) AS moved_at,
               (SELECT MAX(le.created_at) FROM route_load_events le WHERE le.route_id = r.id) AS barn_at

@@ -4484,3 +4484,31 @@ a.btn-text { display: inline-flex; align-items: center; }
   background: #fff; color: var(--ds-ink); font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; cursor: pointer; }
 .trip-pick--on { background: var(--ds-ink); border-color: var(--ds-ink); color: #fff; }
 /* END TRIP CHARGE */
+
+/* day-recovery-1: TODAY's "Needs a driver", the update texts, A DRIVER IS OUT, a truck size. Phone first; rem only (large text). */
+.rcv-held { border: 0.1875rem solid var(--warn, #b45309); }
+.rcv-title { margin: 0 0 0.5rem; font-size: 1.15rem; }
+.rcv-row { display: grid; gap: 0.45rem; padding: 0.6rem 0; border-top: 0.0625rem solid var(--line, #ddd); }
+.rcv-row:first-of-type { border-top: 0; }
+.rcv-line { margin: 0; display: grid; gap: 0.15rem; }
+.rcv-sub { display: block; font-size: 0.95rem; opacity: 0.85; }
+.rcv-main { font-weight: 700; min-height: 2.9rem; }
+.rcv-pair { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.rcv-text { margin: 0; padding: 0.6rem 0.75rem; border-radius: 0.6rem; background: var(--bg, #f6f6f4); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rcv-tools { display: grid; gap: 0.5rem; }
+.rcv-whys { display: grid; gap: 0.4rem; margin: 0.4rem 0 0.9rem; }
+.rcv-why { display: flex; gap: 0.6rem; align-items: center; min-height: 2.75rem; font-size: 1rem; }
+.rcv-stop { margin: 0 0 1rem; padding: 0 0 0.8rem; border-bottom: 0.0625rem solid var(--line, #ddd); }
+.rcv-cands { display: grid; gap: 0.45rem; margin-top: 0.5rem; }
+.rcv-cand { display: grid; gap: 0.15rem; text-align: left; width: 100%; min-height: 3rem; padding: 0.6rem 0.8rem;
+  border: 0.125rem solid var(--line, #ccc); border-radius: 0.6rem; background: var(--card, #fff); color: inherit; font: inherit; cursor: pointer; }
+.rcv-cand--on { border-color: currentColor; border-width: 0.1875rem; font-weight: 700; }
+.rcv-cand--on .rcv-sub { font-weight: 400; }
+.rcv-cand--past .rcv-sub { text-decoration: underline; }
+.rcv-effect { margin: 0 0 0.8rem; }
+.rcv-h { font-size: 1.1rem; }
+.rcv-measure .btn { margin-left: 0.25rem; }
+.rcv-preview-texts { margin: 0.6rem 0; }
+.rcv-preview-texts ul { padding-left: 1.2rem; display: grid; gap: 0.5rem; }
+.avl-barn { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0 0 0.625rem; font-size: 0.95rem; }
+.avl-barn input { margin-top: 0.2rem; width: 1.25rem; height: 1.25rem; flex: none; }

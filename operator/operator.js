@@ -7478,6 +7478,8 @@
         '<h1 class="pg-title">Today</h1>' +
         /* THE FEW THINGS THAT CANNOT WAIT (OCP1), drawn as problem banners above the paths. */
         '<div id="urgentBody"></div>' +
+        /* DAY RECOVERY (day-recovery-1): a delivery that needs a driver FIRST, the update texts, a driver out, a truck size. */
+        '<div id="dayRecoveryBody"></div>' +
         /* ADD TO A DRIVER NOW (live-dispatch-1): on a day already out, the way to put a same-day order on a phone. */
         '<div id="liveAddBody"></div>' +
         '<div id="todayBlocks" class="paths"><p class="empty">Loading…</p></div>' +
@@ -7541,6 +7543,7 @@
       loadTodayOwed();
       loadTodayReorders();
       loadTodayLiveAdd();
+      loadTodayRecovery();
     }, 0); };
     todayP.then(afterToday, afterToday);
     var paintTodayAnswer = function (d) {
@@ -10289,6 +10292,236 @@
         '<button type="button" class="btn ' + (n ? 'la-today-btn' : 'btn--quiet btn--sm') + '" data-act="live-add" data-date="' + esc(today) + '">' +
           (n ? 'ADD TO A DRIVER NOW' : 'Add an order to a driver now') + '</button></section>';
     }).catch(function () { /* TODAY stands without it */ });
+  }
+  /* DAY RECOVERY (day-recovery-1, owner Sunday 2026-11-08: "the app needs to be better for the stuff we typically do, I
+     cant emphasis this anymore!!!"). Warrick F's truck broke down at 8:15 AM with three stops; moving them took ten API calls.
+     On TODAY, on a sent day, one place for the things a live day needs:
+       NEEDS A DRIVER  a delivery held for a driver, first, with CHOOSE A DRIVER (Add to a driver now, order chosen);
+       TEXTS TO SEND   the customer updates DRIVER IS OUT drafted, in the owner's words, never sent by HSF;
+       A DRIVER IS OUT one tap on the driver: his stops still to do, the best drivers for each (spares who said yes
+                       included), what each choice does to that driver's day and to what his customers were told, Hold,
+                       then one send that moves them all and nobody else;
+       FIX A TRUCK SIZE "holds about N Juniors (driver said)": the planning number only, nothing else on the truck.
+     The server does every check (functions/_lib/driver-out.mjs); this only shows them. */
+  var RCV_REASONS = [['BREAKDOWN', 'Truck broke down'], ['SICK', 'Sick or hurt'], ['OTHER', 'Can’t finish the day']];
+  var RCV_SAID = [['DRIVER', 'The driver said'], ['OWNER', 'I know it'], ['LOADED', 'Seen at the barn']];
+  function rcvWords(pkg) { var p = String(pkg || '').toLowerCase(); return p ? p.charAt(0).toUpperCase() + p.slice(1) : ''; }
+  function loadTodayRecovery() {
+    var box = el('dayRecoveryBody');
+    if (!box) return;
+    var today = HSFBusinessDate.today();
+    api('/operator/day-recovery?date=' + today).then(function (d) {
+      box = el('dayRecoveryBody');
+      if (!box || state.screen !== 'today') return;
+      state.recovery = d;
+      box.innerHTML = recoveryTodayHtml(d);
+    }).catch(function () { /* TODAY stands without it */ });
+  }
+  function recoveryTodayHtml(d) {
+    var html = '';
+    var holds = (d && d.holds) || [];
+    if (holds.length) {
+      html += '<section class="card rcv-held" data-rcv-held="' + holds.length + '">' +
+        '<h2 class="rcv-title">Needs a driver</h2>' +
+        holds.map(function (h) {
+          var bits = [rcvWords(h.package), h.from_driver_name ? 'was on ' + liveAddFirst(h.from_driver_name) + '’s route' : null, h.reason];
+          return '<div class="rcv-row" data-rcv-hold="' + esc(h.order_id) + '">' +
+            '<p class="rcv-line"><strong>' + esc(h.customer_name || 'A customer') + '</strong>' +
+            '<span class="rcv-sub">' + esc(bits.filter(Boolean).join(' · ')) + '</span></p>' +
+            '<button type="button" class="btn rcv-main" data-act="live-add" data-order="' + esc(h.order_id) + '" data-date="' + esc(d.delivery_date) + '">CHOOSE A DRIVER</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="rcv-release" data-id="' + esc(h.order_id) + '">Not today after all</button>' +
+          '</div>';
+        }).join('') + '</section>';
+    }
+    var texts = (d && d.texts) || [];
+    if (texts.length) {
+      html += '<section class="card rcv-texts" data-rcv-texts="' + texts.length + '">' +
+        '<h2 class="rcv-title">' + (texts.length === 1 ? '1 customer text to send' : texts.length + ' customer texts to send') + '</h2>' +
+        '<p class="rcv-sub">Written for you after the change. HSF does not send them.</p>' +
+        texts.map(function (t) {
+          return '<div class="rcv-row" data-rcv-text="' + esc(t.id) + '">' +
+            '<p class="rcv-line"><strong>' + esc(t.customer_name || 'Customer') + '</strong></p>' +
+            (t.body ? '<p class="rcv-text" data-rcv-body="' + esc(t.id) + '">' + esc(t.body) + '</p>'
+              : '<p class="rcv-sub">' + esc(t.blocked_reason || 'No draft.') + '</p>') +
+            (t.body ? '<button type="button" class="btn rcv-main" data-act="rcv-text-open" data-id="' + esc(t.id) + '">TEXT ' +
+                esc(String(t.customer_name || 'them').split(/\s+/)[0].toUpperCase()) + '</button>' : '') +
+            '<div class="rcv-pair"><button type="button" class="btn btn--quiet btn--sm" data-act="rcv-text-sent" data-id="' + esc(t.id) + '">I sent it</button>' +
+            '<button type="button" class="btn btn--quiet btn--sm" data-act="rcv-text-skip" data-id="' + esc(t.id) + '">Skip</button></div>' +
+          '</div>';
+        }).join('') + '</section>';
+    }
+    if (d && d.sent && d.today) {
+      html += '<section class="card rcv-tools" data-rcv-tools="1"><p class="rcv-line"><strong>Something changed today?</strong></p>' +
+        '<button type="button" class="btn" data-act="rcv-out">A DRIVER IS OUT</button>' +
+        '<button type="button" class="btn btn--quiet btn--sm" data-act="rcv-truck">Fix a truck size</button></section>';
+    }
+    return html;
+  }
+
+  /* A DRIVER IS OUT, step 1 of 2: who, and why. */
+  function openDriverOut() {
+    var d = state.recovery || {};
+    var date = d.delivery_date || HSFBusinessDate.today();
+    var out = (d.drivers || []).filter(function (x) { return x.has_route && x.stops_left > 0 && !x.out; });
+    state.driverOut = { date: date, driver_id: null, reason: 'BREAKDOWN', choices: {}, preview: null, override: '' };
+    var rows = out.map(function (x) {
+      return '<button type="button" class="la-pick" data-act="rcv-out-driver" data-id="' + esc(x.driver_id) + '">' +
+        '<strong>' + esc(x.name) + '</strong><span class="la-pick-sub">' + esc(x.stops_left === 1 ? '1 stop left' : x.stops_left + ' stops left') + '</span></button>';
+    }).join('');
+    var why = RCV_REASONS.map(function (r, i) {
+      return '<label class="rcv-why"><input type="radio" name="rcvWhy" value="' + r[0] + '"' + (i === 0 ? ' checked' : '') + '><span>' + esc(r[1]) + '</span></label>';
+    }).join('');
+    return openSheet({ title: 'A driver is out', subtitle: 'Step 1 of 2: who?', okLabel: null, cancelLabel: 'Close', staticActions: true,
+      body: '<div class="rcv-whys" data-rcv-step="who">' + why + '</div>' +
+        '<div class="la-list">' + (rows || '<p class="empty">Nobody has stops left today.</p>') + '</div>' });
+  }
+  /* Step 2 of 2: his stops, a driver (or Hold) for each, and what that does to everybody. */
+  function driverOutPreview() {
+    var o = state.driverOut;
+    return api('/operator/day-recovery', { method: 'POST', body: { action: 'DRIVER_OUT', date: o.date, driver_id: o.driver_id,
+      choices: o.choices, reason: o.reason } })
+      .then(function (p) {
+        o.preview = p;
+        (p.stops || []).forEach(function (s) { if (!o.choices[s.order_id]) o.choices[s.order_id] = s.choice; });
+        var sheet = el('opSheet');
+        if (sheet && sheet.querySelector('[data-rcv-step="moves"]')) { el('sheetBody').innerHTML = driverOutHtml(p); syncDriverOutOk(); return; }
+        openSheet({ title: liveAddFirst(p.driver.name) + ' is out', subtitle: 'Step 2 of 2: a driver for each stop, then send',
+          okLabel: 'MOVE THEM', body: driverOutHtml(p), onSave: function () { return driverOutSend(); } });
+        syncDriverOutOk();
+      })
+      .catch(function (e) { toast((e && e.message) || 'That could not be worked out.'); });
+  }
+  function driverOutHtml(p) {
+    var o = state.driverOut;
+    var stops = (p.stops || []).map(function (s) {
+      var picked = o.choices[s.order_id] || s.choice;
+      var cands = (s.candidates || []).map(function (c) {
+        var on = picked === c.driver_id;
+        return '<button type="button" class="rcv-cand' + (on ? ' rcv-cand--on' : '') + (c.past_end ? ' rcv-cand--past' : '') + '" data-act="rcv-pick"' +
+          ' data-order="' + esc(s.order_id) + '" data-id="' + esc(c.driver_id) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' +
+          '<strong>' + esc(c.name) + (s.suggested === c.driver_id ? ' <em>(suggested)</em>' : '') + '</strong>' +
+          '<span class="rcv-sub">' + esc(c.says) + '</span></button>';
+      }).join('');
+      var hold = picked === 'HOLD';
+      return '<div class="rcv-stop" data-rcv-stop="' + esc(s.order_id) + '">' +
+        '<p class="rcv-line"><strong>' + esc(s.customer_name || 'Customer') + '</strong>' +
+        '<span class="rcv-sub">' + esc([s.items, s.promise ? 'told ' + s.promise.text : null, s.was_arrive ? 'was about ' + s.was_arrive : null,
+          s.worked ? 'he had set off for it' : null].filter(Boolean).join(' · ')) + '</span></p>' +
+        '<div class="rcv-cands">' + cands +
+          '<button type="button" class="rcv-cand' + (hold ? ' rcv-cand--on' : '') + '" data-act="rcv-pick" data-order="' + esc(s.order_id) + '" data-id="HOLD"' +
+            ' aria-pressed="' + (hold ? 'true' : 'false') + '"><strong>Hold (no driver yet)</strong><span class="rcv-sub">Waits at the top of TODAY</span></button>' +
+        '</div></div>';
+    }).join('');
+    var effects = (p.effects || []).map(function (e) {
+      var rows = (e.stops || []).map(function (r) {
+        var told = r.told ? (r.keeps_told === false ? 'told ' + r.told.start + ' to ' + r.told.end + ': NOW LATER' : 'inside what they were told') : '';
+        return (r.barn_before ? '<li class="la-barn">Barn trip: load ' + esc(String(r.load_index)) + '</li>' : '') +
+          '<li class="la-stop' + (r.is_new ? ' la-stop--new' : '') + (r.keeps_told === false || r.verdict === 'LATE' ? ' la-stop--late' : '') + '">' +
+          '<span class="la-stop-name">' + (r.is_new ? '<strong>NEW</strong> ' : '') + esc(r.customer_name || 'Customer') + '</span>' +
+          '<span class="la-stop-eta">about ' + esc(r.arrive || '?') + (r.was_arrive && r.was_arrive !== r.arrive ? ' (was ' + esc(r.was_arrive) + ')' : '') + '</span>' +
+          (told ? '<span class="la-stop-promise"><b>' + esc(told) + '</b></span>' : '') + '</li>';
+      }).join('');
+      return '<div class="rcv-effect" data-rcv-effect="' + esc(e.driver_id) + '">' +
+        '<p class="la-label">' + esc(e.name) + (e.joins_crew ? ' (starts his day: put back in the crew)' : '') + '</p>' +
+        '<ol class="la-stops">' + rows + '</ol>' +
+        '<p class="sub">Last delivery done about <strong>' + esc(e.last_finish || '?') + '</strong>' +
+          (e.stated_end ? '. He said ' + esc(e.stated_end) + (e.stated_end_is_hard ? ' at the latest' : ' or so') : '') +
+          (e.added_minutes ? '. Adds about ' + e.added_minutes + ' min' : '') + '.</p>' +
+        (e.stated_end_is_hard ? '<p class="rcv-sub rcv-measure">His end is ' + (e.end_measure === 'BACK_AT_BARN' ? 'back at the barn by then' : 'his last delivery, then he goes home') +
+          ' <button type="button" class="btn btn--quiet btn--sm" data-act="rcv-measure" data-id="' + esc(e.driver_id) + '" data-to="' +
+          (e.end_measure === 'BACK_AT_BARN' ? 'LAST_DELIVERY' : 'BACK_AT_BARN') + '">' +
+          (e.end_measure === 'BACK_AT_BARN' ? 'He goes home after his last stop' : 'He has to be back at the barn') + '</button></p>' : '') +
+        (e.blocked ? '<div class="la-warn la-block" data-rcv-blocked="' + esc(e.driver_id) + '"><p class="la-label">Not sent: ' + esc(e.blocked.what) + '</p>' +
+          '<label class="field"><span>He agreed to work until</span><input type="time" data-rcv-newend="' + esc(e.driver_id) + '" value="' + esc(laEndValue(e.blocked.needs_until_min)) + '"></label>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="rcv-extend" data-id="' + esc(e.driver_id) + '">HE AGREED: SAVE HIS NEW END</button></div>' : '') +
+        '</div>';
+    }).join('');
+    var warns = (p.warnings || []).map(function (w) { return '<li data-rcv-warn="' + esc(w.kind) + '">' + esc(w.what) + '</li>'; }).join('');
+    var texts = (p.texts || []).map(function (t) {
+      return '<li><strong>' + esc(t.customer_name || 'Customer') + ':</strong> ' + esc(t.body || t.blocked_reason || '') + '</li>';
+    }).join('');
+    return '<div data-rcv-step="moves">' + stops +
+      (effects ? '<p class="la-label rcv-h">What changes</p>' + effects : '') +
+      (p.held && p.held.length ? '<p class="sub" data-rcv-held-n="' + p.held.length + '">' + (p.held.length === 1 ? '1 stop waits' : p.held.length + ' stops wait') +
+        ' for a driver at the top of TODAY. The day can still be approved; it cannot be closed out until they have one.</p>' : '') +
+      (warns ? '<div class="la-warn" data-rcv-warnings="' + p.warnings.length + '"><p class="la-label">This breaks:</p><ul>' + warns + '</ul>' +
+          '<label class="field"><span>Why is it OK to send anyway? (needed)</span>' +
+          '<textarea id="rcvReason" rows="2" placeholder="For example: Conrad said yes by phone">' + esc(o.override || '') + '</textarea></label></div>' : '') +
+      (texts ? '<details class="rcv-preview-texts"><summary>' + p.texts.length + ' customer ' + (p.texts.length === 1 ? 'text' : 'texts') + ' will be ready for you to send</summary><ul>' + texts + '</ul></details>' : '') +
+      '<p class="sub">Nobody else’s route changes.</p></div>';
+  }
+  function syncDriverOutOk() {
+    var sheet = el('opSheet');
+    var okb = sheet && sheet.querySelector('[data-sheet-ok]');
+    var r = el('rcvReason');
+    if (r) r.addEventListener('input', function () { state.driverOut.override = r.value; });
+    var p = state.driverOut && state.driverOut.preview;
+    if (okb && p) {
+      var moving = (p.stops || []).filter(function (s) { return state.driverOut.choices[s.order_id] !== 'HOLD'; }).length;
+      okb.disabled = !!p.blocked;
+      okb.textContent = p.blocked ? 'PAST A DRIVER’S END: ASK FIRST'
+        : (p.needs_reason ? 'SEND ANYWAY' : (moving ? 'MOVE ' + (moving === 1 ? '1 STOP' : moving + ' STOPS') + (p.held.length ? ', HOLD ' + p.held.length : '') : 'HOLD ' + p.held.length));
+    }
+  }
+  function driverOutSend() {
+    var o = state.driverOut, p = o.preview;
+    if (!p) return Promise.reject(new Error('Nothing to send yet.'));
+    var reason = ((el('rcvReason') && el('rcvReason').value) || o.override || '').trim();
+    if (p.needs_reason && reason.length < 8) return Promise.reject(new Error('Say why it is OK to send it anyway.'));
+    return api('/operator/day-recovery', { method: 'POST', body: { action: 'DRIVER_OUT', date: o.date, driver_id: o.driver_id, choices: o.choices,
+      reason: o.reason, versions: p.versions, override_reason: reason || undefined, send: true } })
+      .then(function (r) {
+        toast(r.says || 'Moved.');
+        state.driverOut = null;
+        if (state.screen === 'today') renderToday({ quiet: true });
+      }, function (e) {
+        var code = e && e.payload && e.payload.error && e.payload.error.code;
+        var fresh = e && e.payload && e.payload.error && e.payload.error.preview;
+        if ((code === 'ROUTE_CHANGED' || code === 'PAST_DRIVER_END' || code === 'NEEDS_REASON') && fresh) {
+          o.preview = fresh; el('sheetBody').innerHTML = driverOutHtml(fresh); syncDriverOutOk();
+        }
+        throw e;
+      });
+  }
+
+  /* FIX A TRUCK SIZE: who, then the number. Only the planning number changes. */
+  function openTruckSize(driverId) {
+    var d = state.recovery || {};
+    var date = d.delivery_date || HSFBusinessDate.today();
+    if (!driverId) {
+      var rows = (d.drivers || []).filter(function (x) { return !x.out; }).map(function (x) {
+        return '<button type="button" class="la-pick" data-act="rcv-truck-driver" data-id="' + esc(x.driver_id) + '"><strong>' + esc(x.name) + '</strong></button>';
+      }).join('');
+      return openSheet({ title: 'Fix a truck size', subtitle: 'Whose truck?', okLabel: null, cancelLabel: 'Close', staticActions: true,
+        body: '<div class="la-list">' + (rows || '<p class="empty">Nobody is driving today.</p>') + '</div>' });
+    }
+    var who = (d.drivers || []).filter(function (x) { return x.driver_id === driverId; })[0] || {};
+    var said = RCV_SAID.map(function (r, i) {
+      return '<label class="rcv-why"><input type="radio" name="rcvSaid" value="' + r[0] + '"' + (i === 0 ? ' checked' : '') + '><span>' + esc(r[1]) + '</span></label>';
+    }).join('');
+    return openSheet({ title: liveAddFirst(who.name) + '’s truck', subtitle: 'How many Juniors does it really hold?', okLabel: 'SAVE THE SIZE',
+      body: '<div data-rcv-step="truck"><label class="field"><span>Holds about (Juniors)</span>' +
+          '<input type="number" id="rcvJuniors" inputmode="decimal" min="0.25" max="8" step="0.25" placeholder="2"></label>' +
+          '<div class="rcv-whys">' + said + '</div>' +
+          '<label class="field"><span>What was said (optional)</span><input type="text" id="rcvTruckNote" placeholder="Conrad: the Colorado took 2 stacked"></label>' +
+          '<p class="sub">Only the size HSF plans with changes. Year, make, model and VIN stay as they are.</p></div>',
+      onSave: function () {
+        var n = Number((el('rcvJuniors') || {}).value);
+        if (!(n > 0)) return Promise.reject(new Error('Say how many Juniors it holds, like 2 or 1.5.'));
+        var s = document.querySelector('input[name="rcvSaid"]:checked');
+        return api('/operator/day-recovery', { method: 'POST', body: { action: 'TRUCK_SIZE', date: date, driver_id: driverId, juniors: n,
+          said_by: s ? s.value : 'DRIVER', note: ((el('rcvTruckNote') || {}).value || '').trim() || undefined } })
+          .then(function (r) { toast(r.says || 'Saved.'); if (state.screen === 'today') renderToday({ quiet: true }); });
+      } });
+  }
+  function recoveryText(id) {
+    var list = (state.recovery && state.recovery.texts) || [];
+    return list.filter(function (t) { return t.id === id; })[0] || null;
+  }
+  function recoveryTextDone(id, outcome) {
+    return api('/operator/day-recovery', { method: 'POST', body: { action: 'TEXT_DONE', text_id: id, outcome: outcome } })
+      .then(function (r) { toast(r.says || 'Done.'); loadTodayRecovery(); })
+      .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
   }
   /* CANCELED OR REFUSED AT THE DOOR, said by the Operator (live-dispatch-1): when the driver calls instead of tapping,
      or for a stop HSF canceled first (production's Dan, 11/7). The stop closes at $0 with the reason and stays on his
@@ -14496,6 +14729,11 @@
         '<label class="fld"><span>Must leave by</span>' +
           '<input type="time" data-until-input="' + esc(d.driver_id) + '" value="' + esc(by) + '">' +
         '</label>' +
+        /* WHERE THAT END IS MEASURED (day-recovery-1, owner 11/8): "till 4" means his last delivery is done by 4 and he
+           goes home, unless he has to be back at the barn by then. */
+        '<label class="avl-barn"><input type="checkbox" data-barn-end="' + esc(d.driver_id) + '"' +
+          (d.end_measure === 'BACK_AT_BARN' ? ' checked' : '') + '>' +
+          '<span>He has to be back at the barn by then (otherwise it is his last delivery done, then he goes home)</span></label>' +
         '<details class="avl-second"' + (s2 ? ' open' : '') + '><summary>' + (s2 ? 'Second window' : 'Add a second window') + '</summary>' +
           '<p class="sub">For a gap in the day, like tryouts from 12 to 2:30. It starts after the must-leave-by time.</p>' +
           /* Its own field class: the two first-window fields are "the two constraints" the sheet is held to. */
@@ -14982,7 +15220,8 @@
       var f = e.target;
       if (!f || !f.getAttribute) return;
       var who = f.getAttribute('data-from-input') || f.getAttribute('data-until-input') ||
-        f.getAttribute('data-hard-input') || f.getAttribute('data-second-from') || f.getAttribute('data-second-until');
+        f.getAttribute('data-hard-input') || f.getAttribute('data-second-from') || f.getAttribute('data-second-until') ||
+        f.getAttribute('data-barn-end');
       if (who) availDirty(who);
     });
   });
@@ -15576,6 +15815,9 @@
          endpoint refuses a hard end on anything but a YES. */
       if (by) hoursBody.must_be_done_by = by;
       else hoursBody.must_be_done_by = '';
+      /* day-recovery-1: back at the barn by then, or his last delivery done (the default). */
+      var barnEl = document.querySelector('[data-barn-end="' + hd + '"]');
+      if (barnEl && by) hoursBody.end_measure = barnEl.checked ? 'BACK_AT_BARN' : 'LAST_DELIVERY';
       /* The second window, when its fields are on the card: blank removes it. */
       var s2El = document.querySelector('[data-second-from="' + hd + '"]');
       var e2El = document.querySelector('[data-second-until="' + hd + '"]');
@@ -16104,6 +16346,47 @@
     if (act === 'cancel-order') return cancelOrder(id);
     /* live-dispatch-1: Add to driver now, and canceled / refused at the door. */
     if (act === 'live-add') return openLiveAdd({ date: t.getAttribute('data-date') || null, order_id: t.getAttribute('data-order') || null });
+    /* DAY RECOVERY (day-recovery-1). */
+    if (act === 'rcv-out') return openDriverOut();
+    if (act === 'rcv-out-driver') {
+      var why = document.querySelector('input[name="rcvWhy"]:checked');
+      state.driverOut.driver_id = id; state.driverOut.reason = why ? why.value : 'BREAKDOWN';
+      closeSheet(); return driverOutPreview();
+    }
+    if (act === 'rcv-pick') {
+      state.driverOut.choices[t.getAttribute('data-order')] = id;
+      state.driverOut.override = (el('rcvReason') && el('rcvReason').value) || state.driverOut.override;
+      return driverOutPreview();
+    }
+    if (act === 'rcv-measure') {
+      return api('/operator/day-recovery', { method: 'POST', body: { action: 'END_MEASURE', date: state.driverOut.date, driver_id: id,
+        end_measure: t.getAttribute('data-to') } })
+        .then(function (r) { toast(r.says || 'Saved.'); return driverOutPreview(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'rcv-extend') {
+      var ne2 = (document.querySelector('[data-rcv-newend="' + id + '"]') || {}).value || '';
+      return api('/operator/live-add', { method: 'POST', body: { action: 'EXTEND_END', date: state.driverOut.date, driver_id: id, new_end: ne2 } })
+        .then(function (r) { toast(r.says || 'Saved.'); return driverOutPreview(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'rcv-truck') return openTruckSize(null);
+    if (act === 'rcv-truck-driver') { closeSheet(); return openTruckSize(id); }
+    if (act === 'rcv-release') {
+      return openSheet({ title: 'Not today after all', subtitle: 'Why does this delivery no longer need a driver today?', okLabel: 'SAVE',
+        body: '<label class="field"><span>Reason</span><input type="text" id="rcvReleaseWhy" placeholder="Moved to Saturday with the customer"></label>',
+        onSave: function () {
+          return api('/operator/day-recovery', { method: 'POST', body: { action: 'RELEASE_HOLD', date: HSFBusinessDate.today(), order_id: id,
+            reason: ((el('rcvReleaseWhy') || {}).value || '').trim() } }).then(function (r) { toast(r.says || 'Saved.'); loadTodayRecovery(); });
+        } });
+    }
+    if (act === 'rcv-text-open') {
+      var rt = recoveryText(id);
+      if (!rt || !rt.body) return;
+      return textInMessages(rt.body, rt.phone);
+    }
+    if (act === 'rcv-text-sent') return recoveryTextDone(id, 'SENT');
+    if (act === 'rcv-text-skip') return recoveryTextDone(id, 'SKIPPED');
     if (act === 'la-order') { state.liveAdd.order_id = id; return liveAddDriverStep(); }
     if (act === 'la-driver') { state.liveAdd.driver_id = id; state.liveAdd.position = null; state.liveAdd.new_load = null; closeSheet(); return liveAddPreviewStep(); }
     if (act === 'la-slot') { state.liveAdd.position = Number(id); state.liveAdd.new_load = null; return liveAddPreviewStep(); }

@@ -151,6 +151,9 @@ export const onRequestPost = handler(async (context) => {
         retry: false,
         message: String(stop.door_outcome || '') === 'MOVED'
           ? (stop.customer_name || 'That customer') + ' was moved to another day. This stop is no longer on your route today.'
+          /* day-recovery-1: the stop went to another driver (or waits for one) because this driver is out. */
+          : String(stop.door_outcome || '') === 'DRIVER_OUT'
+          ? (stop.customer_name || 'That customer') + ' is going to another driver. This stop is no longer on your route today.'
           : (stop.customer_name || 'That customer') + ' cancelled. This stop ' +
           'is no longer on your route — do not deliver to them.' });
       continue;

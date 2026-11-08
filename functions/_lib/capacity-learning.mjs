@@ -303,14 +303,17 @@ export async function learnCapacity(db, truckId, { base = null, quantum = 0.05 }
   const verdict = learnFromEvidence({ base, observations, quantum });
   const ts = nowIso();
   await db.prepare(
+    /* A DRIVER'S WORD STANDS until the loads themselves agree on a number (day-recovery-1): "not enough loads yet" (null)
+       never erases a size the driver or owner gave from TODAY (working_capacity_basis DRIVER_SAID). */
     `UPDATE trucks
-        SET working_capacity_je = ?, working_capacity_basis = ?,
+        SET working_capacity_je = CASE WHEN ? IS NULL AND working_capacity_basis = 'DRIVER_SAID' THEN working_capacity_je ELSE ? END,
+            working_capacity_basis = CASE WHEN ? IS NULL AND working_capacity_basis = 'DRIVER_SAID' THEN working_capacity_basis ELSE ? END,
             working_capacity_at = CASE WHEN ? IS NULL THEN working_capacity_at ELSE ? END,
             capacity_concern = ?, capacity_concern_at = CASE WHEN ? IS NULL THEN NULL ELSE ? END,
             updated_at = ?
       WHERE id = ?`
-  ).bind(verdict.working_je,
-    verdict.working_je === null ? null : 'LEARNED_' + verdict.count + '_CONSISTENT_' + verdict.direction,
+  ).bind(verdict.working_je, verdict.working_je,
+    verdict.working_je, verdict.working_je === null ? null : 'LEARNED_' + verdict.count + '_CONSISTENT_' + verdict.direction,
     verdict.working_je, ts,
     verdict.concern, verdict.concern, ts, ts, truckId).run().catch(() => null);
   return verdict;

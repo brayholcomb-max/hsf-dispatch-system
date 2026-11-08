@@ -136,6 +136,12 @@ const ENTITIES = {
   driver_time_reports: 'SELECT * FROM driver_time_reports ORDER BY created_at',
   /* live-dispatch-1 (0121): every "Add to driver now" that was sent, with its warnings and the typed reason. */
   live_adds: 'SELECT * FROM live_adds ORDER BY created_at',
+  /* day-recovery-1 (0124): a delivery held for a driver, a driver out mid-day, the drafted customer texts, a truck size
+     a driver gave. */
+  held_stops: 'SELECT * FROM held_stops ORDER BY held_at',
+  driver_outs: 'SELECT * FROM driver_outs ORDER BY created_at',
+  recovery_texts: 'SELECT * FROM recovery_texts ORDER BY created_at',
+  truck_capacity_statements: 'SELECT * FROM truck_capacity_statements ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',
   drivers: 'SELECT id, display_name, active, training_status, driver_tier, created_at, updated_at FROM drivers ORDER BY created_at',
   trucks: 'SELECT * FROM trucks ORDER BY created_at',
