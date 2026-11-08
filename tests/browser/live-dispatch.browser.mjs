@@ -241,7 +241,22 @@ try {
   ok('step 2 of 3: which driver?', await waitFor(`!!document.querySelector('[data-la-step="driver"]')`, 8000));
   ok('  Bowman is there with his stops left', new RegExp(DRIVER.split(' ')[0]).test(await screenText()), await screenText());
   await shot('live-dispatch-05-pick-driver-390');
+  /* PAST HIS STATED END IS A REFUSAL (owner hard rule 10/30): he said he must be done by 6:00 AM, so any add is past it. */
+  sql(`UPDATE driver_availability SET estimated_end = '06:00', end_is_hard = 1, end_basis = 'STATED' WHERE driver_id = ${lit(DRV)} AND delivery_date = ${lit(DAY)}`);
   eq('pick Bowman', await click('#opSheet [data-act="la-driver"][data-id="' + DRV + '"]'), 'OK');
+  ok('past his stated end: the sheet says so and will not send', await waitFor(`!!document.querySelector('[data-la-blocked="PAST_DRIVER_END"]')`, 20000) &&
+    /Past Bowman\u2019s stated end 6:00 AM/.test(String(await screenText())) && await js(`!!(document.querySelector('#opSheet [data-sheet-ok]') || {}).disabled`),
+    String(await screenText()).slice(0, 400));
+  await shot('live-dispatch-06a-past-end-390');
+  /* The box already holds his last delivery, rounded up to the quarter hour: the end to ask him for. */
+  const offered = String(await js(`(document.getElementById('laNewEnd') || {}).value || ''`));
+  ok('  it offers the end he would need (his last delivery, to the quarter hour)', /^\d\d:(00|15|30|45)$/.test(offered), offered);
+  eq('he agreed: SAVE HIS NEW END', await click('#opSheet [data-act="la-extend"]'), 'OK');
+  /* Uses the real clock (the Operator sends no test time): run before ~22:00 ET, as every gate round is, or a delivery
+     today cannot finish before 11:45 PM and stays refused (rightly). */
+  ok('  the times are worked out again, and it can be sent', await waitFor(`!document.querySelector('[data-la-blocked]') && !!document.querySelector('[data-la-step="preview"]') &&
+    !(document.querySelector('#opSheet [data-sheet-ok]') || {}).disabled`, 20000), String(await screenText()).slice(0, 300));
+  ok('  his new end is on file, hard', sql(`SELECT estimated_end || '|' || end_is_hard FROM driver_availability WHERE driver_id = ${lit(DRV)} AND delivery_date = ${lit(DAY)}`) === offered + '|1');
   ok('step 3 of 3: the times', await waitFor(`!!document.querySelector('[data-la-step="preview"]')`, 20000));
   const pv = String(await screenText());
   ok('  where he is now, in words', await has('[data-la-anchor]'), pv.slice(0, 300));

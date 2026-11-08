@@ -488,6 +488,31 @@ async function main() {
   ok('a driver’s skip reaches HSF: the NOTE and an INFO problem the Operator sees', skipNote.data.results[0].ok && skipX.data.results[0].ok &&
     w3.raw.prepare(`SELECT COUNT(*) AS n FROM exceptions WHERE type = 'STEP_SKIPPED' AND route_stop_id = ?`).get(sStop.id).n === 1, [skipNote.raw, skipX.raw]);
 
+  console.log('\n==== 9b. PAST A DRIVER’S STATED END: A REFUSAL (owner hard rule 10/30) ====');
+  const endsoon = await w3.driver('ZZ Endsoon', 2.45, { requested_start: '06:00', estimated_end: '11:30', end_is_hard: 1, end_basis: 'STATED' });
+  const lateAdd = w3.order('JUNIOR', { customer_name: 'Lee Lateadd' });
+  const pe = await w3.call('/api/operator/live-add', { body: { date: D3, driver_id: endsoon, order_id: lateAdd } });
+  ok('the preview says it is past his stated end, measured at his last delivery, in words', pe.status === 200 && pe.data.blocked &&
+    pe.data.blocked.kind === 'PAST_DRIVER_END' && /^Past ZZ’s stated end 11:30 AM: his last delivery would be done about/.test(pe.data.blocked.what) &&
+    /Ask Bray, or ask ZZ to extend\./.test(pe.data.blocked.what), pe.raw);
+  const peSend = await w3.call('/api/operator/live-add', { body: { date: D3, driver_id: endsoon, order_id: lateAdd, send: true,
+    route_version: pe.data.route_version, reason: 'He said it is fine, honestly' } });
+  ok('  SEND is refused even with a typed reason (409 PAST_DRIVER_END), nothing written', peSend.status === 409 &&
+    JSON.stringify(peSend.raw).includes('PAST_DRIVER_END') && !w3.raw.prepare(`SELECT 1 FROM route_stops WHERE order_id = ?`).get(lateAdd), peSend.raw);
+  const ext = await w3.call('/api/operator/live-add', { body: { action: 'EXTEND_END', date: D3, driver_id: endsoon, new_end: '15:00' } });
+  ok('one tap records the later end he agreed to (still a hard end, audited)', ext.status === 200 &&
+    (() => { const a = w3.raw.prepare(`SELECT estimated_end, end_is_hard, response FROM driver_availability WHERE driver_id = ? AND delivery_date = ?`).get(endsoon, D3);
+      return a.estimated_end === '15:00' && a.end_is_hard === 1 && a.response === 'YES'; })(), ext.raw);
+  const pe2 = await w3.call('/api/operator/live-add', { body: { date: D3, driver_id: endsoon, order_id: lateAdd } });
+  ok('  then the preview is no longer refused', pe2.status === 200 && !pe2.data.blocked, pe2.data && pe2.data.blocked);
+  const peSend2 = await w3.call('/api/operator/live-add', { body: { date: D3, driver_id: endsoon, order_id: lateAdd, send: true,
+    route_version: pe2.data.route_version, reason: pe2.data.needs_reason ? 'He agreed by phone to the later end' : undefined } });
+  ok('  and it sends', peSend2.status === 200, peSend2.raw);
+  const promiseWarn = await w3.call('/api/operator/live-add', { body: { date: D3, driver_id: sawyer, order_id: w3.order('JUNIOR', {
+    customer_name: 'Pat Tightend', time_commitment: '11:00am-11:10am', time_window: '11:00am-11:10am' }) } });
+  ok('a broken promise is still a WARNING with a reason (judged by the arrival), not a refusal', promiseWarn.status === 200 &&
+    !promiseWarn.data.blocked && promiseWarn.data.needs_reason && promiseWarn.data.warnings.some((x) => x.kind === 'BREAKS_PROMISE'), promiseWarn.raw);
+
   console.log('\n==== 10. THE 11/7 PLANNER NUMBERS, BEHIND THE OWNER’S SWITCH ====');
   {
     const m = tunedMatrix(estimateMatrix(3), PLANNER_TUNING.driveTimeFactor, PLANNER_TUNING.legPadMinutes);

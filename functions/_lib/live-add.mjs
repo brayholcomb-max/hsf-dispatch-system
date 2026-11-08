@@ -46,6 +46,7 @@ import { businessDate, businessMinutes } from './business-date.mjs';
 import { itemsSummary } from './order-items.mjs';
 import { auditStatement } from './db.mjs';
 import { OPERATOR_ACTOR } from './auth.mjs';
+import { recordAnswer } from './availability-state.mjs';
 
 export const LIVE_ADD_REASON_MIN = 8;
 /* A phone position older than this is not "where he is" (the anchor below says so and uses his taps). */
@@ -401,15 +402,19 @@ function walk(world, road, nowMs, open, { lockedFirst = [] } = {}) {
   const endMin = world.avail && world.avail.estimated_end ? hhmmToMinutes(world.avail.estimated_end, null) : null;
   const hardEnd = !!(world.avail && Number(world.avail.end_is_hard));
   const notes = [];
+  const blocks = [];
   if (Number.isFinite(endMin) && Number.isFinite(lastFinish) && lastFinish > endMin + 0.5) {
     if (hardEnd) {
-      warnings.push({ kind: 'PAST_DRIVER_END', what: first(world.driver.display_name) + ' said he must be done by ' + clock(endMin) +
-        '; his last delivery would be done about ' + clock(lastFinish) + '. Only add this if he has agreed.' });
+      /* OWNER HARD RULE 10/30: a driver's stated end is never exceeded; overflow means ask Bray. Measured at his LAST
+         DELIVERY DONE (the pay rule), never the barn return. A refusal, not a warning: no typed reason gets past it. */
+      blocks.push({ kind: 'PAST_DRIVER_END', stated_end: clock(endMin), needs_until: clock(lastFinish), needs_until_min: lastFinish,
+        what: 'Past ' + first(world.driver.display_name) + '\u2019s stated end ' + clock(endMin) + ': his last delivery would be done about ' +
+          clock(lastFinish) + '. Ask Bray, or ask ' + first(world.driver.display_name) + ' to extend.' });
     } else {
       notes.push(first(world.driver.display_name) + ' thought he would be done about ' + clock(endMin) + '; this makes it about ' + clock(lastFinish) + '.');
     }
   }
-  return { rows, warnings, notes, last_finish_min: lastFinish, last_finish: clock(lastFinish) };
+  return { rows, warnings, blocks, notes, last_finish_min: lastFinish, last_finish: clock(lastFinish) };
 }
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -496,7 +501,7 @@ export async function liveAddPreview(db, env, { date, driverId, orderId, positio
   const options = [];
   for (let pos = 0; pos <= openEntries.length; pos++) for (const own of [false, true]) options.push(evaluate(pos, own));
   const baseline = walk(world, road, nowMs, openEntries.map((e) => ({ ...e })), { lockedFirst: lockedEntries });
-  const score = (o) => [o.warnings.length, o.walk.last_finish_min ?? 1e9];
+  const score = (o) => [o.walk.blocks.length * 1000 + o.warnings.length, o.walk.last_finish_min ?? 1e9];
   const best = options.slice().sort((a, b) => {
     const x = score(a), y = score(b);
     return x[0] - y[0] || x[1] - y[1] || (a.ownLoad === b.ownLoad ? 0 : a.ownLoad ? 1 : -1) || a.pos - b.pos;
@@ -515,7 +520,7 @@ export async function liveAddPreview(db, env, { date, driverId, orderId, positio
     const plain = options.find((o) => o.pos === pos && !o.ownLoad);
     const own = options.find((o) => o.pos === pos && o.ownLoad);
     slots.push({ position: pos, label: slotLabel(pos), last_finish: plain.walk.last_finish,
-      warnings: plain.warnings.length, barn_trip_warnings: own.warnings.length,
+      warnings: plain.warnings.length, barn_trip_warnings: own.warnings.length, past_end: plain.walk.blocks.length > 0,
       suggested: pos === best.pos });
   }
   const added = Number.isFinite(baseline.last_finish_min) && Number.isFinite(chosen.walk.last_finish_min)
@@ -544,12 +549,16 @@ export async function liveAddPreview(db, env, { date, driverId, orderId, positio
     stated_end: world.avail && world.avail.estimated_end ? clock(hhmmToMinutes(world.avail.estimated_end, null)) : null,
     stated_end_is_hard: !!(world.avail && Number(world.avail.end_is_hard)),
     warnings: chosen.warnings,
+    /* A REFUSAL (owner hard rule 10/30): past his stated end. SEND is refused until he agrees to a later end
+       (POST { action: 'EXTEND_END' }) or the stop goes where it fits. */
+    blocked: chosen.walk.blocks.length ? chosen.walk.blocks[0] : null,
     notes: chosen.walk.notes,
     needs_reason: chosen.warnings.length > 0,
     road_basis: road.basis,
     says: (order.customer_name || 'The order') + ' about ' + (nn.arrive || '?') + (nn.barn_before ? ' (barn trip first)' : '') +
       ' on ' + first(driver.display_name) + '’s route; his last delivery done about ' + (chosen.walk.last_finish || '?') + '.' +
-      (chosen.warnings.length ? ' ' + chosen.warnings.length + (chosen.warnings.length === 1 ? ' thing breaks' : ' things break') + ': say why to send it anyway.' : ' Every promise holds.'),
+      (chosen.walk.blocks.length ? ' ' + chosen.walk.blocks[0].what
+        : chosen.warnings.length ? ' ' + chosen.warnings.length + (chosen.warnings.length === 1 ? ' thing breaks' : ' things break') + ': say why to send it anyway.' : ' Every promise holds.'),
     _arrangement: chosen.list, _locked: lockedEntries, _history: history, _world: world
   };
 }
@@ -571,6 +580,9 @@ export async function liveAddCommit(db, env, { date, driverId, orderId, position
   if (routeVersion !== null && routeVersion !== undefined && Number(routeVersion) !== p.route_version) {
     return { ok: false, status: 409, code: 'ROUTE_CHANGED', says: first(p.driver.name) + '’s route changed since you looked. Here is the new picture; check it and send again.',
       preview: publicPreview(p) };
+  }
+  if (p.blocked) {
+    return { ok: false, status: 409, code: 'PAST_DRIVER_END', says: p.blocked.what, preview: publicPreview(p) };
   }
   const why = String(reason || '').replace(/\s+/g, ' ').trim();
   if (p.needs_reason && why.length < LIVE_ADD_REASON_MIN) {
@@ -691,4 +703,24 @@ export async function liveAddChoices(db, { date, nowMs = Date.now() }) {
       stops_left: Number(d.left_n || 0), stops_done: Number(d.done_n || 0),
       stated_end: d.estimated_end ? clock(hhmmToMinutes(d.estimated_end, null)) : null, end_is_hard: !!Number(d.end_is_hard) }))
   };
+}
+
+/* HE AGREED TO A LATER END (live-dispatch-1): the one tap after a PAST_DRIVER_END refusal, when the driver said yes. Through
+   the one availability writer (availability-state.mjs recordAnswer): still CAN DRIVE, his start as it was, the new end
+   stated and hard, audited with the reason. Then the Operator asks for the preview again. */
+export async function extendDriverEnd(db, { date, driverId, newEnd, actor = 'operator' }) {
+  if (!/^\d{1,2}:\d{2}$/.test(String(newEnd || ''))) return { ok: false, status: 400, code: 'BAD_TIME', says: 'Give the new end like 21:30.' };
+  const row = await db.prepare(`SELECT response, requested_start, estimated_end FROM driver_availability WHERE driver_id = ? AND delivery_date = ?`)
+    .bind(driverId, date).first().catch(() => null);
+  if (!row || String(row.response).toUpperCase() !== 'YES') return { ok: false, status: 409, code: 'NOT_DRIVING', says: 'He has no yes on file for this day.' };
+  const [h, m] = String(newEnd).split(':').map(Number);
+  const end = String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+  if (row.estimated_end && end <= String(row.estimated_end)) return { ok: false, status: 400, code: 'NOT_LATER', says: 'The new end has to be later than ' + row.estimated_end + '.' };
+  try {
+    await recordAnswer(db, { date, driverId, state: 'CAN_DRIVE', window: { start: row.requested_start || null, end, end_is_hard: true },
+      source: 'OWNER', actor, reason: 'He agreed to work until ' + end + ' for a same-day add (live-dispatch-1)' });
+  } catch (err) {
+    return { ok: false, status: 400, code: 'NOT_SAVED', says: String((err && err.message) || err) };
+  }
+  return { ok: true, estimated_end: end, says: 'Saved: he can work until ' + clock(h * 60 + m) + '. Check the times again, then send.' };
 }

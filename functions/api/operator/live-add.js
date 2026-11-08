@@ -10,7 +10,7 @@
 
 import { handler, ok, badRequest, fail, readJson, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { liveAddPreview, liveAddCommit, liveAddChoices, publicPreview } from '../../_lib/live-add.mjs';
+import { liveAddPreview, liveAddCommit, liveAddChoices, publicPreview, extendDriverEnd } from '../../_lib/live-add.mjs';
 import { testNowMs } from '../../_lib/send-check.mjs';
 import { noteRouteApprovals, deliverDriverAlerts } from '../../_lib/driver-notify.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
@@ -37,6 +37,11 @@ export const onRequestPost = handler(async (context) => {
   const driverId = String(body.driver_id || '').trim();
   const orderId = String(body.order_id || '').trim();
   if (!driverId) return badRequest('Pick the driver (driver_id).');
+  /* HE AGREED TO A LATER END: one tap after PAST_DRIVER_END, then the preview again. */
+  if (String(body.action || '').toUpperCase() === 'EXTEND_END') {
+    const r = await extendDriverEnd(db, { date, driverId, newEnd: String(body.new_end || '').trim(), actor: (actor && actor.identity) || 'operator' });
+    return r.ok ? ok(r) : fail(r.status || 409, r.code, r.says, {});
+  }
   if (!orderId) return badRequest('Pick the order (order_id).');
   const position = body.position === undefined || body.position === null || body.position === '' ? null : Number(body.position);
   if (position !== null && (!Number.isFinite(position) || position < 0)) return badRequest('position is the place among his stops still to come, 0 = next.');

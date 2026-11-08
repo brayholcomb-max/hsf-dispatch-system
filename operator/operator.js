@@ -9832,6 +9832,11 @@
         (p.stated_end ? '. He said ' + esc(p.stated_end) + (p.stated_end_is_hard ? ' at the latest' : ' or so') : '') +
         (p.added_minutes ? '. This adds about ' + p.added_minutes + ' min to his day' : '') + '.</p>' +
       (p.notes || []).map(function (n) { return '<p class="sub">' + esc(n) + '</p>'; }).join('') +
+      /* PAST HIS STATED END (owner hard rule 10/30): a refusal, never sent over. Ask Bray, or the driver; when he agrees, one
+         tap records his new end and the times are worked out again. */
+      (p.blocked ? '<div class="la-warn la-block" data-la-blocked="' + esc(p.blocked.kind) + '"><p class="la-label">Not sent: ' + esc(p.blocked.what) + '</p>' +
+          '<label class="field"><span>He agreed to work until</span><input type="time" id="laNewEnd" value="' + esc(laEndValue(p.blocked.needs_until_min)) + '"></label>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="la-extend">HE AGREED: SAVE HIS NEW END</button></div>' : '') +
       (warns ? '<div class="la-warn" data-la-warnings="' + p.warnings.length + '"><p class="la-label">This breaks:</p><ul>' + warns + '</ul>' +
           '<label class="field"><span>Why is it OK to send anyway? (needed)</span>' +
           '<textarea id="laReason" rows="2" placeholder="For example: Bowman said yes by phone">' + esc(la.reason || '') + '</textarea></label></div>'
@@ -9845,9 +9850,17 @@
     var r = el('laReason');
     if (r) r.addEventListener('input', function () { state.liveAdd.reason = r.value; });
     if (okb && state.liveAdd && state.liveAdd.preview) {
-      okb.textContent = (state.liveAdd.preview.needs_reason ? 'SEND ANYWAY TO ' : 'SEND TO ') +
-        liveAddFirst(state.liveAdd.preview.driver.name).toUpperCase() + '’S PHONE';
+      var pv = state.liveAdd.preview;
+      okb.disabled = !!pv.blocked;
+      okb.textContent = pv.blocked ? 'PAST HIS END: ASK FIRST'
+        : (pv.needs_reason ? 'SEND ANYWAY TO ' : 'SEND TO ') + liveAddFirst(pv.driver.name).toUpperCase() + '’S PHONE';
     }
+  }
+  /* The new end to offer: his last delivery, rounded up to the quarter hour, as HH:MM. */
+  function laEndValue(min) {
+    if (!isFinite(Number(min))) return '';
+    var q = Math.min(23 * 60 + 45, Math.ceil((Number(min) + 5) / 15) * 15);   /* 5 min of room, then the quarter hour */
+    return ('0' + Math.floor(q / 60)).slice(-2) + ':' + ('0' + (q % 60)).slice(-2);
   }
   function liveAddSend() {
     var la = state.liveAdd, p = la.preview;
@@ -15683,6 +15696,13 @@
     if (act === 'la-slot') { state.liveAdd.position = Number(id); state.liveAdd.new_load = null; return liveAddPreviewStep(); }
     if (act === 'la-barn') { state.liveAdd.position = state.liveAdd.preview ? state.liveAdd.preview.position : null;
       state.liveAdd.new_load = !!t.checked; return liveAddPreviewStep(); }
+    if (act === 'la-extend') {
+      var lae = state.liveAdd, ne = (el('laNewEnd') || {}).value || '';
+      if (!lae || !ne) { toast('Put in the time he agreed to.'); return; }
+      return api('/operator/live-add', { method: 'POST', body: { action: 'EXTEND_END', date: lae.date, driver_id: lae.driver_id, new_end: ne } })
+        .then(function (r) { toast(r.says || 'Saved.'); return liveAddPreviewStep(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
     if (act === 'la-new-order') { closeSheet(); state.newOrderToday = true; return openNewOrderSheet(); }
     if (act === 'door-outcome') return openDoorOutcomeSheet(id, t.getAttribute('data-date'));
     if (act === 'office-contact') {
