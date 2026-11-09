@@ -256,7 +256,7 @@ console.log('\n== 6. the phone, the migration, the policy ==');
   ok('one big button: "Take stack photo" opens the camera', /var label = 'Take stack photo';/.test(app) &&
     /rdCameraButton\(s, label, 'btn--primary rd-main'\)/.test(app));
   ok('the photo goes into the queue by itself (HSF.shared.stackPhotoAdd), shrunk to 1600 px', /HSF\.shared\.stackPhotoAdd\(\{ id: photoId/.test(app) && /STACK_PHOTO_EDGE = 1600/.test(app));
-  ok('saving or saved: "Nothing to send", no "I texted it" button', /<b>Saving to HSF\.<\/b>[^']*/.test(app) && /<b>Saved to HSF\.<\/b> Bray and Lyle can see it\. Nothing to send\./.test(app));
+  ok('saving or saved: "Nothing to send", no "I texted it" button', /<b>Saving to HSF\.<\/b>[^']*/.test(app) && /<b>Saved to HSF\.<\/b> Bray and Mr. Ashcroft can see it\. Nothing to send\./.test(app));
   ok('a photo HSF is saving is never "PHOTO PENDING SEND" for the driver', /st !== 'SAVING' && st !== 'SAVED'/.test(app));
   ok('HSF having it marks the stop sent (COMPLETE photo_sent) with a PHOTO event stored HSF', /stored: 'HSF', photo_id: saved\.photoId/.test(app));
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');

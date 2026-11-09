@@ -316,7 +316,7 @@ try {
     ok('  HSF has it: the stop is marked sent by itself', saved);
     await render(); await wait(400);
     s = await screen();
-    ok('  the page says Saved to HSF, nothing to send', /Saved to HSF\. Bray and Lyle can see it\. Nothing to send\./.test(s.text), s.text.slice(0, 500));
+    ok('  the page says Saved to HSF, nothing to send', /Saved to HSF\. Bray and Mr. Ashcroft can see it\. Nothing to send\./.test(s.text), s.text.slice(0, 500));
     const row = sql(`SELECT kind || ':' || content_type || ':' || (bytes > 0) || ':' || (client_photo_id = ${lit((await stopNow(sid)).flow.stackPhotoId)}) FROM photo_assets WHERE route_stop_id = ${lit(sharedStop)}`);
     eq('  one STACK photo on the server for this stop, the phone\'s own id', row, 'STACK:image/jpeg:1:1');
     await wait(2000);

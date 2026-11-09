@@ -4826,7 +4826,7 @@
     var st = stackPhotoStatus(s);
     var sendHtml = '';
     if (taken && st === 'SAVED') {
-      sendHtml = '<p class="rd-sub rd-saved" data-photo-saved="1"><b>Saved to HSF.</b> Bray and Lyle can see it. Nothing to send.</p>';
+      sendHtml = '<p class="rd-sub rd-saved" data-photo-saved="1"><b>Saved to HSF.</b> Bray and Mr. Ashcroft can see it. Nothing to send.</p>';
     } else if (taken && st === 'SAVING') {
       sendHtml = '<p class="rd-sub" data-photo-saving="1"><b>Saving to HSF.</b> It finishes on its own, even with no signal ' +
         'right now. Nothing to send. Keep going.</p>';
