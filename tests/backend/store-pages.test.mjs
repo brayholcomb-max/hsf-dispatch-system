@@ -87,7 +87,11 @@ console.log('\n== the privacy policy promises only what this release does ==');
   ok('it says Delete my data opens an email (the app screen does exactly that)',
      /Delete my data opens that email/.test(t), null);
   ok('  and does NOT claim the app deletes or records the request itself', !/(deletes|records) (it|your request|the request) (for you|in the app)/i.test(t), null);
-  ok('it does NOT claim photos or video are taken', /No photos, video or sound/.test(t), null);
+  /* price-photo-1 (owner 2026-11-09): the stack photo saves itself to HSF, so the policy says so, and nothing more. */
+  ok('it says the stack photo is taken only by the button and saved to HSF with the delivery (price-photo-1)',
+     /Take stack photo/.test(t) && /saves it to HSF with that delivery/.test(t) && /camera opens only when you tap/.test(t), null);
+  ok('  and no other photo, video or sound, and never the photo library',
+     /No photos except the stack photo you take with the button, and no video or sound/.test(t) && /no photo library/.test(t), null);
   ok('it does NOT mention COPPA or parental consent', !/COPPA|parent.{0,20}consent|consent/i.test(t), null);
   ok('it does NOT claim the phone wipes customer data after close-out', !/removes it from the phone|wipe/i.test(t), null);
   ok('it does NOT claim the Keychain', !/Keychain/i.test(t), null);

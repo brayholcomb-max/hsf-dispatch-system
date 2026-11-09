@@ -132,7 +132,8 @@ try {
   await click('#actionbar [data-act="rd-count-done"]'); await wait(500);
   s = await screen(); eq('  the photo match', s.h1, 'Does it look like the photo?'); await snap('photo-match');
   await click('#actionbar [data-act="visual-set"][data-v="MATCHES"]'); await wait(400);
-  s = await screen(); eq('  clean up, then the after photo', s.h1, 'Clean up, then take the after photo');
+  /* price-photo-1: the same words as on a route ("Take stack photo"); practice saves nothing. */
+  s = await screen(); eq('  clean up, then the stack photo', s.h1, 'Clean up, then take the stack photo');
   await click('[data-key="cleanup"]'); await wait(300);
   await js(`(function(){ var inp = document.querySelector('.rd-cam-input'); var c = document.createElement('canvas'); c.width = 4; c.height = 4;
     return new Promise(function (res) { c.toBlob(function (b) { var dt = new DataTransfer(); dt.items.add(new File([b], 'a.jpg', { type: 'image/jpeg' }));

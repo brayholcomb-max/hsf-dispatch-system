@@ -205,6 +205,13 @@
    "Office is handling it / Skip" with why (NOTE STEP_SKIPPED + an INFO problem for HSF); a stop the Operator marked
    "Office handles customer contact" asks for no text or call ("Office is in touch with X. Just deliver."); the review's
    "Why didn't you ask?" has one-tap reasons.
+   v116: 4.39.0 - price-photo-1 (owner Bray 2026-11-09; v115 / 4.38.0 is wood-from-order-1, unshipped on this base).
+   THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
+   final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
+   the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK
+   PHOTO SAVES ITSELF: "Take stack photo" opens the camera and the photo goes into a queue on the phone (IndexedDB,
+   driver-sync.mjs createStackPhotoQueue) that sends it to HSF by itself until HSF has it; "Saving to HSF" / "Saved to
+   HSF. Nothing to send." replace "I texted it". Texting is only the way out when HSF refuses a photo.
    v108: 4.31.0 - extra-work-hourly-1 (Sun 2026-11-01, a customer: "$315 plus $32 an hour for moving the old wood out
    of his porch rack"; Conrad timed 1 h 13 min and the payment screen could only ask for $315). A stop whose order has
    extra work by the hour shows it on the stop card and gets an "Extra work" page before payment: Start / Stop timer, or
@@ -212,7 +219,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v114';
+self.HSF_CACHE = 'hsf-driver-v116';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

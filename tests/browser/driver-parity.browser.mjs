@@ -290,31 +290,44 @@ try {
   await chrome.screenshot('parity-09-photo-match');
   await click('#actionbar [data-act="visual-set"][data-v="MATCHES"]'); await wait(600);
 
-  console.log('\n== PHOTO: clean up, then one tap opens the camera ==');
+  console.log('\n== PHOTO: clean up, then one tap opens the camera, and the photo saves itself to HSF ==');
   s = await screen();
-  eq('  Clean up, then take the after photo', s.h1, 'Clean up, then take the after photo');
-  ok('  the camera waits for the cleanup, and says so', mainLabel(s) === 'Take the after photo' && s.main[s.main.length - 1].off &&
+  /* price-photo-1 (owner 2026-11-09): "Take stack photo", saved to HSF by itself; nothing to send. */
+  eq('  Clean up, then take the stack photo', s.h1, 'Clean up, then take the stack photo');
+  ok('  the camera waits for the cleanup, and says so', mainLabel(s) === 'Take stack photo' && s.main[s.main.length - 1].off &&
     s.why[0] === 'Tick “I cleaned up” first.', s);
+  ok('  and says the photo saves itself', /It saves to HSF by itself\. You never have to send it\./.test(s.text), s.text.slice(0, 400));
   await click('[data-key="cleanup"]'); await wait(400);
   s = await screen();
-  ok('  cleaned up: the red button opens the camera', mainLabel(s) === 'Take the after photo' &&
+  ok('  cleaned up: the red button opens the camera', mainLabel(s) === 'Take stack photo' &&
     await js(`!!document.querySelector('#actionbar label.rd-cam input[type="file"][accept="image/*"][capture="environment"]')`), s.main);
   await chrome.screenshot('parity-10-photo-camera');
   eq('  the camera hands back a picture', await takePhoto(), 'OK'); await wait(900);
   s = await screen();
   st = await stopNow(sid);
-  ok('  the photo is recorded (taken, not yet sent) and shown', st.flow.checks.photo && !st.flow.photoSent && !!st.flow.afterPhotoAt &&
+  ok('  the photo is recorded and shown, with its own id for HSF', st.flow.checks.photo && !!st.flow.afterPhotoAt && /^sp-/.test(st.flow.stackPhotoId || '') &&
     await js(`!!document.querySelector('[data-after-photo] img')`), st.flow);
   ok('  a retake is one tap, and Next', /Retake the photo/.test(s.text) && mainLabel(s) === 'Next', s.main);
-  await click('[data-act="rd-photo-sent"]'); await wait(600);
-  st = await stopNow(sid);
-  ok('  "I texted it to the owner" records it sent', st.flow.photoSent === true);
-  await chrome.screenshot('parity-11-photo-taken');
+  ok('  no "I texted it": the page says Saving or Saved to HSF', !/I texted it/.test(s.text) && /(Saving|Saved) to HSF/.test(s.text), s.text.slice(0, 500));
   if (sharedStop) {
-    await wait(2500);
-    const ph = sql(`SELECT group_concat(json_extract(event_payload_json, '$.kind') || ':' || json_extract(event_payload_json, '$.sent_to_owner'), ',') FROM completion_events WHERE route_stop_id = ${lit(sharedStop)} AND event_type = 'PHOTO'`);
-    ok('  the server holds the PHOTO records (taken, then sent)', /AFTER:0/.test(ph) && /AFTER:1/.test(ph), ph);
+    /* HSF has it within a few seconds on a good connection; the stop then says so with no tap from the driver. */
+    let saved = false;
+    for (let t = 0; t < 20 && !saved; t++) { await wait(500); saved = (await stopNow(sid)).flow.photoSent === true; }
+    ok('  HSF has it: the stop is marked sent by itself', saved);
+    await render(); await wait(400);
+    s = await screen();
+    ok('  the page says Saved to HSF, nothing to send', /Saved to HSF\. Bray and Lyle can see it\. Nothing to send\./.test(s.text), s.text.slice(0, 500));
+    const row = sql(`SELECT kind || ':' || content_type || ':' || (bytes > 0) || ':' || (client_photo_id = ${lit((await stopNow(sid)).flow.stackPhotoId)}) FROM photo_assets WHERE route_stop_id = ${lit(sharedStop)}`);
+    eq('  one STACK photo on the server for this stop, the phone\'s own id', row, 'STACK:image/jpeg:1:1');
+    await wait(2000);
+    const ph = sql(`SELECT group_concat(json_extract(event_payload_json, '$.kind') || ':' || json_extract(event_payload_json, '$.sent_to_owner') || ':' || COALESCE(json_extract(event_payload_json, '$.stored'), ''), ',') FROM completion_events WHERE route_stop_id = ${lit(sharedStop)} AND event_type = 'PHOTO'`);
+    ok('  the server holds the PHOTO records (taken QUEUED, then sent, stored HSF)', /AFTER:0:QUEUED/.test(ph) && /AFTER:1:HSF/.test(ph), ph);
+  } else {
+    await click('[data-act="rd-photo-sent"]'); await wait(600);
+    st = await stopNow(sid);
+    ok('  "I texted it to the owner" records it sent', st.flow.photoSent === true);
   }
+  await chrome.screenshot('parity-11-photo-taken');
   await click('#actionbar [data-act="step-next"]'); await wait(500);
 
   console.log('\n== SHOW: the result before the money ==');

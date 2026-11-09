@@ -19,8 +19,8 @@
  *
  *     node tests/browser/custom-count-price.browser.mjs
  *
- * price-photo-1 (owner 2026-11-09, Sarah Lallingham 11/7) adds two runs with an AGREED price ($202 for 140 pieces): at 140
- * counted the phone and HSF say $202 (the old phone said $253.72-style count prices), and at 160 they say $202 plus
+ * price-photo-1 (owner 2026-11-09, Sarah Lallingham 11/7) adds two runs with an AGREED price ($190 for 140 pieces; Lambeth was $202): at 140
+ * counted the phone and HSF say $190 (the old phone said $253.72-style count prices), and at 160 they say $190 plus
  * what the 20 extra pieces add, with both figures on screen and one AGREED_PRICE_EXTRA item for HSF.
  *
  * Synthetic ZZ customers, 555-01xx-style numbers, invented streets only. */
@@ -85,11 +85,12 @@ const RUNS = [
   /* ...and the over-count also carries an ACCEPTED long-distance fee, which the
      server adds to the counted wood — so the phone has to add it too. */
   { width: 320, height: 640, counted: 260, tag: 'over', feeCents: 2500 },
-  /* THE AGREED PRICE WINS (price-photo-1, Sarah Lallingham 11/7): $202 agreed for 140 pieces, 140 counted. The old phone
-     asked for the count's price; the agreed price is what he collects, and what HSF books. */
-  { width: 375, height: 812, counted: 140, tag: 'agreed', estimate: 140, agreedCents: 20200 },
+  /* THE AGREED PRICE WINS (price-photo-1, Sarah Lallingham 11/7: $202 agreed for 140 pieces, $253.72 collected). Here
+     $190 agreed for 140, 140 counted (not $202: 140 normal-wood pieces stacked are exactly $202, so the test could not
+     tell the two apart). The old phone asked for the count's price; the agreed price is what he collects and HSF books. */
+  { width: 375, height: 812, counted: 140, tag: 'agreed', estimate: 140, agreedCents: 19000 },
   /* ...and 20 pieces past the agreement: the agreed price + what the 20 extra pieces add on the curve. */
-  { width: 320, height: 640, counted: 160, tag: 'agreed-over', estimate: 140, agreedCents: 20200 }
+  { width: 320, height: 640, counted: 160, tag: 'agreed-over', estimate: 140, agreedCents: 19000 }
 ];
 const DAYS = await emptyDays((p) => api(p).then((r) => r.data), { seed: 9533, count: RUNS.length });
 
@@ -118,7 +119,7 @@ for (const [i, run] of RUNS.entries()) {
   ok(run.tag + ': a custom order with an estimate of ' + (run.estimate || ESTIMATE) + ' pieces exists', !!run.order, o.data);
   if (run.agreedCents) {
     /* What the order sheet's "Order total override" leaves: the owner's agreed total and the reason. */
-    sql(`UPDATE orders SET amount_override_cents = ${Number(run.agreedCents)}, amount_override_reason = 'ZZ confirmed $202 by text'
+    sql(`UPDATE orders SET amount_override_cents = ${Number(run.agreedCents)}, amount_override_reason = 'ZZ confirmed $190 by text'
           WHERE id = ${lit(run.order)}`);
   }
   if (run.feeCents) {
@@ -273,8 +274,8 @@ try {
         !countScreen.includes('$' + dollars(run.countOnlyCents)), countScreen.slice(0, 600));
       const said = await chrome.eval(`(document.querySelector('[data-pay-agreed]') || {}).getAttribute ? document.querySelector('[data-pay-agreed]').getAttribute('data-pay-agreed') + '|' + document.querySelector('[data-pay-agreed]').textContent : ''`);
       ok('  the agreed price is said under the total' + (run.counted > run.estimate ? ', with the extra pieces' : ''),
-        run.counted > run.estimate ? /^AGREED_PLUS_EXTRA\|\$202\.00 agreed for 140 pieces \+ \$[\d.]+ for the 20 extra pieces/.test(String(said))
-          : /^AGREED\|The agreed price: \$202\.00 for 140 pieces/.test(String(said)), said);
+        run.counted > run.estimate ? /^AGREED_PLUS_EXTRA\|\$190\.00 agreed for 140 pieces \+ \$[\d.]+ for the 20 extra pieces/.test(String(said))
+          : /^AGREED\|The agreed price: \$190\.00 for 140 pieces/.test(String(said)), said);
     } else {
     ok('  and not the estimate $' + dollars(run.estimateCents),
       !countScreen.includes('$' + dollars(run.estimateCents)), countScreen.slice(0, 600));

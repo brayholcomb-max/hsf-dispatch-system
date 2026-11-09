@@ -17,7 +17,7 @@ import {
   fetchTruckProfile, saveTruckProfile,
   correctOrderItems, fetchReadiness, recordReadinessItem, requestDeparture,
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
-  refreshStopLive, fetchOrderPhoto,
+  refreshStopLive, fetchOrderPhoto, uploadStackPhoto, createStackPhotoQueue, idbPhotoStore,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
   fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime
 } from './driver-sync.mjs';
@@ -586,11 +586,58 @@ export async function reportReadiness(opts = {}) {
   return r;
 }
 
+/* THE STACK PHOTO SAVES ITSELF (price-photo-1, owner 2026-11-09). One queue per page: the photo is kept in IndexedDB
+   the moment it is taken and sent to HSF on its own (driver-sync.mjs createStackPhotoQueue), on capture, on every flush (signal back, the
+   app in front) and on its own timer while anything waits. `stackState` is the latest answer per stop, kept here so a
+   screen can draw it without waiting; a change re-renders when the driver is not typing. */
+let stackQueue = null;
+const stackState = { byStop: {}, durable: true, at: 0 };
+function stackPhotos() {
+  if (stackQueue) return stackQueue;
+  stackQueue = createStackPhotoQueue({
+    store: idbPhotoStore(),
+    upload: (rec) => uploadStackPhoto(rec),
+    onChange: () => { refreshStackState().catch(() => {}); },
+    onSent: (rec) => { const a = app(); if (a && a.stackPhotoSent) { try { a.stackPhotoSent(rec); } catch { /* next render */ } } }
+  });
+  return stackQueue;
+}
+async function refreshStackState() {
+  const q = stackPhotos();
+  const recs = await q.store.all().catch(() => []);
+  const by = {};
+  for (const r of recs) {
+    if (!r.stopId) continue;
+    const b = by[r.stopId] || (by[r.stopId] = { queued: 0, sent: 0, refused: 0, lastError: null, lastId: null, sentIds: [] });
+    if (r.state === 'QUEUED') { b.queued++; if (r.lastError) b.lastError = r.lastError; }
+    else if (r.state === 'SENT') { b.sent++; b.sentIds.push(r.id); }
+    else if (r.state === 'REFUSED') { b.refused++; b.lastError = r.lastError; }
+    b.lastId = r.id;
+  }
+  stackState.byStop = by; stackState.durable = q.store.durable !== false; stackState.at = Date.now();
+  const a = app();
+  /* A photo HSF already has whose stop never heard (the page reloaded between HSF's answer and the stop): told now.
+     The app's stackPhotoSent writes only the first time. */
+  if (a && a.stackPhotoSent) {
+    for (const r of recs) { if (r.state === 'SENT' && r.stopId) { try { a.stackPhotoSent(r); } catch { /* next refresh */ } } }
+  }
+  if (a && a.renderIfIdle) a.renderIfIdle();
+  return stackState;
+}
+function pumpStackPhotos() {
+  if (!sharedDataEnabled()) return Promise.resolve({ sent: 0 });
+  return stackPhotos().pump().catch(() => ({ sent: 0 }));
+}
+
 /* Shared data turns on when — and only when — this phone has been paired. */
 function boot() {
   const t = token();
   configureSharedData({ enabled: !!t, baseUrl: '', deviceToken: t });
   queue = createEventQueue({ baseUrl: '', deviceToken: t });
+  /* price-photo-1: a photo taken before a reload (or before signal) is still waiting: read where it is, send it. */
+  if (t && typeof setTimeout === 'function') {
+    setTimeout(() => { const q = stackPhotos(); q.resume(); refreshStackState().catch(() => {}); }, 800);
+  }
   /* ASK FOR PERSISTENT STORAGE ON EVERY PAIRED BOOT, NOT ONLY AT PAIRING.
 
      This used to run in exactly one place: the moment a NEW pairing was
@@ -2839,6 +2886,8 @@ async function flush() {
      which is deliberately the only mechanism: a Background Sync that the
      browser may or may not grant must never be what a closed day depends on. */
   flushDayClose().catch(() => { /* the local close stands; retried next time */ });
+  /* price-photo-1: and every stack photo still waiting. */
+  pumpStackPhotos();
   const res = await queue.flush();
   if (res && res.unauthorized) markRevoked();
   if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
@@ -4193,7 +4242,17 @@ const api = {
   orderPhotoNow: (id) => photoObjectUrls.get(id) || null,
   orderPhotoSrc: (id) => orderPhotoSrc(id),
   orderPhotosState: () => ({ expected: photoState.expected, saved: photoState.saved, missing: photoState.missing.slice(), at: photoState.at }),
-  cacheOrderPhotos: () => cacheOrderPhotos()
+  cacheOrderPhotos: () => cacheOrderPhotos(),
+  /* price-photo-1: the stack photo. stackPhotoAdd saves it on the phone and sends it on its own (a promise of the saved
+     record); stackPhotoState is what one stop's photos are doing right now ({ queued, sent, refused, lastError } or
+     null), drawn without waiting; stackPhotoBytes is a photo still on the phone (a thumbnail after a reload). */
+  stackPhotoAdd: (rec) => {
+    if (isPracticeMode()) return Promise.resolve({ skipped: 'PRACTICE' });
+    return stackPhotos().add(rec).then((r) => { refreshStackState().catch(() => {}); return r; });
+  },
+  stackPhotoState: (stopId) => (stackState.byStop[stopId] ? { ...stackState.byStop[stopId], durable: stackState.durable } : null),
+  stackPhotoBytes: (id) => stackPhotos().bytesOf(id),
+  stackPhotoPump: () => pumpStackPhotos()
 };
 
 if (typeof globalThis !== 'undefined') {

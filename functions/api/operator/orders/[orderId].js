@@ -39,6 +39,7 @@ import { repairInBackground } from '../../../_lib/route-repair-auto.mjs';
 import { checkOrderAddressQuietly, addressTruthOf } from '../../../_lib/address-truth.mjs';
 import { refreshStaffingInBackground } from '../../../_lib/staffing-refresh.mjs';
 import { listPhotos } from '../../../_lib/order-photos.mjs';
+import { stackPhotosForOrder } from '../../../_lib/stack-photos.mjs';
 import { liveExtraWork, extraWorkView, EXTRA_WORK_DEFAULT_RATE_CENTS } from '../../../_lib/extra-work.mjs';
 import { liveSplits, splitMatchesOrder } from '../../../_lib/order-splits.mjs';
 const EDITABLE = [
@@ -206,6 +207,8 @@ export const onRequestGet = handler(async (context) => {
   /* PHOTOS ON THE ORDER (order-photos-1): what the driver will see on the stop, oldest first. A database without the
      table yet is no photos, never a failed sheet. */
   const photos = await listPhotos(db, order.id).catch(() => []);
+  /* price-photo-1: the drivers' stack photos of this order's deliveries, saved by the phone itself. */
+  const stackPhotos = await stackPhotosForOrder(db, order.id).catch(() => []);
   /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): the order's live line, or null. Saved on its own endpoint
      (.../extra-work), like the photos. */
   const extraWork = extraWorkView(await liveExtraWork(db, order.id));
@@ -219,7 +222,7 @@ export const onRequestGet = handler(async (context) => {
   const timeWindows = await timeWindowsView(db, order, { sources }).catch(() => null);
   return ok({ order, pricing: pricingView, delivery_record: deliveryRecord, sent_texts: sentTexts,
     time_windows: timeWindows,
-    photos, photo_storage_bound: !!context.env.HSF_PHOTOS,
+    photos, photo_storage_bound: !!context.env.HSF_PHOTOS, stack_photos: stackPhotos,
     extra_work: extraWork, extra_work_default_rate_cents: EXTRA_WORK_DEFAULT_RATE_CENTS,
     split: liveSplit ? { collects: liveSplit.collects, parts: liveSplit.parts.map((p) => ({ part: p.key, driver_id: p.driver_id,
       driver_name: p.driver_name, items: p.items })), adds_up: splitMatchesOrder(liveSplit, sheetItems) } : null,

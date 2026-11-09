@@ -555,6 +555,8 @@ async function main() {
   const mig = readFileSync(join(ROOT, 'migrations/0121_live_dispatch.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('0121 is additive (ALTER ADD COLUMN and CREATE only)', !/\b(UPDATE|DROP|DELETE)\b/i.test(mig), null);
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  ok('  and it is the last migration', files[files.length - 1] === '0121_live_dispatch.sql', files.slice(-3));
+  /* price-photo-1 adds 0125 after it (0122-0124 are wood-from-order-1's and day-recovery-1's). */
+  ok('  and every migration after it is a later release (0122+)', files.includes('0121_live_dispatch.sql') &&
+    files.filter((f) => f > '0121_live_dispatch.sql').every((f) => /^01(2[2-9]|[3-9]\d)_/.test(f)), files.slice(-3));
   ok('  live_adds is in the export', /live_adds: 'SELECT \* FROM live_adds/.test(readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8')), null);
 }

@@ -135,13 +135,16 @@ async function main() {
 
   console.log('\n==== (c) 0117-0121 apply on top of production\'s 0116 ====');
   const newMigs = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort().filter((f) => f > '0117' && f >= '0117');
-  ok('the new migrations are exactly 0117-0121, in order', JSON.stringify(newMigs.map((f) => f.slice(0, 4))) === JSON.stringify(['0117', '0118', '0119', '0120', '0121']), newMigs);
+  /* price-photo-1 adds 0125 after them (0122-0124 are wood-from-order-1's and day-recovery-1's): it must apply on the same database too. */
+  ok('the new migrations are 0117-0121, in order, then only later releases (0125 price-photo-1)',
+    JSON.stringify(newMigs.slice(0, 5).map((f) => f.slice(0, 4))) === JSON.stringify(['0117', '0118', '0119', '0120', '0121']) &&
+    newMigs.slice(5).every((f) => f.slice(0, 4) >= '0122'), newMigs);
   let applied = 0, migErr = null;
   for (const f of newMigs) {
     try { raw.exec(readFileSync(join(ROOT, 'migrations', f), 'utf8')); applied += 1; }
     catch (e) { migErr = f + ': ' + e.message; break; }
   }
-  ok('(c) YES: all five apply cleanly with the approved Sunday in the database', applied === 5 && !migErr, migErr);
+  ok('(c) YES: all ' + newMigs.length + ' apply cleanly with the approved Sunday in the database', applied === newMigs.length && !migErr, migErr);
   ok('  and every row is still there', JSON.stringify(counts()) === JSON.stringify(countsBefore), { before: countsBefore, after: counts() });
 
   console.log('\n==== (a) the same input hash ====');

@@ -161,11 +161,25 @@ export function refreshStopLive(localStops, remote) {
        the minutes he timed live in the stop's flow and are not touched. */
     const xw = extraWorkSeed(rs);
     if (JSON.stringify(xw) !== JSON.stringify(ls.extraWork || null)) { ls.extraWork = xw; out.changed += 1; }
+    /* price-photo-1: an agreed price set, changed or cleared after the route was sent (the count is priced by it). */
+    const ap = agreedPriceSeed(rs);
+    if (JSON.stringify(ap) !== JSON.stringify(ls.agreedPrice || null)) { ls.agreedPrice = ap; out.changed += 1; }
     /* live-dispatch-1: "Office handles customer contact" set or cleared after the route was sent. */
     const oc = rs.office_contact ? String(rs.office_contact) : null;
     if (oc !== (ls.officeContact || null)) { ls.officeContact = oc; out.changed += 1; }
   }
   return out;
+}
+
+/* THE AGREED PRICE ON THE PHONE (price-photo-1): { cents, pieces } or null. Cents must be a whole, non-negative
+   number; pieces a positive count or null (a fill-my-space order, or none recorded: the price covers the delivery). */
+export function agreedPriceSeed(remoteStop) {
+  const a = remoteStop && remoteStop.agreed_price;
+  if (!a || typeof a !== 'object') return null;
+  const c = Math.round(Number(a.cents));
+  if (a.cents === null || a.cents === undefined || a.cents === '' || !Number.isFinite(c) || c < 0) return null;
+  const n = Math.floor(Number(a.pieces));
+  return { cents: c, pieces: Number.isFinite(n) && n > 0 ? n : null };
 }
 
 /* wood-type-1: the two woods HSF sells; anything else is no wood (= the one list). */
@@ -326,6 +340,9 @@ export function stopSeedFromSnapshot(remoteStop) {
        server lacks them: no fee, not complimentary — which is what it had. */
     surchargeCents: Number(remoteStop.surcharge_cents) > 0 ? Math.round(Number(remoteStop.surcharge_cents)) : 0,
     complimentary: remoteStop.complimentary === true,
+    /* price-photo-1: the owner-set total and the pieces it covers, read live; a final custom count is priced by
+       pricing.js agreedCountedCents over it (Lambeth 11/7). Null: no agreed price, the count prices itself. */
+    agreedPrice: agreedPriceSeed(remoteStop),
     /* WHETHER ANYTHING IS OWED HERE, and what kind of work this is (5.0H.79).
 
        Both are decisions the server froze at approve time. The phone carries
@@ -937,6 +954,47 @@ export async function fetchOrderPhoto(url) {
   finally { if (deadline) clearTimeout(deadline); }
 }
 
+/* THE STACK PHOTO, SENT (price-photo-1, owner 2026-11-09). One attempt to hand one queued photo to HSF:
+   POST /api/driver/stop-photos/:stopId with the image as the body and the phone's id for it in a header, so a retry is
+   the same photo, never a second one. Bounded (90 s: a 400 KB photo on one bar of signal). The answer says what the
+   queue (createStackPhotoQueue, below) does next:
+     { ok: true, photo_id, duplicate }   HSF has it: done
+     { ok: false, fatal: true, code }    HSF will never take it (not a photo, too large, not your stop): stop, say so
+     { ok: false, unauthorized: true }   this phone is not paired any more: stop until it is
+     { ok: false, retry: true }          no signal, a timeout, a 5xx: try again later */
+export async function uploadStackPhoto(rec) {
+  if (!config.enabled) return { ok: false, retry: true, code: 'NOT_CONNECTED' };
+  if (!config.deviceToken) return { ok: false, retry: true, code: 'NO_DEVICE_TOKEN' };
+  if (!config.fetchImpl) return { ok: false, retry: true, code: 'NO_FETCH' };
+  if (!rec || !rec.sharedStopId || !/^[A-Za-z0-9_-]+$/.test(String(rec.sharedStopId))) return { ok: false, fatal: true, code: 'NO_STOP' };
+  if (!rec.data) return { ok: false, fatal: true, code: 'NO_PHOTO' };
+  const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 90000) : null;
+  let res;
+  try {
+    const body = (typeof Blob === 'function') ? new Blob([rec.data], { type: rec.type || 'image/jpeg' }) : rec.data;
+    res = await config.fetchImpl(config.baseUrl + '/api/driver/stop-photos/' + encodeURIComponent(rec.sharedStopId), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + config.deviceToken, 'Content-Type': rec.type || 'image/jpeg',
+        'X-HSF-Photo-Id': String(rec.id), 'X-HSF-Taken-At': String(rec.takenAt || ''),
+        'X-HSF-Width': String(rec.width || ''), 'X-HSF-Height': String(rec.height || '') },
+      body, cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {})
+    });
+  } catch (e) {
+    return { ok: false, retry: true, code: 'NETWORK', message: String((e && e.message) || e) };
+  } finally { if (deadline) clearTimeout(deadline); }
+  let data = null;
+  try { data = await res.json(); } catch { data = null; }
+  if (res.ok && data && data.ok) return { ok: true, photo_id: data.photo_id || null, duplicate: !!data.duplicate, skipped: data.skipped || null };
+  const err = (data && data.error) || {};
+  if (res.status === 401) return { ok: false, unauthorized: true, code: 'UNAUTHORIZED' };
+  if (err.fatal === true || res.status === 404 || res.status === 413 || res.status === 415) {
+    return { ok: false, fatal: true, code: err.code || ('HTTP_' + res.status), message: err.message || '' };
+  }
+  return { ok: false, retry: true, code: err.code || ('HTTP_' + res.status), message: err.message || '' };
+}
+
 /* Convenience wrapper: fetch + plan in one call, for a SYNC ASSIGNED ROUTE
    button. Applying the plan stays a separate, explicit step. */
 export async function checkForAssignedRoute(localShift) {
@@ -1241,4 +1299,213 @@ export async function locationRequest(payload, method = 'POST') {
     : await driverPost('/api/driver/location', payload);
   if (res && res.ok) return { ok: true, ...(res.data || {}) };
   return res || { ok: false, error: 'REQUEST_FAILED' };
+}
+
+/* ---------- THE STACK PHOTO QUEUE ON THE PHONE (price-photo-1, owner Bray 2026-11-09) ----------
+
+   Here, in the sync adapter, and not a module of its own: every deploy and gate script copies a fixed list of the
+   phone's modules, and a module missing from one list would stop the whole shared layer loading. Exported for
+   driver-shared.mjs (the browser) and the Node suites.
+
+   "Make it so they can just press a button and it takes that photo... it saves automatically to the app and doesn't
+   even need to be sent to us." Until now the after photo lived in one page's memory: a reload, iOS closing the app, or
+   no signal at the customer's house and it was gone unless the driver texted it himself. 11 of the 11/7-11/8 stops
+   never reached the owner.
+
+   Contract (the same shape as event-queue.mjs, for bytes):
+     1. The photo is SAVED on the phone first (IndexedDB: survives a reload, a closed app, a dead spot), then sent.
+     2. Each photo carries an id made once, when it was taken. HSF stores one photo per id, so a retry never doubles.
+     3. pump() sends what is waiting, oldest first, while there is signal: on capture, when signal comes back, when the
+        app comes to the front, and on a timer while anything waits (15 s, 30 s, 1, 2, 5 min, then every 5 min).
+     4. HSF has it -> SENT: the bytes are dropped from the phone, the record (id, stop, HSF's photo id) kept 3 days.
+     5. HSF can never take it (not a photo, too large, not this driver's stop) -> REFUSED, kept with the reason, so the
+        driver is told to text it instead. Nothing is silently thrown away.
+     6. Not paired any more -> stop until it is. No signal, a timeout, a 5xx -> wait and try again, forever.
+
+   The store and the upload are injected, so the queue runs in Node tests with a memory store and a fake upload. */
+
+const BACKOFF_MS = [15000, 30000, 60000, 120000, 300000];
+const SENT_KEEP_MS = 3 * 24 * 3600 * 1000;
+
+function newPhotoId() {
+  if (globalThis.crypto && crypto.randomUUID) return 'sp-' + crypto.randomUUID().replace(/-/g, '');
+  return 'sp-' + Date.now().toString(16) + Math.random().toString(16).slice(2, 12);
+}
+
+/* A store with the four calls the queue needs. In memory: what Node tests use, and the phone's fallback when the
+   browser refuses IndexedDB (then a photo survives only while the app is open, and status says durable: false). */
+export function memoryPhotoStore() {
+  const m = new Map();
+  return {
+    durable: false,
+    put: async (rec) => { m.set(rec.id, { ...rec }); return true; },
+    get: async (id) => (m.has(id) ? { ...m.get(id) } : null),
+    all: async () => [...m.values()].map((r) => ({ ...r })),
+    delete: async (id) => { m.delete(id); return true; }
+  };
+}
+
+/* The phone's store: one IndexedDB object store, keyPath id. Bytes are kept as an ArrayBuffer (older iOS Safari would
+   not keep a Blob in IndexedDB). Any failure to open falls back to memory, said by `durable`. */
+export function idbPhotoStore(name = 'hsf-stack-photos') {
+  const idb = (typeof indexedDB !== 'undefined') ? indexedDB : null;
+  if (!idb) return memoryPhotoStore();
+  let dbp = null;
+  const open = () => {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        let req;
+        try { req = idb.open(name, 1); } catch (e) { reject(e); return; }
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('indexedDB open failed'));
+      });
+    }
+    return dbp;
+  };
+  const tx = (mode, fn) => open().then((db) => new Promise((resolve, reject) => {
+    const t = db.transaction('photos', mode);
+    const os = t.objectStore('photos');
+    const req = fn(os);
+    t.oncomplete = () => resolve(req ? req.result : true);
+    t.onerror = () => reject(t.error || new Error('indexedDB write failed'));
+    t.onabort = () => reject(t.error || new Error('indexedDB write aborted'));
+  }));
+  const mem = memoryPhotoStore();
+  const store = {
+    durable: true,
+    put: (rec) => tx('readwrite', (os) => os.put(rec)).then(() => true, () => { store.durable = false; return mem.put(rec); }),
+    get: (id) => tx('readonly', (os) => os.get(id)).then((r) => r || null, () => mem.get(id)),
+    all: () => tx('readonly', (os) => os.getAll()).then((r) => (r || []).concat([]), () => mem.all()),
+    delete: (id) => tx('readwrite', (os) => os.delete(id)).then(() => true, () => mem.delete(id))
+  };
+  return store;
+}
+
+export function createStackPhotoQueue(opts = {}) {
+  const store = opts.store || memoryPhotoStore();
+  const upload = opts.upload;
+  const now = opts.now || (() => Date.now());
+  const online = opts.online || (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+  const onChange = opts.onChange || (() => {});
+  const onSent = opts.onSent || (() => {});
+  const setTimer = opts.setTimer || ((f, ms) => setTimeout(f, ms));
+  const clearTimer = opts.clearTimer || ((t) => clearTimeout(t));
+  let running = null;
+  let again = false;
+  let timer = null;
+  let stopped = false;          /* not paired: wait for resume() */
+  let lastPump = null;
+
+  function schedule(recs) {
+    if (timer) { clearTimer(timer); timer = null; }
+    const waiting = recs.filter((r) => r.state === 'QUEUED');
+    if (!waiting.length || stopped) return;
+    const next = Math.min(...waiting.map((r) => Number(r.nextAt) || 0));
+    const wait = Math.max(1000, next - now());
+    timer = setTimer(() => { timer = null; pump().catch(() => {}); }, Math.min(wait, BACKOFF_MS[BACKOFF_MS.length - 1]));
+  }
+
+  /* Save first, then try. Returns the record (without its bytes) once it is safely stored. */
+  async function add({ stopId, sharedStopId, data, type, width, height, takenAt, id }) {
+    const rec = { id: id || newPhotoId(), stopId: stopId || null, sharedStopId: sharedStopId || null,
+      data: data || null, type: type || 'image/jpeg', bytes: data && data.byteLength ? data.byteLength : 0,
+      width: width || null, height: height || null, takenAt: takenAt || new Date(now()).toISOString(),
+      state: 'QUEUED', tries: 0, nextAt: 0, lastError: null, photoId: null, sentAt: null };
+    await store.put(rec);
+    onChange();
+    pumpSoon();
+    const { data: _d, ...meta } = rec;
+    return meta;
+  }
+
+  function pumpSoon() { setTimer(() => { pump().catch(() => {}); }, 50); }
+
+  async function pumpOnce(force) {
+    const recs = (await store.all()).sort((a, b) => String(a.takenAt).localeCompare(String(b.takenAt)));
+    let sent = 0, changed = false;
+    for (const r of recs) {
+      if (r.state !== 'QUEUED' || stopped) continue;
+      if (!force && (Number(r.nextAt) || 0) > now()) continue;
+      if (!online()) break;
+      if (!r.sharedStopId) continue;          /* a stop the phone made itself: nothing to send it to */
+      let res;
+      try { res = await upload(r); } catch (e) { res = { ok: false, retry: true, code: 'THREW', message: String((e && e.message) || e) }; }
+      if (res && res.ok) {
+        const done = { ...r, data: null, state: 'SENT', photoId: res.photo_id || null, sentAt: new Date(now()).toISOString(),
+          lastError: null, skipped: res.skipped || null };
+        await store.put(done);
+        sent++; changed = true;
+        try { onSent(done); } catch { /* the screen catches up on the next render */ }
+      } else if (res && res.unauthorized) {
+        stopped = true; changed = true;
+        break;
+      } else if (res && res.fatal) {
+        await store.put({ ...r, state: 'REFUSED', lastError: (res.code || 'REFUSED') + (res.message ? ': ' + res.message : '') });
+        changed = true;
+      } else {
+        const tries = (Number(r.tries) || 0) + 1;
+        await store.put({ ...r, tries, nextAt: now() + BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)],
+          lastError: (res && res.code) || 'RETRY' });
+        changed = true;
+        /* No signal after all: leave the rest for the next try instead of failing each of them now. */
+        if (res && (res.code === 'NETWORK' || res.code === 'NOT_CONNECTED' || res.code === 'NO_DEVICE_TOKEN')) break;
+      }
+    }
+    /* SENT records older than three days go: HSF has them, the phone does not need to remember. */
+    const cutoff = now() - SENT_KEEP_MS;
+    for (const r of recs) {
+      if (r.state === 'SENT' && r.sentAt && Date.parse(r.sentAt) < cutoff) { await store.delete(r.id); changed = true; }
+    }
+    if (changed) onChange();
+    return { sent };
+  }
+
+  /* One pump at a time; a call while one runs asks for one more round after it. */
+  async function pump({ force = false } = {}) {
+    if (running) { again = true; return running; }
+    running = (async () => {
+      let total = 0;
+      try {
+        do { again = false; const r = await pumpOnce(force); total += r.sent; force = false; } while (again);
+      } finally {
+        lastPump = now();
+        const recs = await store.all().catch(() => []);
+        running = null;
+        schedule(recs);
+      }
+      return { sent: total };
+    })();
+    return running;
+  }
+
+  /* What one stop's photos are doing, for its page; or every stop's when no id is given. */
+  async function status(stopId) {
+    const recs = (await store.all()).filter((r) => !stopId || r.stopId === stopId);
+    const pick = (st) => recs.filter((r) => r.state === st);
+    const refused = pick('REFUSED');
+    return {
+      durable: store.durable !== false,
+      queued: pick('QUEUED').length,
+      sent: pick('SENT').length,
+      refused: refused.length,
+      lastError: refused.length ? refused[refused.length - 1].lastError : (pick('QUEUED').map((r) => r.lastError).filter(Boolean).pop() || null),
+      stopped,
+      lastPump,
+      ids: recs.map((r) => r.id)
+    };
+  }
+
+  /* The bytes of one photo still on the phone (a thumbnail after a reload), or null. */
+  async function bytesOf(id) {
+    const r = await store.get(id);
+    return r && r.data ? { data: r.data, type: r.type } : null;
+  }
+
+  function resume() { stopped = false; pumpSoon(); }
+
+  return { add, pump, status, bytesOf, resume, store };
 }

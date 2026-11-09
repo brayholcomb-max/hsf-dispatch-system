@@ -237,7 +237,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.37.0';
+  var APP_BUILD = 'Driver build 4.39.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -1356,6 +1356,8 @@
       render();
     },
     toast: function (m) { toast(m); },
+    /* price-photo-1: driver-shared's photo queue says HSF has a stack photo. */
+    stackPhotoSent: function (rec) { stackPhotoSent(rec); },
     stopById: function (id) { return getStop(id); },
     /* 5.0H.18: the shared layer applies a server-confirmed correction to the
        active stop and then has to PERSIST it. Without this the corrected lines
@@ -1429,6 +1431,8 @@
       orderPhotos: [],
       /* extra-work-hourly-1: the order's extra work by the hour (driver-sync extraWorkSeed), or null. */
       extraWork: null,
+      /* price-photo-1: an owner-set total and the pieces it covers ({ cents, pieces }, driver-sync agreedPriceSeed), or null. */
+      agreedPrice: null,
       reviewStatus: '',
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
       expectedHome: '',
@@ -1934,7 +1938,8 @@
   /* The amount a list shows beside a stop. A fill-my-space stop has no price until the actual
      count sets it; the approved estimate is never shown as what the customer owes. */
   function dueWords(s) {
-    if (isFillStop(s) && !customCountFinal(s)) return 'price from the actual count';
+    /* price-photo-1: an agreed price on a fill-my-space order is the price, whatever the count. */
+    if (isFillStop(s) && !customCountFinal(s) && !s.agreedPrice) return 'price from the actual count';
     var c = stopDueCents(s);
     return c ? '$' + money(fromCents(c)) : null;
   }
@@ -3803,7 +3808,10 @@
     var xwUntimed = xw && stopExtraMinutes(s) === null ? ' + ' + rateWords(xw.rateCents) + ' for the extra work' : '';
     if (s.pkg === 'CUSTOM' && !customCountFinal(s)) {
       var f0 = stopSurchargeCents(s);
-      return 'the price from the count' + (f0 > 0 ? ' plus the $' + money(fromCents(f0)) + ' delivery fee' : '') + xwUntimed;
+      /* price-photo-1: an agreed price is what they owe, not "the price from the count". */
+      var ag = s.sharedStopId && s.agreedPrice && !s.complimentary ? s.agreedPrice : null;
+      return (ag ? '$' + money(fromCents(ag.cents)) + ', the agreed price' + (ag.pieces ? ' for ' + ag.pieces + ' pieces' : '')
+        : 'the price from the count') + (f0 > 0 ? ' plus the $' + money(fromCents(f0)) + ' delivery fee' : '') + xwUntimed;
     }
     var p = rdFeeSplit(s);
     if (!p.due) return '';
@@ -4368,6 +4376,25 @@
     return '<p class="rd-sub" data-pay-wood="' + w + '">' + stopTotalPieces(s) + ' pieces. Priced at the ' +
       (w === 'MEXICAN' ? 'secondary' : 'normal') + ' wood rate.</p>';
   }
+  /* THE AGREED PRICE, SAID UNDER THE TOTAL (price-photo-1): what the owner agreed and, when the count differs, both
+     figures, so the driver never has to work out why the number is not the count's. HSF is told either way. */
+  function rdAgreedLineHtml(s) {
+    if (s.pkg !== 'CUSTOM' || !customCountFinal(s) || s.complimentary) return '';
+    var a = stopAgreedAtCount(s);
+    if (!a || a.basis === 'COUNT') return '';
+    var agreed = '$' + money(fromCents(a.agreed_cents));
+    var words;
+    if (a.basis === 'AGREED_PLUS_EXTRA') {
+      words = agreed + ' agreed for ' + a.agreed_pieces + ' pieces + $' + money(fromCents(a.extra_cents)) + ' for the ' +
+        a.extra_pieces + ' extra pieces = $' + money(fromCents(a.cents)) + '. HSF has been told.';
+    } else if (a.short_pieces > 0) {
+      words = 'The agreed price, ' + agreed + ', was for ' + a.agreed_pieces + ' pieces; you delivered ' + a.counted_pieces +
+        '. Collect the agreed price. HSF has been told.';
+    } else {
+      words = 'The agreed price: ' + agreed + (a.agreed_pieces ? ' for ' + a.agreed_pieces + ' pieces' : '') + '.';
+    }
+    return '<p class="rd-sub" data-pay-agreed="' + a.basis + '">' + esc(words) + '</p>';
+  }
   /* The count is final: what "Customer said stop" / "N stacked" always did (inside a withStop mutation). */
   function rdFinishCount(s, finalBy, total) {
     var f = s.flow;
@@ -4646,11 +4673,20 @@
   /* CLEAN UP, THEN THE AFTER PHOTO (driver-parity-1; owner 2026-10-20: an after photo of the finished stack at
      every stop). One tap opens the camera, a retake is one more tap, and the photo is recorded against the stop
      (a PHOTO event, the checkpoint's photo status and COMPLETE's photo_sent, the same facts the old completion
-     photo wrote). Production has no photo storage bound yet, so the picture itself stays on this phone until it is
-     sent to the owner from the share sheet; "Send it to the owner" is that, and a stop with no signal keeps going
-     and says the photo is still to send. */
+     photo wrote). */
+  /* THE STACK PHOTO SAVES ITSELF TO HSF (price-photo-1, Driver 4.39.0; owner Bray 2026-11-09: "make it so they can just
+     press a button and it takes that photo... it saves automatically to the app and doesn't even need to be sent to
+     us"). The picture used to stay on this phone, in this page's memory, until the driver texted it to the owner or
+     tapped "I texted it"; a reload, iOS closing the app or no signal at the house lost it, and 11 of the 11/7-11/8
+     stops never reached the owner. Now "Take stack photo" opens the camera and the photo goes straight into the
+     phone's photo queue (driver-sync.mjs createStackPhotoQueue, IndexedDB: it survives a reload), shrunk to a 1600 px JPEG, and is sent to
+     HSF on its own until HSF has it (POST /api/driver/stop-photos/:stopId). When HSF has it the stop records
+     photoSent (COMPLETE's photo_sent) and a PHOTO event saying stored HSF. Bray and Lyle see it on the Operator's day
+     screen and the order sheet. Texting it is only the way out when HSF refuses the photo (the reason is shown) or
+     the stop is not one HSF sent. */
   var rdPhotoFiles = {};
   var rdPhotoUrls = {};
+  var STACK_PHOTO_EDGE = 1600;
   function rdCameraButton(s, label, cls) {
     return '<label class="btn ' + cls + ' rd-cam" data-cam="' + esc(s.id) + '">' + label +
       '<input type="file" accept="image/*" capture="environment" class="rd-cam-input" data-photo-stop="' + esc(s.id) + '"></label>';
@@ -4669,6 +4705,54 @@
     try { return !!(file && navigator.canShare && navigator.share && navigator.canShare({ files: [file] })); }
     catch (e) { return false; }
   }
+  /* Whether this stop's photo can go to HSF by itself: a stop HSF sent, a paired phone, not practice or preview. */
+  function stackPhotoAuto(s) {
+    return !!(s && s.sharedStopId && !practiceState.active && !previewMode() &&
+      window.HSF && HSF.shared && HSF.shared.stackPhotoAdd && HSF.shared.enabled && HSF.shared.enabled());
+  }
+  /* What this stop's photos are doing: SAVED (HSF has the latest), SAVING (waiting for signal or sending), REFUSED (HSF
+     will not take it: text it), or '' (not taken, or not a photo HSF can save). */
+  function stackPhotoStatus(s) {
+    if (!s || !s.flow || !s.flow.checks.photo || !s.flow.stackPhotoId) return '';
+    var st = window.HSF && HSF.shared && HSF.shared.stackPhotoState ? HSF.shared.stackPhotoState(s.id) : null;
+    if (s.flow.stackPhotoSavedId === s.flow.stackPhotoId) return 'SAVED';
+    if (st && st.sentIds && st.sentIds.indexOf(s.flow.stackPhotoId) !== -1) return 'SAVED';
+    if (st && st.refused && !st.queued) return 'REFUSED';
+    return 'SAVING';
+  }
+  /* The camera's picture, made small enough to send on one bar of signal: the long edge 1600 px, JPEG. A phone that
+     cannot draw it sends the original, and HSF says if that is not a photo it can keep. */
+  function shrinkStackPhoto(file) {
+    return new Promise(function (resolve) {
+      var done = function () {
+        file.arrayBuffer ? file.arrayBuffer().then(function (buf) {
+          resolve({ data: buf, type: file.type || 'image/jpeg', width: null, height: null });
+        }, function () { resolve(null); }) : resolve(null);
+      };
+      var src;
+      try { src = URL.createObjectURL(file); } catch (e) { done(); return; }
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w = img.naturalWidth, h = img.naturalHeight;
+          var k = Math.min(1, STACK_PHOTO_EDGE / Math.max(w, h || 1));
+          var cw = Math.max(1, Math.round(w * k)), ch = Math.max(1, Math.round(h * k));
+          var c = document.createElement('canvas');
+          c.width = cw; c.height = ch;
+          var g = c.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, cw, ch);
+          g.drawImage(img, 0, 0, cw, ch);
+          try { URL.revokeObjectURL(src); } catch (e) { /* gone */ }
+          c.toBlob(function (b) {
+            if (!b || !b.arrayBuffer) { done(); return; }
+            b.arrayBuffer().then(function (buf) { resolve({ data: buf, type: 'image/jpeg', width: cw, height: ch }); }, done);
+          }, 'image/jpeg', 0.82);
+        } catch (e) { done(); }
+      };
+      img.onerror = function () { try { URL.revokeObjectURL(src); } catch (e) { /* gone */ } done(); };
+      img.src = src;
+    });
+  }
   /* A PHOTO TAKEN IS RECORDED THE WAY THE OLD COMPLETION PHOTO WAS: checks.photo (the checkpoint's photo status and
      the step gate), photoSent when it reaches the owner (COMPLETE's photo_sent), plus a PHOTO event on the stop
      (an event type the server has always accepted) saying when it was taken and whether it was a retake. */
@@ -4682,18 +4766,50 @@
     f.afterPhotoAt = Date.now();
     f.afterPhotoCount = (f.afterPhotoCount || 0) + 1;
     f.photoSent = false;
+    var auto = stackPhotoAuto(s);
+    /* price-photo-1: the photo's own id, made now, so the queue, HSF and this stop all name the same photo. */
+    f.stackPhotoId = auto ? 'sp-' + s.id.replace(/[^A-Za-z0-9_-]/g, '').slice(-24) + '-' + f.afterPhotoAt.toString(36) + '-' + f.afterPhotoCount : null;
     sharedMirror('PHOTO', s, { kind: 'AFTER', taken_at: new Date(f.afterPhotoAt).toISOString(), content_type: file.type || '',
-      bytes: file.size || 0, retake: f.afterPhotoCount > 1, sent_to_owner: false, stored: 'PHONE' },
+      bytes: file.size || 0, retake: f.afterPhotoCount > 1, sent_to_owner: false, stored: auto ? 'QUEUED' : 'PHONE',
+      photo_id: f.stackPhotoId || undefined },
       { eventId: milestoneEventId(s, 'PHOTO') + '-' + f.afterPhotoCount });
     saveShift();
     sharedCheckpoint('STEP', s);
     render();
+    if (!auto) return;
+    var photoId = f.stackPhotoId, takenAt = new Date(f.afterPhotoAt).toISOString();
+    shrinkStackPhoto(file).then(function (shrunk) {
+      if (!shrunk) throw new Error('This phone could not read the photo.');
+      return HSF.shared.stackPhotoAdd({ id: photoId, stopId: s.id, sharedStopId: s.sharedStopId, data: shrunk.data,
+        type: shrunk.type, width: shrunk.width, height: shrunk.height, takenAt: takenAt });
+    }).then(function () { renderIfIdleNow(); }, function (e) {
+      /* It could not even be kept on the phone: the old way out (text it) is what the page offers. */
+      withStop(s.id, function (st) { if (st.flow.stackPhotoId === photoId) { st.flow.stackPhotoId = null; st.flow.stackPhotoError = String((e && e.message) || e); } });
+    });
   }
-  function rdMarkPhotoSent(s) {
+  function renderIfIdleNow() { try { if (window.HSFApp && window.HSFApp.renderIfIdle) window.HSFApp.renderIfIdle(); } catch (e) { /* next render */ } }
+  function rdMarkPhotoSent(s, saved) {
     if (!s || s.flow.photoSent) return;
     s.flow.photoSent = true;
-    sharedMirror('PHOTO', s, { kind: 'AFTER', sent_to_owner: true, at: new Date().toISOString() },
+    sharedMirror('PHOTO', s, saved
+      ? { kind: 'AFTER', sent_to_owner: true, stored: 'HSF', photo_id: saved.photoId || null, client_photo_id: saved.id, at: new Date().toISOString() }
+      : { kind: 'AFTER', sent_to_owner: true, at: new Date().toISOString() },
       { eventId: milestoneEventId(s, 'PHOTO') + '-sent-' + (s.flow.afterPhotoCount || 1) });
+  }
+  /* HSF has a stack photo (driver-shared's queue says so): the stop's photo is sent, with no tap from the driver. An
+     older photo of the same stop (before a retake) still counts as saved, but only the latest one closes the step. */
+  function stackPhotoSent(rec) {
+    if (!rec || !rec.stopId) return;
+    var s = getStop(rec.stopId);
+    if (!s) return;
+    /* Said again on every queue refresh (a reload between HSF's answer and this): only the first one writes. */
+    if (s.flow.stackPhotoSavedId === rec.id && s.flow.photoSent) return;
+    if (s.flow.stackPhotoId && rec.id !== s.flow.stackPhotoId) return;
+    withStop(s.id, function (st) {
+      if (st.flow.stackPhotoId && rec.id !== st.flow.stackPhotoId) return;
+      st.flow.stackPhotoSavedId = rec.id;
+      rdMarkPhotoSent(st, rec);
+    });
   }
   document.addEventListener('change', function (e) {
     var t = e.target;
@@ -4706,26 +4822,42 @@
     var owner = settings.operatorPhone || '(404) 555-0188';
     var taken = !!f.checks.photo;
     var file = rdPhotoFiles[s.id];
+    var auto = stackPhotoAuto(s);
+    var st = stackPhotoStatus(s);
     var sendHtml = '';
-    if (taken) {
+    if (taken && st === 'SAVED') {
+      sendHtml = '<p class="rd-sub rd-saved" data-photo-saved="1"><b>Saved to HSF.</b> Bray and Lyle can see it. Nothing to send.</p>';
+    } else if (taken && st === 'SAVING') {
+      sendHtml = '<p class="rd-sub" data-photo-saving="1"><b>Saving to HSF.</b> It finishes on its own, even with no signal ' +
+        'right now. Nothing to send. Keep going.</p>';
+    } else if (taken && practiceState.active) {
+      sendHtml = '<p class="rd-sub" data-photo-practice="1">PRACTICE: on a route this photo saves to HSF by itself. Nothing to send.</p>';
+    } else if (taken) {
+      var st2 = window.HSF && HSF.shared && HSF.shared.stackPhotoState ? HSF.shared.stackPhotoState(s.id) : null;
+      var why = (st2 && st2.lastError) || f.stackPhotoError || '';
       sendHtml = f.photoSent
         ? '<p class="rd-sub" data-photo-sent="1">Sent to the owner.</p>'
-        : '<p class="rd-sub" data-photo-sent="0">Not sent to the owner yet. Send it now, or when you have signal.</p>' +
+        : (st === 'REFUSED' || f.stackPhotoError
+            ? '<p class="rd-sub" data-photo-refused="1">HSF could not save this photo' + (why ? ' (' + esc(String(why).replace(/^[A-Z_]+: ?/, '')) + ')' : '') +
+              '. Text it to the owner instead.</p>'
+            : '<p class="rd-sub" data-photo-sent="0">Not sent to the owner yet. Send it now, or when you have signal.</p>') +
           (rdCanShareFile(file) ? rdQuiet('Send it to the owner', 'rd-photo-send', { id: s.id }) : '') +
           rdTextBtn('I texted it to the owner (' + esc(owner) + ')', 'rd-photo-sent', { id: s.id });
     }
+    var label = 'Take stack photo';
     var bar;
-    if (!f.checks.cleanup) bar = rdMain('Take the after photo', 'noop', null, true, 'Tick “I cleaned up” first.');
-    else if (!taken) bar = rdCameraButton(s, 'Take the after photo', 'btn--primary rd-main');
+    if (!f.checks.cleanup) bar = rdMain(label, 'noop', null, true, 'Tick \u201cI cleaned up\u201d first.');
+    else if (!taken) bar = rdCameraButton(s, label, 'btn--primary rd-main');
     else bar = rdStepBar(rdCameraButton(s, 'Retake the photo', 'btn--quiet rd-text'), rdMain('Next', 'step-next', { id: s.id }));
     return {
       html: rdPage('', [
         stepLabelHtml(s),
-        '<h1 class="rd-h1">Clean up, then take the after photo</h1>',
+        '<h1 class="rd-h1">Clean up, then take the stack photo</h1>',
         '<p class="rd-sub">Blow or sweep the bark and chips off the stack, where you unloaded, and the path.</p>',
         rdTick('cleanup', 'I cleaned up with my blower or broom', !!f.checks.cleanup, 'flow-work-check', { id: s.id }),
         '<p class="rd-label" style="margin-top:12px">Then one photo of the finished stack</p>',
-        taken ? rdPhotoThumb(s) : '<p class="rd-sub">The whole stack, in good light. It goes to the owner.</p>',
+        taken ? rdPhotoThumb(s) : '<p class="rd-sub">The whole stack, in good light. ' +
+          (auto || practiceState.active ? 'It saves to HSF by itself. You never have to send it.' : 'It goes to the owner.') + '</p>',
         sendHtml
       ]),
       actionbar: bar
@@ -4995,6 +5127,7 @@
         '<p class="rd-sub">' + esc(first) + ' owes</p>',
         '<p class="rd-money" data-owes="' + esc(money(due)) + '">$' + esc(money(due)) + '</p>',
         rdWoodRateHtml(s),
+        rdAgreedLineHtml(s),
         rdFeeSplit(s).fee ? '<p class="rd-sub" data-fee-line="1">$' + esc(money(fromCents(rdFeeSplit(s).wood))) + ' for the wood + $' +
           esc(money(fromCents(rdFeeSplit(s).fee))) + ' delivery fee (they agreed to it)</p>' : '',
         /* extra-work-hourly-1: the timed extra work, with the time, so the customer sees where the figure comes from. */
@@ -5343,7 +5476,8 @@
       };
     }
     var thankText = f.thankYouText === null || f.thankYouText === undefined ? composeThankYou(s) : f.thankYouText;
-    var photoOwed = f.checks.photo && !f.photoSent;
+    /* price-photo-1: a photo HSF is saving by itself is not owed by the driver. */
+    var photoOwed = f.checks.photo && !f.photoSent && stackPhotoStatus(s) !== 'SAVING' && stackPhotoStatus(s) !== 'SAVED';
     /* CHECK THE PAYMENT (the old Complete step's first card): what this phone recorded, before he finishes. */
     var payLine = !paymentDue(s) ? noPayWords(s)
       : isPayLater(s) ? 'Not home, will pay later ($' + money(fromCents(stopDueCents(s))) + ' owed)'
@@ -8033,7 +8167,7 @@
       ['Placement / access', stopPlacementNow(s).text || 'None entered'],
       ['Notes', stopNotesNow(s).text || '—'],
       ['Amount due', !paymentDue(s) ? noPayWords(s)
-        : (isFillStop(s) && !customCountFinal(s) ? 'Final price: TBD — set by the actual count'
+        : (isFillStop(s) && !customCountFinal(s) && !s.agreedPrice ? 'Final price: TBD — set by the actual count'
         : (dueC ? '$' + money(fromCents(dueC)) : (s.pkg === 'CUSTOM' ? 'Priced from the count' : 'Not set')))],
       ['Payment if known', s.payMethodKnown || '—'],
       ['Review', s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—')]
@@ -8118,7 +8252,7 @@
       case 'photomatch': return { ok: visualSatisfied(s), why: 'Match the official photo' };
       case 'cleanup': return { ok: !!f.checks.cleanup, why: 'Confirm cleanup' };
       /* The after photo, with the cleanup said first (driver-parity-1). */
-      case 'photo': return { ok: !!f.checks.photo && !!f.checks.cleanup, why: !f.checks.cleanup ? 'Clean up first' : 'Take the after photo first' };
+      case 'photo': return { ok: !!f.checks.photo && !!f.checks.cleanup, why: !f.checks.cleanup ? 'Clean up first' : 'Take the stack photo first' };
       case 'final': return { ok: !!f.checks.shown, why: 'Show the customer the finished result' };
       /* Not home: the video to the customer AND the completion photo (the proof of the delivery). */
       case 'video': return {
@@ -8198,7 +8332,7 @@
     var dueC = stopDueCents(s);
     return !paymentDue(s)
       ? noPayWords(s)
-      : (isFillStop(s) && !customCountFinal(s)
+      : (isFillStop(s) && !customCountFinal(s) && !s.agreedPrice
         ? 'Final price: TBD — set by the actual count'
         : (dueC ? '$' + money(fromCents(dueC)) + (overridden ? ' (order total override)' : '') +
               (stopSurchargeCents(s) > 0 && dueC > stopSurchargeCents(s) ? ' (includes the $' + money(fromCents(stopSurchargeCents(s))) + ' delivery fee)' : '')
@@ -8596,7 +8730,9 @@
 
   function pendingPhotoStops() {
     return shift.stops.filter(function (s) {
-      return s.flow.checks.photo && !s.flow.photoSent && s.status !== 'CANCELED';
+      /* price-photo-1: one saving to HSF by itself is not his to send. */
+      var st = stackPhotoStatus(s);
+      return s.flow.checks.photo && !s.flow.photoSent && s.status !== 'CANCELED' && st !== 'SAVING' && st !== 'SAVED';
     });
   }
 
@@ -9372,6 +9508,20 @@
     return serviceCents(s, customTotalCentsNow(stopTotalPieces(s), stdPk(s)));
   }
 
+  /* THE AGREED PRICE WINS OVER THE COUNT (price-photo-1, owner Bray 2026-11-09). Sarah Lallingham (11/7) had agreed $202
+     for 140 pieces; the driver counted 140, tapped "Customer said stop", and this phone asked for $253.72, the count's
+     own price, because a counted custom stop never looked at the owner-set total. Now a final count is priced by
+     pricing.js agreedCountedCents over the agreed price HSF sent (s.agreedPrice, read live): the agreed price for up
+     to the pieces it was agreed for, plus what any EXTRA pieces add on the standard curve. The server's payment check
+     and its repricing make the same call (functions/_lib/agreed-price.mjs), so the phone and HSF agree with no signal. */
+  function stopAgreedAtCount(s) {
+    var a = s && s.sharedStopId ? s.agreedPrice : null;
+    if (!a || a.cents === null || a.cents === undefined) return null;
+    return Pricing.agreedCountedCents(a.cents, a.pieces, stopTotalPieces(s), function (n) {
+      return serviceCents(s, customTotalCentsNow(n, stdPk(s)));
+    });
+  }
+
   /* An accepted long-distance fee on a connected stop; the server adds it to
      the counted wood (price-truth.mjs customerAmountFor). */
   function stopSurchargeCents(s) {
@@ -9471,7 +9621,9 @@
   /* The package and an accepted fee: everything but the extra work. */
   function stopBaseDueCents(s) {
     if (s.sharedStopId && customCountFinal(s)) {
-      return s.complimentary ? 0 : customCountedWoodCents(s) + stopSurchargeCents(s);
+      if (s.complimentary) return 0;
+      var agreed = stopAgreedAtCount(s);
+      return (agreed ? agreed.cents : customCountedWoodCents(s)) + stopSurchargeCents(s);
     }
     var typed = String(s.amountDue || '').trim();
     if (typed) return toCents(parseMoney(typed));

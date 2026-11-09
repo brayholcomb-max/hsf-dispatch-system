@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.169.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.172.0';
 
   var state = {
     screen: 'today',
@@ -1643,6 +1643,8 @@
     /* The plan and the roster are asked for at once. The map is asked for when the plan has landed: its answer is built
        from that same plan on the server, so asking at the same moment made the server work the day out twice. */
     var planDone = loadPlan(); loadBoard();
+    /* price-photo-1: the day's stack photos, read-only, beside the plan. */
+    loadDayPhotos();
     if (state.showMap && el('mapCard')) {
       Promise.resolve(planDone).then(function () { if (state.showMap && el('mapCard')) loadMap(); });
     }
@@ -3810,6 +3812,9 @@
     PAYMENT_MISMATCH: function (c) { return c + ' paid a different amount.'; },
     PAYMENT_UNVERIFIED: function (c) { return c + '\u2019s payment needs checking.'; },
     CUSTOM_COUNT_DEVIATION: function (c) { return 'The count is off at ' + c + '.'; },
+    /* price-photo-1: the agreed price and the count differ (the driver collected by the agreed rule). */
+    AGREED_PRICE_EXTRA: function (c) { return c + ' got more pieces than the agreed price.'; },
+    AGREED_PRICE_SHORT: function (c) { return c + ' got fewer pieces than the agreed price.'; },
     ORDER_CHANGE_AFFECTS_PLAN: function (c) { return c + '\u2019s order changed on the road.'; }
   };
   function nameWords(n) {
@@ -9409,10 +9414,15 @@
           o.amount_override_cents === null || o.amount_override_cents === undefined
             ? '' : (o.amount_override_cents / 100).toFixed(2), { inputmode: 'decimal' }) +
         fieldHtml('o_override_why', 'Why override?', o.amount_override_reason) +
+        /* price-photo-1 (Lambeth 11/7): what an agreed price means at the door, said where it is typed. */
+        '<p class="sub" data-override-rule="1">On a custom order the driver collects this for up to the order\u2019s pieces. ' +
+          'If he delivers more, the extra pieces add their standard price, and you are told.</p>' +
         fieldHtml('o_notes', 'Notes', o.notes, { textarea: true }) +
         /* PHOTOS FOR THE DRIVER (order-photos-1): beside the notes, because that is where the driver sees them. They
            save on their own (not with SAVE), so adding one never needs the rest of the form. */
         orderPhotosHtml(o.id, d.photos || [], d.photo_storage_bound) +
+        /* THE DRIVERS' STACK PHOTOS (price-photo-1): saved by the phone itself at each delivery; only when there are some. */
+        stackPhotosHtml(d.stack_photos || [], { id: 'o_stack_photos', title: 'Stack photos from the driver' }) +
         /* EXTRA WORK BY THE HOUR (extra-work-hourly-1): beside the photos, saved on its own like them. */
         orderExtraWorkHtml(o.id, d.extra_work || null, d.extra_work_default_rate_cents, finished) +
         /* SPLIT BETWEEN DRIVERS (split-order-1): beside the extra work, saved on its own like it. */
@@ -10153,7 +10163,11 @@
         '<div id="wsPlan"><p class="empty">Working out the day…</p></div></section>' +
       '<section class="card wsp wsp--attn" id="attnRegion" hidden aria-labelledby="attnH">' +
         '<h2 class="wsp-h" id="attnH">Needs attention</h2>' +
-        '<div id="wsAttn"></div></section>';
+        '<div id="wsAttn"></div></section>' +
+      /* price-photo-1: the stack photos the drivers' phones saved, stop by stop (hidden until the day has one). */
+      '<section class="card wsp wsp--photos" id="photoRegion" hidden aria-labelledby="photoH">' +
+        '<h2 class="wsp-h" id="photoH">Stack photos</h2>' +
+        '<div id="wsPhotos"></div></section>';
 
     el('routeDate').addEventListener('change', function (e) {
       setRouteDate(e.target.value, 'the date field');
@@ -19234,6 +19248,53 @@
         function () { img.alt = 'This photo could not be loaded'; img.parentNode.classList.add('ophoto-open--err'); });
     });
   }
+  /* THE DRIVERS' STACK PHOTOS (price-photo-1, owner 2026-11-09). The phone saves the finished-stack photo to HSF by
+     itself; this draws them (oldest first) with when each was taken. A tap shows one full screen (ophoto-view). The
+     bytes load through the Operator token, like the order's photos. Empty list: nothing drawn. */
+  function stackPhotosHtml(list, opts) {
+    list = list || [];
+    opts = opts || {};
+    if (!list.length && !opts.always) return '';
+    return '<div class="ophotos sphotos"' + (opts.id ? ' id="' + esc(opts.id) + '"' : '') + ' data-stack-photos="' + list.length + '">' +
+      (opts.title ? '<p class="ophotos-h"><strong>' + esc(opts.title) + '</strong></p>' : '') +
+      (list.length ? '<div class="ophotos-grid">' + list.map(function (p) {
+        var when = p.taken_at || p.uploaded_at;
+        var cap = 'Stack photo' + (when ? ', ' + nowClock(when) : '');
+        return '<figure class="ophoto" data-sphoto="' + esc(p.photo_id) + '">' +
+          '<button type="button" class="ophoto-open" data-act="ophoto-view" data-photo="' + esc(p.photo_id) +
+            '" data-caption="' + esc(cap) + '" aria-label="Show full screen">' +
+            '<img alt="' + esc(cap) + '" data-ophoto-src="' + esc(p.url) + '"></button>' +
+          '<figcaption>' + esc(cap) + '</figcaption></figure>';
+      }).join('') + '</div>' : '<p class="sub">No photo yet.</p>') +
+    '</div>';
+  }
+  /* THE DAY'S STACK PHOTOS, ON THE DAY SCREEN (price-photo-1): stop by stop, under the plan, only once a stop on the day
+     has a photo or is delivered. A delivered stop with no photo is named (status only when wrong). */
+  var dayPhotosSeq = 0;
+  function loadDayPhotos() {
+    var box = el('photoRegion');
+    if (!box) return;
+    var seq = ++dayPhotosSeq, date = state.routeDate;
+    api('/operator/stack-photos?date=' + encodeURIComponent(date)).then(function (d) {
+      if (seq !== dayPhotosSeq || !el('photoRegion') || state.routeDate !== date) return;
+      var stops = (d && d.stops) || [];
+      var shown = stops.filter(function (x) { return x.photos.length; });
+      var missing = stops.filter(function (x) { return x.delivered && !x.photos.length; });
+      if (!shown.length && !missing.length) { box.hidden = true; return; }
+      box.hidden = false;
+      el('wsPhotos').innerHTML =
+        '<p class="sub" data-day-photos="' + d.photo_count + '">' + d.photo_count + ' photo' + (d.photo_count === 1 ? '' : 's') +
+          ' from ' + shown.length + ' stop' + (shown.length === 1 ? '' : 's') + ', saved by the drivers\u2019 phones.</p>' +
+        (missing.length ? '<p class="note-inline note-inline--warn" data-day-photos-missing="' + missing.length + '">No photo yet: ' +
+          missing.map(function (x) { return esc(x.customer_name || 'a customer') + (x.driver_name ? ' (' + esc(properFirst(x.driver_name)) + ')' : ''); }).join(', ') +
+          '. A phone with no signal sends it later by itself.</p>' : '') +
+        shown.map(function (x) {
+          return stackPhotosHtml(x.photos, { title: (x.stop_number ? 'Stop ' + x.stop_number + ' \u00b7 ' : '') +
+            (x.customer_name || 'A customer') + (x.driver_name ? ' \u00b7 ' + properFirst(x.driver_name) : '') });
+        }).join('');
+      hydrateOrderPhotos(el('wsPhotos'));
+    }).catch(function () { if (seq === dayPhotosSeq && el('photoRegion')) el('photoRegion').hidden = true; });
+  }
   function paintOrderPhotos(orderId, photos, bound) {
     var box = el('o_photos');
     if (!box) return;
@@ -22273,11 +22334,13 @@
         '<p class="sub">' + esc(d.storage_note) + '</p>' +
         (d.photos.length
           ? '<div class="gallery">' + d.photos.map(function (p) {
-              return '<div><img src="' + esc(p.url) + '" alt="completion photo" loading="lazy">' +
+              /* price-photo-1: the bytes need the Operator token, so they load like the order photos. */
+              return '<div><img data-ophoto-src="' + esc(p.url) + '" alt="completion photo" loading="lazy">' +
                 '<p class="sub">' + esc(p.customer_name || p.object_key) + '<br>' + esc(p.delivery_date || '') +
                 ' · ' + esc(p.driver_name || '') + '</p></div>';
             }).join('') + '</div>'
-          : '<p class="empty">No photo metadata yet. The live Driver app still texts photos — unchanged in this pass.</p>');
+          : '<p class="empty">No photos yet. Each delivery\u2019s stack photo appears here once the driver\u2019s phone saves it.</p>');
+      hydrateOrderPhotos(el('photoBody'));
     }).catch(function (err) { el('photoBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
   }
 
