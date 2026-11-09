@@ -251,7 +251,56 @@
     return h + ' h' + (r ? ' ' + r + ' min' : '');
   }
 
+  /* THE AGREED PRICE WINS AT THE DOOR (price-photo-1, owner Bray 2026-11-09).
+
+     THE DEFECT. Sarah Lallingham's CUSTOM order (140 pieces, dumped, 11/7) carried an owner-set total of $202
+     ("Hal Lallingham confirmed $202"), and the stop went out with $202 due. The driver counted 140 and tapped
+     "Customer said stop"; from that moment the phone priced the COUNT ($253.72 from the per-piece curve) and
+     the server repriced the stop the same way (CORRECTION:driver-custom-count), so the customer paid $51.72
+     more than HSF had agreed. A counted custom stop ignored amount_override_cents entirely.
+
+     THE RULE, one implementation for the phone's payment screen, the server's payment check and its
+     repricing (functions/api/driver/events.js):
+
+       no agreed price           the count's price, as before
+       agreed $0                 $0 (a make-good, a split trip): never anything added
+       agreed, pieces unknown    the agreed price (a fill-my-space order, or no count was recorded with it)
+       delivered <= agreed pcs   the agreed price. A short delivery keeps the agreed price; HSF is told
+                                 (AGREED_PRICE_SHORT) so the owner can decide, never the driver at the door
+       delivered >  agreed pcs   the agreed price + what the EXTRA pieces add on the standard curve
+                                 (price(delivered) - price(agreed pieces), same service, same wood), shown to the
+                                 driver as both figures, and HSF is told (AGREED_PRICE_EXTRA)
+
+     `priceOf(n)` is the caller's counted price for n pieces (its service and wood). Integer cents only. */
+  function agreedCountedCents(agreedCents, agreedPieces, countedPieces, priceOf) {
+    var counted = Math.max(0, Math.floor(Number(countedPieces) || 0));
+    var countPrice = typeof priceOf === 'function' ? Math.round(Number(priceOf(counted)) || 0) : null;
+    var out = { cents: countPrice, basis: 'COUNT', agreed_cents: null, agreed_pieces: null, counted_pieces: counted,
+      count_cents: countPrice, extra_pieces: 0, extra_cents: 0, short_pieces: 0 };
+    if (agreedCents === null || agreedCents === undefined || agreedCents === '') return out;
+    var agreed = Math.round(Number(agreedCents));
+    if (!isFinite(agreed) || agreed < 0) return out;
+    var pieces = Math.floor(Number(agreedPieces) || 0);
+    out.agreed_cents = agreed;
+    out.agreed_pieces = pieces > 0 ? pieces : null;
+    out.cents = agreed;
+    out.basis = 'AGREED';
+    if (agreed === 0 || !(pieces > 0)) return out;
+    if (counted <= pieces) {
+      out.short_pieces = pieces - counted;
+      return out;
+    }
+    var extra = typeof priceOf === 'function'
+      ? Math.max(0, Math.round(Number(priceOf(counted)) || 0) - Math.round(Number(priceOf(pieces)) || 0)) : 0;
+    out.extra_pieces = counted - pieces;
+    out.extra_cents = extra;
+    out.cents = agreed + extra;
+    out.basis = 'AGREED_PLUS_EXTRA';
+    return out;
+  }
+
   var api = {
+    agreedCountedCents: agreedCountedCents,
     WOOD_TYPES: WOOD_TYPES,
     normalizeWoodType: normalizeWoodType,
     packagesForWood: packagesForWood,

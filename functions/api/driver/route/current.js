@@ -34,6 +34,7 @@ import { defaultAssumptions, serviceMinutesForItems } from '../../../_lib/optimi
 import { getActiveStandards, getStandardsByRev, woodPricingFor } from '../../../_lib/standards.mjs';
 import { stopWoodOf } from '../../../_lib/wood-type.mjs';
 import { customerAmountFor } from '../../../_lib/price-truth.mjs';
+import { agreedPiecesOf } from '../../../_lib/agreed-price.mjs';
 import { isFillMySpace } from '../../../_lib/order-items.mjs';
 import { driverGreetName } from '../../../_lib/customer-name.mjs';
 import { splitPartner, isZeroTrip, mentionedOrderIds } from '../../../_lib/split-trips.mjs';
@@ -170,7 +171,7 @@ export const onRequestGet = handler(async (context) => {
             s.load_index, s.load_je, s.finalized_amount_cents,
             s.planned_arrival_min, s.planned_departure_min, s.standards_rev, s.wood_type,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents,
-            o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason,
+            o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason, o.custom_pieces AS agreed_custom_pieces,
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
             o.geocode_lat, o.geocode_lng,
@@ -598,6 +599,12 @@ export const onRequestGet = handler(async (context) => {
             const parts = customerAmountFor(s, { product: 0 });
             return { surcharge_cents: parts.surcharge_cents || 0, complimentary: !!parts.complimentary };
           })(),
+          /* THE AGREED PRICE, READ LIVE (price-photo-1, Lambeth 11/7: $202 agreed, $253.72 collected). An owner-set
+             total and the pieces it was agreed for (the order's custom pieces; null for fill-my-space, which covers
+             the space). The phone prices a final custom count with pricing.js agreedCountedCents over these, the
+             server's own call (agreed-price.mjs). Null when nobody set a price. */
+          agreed_price: (s.amount_override_cents === null || s.amount_override_cents === undefined || s.amount_override_cents === '')
+            ? null : { cents: Number(s.amount_override_cents), pieces: agreedPiecesOf({ ...s, agreed_fill_mode: s.fill_mode }) },
           /* WHETHER THERE IS ANYTHING TO COLLECT (5.0H.79).
 
              Frozen at approve time and carried here. The fallback matters: a

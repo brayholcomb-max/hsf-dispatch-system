@@ -19,7 +19,8 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
   from '../../_lib/http.mjs';
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
-import { getStandardsByRev, priceStop, priceCountedCustom, normalizeWoodType } from '../../_lib/standards.mjs';
+import { getStandardsByRev, priceStop, normalizeWoodType } from '../../_lib/standards.mjs';
+import { AGREED_ORDER_COLUMNS, countedProductAtDoor, agreedPriceStatements } from '../../_lib/agreed-price.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
@@ -388,7 +389,7 @@ export const onRequestPost = handler(async (context) => {
           `SELECT s.standards_rev, s.finalized_amount_cents, s.wood_type,
                   o.package, o.service, o.amount_due_cents,
                   o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
-                  o.extra_work_cents
+                  o.extra_work_cents, ${AGREED_ORDER_COLUMNS}
              FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
         ).bind(stopId).first();
         if (stopRow) {
@@ -406,9 +407,11 @@ export const onRequestPost = handler(async (context) => {
              When the count is in this payload and the order is CUSTOM, the
              comparison uses what that count is worth. (Codex audit round 5.) */
           /* ...WITH THE SERVICE RECORDED AT THE DOOR (LD-6): see priceCountedCustom. */
+          /* ...AND AN AGREED PRICE WINS (price-photo-1, Lambeth 11/7): the count is judged by pricing.js
+             agreedCountedCents, the phone's own call, so collecting the agreed $202 for 140 pieces is right. */
           const countedNow = String(stopRow.package || '').toUpperCase() === 'CUSTOM' &&
             p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== ''
-              ? priceCountedCustom(std, stopRow.service, p, stopRow.wood_type).amount_due_cents
+              ? countedProductAtDoor(std, stopRow, p).product_cents
               : null;
 
           const due = countedNow !== null
@@ -457,14 +460,18 @@ export const onRequestPost = handler(async (context) => {
       const stopRow = await db.prepare(
         `SELECT s.standards_rev, s.order_id, s.wood_type, o.package, o.service, o.amount_due_cents,
                 o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.pricing_treatment, o.service_recovery_id,
-                o.extra_work_cents
+                o.extra_work_cents, ${AGREED_ORDER_COLUMNS}
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
       if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
         const std = await getStandardsByRev(db, stopRow.standards_rev);
         /* ...AND WITH THE WOOD HE SAID AT THE DOOR (wood-type-1, 2026-10-24): Mexican or normal, the
            same wood the phone priced the count with; else the wood approval stamped on the stop. */
-        const priced = priceCountedCustom(std, stopRow.service, p, stopRow.wood_type);
+        /* ...AND THE AGREED PRICE WINS (price-photo-1, owner 11/9; Lambeth 11/7 paid $253.72 for a $202 agreement).
+           `priced` stays the count's own price (orders.amount_due_cents, the wood); the CUSTOMER AMOUNT below is the
+           agreed rule's product (agreed-price.mjs), and the open item says both figures when they differ. */
+        const atDoor = countedProductAtDoor(std, stopRow, p);
+        const priced = atDoor.priced;
         fx.push(db.prepare(`UPDATE orders SET amount_due_cents = ?, updated_at = ? WHERE id = ?`)
           .bind(priced.amount_due_cents, received, stopRow.order_id));
         /* AND THE LEDGER MUST USE THE NEW PRICE (5.0H.20).
@@ -475,7 +482,7 @@ export const onRequestPost = handler(async (context) => {
            was the new one — captured revenue quietly wrong on exactly the orders
            that are hardest to check. Carried across so both use one number. */
         /* + extra work timed in this same event (extra-work-hourly-1): stopRow was read before this batch. */
-        repricedCents = customerAmountFor(stopRow, { product: priced.amount_due_cents }).customer_amount_cents + extraDelta;
+        repricedCents = customerAmountFor(stopRow, { product: atDoor.product_cents }).customer_amount_cents + extraDelta;
         /* And it becomes the one downstream figure, in the same batch. */
         fx.push(db.prepare(
           `UPDATE route_stops
@@ -505,6 +512,7 @@ export const onRequestPost = handler(async (context) => {
         try { snapNow = stop.operational_snapshot_json ? JSON.parse(stop.operational_snapshot_json) : {}; } catch { snapNow = {}; }
         fx.push(...deviationStatements(db, { stopId, orderId: stopRow.order_id, snap: snapNow,
           countedPieces: Number(p.custom_pieces), proposedCents: repricedCents, newId, ts: received }));
+        fx.push(...agreedPriceStatements(db, { stopId, orderId: stopRow.order_id, rule: atDoor.rule, newId, ts: received }));
       }
     }
 

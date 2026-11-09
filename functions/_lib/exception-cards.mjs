@@ -121,6 +121,21 @@ export function describeException(ex, ctx = {}) {
     };
   }
 
+  /* AN AGREED PRICE AND A COUNT THAT DIFFER (price-photo-1, owner 2026-11-09; Lambeth 11/7). The driver collected by
+     the agreed rule (pricing.js agreedCountedCents); the sentence carries both figures. A review of what a customer was
+     charged, never closed by the delivery being over. */
+  if (type === 'AGREED_PRICE_EXTRA' || type === 'AGREED_PRICE_SHORT') {
+    return {
+      resolved_now: false, severity: type === 'AGREED_PRICE_EXTRA' ? 'WARN' : 'INFO',
+      title: (type === 'AGREED_PRICE_EXTRA' ? 'MORE PIECES THAN THE AGREED PRICE — ' : 'FEWER PIECES THAN THE AGREED PRICE — ') + who,
+      what: said || who + '\u2019s count differs from the pieces the agreed price was for.',
+      evidence: 'The agreed price on the order is what the driver collects for up to the pieces it was agreed for; ' +
+        'extra pieces add their standard price. Nothing else was changed.',
+      blocks: false,
+      action: 'order-open', action_label: 'OPEN THIS DELIVERY'
+    };
+  }
+
   /* A PHONE STILL ON AN EARLIER DAY (driver-day-guard-1, 2026-10-06). The server kept what the
      phone sent and applied it nowhere; the message names the driver, the tap, its time and why it
      could not be placed. Nothing resolves it by itself: only the owner knows whether the hours on

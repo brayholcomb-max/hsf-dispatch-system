@@ -19,6 +19,10 @@
  *
  *     node tests/browser/custom-count-price.browser.mjs
  *
+ * price-photo-1 (owner 2026-11-09, Sarah Lallingham 11/7) adds two runs with an AGREED price ($202 for 140 pieces): at 140
+ * counted the phone and HSF say $202 (the old phone said $253.72-style count prices), and at 160 they say $202 plus
+ * what the 20 extra pieces add, with both figures on screen and one AGREED_PRICE_EXTRA item for HSF.
+ *
  * Synthetic ZZ customers, 555-01xx-style numbers, invented streets only. */
 
 import { Chrome } from './_chrome.mjs';
@@ -80,7 +84,12 @@ const RUNS = [
   { width: 375, height: 812, counted: 120, tag: 'under' },
   /* ...and the over-count also carries an ACCEPTED long-distance fee, which the
      server adds to the counted wood — so the phone has to add it too. */
-  { width: 320, height: 640, counted: 260, tag: 'over', feeCents: 2500 }
+  { width: 320, height: 640, counted: 260, tag: 'over', feeCents: 2500 },
+  /* THE AGREED PRICE WINS (price-photo-1, Sarah Lallingham 11/7): $202 agreed for 140 pieces, 140 counted. The old phone
+     asked for the count's price; the agreed price is what he collects, and what HSF books. */
+  { width: 375, height: 812, counted: 140, tag: 'agreed', estimate: 140, agreedCents: 20200 },
+  /* ...and 20 pieces past the agreement: the agreed price + what the 20 extra pieces add on the curve. */
+  { width: 320, height: 640, counted: 160, tag: 'agreed-over', estimate: 140, agreedCents: 20200 }
 ];
 const DAYS = await emptyDays((p) => api(p).then((r) => r.data), { seed: 9533, count: RUNS.length });
 
@@ -104,9 +113,14 @@ for (const [i, run] of RUNS.entries()) {
     customer_name: 'ZZ Countprice ' + run.tag + ' ' + stamp, phone: '(555) 015-' + String(1000 + i),
     address: (40 + i) + ' Zzcount Ridge Way, Cumming', service: 'STACKED',
     requested_date: run.day, planned_date: run.day, source_timestamp: new Date().toISOString(),
-    items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: ESTIMATE }] } });
+    items: [{ package: 'CUSTOM', quantity: 1, custom_pieces: run.estimate || ESTIMATE }] } });
   run.order = o.data && o.data.order_id;
-  ok(run.tag + ': a custom order with an estimate of ' + ESTIMATE + ' pieces exists', !!run.order, o.data);
+  ok(run.tag + ': a custom order with an estimate of ' + (run.estimate || ESTIMATE) + ' pieces exists', !!run.order, o.data);
+  if (run.agreedCents) {
+    /* What the order sheet's "Order total override" leaves: the owner's agreed total and the reason. */
+    sql(`UPDATE orders SET amount_override_cents = ${Number(run.agreedCents)}, amount_override_reason = 'ZZ confirmed $202 by text'
+          WHERE id = ${lit(run.order)}`);
+  }
   if (run.feeCents) {
     /* The state the Operator's fee answer leaves (price-truth.mjs): accepted, with the figure beside it. */
     sql(`UPDATE orders SET distance_state = 'FEE_ACCEPTED', distance_fee_cents = ${Number(run.feeCents)} WHERE id = ${lit(run.order)}`);
@@ -116,10 +130,19 @@ for (const [i, run] of RUNS.entries()) {
   run.stopId = sql(`SELECT id FROM route_stops WHERE order_id = ${lit(run.order)} AND status != 'CANCELED'`);
   run.estimateCents = Number(sql(`SELECT finalized_amount_cents FROM route_stops WHERE id = ${lit(run.stopId)}`));
   run.countedCents = (await priceOf(run.counted)) + (run.feeCents || 0);
+  if (run.agreedCents) {
+    /* The count's own price is NOT what he collects: the agreed price, plus what any extra pieces add. */
+    run.countOnlyCents = run.countedCents;
+    run.countedCents = run.agreedCents + (run.counted > run.estimate ? (await priceOf(run.counted)) - (await priceOf(run.estimate)) : 0);
+    eq(run.tag + ': approval froze the agreed price', run.estimateCents, run.agreedCents);
+    ok(run.tag + ': the count alone would charge something else (' + dollars(run.countOnlyCents) + ' vs ' + dollars(run.countedCents) + ')',
+      run.countOnlyCents !== run.countedCents, { countOnly: run.countOnlyCents, collect: run.countedCents });
+  } else {
   ok(run.tag + ': the approved estimate and the counted price differ (' + dollars(run.estimateCents) +
      ' vs ' + dollars(run.countedCents) + ')',
      run.estimateCents > 0 && run.countedCents > 0 && run.estimateCents !== run.countedCents,
      { estimate: run.estimateCents, counted: run.countedCents });
+  }
 }
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
@@ -192,7 +215,8 @@ const screenText = () => chrome.eval(`(function(){
 
 try {
   for (const run of RUNS) {
-    console.log('\n== ' + run.width + ' px: estimate ' + ESTIMATE + ' pieces, counted ' + run.counted + ' ==');
+    console.log('\n== ' + run.width + ' px: estimate ' + (run.estimate || ESTIMATE) + ' pieces, counted ' + run.counted +
+      (run.agreedCents ? ', agreed $' + dollars(run.agreedCents) : '') + ' ==');
     await network(true);
     await chrome.goto(API + '/');
     await sleep(900);
@@ -244,8 +268,17 @@ try {
     const countScreen = await screenText() + await chrome.eval(`(document.getElementById('actionbar') || {}).innerText || ''`);
     ok('the count screen shows the counted total $' + dollars(run.countedCents),
       countScreen.includes('$' + dollars(run.countedCents)), countScreen.slice(0, 600));
+    if (run.agreedCents) {
+      ok('  and never the count\'s own price $' + dollars(run.countOnlyCents),
+        !countScreen.includes('$' + dollars(run.countOnlyCents)), countScreen.slice(0, 600));
+      const said = await chrome.eval(`(document.querySelector('[data-pay-agreed]') || {}).getAttribute ? document.querySelector('[data-pay-agreed]').getAttribute('data-pay-agreed') + '|' + document.querySelector('[data-pay-agreed]').textContent : ''`);
+      ok('  the agreed price is said under the total' + (run.counted > run.estimate ? ', with the extra pieces' : ''),
+        run.counted > run.estimate ? /^AGREED_PLUS_EXTRA\|\$202\.00 agreed for 140 pieces \+ \$[\d.]+ for the 20 extra pieces/.test(String(said))
+          : /^AGREED\|The agreed price: \$202\.00 for 140 pieces/.test(String(said)), said);
+    } else {
     ok('  and not the estimate $' + dollars(run.estimateCents),
       !countScreen.includes('$' + dollars(run.estimateCents)), countScreen.slice(0, 600));
+    }
 
     eq('he is on payment', await chrome.eval(`(function(){ var s = (HSFApp.getShift().stops || []).find(function (x) { return x.sharedOrderId === ${JSON.stringify(run.order)}; }); return s.flow.step === 'payment' ? 'OK' : s.flow.step; })()`), 'OK');
     const atPay = await stopState(run.order);
@@ -296,7 +329,7 @@ try {
         var c = ob.filter(function (e) { return e.type === 'COMPLETE'; }).pop();
         return c ? c.text : ''; } catch (e) { return ''; } })()`);
     ok('the COMPLETE message reports the counted cash', String(msg).includes('$' + dollars(run.countedCents)), msg);
-    ok('  and never the estimate', !String(msg).includes('$' + dollars(run.estimateCents)), msg);
+    if (!run.agreedCents || run.counted > run.estimate) ok('  and never the estimate', !String(msg).includes('$' + dollars(run.estimateCents)), msg);
     const nothingSent = Number(sql(`SELECT COUNT(*) FROM revenue_entries WHERE route_stop_id = ${lit(run.stopId)}`));
     eq('nothing reached the server while offline', nothingSent, 0);
 
@@ -318,6 +351,11 @@ try {
     eq('PAYMENT SCREEN == LEDGER', shown && shown.text, '$' + dollars(Number(ledger)));
     eq('and nobody is chased for a mismatch that the phone caused',
       sql(`SELECT COUNT(*) FROM exceptions WHERE route_stop_id = ${lit(run.stopId)} AND type = 'PAYMENT_MISMATCH' AND resolved = 0`), '0');
+    if (run.agreedCents) {
+      eq('HSF is told about extra pieces past the agreement, and only then',
+        sql(`SELECT COUNT(*) FROM exceptions WHERE route_stop_id = ${lit(run.stopId)} AND type = 'AGREED_PRICE_EXTRA' AND resolved = 0`),
+        run.counted > run.estimate ? '1' : '0');
+    }
   }
 } catch (e) {
   failures++;

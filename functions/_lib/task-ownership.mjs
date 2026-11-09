@@ -248,6 +248,10 @@ const AREA_BY_TYPE = {
   PROBLEM_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   PROBLEM_PAYMENT_MISMATCH: AREAS.FINANCIAL_BACK_OFFICE,
   PROBLEM_PAYMENT_UNVERIFIED: AREAS.FINANCIAL_BACK_OFFICE,
+  /* price-photo-1: an agreed (owner-set) price met a count that differs from what it was agreed for. A money decision
+     about a delivery that happened: Bray's books, like a payment mismatch. */
+  PROBLEM_AGREED_PRICE_EXTRA: AREAS.FINANCIAL_BACK_OFFICE,
+  PROBLEM_AGREED_PRICE_SHORT: AREAS.FINANCIAL_BACK_OFFICE,
   MONEY_MISMATCH: AREAS.FINANCIAL_BACK_OFFICE,
   MONEY_UNPAID: AREAS.FINANCIAL_BACK_OFFICE,
   /* pay-later-1: a customer paying later, the driver texted the pay link. Money not in yet: Bray's to count, on Lyle's
