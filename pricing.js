@@ -26,6 +26,12 @@
        Sophomore $109  2.5% = 272.5c  -> $106.27              $106.28
        Junior    $295  2.5% = 737.5c  -> $287.62              $287.63
 
+     and at the list from 2026-11-09 (price-change-1) just the same:
+
+       Freshman  $49   2.5% = 122.5c  -> $47.77               $47.78
+       Sophomore $145  2.5% = 362.5c  -> $141.37              $141.38
+       Junior    $345  2.5% = 862.5c  -> $336.37              $336.38
+
      The left column is what the business actually uses. The customer-facing
      website quotes it, and the owner's own Revenue Track banks it: Josh Yallingham
      is recorded at $38.02 and Sarah Rollingham at $106.27, both real deliveries,
@@ -144,13 +150,24 @@
   /* SENIOR IS A FIXED PACKAGE PRICE (pricing-authority-1, owner 2026-10-02).
 
      It was derived as 3 × the Junior price, so a $295 Junior made every Senior $885 while the
-     website and the owner sell it at $1,199 ("three loads held in your name through March").
+     website and the owner sell it at one fixed price ("three loads held in your name through March").
      The price is now one constant and nothing about the Junior can move it. What a Senior IS
-     is three deliveries of a little more than a Junior each (3.1 Juniors in all, below): the customer owes the whole $1,199 once, at the first
-     load, and loads two and three are deliveries owed, never another charge (senior-loads.mjs
-     on money-authority-3; until that ships, a later load is entered as a Junior with a $0 override).
-     `packages` is still accepted so no caller has to change shape; it is ignored on purpose. */
-  var SENIOR_PRICE_CENTS = 119900;
+     is three deliveries of a little more than a Junior each (3.1 Juniors in all, below): the customer owes the whole
+     price once, at the first load, and loads two and three are deliveries owed, never another charge (senior-loads.mjs).
+     `packages` is still accepted so no caller has to change shape; it is ignored on purpose.
+
+     THE PRICE IS $1,299 FROM 2026-11-09 (price-change-1, owner Bray: Freshman $49, Sophomore $145, Junior $345,
+     Senior $1,299). It was $1,199 before. A Senior SOLD at $1,199 keeps its $1,199: the order carries its own price
+     (amount_due_cents / amount_override_cents), and isSeniorPriceCents still recognises the old figure, so a $1,199
+     Senior is set up, planned and collected exactly as before. Only a Senior priced from now on is $1,299. */
+  var SENIOR_PRICE_CENTS = 129900;
+  /* Every price a Senior has been sold at before the current one, newest first. Never priced from; recognised only. */
+  var SENIOR_PRICES_BEFORE_CENTS = [119900];
+  function isSeniorPriceCents(cents) {
+    var c = Math.round(Number(cents));
+    if (!isFinite(c) || c <= 0) return false;
+    return c === SENIOR_PRICE_CENTS || SENIOR_PRICES_BEFORE_CENTS.indexOf(c) !== -1;
+  }
   var SENIOR_LOADS = 3;
   /* A SENIOR IS A LITTLE MORE THAN THREE JUNIORS (senior-3-1, owner 2026-11-02: "senior should be
      3.1 juniors"). Its size is 3.1 Junior-equivalents of truck, brought in SENIOR_LOADS deliveries,
@@ -179,7 +196,7 @@
      is fewer pieces: a Mexican Junior is 160 pieces (standards rev 7, owner 2026-11-01; 180 under rev 6)
      where a normal Junior is 210, a Mexican Sophomore 60 where a normal one is 70 (a third of rev 6's
      180; the 11/1 rule left it at 60), and a Freshman
-     is 20 either way. THE PRICES DO NOT CHANGE: a Junior is $295 whichever wood it is.
+     is 20 either way. THE PRICES DO NOT CHANGE: a Junior is one price whichever wood it is.
 
      What changes is the CUSTOM curve, because a custom order is priced by the piece and the curve
      runs through the package counts. On the morning of 10/24 the only lever was a new standards
@@ -319,6 +336,8 @@
     customRateCents: customRateCents,
     betterValue: betterValue,
     SENIOR_PRICE_CENTS: SENIOR_PRICE_CENTS,
+    SENIOR_PRICES_BEFORE_CENTS: SENIOR_PRICES_BEFORE_CENTS,
+    isSeniorPriceCents: isSeniorPriceCents,
     SENIOR_LOADS: SENIOR_LOADS,
     SENIOR_JUNIOR_EQUIVALENTS: SENIOR_JUNIOR_EQUIVALENTS,
     seniorJe: seniorJe,

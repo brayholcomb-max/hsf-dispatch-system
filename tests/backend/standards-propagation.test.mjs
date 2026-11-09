@@ -51,8 +51,8 @@ await req('/api/operator/standards', {
 const base = (await req('/api/operator/standards')).data.standards;
 console.log('\n== the baseline derives correctly ==');
 eq('Senior count across its three deliveries is 3.1 x Junior (senior-3-1)', base.derived.senior.total_count, 651);
-/* livefix-2: a fixed $1,199, never derived from the Junior price. */
-eq('Senior price is the fixed $1,199', base.derived.senior.price_display, '1199.00');
+/* livefix-2: a fixed price, never derived from the Junior price ($1,299 from 2026-11-09, price-change-1). */
+eq('Senior price is the fixed $1,299', base.derived.senior.price_display, '1299.00');
 eq('dumped Sophomore is 2.5% off', base.derived.packages.find((p) => p.key === 'SOPHOMORE').dumped_display, '106.27');
 eq('Better Value for Sophomore triggers at 85%',
   base.derived.better_value.find((b) => b.package === 'SOPHOMORE').triggers_at_count, 60);
@@ -136,8 +136,8 @@ eq('package count follows', after.inputs.SOPHOMORE.count, 80);
 eq('package price follows', after.derived.packages.find((p) => p.key === 'SOPHOMORE').price_display, '129.00');
 eq('dumped amount follows', after.derived.packages.find((p) => p.key === 'SOPHOMORE').dumped_display, '125.77');
 eq('Senior count follows the new Junior count', after.derived.senior.total_count, 744);
-/* livefix-2: Senior is a fixed $1,199; a new Junior price must NOT move it. */
-eq('Senior price does NOT follow the new Junior price', after.derived.senior.price_display, '1199.00');
+/* livefix-2: Senior is a fixed price ($1,299); a new Junior price must NOT move it. */
+eq('Senior price does NOT follow the new Junior price', after.derived.senior.price_display, '1299.00');
 eq('Better Value threshold follows the new count',
   after.derived.better_value.find((b) => b.package === 'SOPHOMORE').triggers_at_count, 68);
 ok('the custom curve moved with the counts',

@@ -110,11 +110,12 @@ console.log('--- Better Value prompt ---');
   ok('exactly 70 skips Sophomore, no Junior trigger', P.betterValue(70, CURRENT) === null);
 })();
 
-/* livefix-2 (owner 2026-10-02): Senior is a fixed $1,199, never 3 x the Junior price. senior-3-1 (owner 2026-11-02):
+/* livefix-2 (owner 2026-10-02): Senior is a fixed price, never 3 x the Junior price ($1,199, then $1,299 from 2026-11-09,
+   price-change-1). senior-3-1 (owner 2026-11-02):
    a Senior is 3.1 Juniors of wood in three deliveries, so its pieces are 3.1 x J and each load is a little more
    than a Junior (3.1 / 3 x J). These two expected 3 x J until 2026-11-04, when the deploy check caught them. */
 console.log('--- Senior is a fixed price; its loads follow the Junior ---');
-eq('senior price is $1,199, not 3 x JP', P.seniorPriceCents(CURRENT), 119900);
+eq('senior price is $1,299 (price-change-1), not 3 x JP', P.seniorPriceCents(CURRENT), 129900);
 eq('senior count across its three loads = 3.1 x J', P.seniorTotalCount(CURRENT), Math.round(3.1 * 210));
 eq('one senior load = a little more than one Junior (3.1 / 3 x J)', P.seniorLoadCount(CURRENT), Math.round(3.1 / 3 * 210));
 
@@ -132,7 +133,7 @@ eq('changed: 81', P.customTotalCents(81, CHANGED), P.roundHalfUp(12000 + 1 * (28
 eq('changed: 81 literal', P.customTotalCents(81, CHANGED), 12133);
 eq('changed: J=200 → $280.00', P.customTotalCents(200, CHANGED), 28000);
 eq('changed: 201', P.customTotalCents(201, CHANGED), 28140);
-eq('changed: Junior price moves, Senior stays $1,199', P.seniorPriceCents(CHANGED), 119900);
+eq('changed: Junior price moves, Senior stays $1,299', P.seniorPriceCents(CHANGED), 129900);
 (function () {
   var mono = true, prev = 0;
   for (var c = 1; c <= 3 * CHANGED.JUNIOR.count; c++) {
@@ -163,6 +164,37 @@ eq('default rate $32', P.EXTRA_WORK_DEFAULT_RATE_CENTS, 3200);
 eq('73 min in words', P.minutesWords(73), '1 h 13 min');
 eq('45 min in words', P.minutesWords(45), '45 min');
 eq('120 min in words', P.minutesWords(120), '2 h');
+
+/* THE PRICE LIST FROM 2026-11-09 (price-change-1, owner Bray): $49 / $145 / $345, Senior $1,299. Each 2.5% still lands on
+   an exact half-cent, so discount-then-subtract and rounding the total still differ by a cent; the website (index.html,
+   Math.round(subtotal * 0.025 * 100) / 100 subtracted) gives the left column for every one, as it did at $39 / $109 / $295. */
+console.log('--- the 11/9 price list ---');
+var NEW_LIST = {
+  FRESHMAN: { count: 20, price: 49 },
+  SOPHOMORE: { count: 70, price: 145 },
+  JUNIOR: { count: 210, price: 345 }
+};
+eq('$49 dumped', P.dumpedTotalCents(P.toCents(49)), 4777);
+eq('$145 dumped', P.dumpedTotalCents(P.toCents(145)), 14137);
+eq('$345 dumped', P.dumpedTotalCents(P.toCents(345)), 33637);
+eq('$1,299 Senior dumped', P.dumpedTotalCents(P.SENIOR_PRICE_CENTS), 126652);
+eq('the website\'s own float rule agrees at every new price', [49, 145, 345, 1299, 98, 290, 690].every(function (d) {
+  var web = Math.round(d * 0.025 * 100) / 100;
+  return Math.round((d - web) * 100) === P.dumpedTotalCents(d * 100);
+}), true);
+eq('20 pieces = $49', P.customTotalCents(20, NEW_LIST), 4900);
+eq('70 pieces = $145', P.customTotalCents(70, NEW_LIST), 14500);
+eq('210 pieces = $345', P.customTotalCents(210, NEW_LIST), 34500);
+eq('140 pieces = $145 + 70 x ($200/140) = $245', P.customTotalCents(140, NEW_LIST), 24500);
+eq('a Senior is $1,299 on the new list too', P.seniorPriceCents(NEW_LIST), 129900);
+ok('a Senior priced $1,299 or sold at $1,199 is a Senior price', P.isSeniorPriceCents(129900) && P.isSeniorPriceCents(119900));
+ok('  a Junior, a $0 delivery or nothing is not', !P.isSeniorPriceCents(34500) && !P.isSeniorPriceCents(29500) &&
+  !P.isSeniorPriceCents(0) && !P.isSeniorPriceCents(null));
+eq('the old Senior price is remembered, never priced from', P.SENIOR_PRICES_BEFORE_CENTS.join(), '119900');
+eq('new list stays monotonic over 1..600', (function () {
+  for (var n = 2; n <= 600; n++) if (P.customTotalCents(n, NEW_LIST) < P.customTotalCents(n - 1, NEW_LIST)) return n;
+  return 0;
+})(), 0);
 
 if (failures) { console.error('\n' + failures + ' FAILURE(S)'); process.exit(1); }
 console.log('\nALL PRICING TESTS PASS');

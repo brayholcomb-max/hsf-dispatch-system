@@ -2,7 +2,7 @@
  *
  * The website sells it as "a little more than three Juniors' worth, stored and delivered whenever you need it
  * through March". The app sizes it the same way: 3.1 Junior-equivalents of truck, brought in three deliveries
- * of a little more than a Junior each, in either wood, for the same $1,199. The size is data a standards
+ * of a little more than a Junior each, in either wood, for the same one price ($1,299 from 2026-11-09, price-change-1). The size is data a standards
  * revision can carry (senior_junior_equivalents), and a revision that never set it reads 3.1. */
 import Pricing from '../../pricing.js';
 import { juniorEquivalent } from '../../functions/_lib/optimizer/adapter.mjs';
@@ -24,7 +24,7 @@ eq('a Senior is 3.1 Junior-equivalents', Pricing.seniorJe(NORMAL), 3.1);
 eq('  in three deliveries', Pricing.SENIOR_LOADS, 3);
 eq('  651 pieces of normal wood, 217 a delivery', [Pricing.seniorTotalCount(NORMAL), Pricing.seniorLoadCount(NORMAL)], [651, 217]);
 eq('  496 pieces of secondary wood, 165 a delivery', [Pricing.seniorTotalCount(SECONDARY), Pricing.seniorLoadCount(SECONDARY)], [496, 165]);
-eq('  still one fixed $1,199', Pricing.seniorPriceCents(NORMAL), 119900);
+eq('  still one fixed price, $1,299 (price-change-1)', Pricing.seniorPriceCents(NORMAL), 129900);
 eq('a revision may carry its own size', Pricing.seniorJe({ ...NORMAL, SENIOR_JE: 3.2 }), 3.2);
 eq('  a nonsense size falls back to 3.1', [Pricing.seniorJe({ ...NORMAL, SENIOR_JE: 'x' }), Pricing.seniorJe({ ...NORMAL, SENIOR_JE: 40 })], [3.1, 3.1]);
 

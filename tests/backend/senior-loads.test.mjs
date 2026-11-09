@@ -9,12 +9,14 @@
  *   5. MONEY       the $1,199 is on delivery 1 once; deliveries 2 and 3 are $0 (no payment due)
  *   6. THE CARD    TODAY says "Mr. Ginsworth: 2 Senior deliveries left" with SCHEDULE NEXT, Lyle's, until all are delivered
  *   7. HAND-SET    a Senior already hand-set as a Junior with the $1,199 override (Josh, 11/2) converts the same way
+ *   9. NEW PRICE   price-change-1 (owner 11/9): a Senior priced now is $1,299 and is set up at $1,299; one sold at $1,199
+ *                  keeps $1,199 (both are recognised as Seniors); a $345 Junior is not a Senior
  *
  *   node tests/backend/senior-loads.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
 import { ensureSeniorLoads, seniorLoadsFor, liveSeniors, balanceWords, salutationOf, seniorFulfilment,
-  SENIOR_LOAD_TREATMENT } from '../../functions/_lib/senior-loads.mjs';
+  SENIOR_LOAD_TREATMENT, SENIOR_PRICE_CENTS, seniorPriceOf } from '../../functions/_lib/senior-loads.mjs';
 import { syncOperatorEvents } from '../../functions/_lib/operator-events.mjs';
 import { customerAmountFor } from '../../functions/_lib/price-truth.mjs';
 import { ownerOf } from '../../functions/_lib/task-ownership.mjs';
@@ -174,6 +176,42 @@ console.log('\n== 8. TODAY and the Operator call ==');
   eq('every delivery left has a day: no card', ((t3.data && t3.data.needs_you) || []).filter((n) => n.type === 'SENIOR_LOADS_LEFT').length, 0);
   const bad = await call(seniorPost, 'POST', '/api/operator/senior-loads', {});
   eq('  POST without an order is refused', bad.status, 400);
+}
+
+console.log('\n== 9. the new price list (price-change-1, owner 2026-11-09) ==');
+{
+  eq('a Senior is $1,299 from 11/9', SENIOR_PRICE_CENTS, 129900);
+  eq('seniorPriceOf: a $1,199 override keeps $1,199', seniorPriceOf({ amount_override_cents: 119900, amount_due_cents: 29500 }), 119900);
+  eq('  a $1,199 priced total keeps $1,199', seniorPriceOf({ amount_override_cents: null, amount_due_cents: 119900 }), 119900);
+  eq('  a $1,299 priced total is $1,299', seniorPriceOf({ amount_due_cents: 129900 }), 129900);
+  eq('  nothing that is a Senior price: today\'s', seniorPriceOf({ amount_override_cents: 5000, amount_due_cents: 34500 }), 129900);
+
+  const { raw, db } = world();
+  order(raw, 'ord_new_sen', { customer_name: 'Zz Sample Newprice', phone: '5550003333', amount_due_cents: 129900 });
+  item(raw, 'ord_new_sen', 'SENIOR');
+  const r = await ensureSeniorLoads(db, 'ord_new_sen', { actorId: 'OPERATOR', today });
+  ok('a Senior sold at $1,299 is set up', r.ok && r.created.length === 2, r);
+  const sen = raw.prepare(`SELECT * FROM orders WHERE id = 'ord_new_sen'`).get();
+  ok('  delivery 1 carries $1,299', Number(sen.amount_due_cents) === 129900 && Number(sen.amount_override_cents) === 129900, sen);
+  ok('  and says $1,299 in its reason', /SENIOR \$1,299/.test(sen.amount_override_reason) && !/1,199/.test(sen.amount_override_reason), sen.amount_override_reason);
+  const amounts = [sen, ...laterRows(raw, 'ord_new_sen')].map((o) => customerAmountFor(o).customer_amount_cents);
+  eq('  $1,299 once, then $0 and $0', amounts, [129900, 0, 0]);
+
+  order(raw, 'ord_old_sen', { customer_name: 'Zz Sample Oldprice', phone: '5550004444', amount_due_cents: 119900 });
+  item(raw, 'ord_old_sen', 'SENIOR');
+  const r2 = await ensureSeniorLoads(db, 'ord_old_sen', { actorId: 'OPERATOR', today });
+  const old = raw.prepare(`SELECT * FROM orders WHERE id = 'ord_old_sen'`).get();
+  ok('a Senior sold at $1,199 before 11/9 is set up at its own $1,199', r2.ok && Number(old.amount_override_cents) === 119900 &&
+    /SENIOR \$1,199/.test(old.amount_override_reason), old);
+
+  order(raw, 'ord_hand', { customer_name: 'Zz Sample Handset', phone: '5550005555', package: 'JUNIOR', amount_due_cents: 34500,
+    amount_override_cents: 129900, amount_override_reason: 'SENIOR $1,299 delivery 1 of 3' }); item(raw, 'ord_hand', 'JUNIOR');
+  const r3 = await ensureSeniorLoads(db, 'ord_hand', { actorId: 'OPERATOR', today });
+  ok('a Junior hand-set to $1,299 is recognised as a Senior', r3.ok && r3.created.length === 2, r3);
+  order(raw, 'ord_jr345', { customer_name: 'Zz Sample Junior', phone: '5550006666', package: 'JUNIOR', amount_due_cents: 34500 });
+  item(raw, 'ord_jr345', 'JUNIOR');
+  const r4 = await ensureSeniorLoads(db, 'ord_jr345', { today });
+  ok('  a plain $345 Junior is not a Senior', !r4.ok && r4.code === 'NOT_A_SENIOR' && /\$1,299/.test(r4.says), r4);
 }
 
 console.log('\n== pure rules ==');

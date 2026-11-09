@@ -1,12 +1,13 @@
 /* A SENIOR IS ONE PRICE AND THREE DELIVERIES (senior-loads-1, owner 2026-11-02).
  *
- * THE OWNER'S TRUTH. A Senior is $1,199, a little more than three Juniors (3.1, senior-3-1), held for
+ * THE OWNER'S TRUTH. A Senior is one price ($1,299 from 2026-11-09, price-change-1; $1,199 before, and a Senior
+ * sold at $1,199 keeps it), a little more than three Juniors (3.1, senior-3-1), held for
  * the customer at our place and brought in THREE deliveries whenever he wants them through March.
- * The whole $1,199 is collected on the FIRST delivery; deliveries two and three are owed, never
+ * The whole price is collected on the FIRST delivery; deliveries two and three are owed, never
  * charged again. Bray, 2026-11-02: "build in the app that Josh does have two more."
  *
  * TWO TRUTHS, KEPT APART (the design first written on money-authority-3, never shipped).
- *   MONEY        delivery 1 is the Senior order itself: it carries the $1,199, once.
+ *   MONEY        delivery 1 is the Senior order itself: it carries the Senior's price, once.
  *   FULFILMENT   deliveries 2 and 3 are ordinary orders, so the planner, the Driver app and the day
  *                handle them unchanged: one Junior-size item, an explicit $0 override (NO PAYMENT DUE),
  *                pricing_treatment SENIOR_LOAD, ACKNOWLEDGED (no confirmation text is owed, so no
@@ -33,7 +34,20 @@ import { getActiveStandards } from './standards.mjs';
 export const SENIOR_LOAD_SOURCE = 'SENIOR_LOAD';
 export const SENIOR_LOAD_TREATMENT = 'SENIOR_LOAD';
 export const SENIOR_LOADS = Pricing.SENIOR_LOADS;          // 3 deliveries
-export const SENIOR_PRICE_CENTS = Pricing.SENIOR_PRICE_CENTS; // $1,199
+export const SENIOR_PRICE_CENTS = Pricing.SENIOR_PRICE_CENTS; // $1,299 (price-change-1); $1,199 before 2026-11-09
+
+/* THE PRICE A SENIOR ORDER WAS SOLD AT (price-change-1, owner 2026-11-09: customers who already ordered keep the price
+   they were quoted). Its own override when that is a Senior price, else its own priced total when that is one, else
+   today's. Josh Ginsworth and Travis Wellingham bought at $1,199 and are $1,199 here for good; a Senior ordered after the
+   change is priced $1,299 by the standards at intake and stays $1,299. */
+export function seniorPriceOf(order) {
+  const o = order || {};
+  if (o.amount_override_cents !== null && o.amount_override_cents !== undefined &&
+      Pricing.isSeniorPriceCents(o.amount_override_cents)) return Math.round(Number(o.amount_override_cents));
+  if (Pricing.isSeniorPriceCents(o.amount_due_cents)) return Math.round(Number(o.amount_due_cents));
+  return SENIOR_PRICE_CENTS;
+}
+const dollarWords = (c) => '$' + String(Math.round(Number(c) / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
 const KEY_PREFIX = 'senior-load:';
 const DEAD = new Set(['CANCELED', 'CANCELLED', 'VOID']);
@@ -195,7 +209,8 @@ export function balanceWords(f, who) {
 
 /* CREATE THE LATER DELIVERIES A SENIOR IS MISSING, IDEMPOTENTLY. Returns { created: [orderIds], fulfilment }.
    `convert` (default true): a Senior still carrying its SENIOR item line is re-lined to one Junior-size
-   delivery with the $1,199 kept as its override, so the planner plans delivery 1 as one delivery, not the
+   delivery with its own Senior price kept as its override ($1,199 or $1,299, seniorPriceOf), so the planner plans
+   delivery 1 as one delivery, not the
    whole Senior at once (the stopgap Josh Ginsworth's order was hand-set to on 2026-11-02). */
 export async function ensureSeniorLoads(db, seniorOrderId, { actorId = 'operator', today = null, convert = true } = {}) {
   const senior = await seniorRow(db, seniorOrderId);
@@ -207,22 +222,25 @@ export async function ensureSeniorLoads(db, seniorOrderId, { actorId = 'operator
     return { ok: false, code: 'SENIOR_CANCELED', says: 'That order is cancelled or archived.' };
   }
   const laters = await laterDeliveries(db, seniorOrderId);
+  /* A Senior is recognised by its line, or by a Senior price it was sold at: today's $1,299 or the $1,199 before. */
   const seniorPriced = Number(senior.senior_lines) > 0 ||
-    Number(senior.amount_override_cents) === SENIOR_PRICE_CENTS || Number(senior.amount_due_cents) === SENIOR_PRICE_CENTS;
+    Pricing.isSeniorPriceCents(senior.amount_override_cents) || Pricing.isSeniorPriceCents(senior.amount_due_cents);
   if (!seniorPriced && !laters.length) {
-    return { ok: false, code: 'NOT_A_SENIOR', says: 'That order is not a Senior ($1,199 or a Senior line).' };
+    return { ok: false, code: 'NOT_A_SENIOR', says: 'That order is not a Senior ($1,299, $1,199 before 11/9, or a Senior line).' };
   }
+  const price = seniorPriceOf(senior);
   const std = await getActiveStandards(db);
   const ts = nowIso();
   const statements = [];
-  /* Delivery 1 re-lined: one Junior-size delivery, the package price kept. */
+  /* Delivery 1 re-lined: one Junior-size delivery, the price it was sold at kept. */
   if (convert && Number(senior.senior_lines) > 0) {
     const items = normalizeItems([{ package: 'JUNIOR', quantity: 1 }]).items;
     statements.push(...writeItemStatements(db, { orderId: senior.id, items, actorId, standardsRev: std.rev }).statements);
     statements.push(db.prepare(
       `UPDATE orders SET amount_due_cents = ?, amount_override_cents = ?, amount_override_reason = ?, updated_at = ? WHERE id = ?`
-    ).bind(SENIOR_PRICE_CENTS, SENIOR_PRICE_CENTS,
-      'SENIOR $1,199 (a little more than three Juniors). Delivery 1 of 3: one Junior-size load; the whole $1,199 is paid on this delivery. Deliveries 2 and 3 are $0.',
+    ).bind(price, price,
+      'SENIOR ' + dollarWords(price) + ' (a little more than three Juniors). Delivery 1 of 3: one Junior-size load; the whole ' +
+      dollarWords(price) + ' is paid on this delivery. Deliveries 2 and 3 are $0.',
       ts, senior.id));
   }
   const have = new Set(laters.map((l) => l.load));

@@ -18,9 +18,12 @@
 import Pricing from '../../pricing.js';
 import { newId, nowIso, audit } from './db.mjs';
 
-/* Mirrors HSF.PACKAGE_DEFAULTS in sop-data.js — the values the Driver app ships
-   with today. Seeded as revision 1 the first time the API is asked for
-   standards, so local and production agree without a manual step. */
+/* Production's revision 1 (2026-08-12), seeded as revision 1 the first time the API is asked for standards on a
+   database that has none: a fresh local or test database starts where production started, and every suite's
+   fixtures are priced from it. It is NOT the current price list. Production's prices are its ACTIVE revision
+   (POST /api/operator/standards); from 2026-11-09 (price-change-1, owner Bray) that is $49 / $145 / $345, set by
+   a new revision, and the phone's own fallback list (sop-data.js HSF.PACKAGE_DEFAULTS) says the same. A revision
+   is never edited, so every stop stamped with an older one keeps its prices. */
 export const DEFAULT_PACKAGES = {
   FRESHMAN: { label: 'Freshman', count: 20, price: 39, exact: true },
   SOPHOMORE: { label: 'Sophomore', count: 70, price: 109, exact: false },

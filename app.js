@@ -237,7 +237,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.39.0';
+  var APP_BUILD = 'Driver build 4.40.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -250,7 +250,7 @@
   function defaultSettings() {
     return {
       configured: false,
-      settingsVersion: 3,
+      settingsVersion: 4,
       driverName: '',
       operatorName: 'Operator',
       operatorPhone: DEFAULT_OPERATOR_PHONE,
@@ -363,6 +363,19 @@
       if (!s.operatorPin) s.operatorPin = '3131';
       if (!s.truck || typeof s.truck !== 'object') s.truck = d.truck;
       s.settingsVersion = 3;
+      writeJSON(SETTINGS_KEY, s);
+    }
+    /* v4, THE NEW PRICE LIST (price-change-1, owner 2026-11-09: $49 / $145 / $345). A phone that still holds the list it
+       was installed with ($39 / $109 / $295, SOP.PACKAGE_PRICES_BEFORE) takes the new one, price by price; a price somebody
+       typed in Settings is never touched, and counts are never touched. Real stops never read these (they carry HSF's
+       revision); Practice, Help's custom counter and the standards line do. */
+    if (storedVersion < 4) {
+      var before = SOP.PACKAGE_PRICES_BEFORE || {};
+      Object.keys(before).forEach(function (k) {
+        var p = s.packages && s.packages[k];
+        if (p && Number(p.price) === Number(before[k]) && d.packages[k]) p.price = d.packages[k].price;
+      });
+      s.settingsVersion = 4;
       writeJSON(SETTINGS_KEY, s);
     }
     /* pay-wood-1: the one Zelle recipient. An older phone may have saved the texting number here. */
@@ -8914,9 +8927,13 @@
     return cur + '; ' + txt;
   }
 
-  function pkgPriceCents(k) {
-    if (k === 'SENIOR') return seniorPriceCentsNow();
-    var p = settings.packages[k];
+  /* THE PRICE OF A PACKAGE FROM THE STOP'S OWN STANDARDS (price-change-1, 2026-11-09). Every caller at the door passes
+     stdPk(s), the revision HSF stamped on the stop, but this read the phone's own Settings list and ignored it, so an
+     upgrade at the door was quoted at whatever the phone was installed with ($295 for a Junior on every phone after the
+     $345 list) while HSF priced the same change from the stop. `pk` wins when given; Settings only without one. */
+  function pkgPriceCents(k, pk) {
+    if (k === 'SENIOR') return seniorPriceCentsNow(pk);
+    var p = (pk && pk[k]) || settings.packages[k];
     return p ? toCents(p.price) : 0;
   }
 
@@ -9776,7 +9793,7 @@
     return !!(s && s.result && paymentDue(s) && s.result.payMethod === 'UNPAID' && !serverOnlyDone(s));
   }
   function payAskIn(text) { return String(text || '').indexOf('How would you like to pay?') !== -1; }
-  /* "$295", "$295.50", "$1,199": a customer's dollars. */
+  /* "$345", "$345.50", "$1,299": a customer's dollars. */
   function custDollars(cents) {
     var c = Math.max(0, Math.round(Number(cents) || 0));
     var whole = String(Math.floor(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');

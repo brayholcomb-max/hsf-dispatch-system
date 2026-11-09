@@ -303,6 +303,32 @@ console.log('\n== a malformed storage key does not stop the app ==');
   ok('and still draws something', !!(main && main.innerHTML.length > 20));
 }
 
+console.log('\n== the 11/9 price list reaches a phone installed with the old one (price-change-1) ==');
+{
+  /* A phone set up before 11/9 holds $39 / $109 / $295 in its own settings (Practice, Help's counter, the standards
+     line read them). The one-time v4 step moves a price that is still the old list, and nothing a person typed. */
+  const old = { settingsVersion: 3, configured: true, driverName: 'ZZ Sample Driver',
+    packages: { FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 115 }, JUNIOR: { count: 210, price: 295 } } };
+  const w1 = boot({ hsf_driver_settings_v1: JSON.stringify(old) });
+  const s1 = JSON.parse(w1.store.hsf_driver_settings_v1);
+  eq('the Freshman takes the new $49', s1.packages.FRESHMAN.price, 49);
+  eq('the Junior takes the new $345', s1.packages.JUNIOR.price, 345);
+  eq('a Sophomore price somebody typed ($115) is left alone', s1.packages.SOPHOMORE.price, 115);
+  ok('counts are not touched', s1.packages.FRESHMAN.count === 20 && s1.packages.SOPHOMORE.count === 70 && s1.packages.JUNIOR.count === 210, s1.packages);
+  eq('the step is recorded once (settings v4)', s1.settingsVersion, 4);
+  /* After the step, a price set back to $295 by hand is the person's choice: a second boot does not move it again. */
+  s1.packages.JUNIOR.price = 295;
+  const w2 = boot({ hsf_driver_settings_v1: JSON.stringify(s1) });
+  eq('  and never runs again over a price set by hand', JSON.parse(w2.store.hsf_driver_settings_v1).packages.JUNIOR.price, 295);
+  const fresh = boot({});
+  ok('a new phone starts on the 11/9 list', !!fresh.app && fresh.window.HSF.PACKAGE_DEFAULTS.JUNIOR.price === 345 &&
+    fresh.window.HSF.PACKAGE_DEFAULTS.SOPHOMORE.price === 145 && fresh.window.HSF.PACKAGE_DEFAULTS.FRESHMAN.price === 49);
+  /* A door upgrade is priced from the stop's own revision (stdPk), never the phone's list (pkgPriceCents ignored pk). */
+  const src = readFileSync(join(root, 'app.js'), 'utf8');
+  ok('pkgPriceCents prices from the packages it is handed', /function pkgPriceCents\(k, pk\) \{\s*if \(k === 'SENIOR'\) return seniorPriceCentsNow\(pk\);\s*var p = \(pk && pk\[k\]\) \|\| settings\.packages\[k\];/.test(src));
+  ok('  and every door change hands it the stop\'s packages', (src.match(/pkgPriceCents\([^)]*, pk\)/g) || []).length >= 4);
+}
+
 console.log('\n== a broken screen renders the recovery card, never a blank page ==');
 {
   const world = makeWorld({ ...store });

@@ -1,6 +1,6 @@
 /* WHAT IS LEFT OF A SENIOR, TOLD THE DAY AFTER EACH DELIVERY (senior-remaining-1, owner 2026-11-03).
  *
- * A Senior ($1,199) is ~3.1 Juniors of firewood held for the customer at our place (senior-3-1) and brought over the
+ * A Senior ($1,299 from 11/9; $1,199 before) is ~3.1 Juniors of firewood held for the customer at our place (senior-3-1) and brought over the
  * season (senior-loads-1). Customers ask for the next delivery when they are ready, so the day after each Senior delivery
  * Lyle texts them what is left and that it is theirs through the season's end:
  *

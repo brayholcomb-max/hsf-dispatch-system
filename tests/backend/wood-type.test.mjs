@@ -494,9 +494,9 @@ console.log('\n== 9. the phone source ==');
   eq('  DELIVERED (x2) and COMPLETE say when the wood was said at the door', (app.match(/wood_said: s\.flow && woodNorm\(s\.flow\.woodDoor\) \? 'DOOR' : null/g) || []).length, 3);
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.39.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /var APP_BUILD = 'Driver build 4\.39\.0'/.test(app));
-  ok('hsf-driver-v116', /self\.HSF_CACHE = 'hsf-driver-v116'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
-  ok('Operator 5.0H.172.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.172\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Driver 4.40.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /var APP_BUILD = 'Driver build 4\.40\.0'/.test(app));
+  ok('hsf-driver-v117', /self\.HSF_CACHE = 'hsf-driver-v117'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Operator 5.0H.173.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.173\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));
 }
@@ -518,7 +518,10 @@ console.log('\n== 10. Practice and the Help custom counter ask the wood too (woo
   const sec = Pricing.packagesForWood(pk, wc, 'MEXICAN'), nor = Pricing.packagesForWood(pk, wc, 'NORMAL');
   eq('  Secondary 160 / 60 / 20, Normal 210 / 70 / 20', [sec.JUNIOR.count, sec.SOPHOMORE.count, sec.FRESHMAN.count, nor.JUNIOR.count, nor.SOPHOMORE.count, nor.FRESHMAN.count],
     [160, 60, 20, 210, 70, 20]);
-  eq('  the counter\'s total follows the wood: 160 secondary = $295, 160 normal is less', [Pricing.customTotalCents(160, sec), Pricing.customTotalCents(160, nor) < 29500], [29500, true]);
+  /* price-change-1 (owner 2026-11-09): the phone's own list is the new one, $345 a Junior; the server's fresh-database
+     seed stays production's rev 1 ($295), and a real stop always brings its own revision. */
+  eq('  the phone\'s own list is the 11/9 list ($49 / $145 / $345)', [pk.FRESHMAN.price, pk.SOPHOMORE.price, pk.JUNIOR.price], [49, 145, 345]);
+  eq('  the counter\'s total follows the wood: 160 secondary = a Junior ($345), 160 normal is less', [Pricing.customTotalCents(160, sec), Pricing.customTotalCents(160, nor) < 34500], [34500, true]);
   eq('  and the server prices a counted custom the same, both woods', [Pricing.customTotalCents(150, sec), Pricing.customTotalCents(150, nor)],
     [Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'MEXICAN')),
       Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'NORMAL'))]);

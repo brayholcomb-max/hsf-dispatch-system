@@ -17,6 +17,10 @@
  *     $1,199, not $2,398
  *   the Driver app source holds no second Senior formula
  *
+ * price-change-1 (owner Bray 2026-11-09): THE FIXED PRICE IS NOW $1,299. Every figure below that is the live Senior price
+ * moved from $1,199 to $1,299; the rule (one constant, never 3 x the Junior) is unchanged. A Senior SOLD at $1,199 keeps it:
+ * the last block holds an order priced $1,199 before the change, approved after it, frozen at $1,199.
+ *
  *   node tests/backend/senior-price.test.mjs     (real schema in memory, no server)
  */
 import { createHash } from 'node:crypto';
@@ -38,12 +42,12 @@ const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) =
 console.log('\n== the pricing function: a fixed price ==');
 const CURRENT = { FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } };
 const CHANGED = { FRESHMAN: { count: 24, price: 49 }, SOPHOMORE: { count: 80, price: 129 }, JUNIOR: { count: 200, price: 305 } };
-eq('Senior at the $295 Junior is $1,199.00, not $885', Pricing.seniorPriceCents(CURRENT), 119900);
-eq('Senior at a $305 Junior is still $1,199.00', Pricing.seniorPriceCents(CHANGED), 119900);
+eq('Senior at the $295 Junior is $1,299.00, not $885', Pricing.seniorPriceCents(CURRENT), 129900);
+eq('Senior at a $305 Junior is still $1,299.00', Pricing.seniorPriceCents(CHANGED), 129900);
 /* senior-3-1 (owner 2026-11-02): a Senior is a little more than three Juniors, 3.1 of them, in three deliveries. */
 eq('Senior pieces across its three deliveries are 3.1 x Junior', Pricing.seniorTotalCount(CURRENT), 651);
 eq('one Senior delivery is a little more than a Junior of wood (3.1 / 3)', Pricing.seniorLoadCount(CURRENT), 217);
-eq('the constant is exported for the one that reads it', Pricing.SENIOR_PRICE_CENTS, 119900);
+eq('the constant is exported for the one that reads it', Pricing.SENIOR_PRICE_CENTS, 129900);
 
 console.log('\n== the Driver app holds no second formula ==');
 {
@@ -54,7 +58,7 @@ console.log('\n== the Driver app holds no second formula ==');
   vm.runInContext(readFileSync(new URL('../../pricing.js', import.meta.url), 'utf8'), sandbox);
   const phone = sandbox.HSF && sandbox.HSF.pricing;
   ok('pricing.js loads on the phone as HSF.pricing', !!phone);
-  eq('  and the phone prices a Senior at $1,199.00', phone && phone.seniorPriceCents(CURRENT), 119900);
+  eq('  and the phone prices a Senior at $1,299.00', phone && phone.seniorPriceCents(CURRENT), 129900);
   const app = readFileSync(new URL('../../app.js', import.meta.url), 'utf8');
   ok('app.js asks pricing.js for the Senior price', /seniorPriceCentsNow\(pkgs\)\s*\{\s*return Pricing\.seniorPriceCents\(/.test(app));
   ok('app.js never multiplies the Junior price by three', !/JUNIOR\.price\)\s*\*\s*3|3\s*\*\s*toCents\(/.test(app));
@@ -65,13 +69,13 @@ console.log('\n== the Operator standards screen ==');
 {
   const std = { rev: 1, packages: CURRENT, dumpDiscount: 0.025, seniorSections: 3, betterValueThreshold: 0.85, recheckTolerance: 0.05 };
   const d = deriveStandards(std).derived;
-  eq('Senior derived price is $1,199.00', d.senior.price_display, '1199.00');
+  eq('Senior derived price is $1,299.00', d.senior.price_display, '1299.00');
   eq('  it says it is fixed', d.senior.price_fixed, true);
   const row = d.packages.find((p) => p.key === 'SENIOR');
-  eq('  the package row agrees', row.price_display, '1199.00');
+  eq('  the package row agrees', row.price_display, '1299.00');
   ok('  and does not call itself 3 x Junior', !/Junior sections/.test(row.derived_from), row.derived_from);
   const moved = deriveStandards({ ...std, packages: CHANGED }).derived.senior.price_display;
-  eq('a new Junior price does not move it', moved, '1199.00');
+  eq('a new Junior price does not move it', moved, '1299.00');
 }
 
 const { raw, db } = freshDb();
@@ -122,27 +126,27 @@ const snap = (s) => JSON.parse(s.operational_snapshot_json);
 console.log('\n== the quote ==');
 {
   const q = await quote([{ package: 'SENIOR', quantity: 1 }]);
-  eq('a quote for one Senior is $1,199.00', q.data && q.data.amount_due_cents, 119900);
+  eq('a quote for one Senior is $1,299.00', q.data && q.data.amount_due_cents, 129900);
   const m = await quote([{ package: 'FRESHMAN', quantity: 1 }, { package: 'SENIOR', quantity: 1 }]);
-  eq('Freshman + Senior is $39.00 + $1,199.00', m.data && m.data.amount_due_cents, 3900 + 119900);
+  eq('Freshman + Senior is $39.00 + $1,299.00', m.data && m.data.amount_due_cents, 3900 + 129900);
 }
 
 console.log('\n== load one: the Senior order, its stop, the Driver ==');
 const S1 = await create([{ package: 'SENIOR', quantity: 1 }], { package: 'SENIOR' });
 ok('the Senior order is created', S1.status === 200 || S1.status === 201, S1.data);
 {
-  eq('the order total is $1,199.00', orderOf(S1.id).amount_due_cents, 119900);
+  eq('the order total is $1,299.00', orderOf(S1.id).amount_due_cents, 129900);
   await approve([S1.id]);
   const s = stopOf(S1.id);
-  eq('APPROVED: the stop is frozen at $1,199.00', s.finalized_amount_cents, 119900);
-  eq('  the snapshot the phone downloads agrees', snap(s).amount_due_cents, 119900);
+  eq('APPROVED: the stop is frozen at $1,299.00', s.finalized_amount_cents, 129900);
+  eq('  the snapshot the phone downloads agrees', snap(s).amount_due_cents, 129900);
   eq('  and says a payment is due', snap(s).payment_obligation, 'PAYMENT_DUE');
   const request = new Request('https://hsf.test/api/driver/route/current', { headers: { Authorization: 'Bearer ' + TOKEN } });
   const res = await routeCurrent({ request, env: { HSF_DB: db }, params: {}, waitUntil: () => {} });
   const data = await res.json();
   const row = (data.stops || []).find((x) => x.order_id === S1.id);
   ok('the Driver route lists the Senior stop', !!row, Object.keys(data));
-  eq('  the Driver payment page shows $1,199.00 due', row && row.amount_due_display, '1199.00');
+  eq('  the Driver payment page shows $1,299.00 due', row && row.amount_due_display, '1299.00');
 }
 
 console.log('\n== load two: the same customer, a Junior-size delivery paid on the Senior ==');
@@ -158,7 +162,21 @@ ok('the second load is created', S2.status === 200 || S2.status === 201, S2.data
   eq('  its stop is frozen at $0.00', s.finalized_amount_cents, 0);
   eq('  and no payment is due', snap(s).payment_obligation, 'NO_PAYMENT_DUE');
   const total = raw.prepare(`SELECT COALESCE(SUM(finalized_amount_cents),0) AS t FROM route_stops WHERE order_id IN (?, ?)`).get(S1.id, S2.id).t;
-  eq('the two loads together book $1,199.00 of package revenue, not $2,398.00', total, 119900);
+  eq('the two loads together book $1,299.00 of package revenue, not $2,598.00', total, 129900);
+}
+
+console.log('\n== a Senior sold at $1,199 before 11/9 keeps $1,199 (price-change-1) ==');
+{
+  const LEGACY = 'ord_sp_legacy';
+  ins(raw, 'orders', { id: LEGACY, canonical_key: 'ck_sp_legacy', customer_name: 'ZZ Senior Legacy', phone: '(555) 020-3003',
+    address: '3 Invented Way', package: 'SENIOR', service: 'STACKED', amount_due_cents: 119900, order_status: 'ACKNOWLEDGED',
+    requested_date: DAY, distance_state: 'LOCAL', created_at: ts, updated_at: ts });
+  ins(raw, 'order_items', { id: 'itm_sp_legacy', order_id: LEGACY, package: 'SENIOR', quantity: 1, seq: 1, created_at: ts, updated_at: ts });
+  await approve([S1.id, LEGACY]);
+  const s = stopOf(LEGACY);
+  eq('approved after the change, the old Senior is frozen at its own $1,199.00', s.finalized_amount_cents, 119900);
+  eq('  the phone is told $1,199.00', snap(s).amount_due_cents, 119900);
+  eq('  and the Senior sold today is still $1,299.00', stopOf(S1.id).finalized_amount_cents, 129900);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

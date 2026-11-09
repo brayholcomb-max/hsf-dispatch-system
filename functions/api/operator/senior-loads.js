@@ -2,12 +2,12 @@
  *
  *   GET  ?order_id=<a Senior, or one of its later deliveries>
  *        Promised, delivered, scheduled and remaining deliveries, and the date they are held through.
- *        Read-only. Money is not answered here: delivery 1 carries the $1,199.
+ *        Read-only. Money is not answered here: delivery 1 carries the Senior's price ($1,299; $1,199 if sold before 11/9).
  *
  *   POST { order_id: <the Senior> }
  *        Sets up the Senior's later deliveries (2 and 3) as their own $0 orders with no day yet, and, for
  *        a Senior still carrying its SENIOR line, re-lines delivery 1 to one Junior-size load with the
- *        $1,199 kept. Idempotent: run it twice and nothing more is created. Sends no text.
+ *        price it was sold at kept ($1,199 or $1,299, price-change-1). Idempotent: run it twice and nothing more is created. Sends no text.
  *
  * The rule is in functions/_lib/senior-loads.mjs. */
 import { handler, ok, badRequest, notFound, readJson, requireDb } from '../../_lib/http.mjs';

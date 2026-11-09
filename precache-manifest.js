@@ -206,6 +206,8 @@
    "Office handles customer contact" asks for no text or call ("Office is in touch with X. Just deliver."); the review's
    "Why didn't you ask?" has one-tap reasons.
    v116: 4.39.0 - price-photo-1 (owner Bray 2026-11-09; v115 / 4.38.0 is wood-from-order-1, unshipped on this base).
+   v117: 4.40.0 - price-change-1 (owner Bray 2026-11-09): the new list $49 / $145 / $345 / Senior $1,299 on the phone (a
+         phone still holding $39 / $109 / $295 takes it once), a door upgrade priced from the stop's revision.
    THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
    final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
    the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK
@@ -219,7 +221,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v116';
+self.HSF_CACHE = 'hsf-driver-v117';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

@@ -9,12 +9,17 @@ window.HSF = window.HSF || {};
 /* ---------------------------------------------------------------
    Package standards (Driver SOP "PACKAGE VISUAL STANDARD")
    Counts/prices are overridable in Settings by the operator.
+   THE PRICE LIST FROM 2026-11-09 (price-change-1, owner Bray): $49 / $145 / $345 (Senior $1,299 is pricing.js).
+   A real stop is never priced from these: it carries its own standards revision from HSF. These are what the phone
+   shows with no route (Practice, Help's custom counter, the standards line). HSF.PACKAGE_PRICES_BEFORE is the list
+   phones shipped with until then, so app.js can move a phone that still holds it (and only one that does).
    --------------------------------------------------------------- */
 HSF.PACKAGE_DEFAULTS = {
-  FRESHMAN:  { label: 'Freshman',  count: 20,  price: 39,  exact: true  },
-  SOPHOMORE: { label: 'Sophomore', count: 70,  price: 109, exact: false },
-  JUNIOR:    { label: 'Junior',    count: 210, price: 295, exact: false }
+  FRESHMAN:  { label: 'Freshman',  count: 20,  price: 49,  exact: true  },
+  SOPHOMORE: { label: 'Sophomore', count: 70,  price: 145, exact: false },
+  JUNIOR:    { label: 'Junior',    count: 210, price: 345, exact: false }
 };
+HSF.PACKAGE_PRICES_BEFORE = { FRESHMAN: 39, SOPHOMORE: 109, JUNIOR: 295 };
 
 /* The secondary wood's counts when no route has brought the revision's own (wood-practice-1, owner 2026-10-30):
    Practice and the Help custom counter. Counts only; prices are the packages above. The same numbers as the
@@ -738,7 +743,7 @@ HSF.REFERENCE = [
         'Junior: current target about 210 pieces. Count carefully, then compare the overall delivered VOLUME to the official Junior photo. If it looks materially short, add wood.',
         'Senior: complete as three Junior-sized sections. Compare each section\u2019s VOLUME to the Junior reference photo as you go.'
       ] },
-      { t: 'p', v: 'Current package counts and public prices should be reconfirmed by the operator whenever wood size or website pricing changes. As of August 10, 2026, the website shows approximately 20 sticks for $39, 70 for $109, and 210 for $295.' }
+      { t: 'p', v: 'Current package counts and public prices should be reconfirmed by the operator whenever wood size or website pricing changes. As of November 9, 2026, the website shows approximately 20 sticks for $49, 70 for $145, and 210 for $345 (a Senior is $1,299).' }
     ]
   },
   {
@@ -790,12 +795,12 @@ HSF.REFERENCE = [
   {
     id: 'dumped',
     title: 'Dumped orders and the 2.5% discount',
-    tags: 'dump stacking discount price 2.5 106.27 287.62',
+    tags: 'dump stacking discount price 2.5 141.37 336.37 106.27 287.62',
     body: [
       { t: 'ul', v: [
         'The 2.5% no-stacking discount applies only when the customer selected dumping/no stacking before the delivery.',
         'The operator should give you the exact amount due and clearly mark the stop DUMPED. Collect the amount shown on the route.',
-        'At current prices, a preselected dumped Sophomore would normally show $106.27 instead of $109, and a dumped Junior would normally show $287.62 instead of $295. These are the same figures the website quotes the customer. Prices may change, so the route total controls.',
+        'At current prices, a preselected dumped Sophomore would normally show $141.37 instead of $145, and a dumped Junior would normally show $336.37 instead of $345. These are the same figures the website quotes the customer. Prices may change, so the route total controls.',
         'If a customer paid/ordered for stacking and changes to dumping after you arrive, do the neat dump but do not create a new 2.5% discount.',
         'If a customer selected dumping in advance but then asks for stacking, the price becomes the current full stacked price. Record the change in the app — the Operator gets the update automatically; no prior approval is needed.',
         'Do not bring up the discount unnecessarily. Explain it only if the customer asks or the service choice changes.'
