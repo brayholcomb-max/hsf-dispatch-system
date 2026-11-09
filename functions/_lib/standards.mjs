@@ -98,6 +98,42 @@ function hydrate(row) {
 }
 
 /* ---------------------------------------------------------------------------
+   AN ORDER PRICED ON THE LIST IT WAS PLACED UNDER (price-change-1, owner Bray 2026-11-09).
+
+   "Customers who already ordered keep the price they were quoted." A package order keeps a fixed quote
+   (amount_override_cents). A CUSTOM / fill-my-space order has no total until the driver counts, so what it keeps is
+   the CURVE: its orders.standards_rev names the revision it was quoted under, and the stop is priced and stamped with
+   that revision, so the phone (route/current wood_pricing by the stop's revision) and the server (events.js, by the
+   stop's revision) price the count on the old curve.
+
+   Only a PRICE pin counts: the order's revision is used only while its three prices differ from the active
+   revision's. A revision with the same prices (a counts-only change, a website twin that stamped the revision it was
+   priced under) changes nothing, so piece counts keep following the active revision for everybody else. An unknown
+   revision is ignored. A pinned order's counts are its revision's (rev 8 and rev 9 have the same counts on 11/9).
+   --------------------------------------------------------------------------- */
+const priceKey = (std) => std && std.packages ? ['FRESHMAN', 'SOPHOMORE', 'JUNIOR']
+  .map((k) => Number(std.packages[k] && std.packages[k].price)).join('/') : '';
+export async function pricingStandardsFor(db, order, active, cache = null) {
+  const rev = order && order.standards_rev !== null && order.standards_rev !== undefined && order.standards_rev !== ''
+    ? Number(order.standards_rev) : null;
+  if (rev === null || !Number.isFinite(rev) || !active || rev === Number(active.rev)) return active;
+  let pinned = cache ? cache.get(rev) : undefined;
+  if (pinned === undefined) {
+    const row = await db.prepare(`SELECT * FROM standards_revisions WHERE rev = ?`).bind(rev).first().catch(() => null);
+    pinned = row ? hydrate(row) : null;
+    if (cache) cache.set(rev, pinned);
+  }
+  if (!pinned || priceKey(pinned) === priceKey(active)) return active;
+  return pinned;
+}
+/* Whether a revision exists (the order sheet may pin one). */
+export async function standardsRevExists(db, rev) {
+  const n = Math.round(Number(rev));
+  if (!Number.isFinite(n) || n <= 0) return false;
+  return !!(await db.prepare(`SELECT 1 AS x FROM standards_revisions WHERE rev = ?`).bind(n).first().catch(() => null));
+}
+
+/* ---------------------------------------------------------------------------
    ONE WOOD'S VIEW OF A REVISION (wood-type-1).
 
    Everything downstream of the standards — pricing, junior-equivalents, load counts, Better Value,

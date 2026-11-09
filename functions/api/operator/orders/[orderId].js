@@ -19,7 +19,8 @@ import { newId, nowIso, audit, dollarStringFromCents, centsFromDollarString, aud
          overrideCentsFromInput } from '../../../_lib/db.mjs';
 import { pendingStopRefreezeStatements, customerTotalView } from '../../../_lib/price-truth.mjs';
 import { pendingFeeCents, woodLabel } from '../../../_lib/customer-total.mjs';
-import { getActiveStandards, getStandardsByRev, priceStop, normalizeWoodType } from '../../../_lib/standards.mjs';
+import { getActiveStandards, getStandardsByRev, priceStop, normalizeWoodType, pricingStandardsFor, standardsRevExists }
+  from '../../../_lib/standards.mjs';
 import { woodContext, WOOD_LABELS } from '../../../_lib/wood-type.mjs';
 import { normalizeItems, writeItemStatements, amountStatement, priceItems,
          readItems, canonicalPricing, itemsFingerprint, itemsSummary, isFillMySpace } from '../../../_lib/order-items.mjs';
@@ -56,7 +57,10 @@ const EDITABLE = [
      customer's space. `{ fill_mode: 'FILL_SPACE' }` marks an existing order; `null` clears it. */
   'fill_mode',
   /* wood-type-1: NORMAL | MEXICAN for this order; `null` = follow the day's wood again. */
-  'wood_type'
+  'wood_type',
+  /* price-change-1: the standards revision this order is priced under (a customer who ordered before a price change
+     keeps that list; a custom count is priced on its curve). `null` = today's list. */
+  'standards_rev'
 ];
 
 /* CANONICAL (finding B): a mixed order priced from its LINES, never from the
@@ -414,6 +418,12 @@ export const onRequestPatch = handler(async (context) => {
       else if (normalizeWoodType(t)) v = normalizeWoodType(t);
       else return badRequest('wood_type is NORMAL or MEXICAN, or null to follow the day', { field: 'wood_type' });
     }
+    if (key === 'standards_rev') {
+      if (v === null || v === undefined || v === '') v = null;
+      else if (!(await standardsRevExists(db, v))) {
+        return badRequest('standards_rev must be an existing standards revision, or null for today\'s list', { field: 'standards_rev' });
+      } else v = Math.round(Number(v));
+    }
     if (key === 'fill_mode') {
       const t = v === null || v === undefined ? '' : String(v).toUpperCase().trim();
       if (t === 'FILL_SPACE') v = 'FILL_SPACE';
@@ -531,7 +541,8 @@ export const onRequestPatch = handler(async (context) => {
   }
   let itemPricing = null;
   if (pendingItems) {
-    const stdNow = await getActiveStandards(db);
+    /* price-change-1: an order pinned to the list it was placed under keeps that list when its sheet is saved. */
+    const stdNow = await pricingStandardsFor(db, { ...before, ...fields }, await getActiveStandards(db));
     itemPricing = priceItems(stdNow, pendingItems, {
       service: fields.service !== undefined ? fields.service : before.service,
       amountOverrideCents: fields.amount_override_cents !== undefined
@@ -573,7 +584,7 @@ export const onRequestPatch = handler(async (context) => {
 
   /* wood_type: an approved stop was stamped with the wood, so changing it asks for re-approval (wood-type-1). */
   const LOGISTICS_FIELDS = ['package', 'service', 'custom_pieces', 'address', 'time_commitment',
-                            'time_window', 'planned_date', 'items', 'wood_type'];
+                            'time_window', 'planned_date', 'items', 'wood_type', 'standards_rev'];
   const preChanged = Object.keys(fields).filter(
     (k) => String(before[k] ?? '') !== String(fields[k] ?? ''));
   if (pendingItems && itemsBeforeFingerprint !== itemsFingerprint(pendingItems)) {

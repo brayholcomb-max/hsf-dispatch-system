@@ -58,7 +58,7 @@ import { unpricedOrders } from './order-readiness.mjs';
 import { checkCommitments, OPERATING_DAY_START, OPERATING_DAY_END } from './commitments.mjs';
 import { hardCommitmentText } from './time-windows.mjs';
 import { validateDeliveryWindow } from './delivery-window.mjs';
-import { getActiveStandards, priceStop, forWood } from './standards.mjs';
+import { getActiveStandards, priceStop, forWood, pricingStandardsFor } from './standards.mjs';
 import { woodContext, hashPartForDay } from './wood-type.mjs';
 
 /* THE APPROVED TIMES, CHECKED BEFORE THEY ARE FROZEN (5.0H.44).
@@ -1172,6 +1172,7 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
     ? new Set(onlyDriverIds.map((x) => String(x))) : null;
   const inScope = (driverId) => !scoped || scoped.has(String(driverId));
   const std = await getActiveStandards(db);
+  const pinnedStd = new Map();   /* price-change-1: older revisions an order is priced under, read once */
   /* THE WOOD EACH STOP GOES OUT AS (wood-type-1, 2026-10-24). Resolved per order (its own, else
      the day's, else the default, else NORMAL), measured and priced with that wood's counts, and
      STAMPED on the stop beside the standards revision, so the phone and the server price a counted
@@ -1419,14 +1420,16 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
       const overrideCents = (o && o.amount_override_cents !== null && o.amount_override_cents !== undefined)
         ? o.amount_override_cents : (o ? o.amount_due_cents : null);
       const stopWood = woodOn(o);
-      const priced = priceStop(std, {
+      /* price-change-1: an order placed under an older price list is priced and stamped with that revision. */
+      const pstd = await pricingStandardsFor(db, o, std, pinnedStd);
+      const priced = priceStop(pstd, {
         pkg: o && o.package, service: o && o.service,
         customPieces: o && o.custom_pieces,
         amountOverrideCents: overrideCents,
         atDoorDump: false,
         woodType: stopWood
       });
-      snapshot.standards_rev = std.rev;
+      snapshot.standards_rev = pstd.rev;
       snapshot.wood_type = stopWood;
       snapshot.custom_pieces = o ? o.custom_pieces : null;
       snapshot.amount_override_reason = (o && o.amount_override_reason) || null;
@@ -1580,7 +1583,7 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
                       visit_key = ?, visit_index = ?, visit_count = ?, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
-              std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
+              pstd.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
               visitKey, visitIndex, visitCount, ts, existing.id));
             /* wood_type is not written here either: a counted stop keeps the wood it was counted as. */
             /* wood-at-barn-1: nor below, once the driver SAID the wood (at the barn or the door, wood_source):
@@ -1596,10 +1599,10 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
                       wood_type = CASE WHEN wood_source IS NOT NULL THEN wood_type ELSE ? END, updated_at = ?
                 WHERE id = ? AND status != 'COMPLETE'`
             ).bind(seq, JSON.stringify(snapshot), Number(existing.version || 0) + 1,
-              std.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
+              pstd.rev, loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
               snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
                 ? null : Number(snapshot.amount_due_cents),
-              'APPROVAL:rev' + std.rev, ts,
+              'APPROVAL:rev' + pstd.rev, ts,
               visitKey, visitIndex, visitCount,
               stopWood, ts, existing.id));
           }
@@ -1614,11 +1617,11 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
               visit_key, visit_index, visit_count, wood_type,
               created_at, updated_at)
            VALUES (?, ?, ?, ?, 'PENDING', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), std.rev,
+        ).bind(stopId, routeId, orderId, seq, JSON.stringify(snapshot), pstd.rev,
           loadIndex, stopJe, plannedAt.arrive, plannedAt.depart,
           snapshot.amount_due_cents === null || snapshot.amount_due_cents === undefined
             ? null : Number(snapshot.amount_due_cents),
-          'APPROVAL:rev' + std.rev, ts, visitKey, visitIndex, visitCount, stopWood, ts, ts));
+          'APPROVAL:rev' + pstd.rev, ts, visitKey, visitIndex, visitCount, stopWood, ts, ts));
       }
 
       statements.push(db.prepare(
