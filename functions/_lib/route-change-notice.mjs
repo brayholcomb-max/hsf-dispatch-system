@@ -31,7 +31,7 @@
 
 import { businessToday, businessMinutes } from './business-date.mjs';
 import { routeStopList, routeFingerprint, barnByOfSchedule, clockOfMin, KINDS } from './driver-notify.mjs';
-import { customerFacingSenderName } from './sender-identity.mjs';
+import { displayName } from './sender-identity.mjs';
 
 export const CARD_TYPE = 'DRIVER_ROUTE_CHANGED_TEXT';
 
@@ -76,10 +76,12 @@ export function whatChanged(before, after, { names = new Map(), barnBefore = nul
   return parts.length ? parts.join('; ') : null;
 }
 
-/* The words Bray or Lyle sends. The sender is whoever is signed in (sender-identity.mjs: never a hard-coded name). */
+/* The words Bray or Lyle sends. The sender is whoever is signed in (sender-identity.mjs: never a hard-coded name).
+   A DRIVER text, not a customer text: the owner's 11/10 rule (every CUSTOMER text signs as Bray) does not apply, so this
+   names the person actually signed in (displayName), the way it always has. */
 export function changeText({ driverName, what, identity }) {
   const first = firstOf(driverName);
-  const sender = customerFacingSenderName(identity);
+  const sender = (String(displayName(identity) || '').split(' ')[0]) || null;
   return (first ? 'Hey ' + first + ', ' : 'Hey, ') + (sender ? 'it’s ' + sender + '.' : 'it’s High School Firewood.') +
     ' Your route changed' + (what ? ': ' + what : '') + '. Open the app so it downloads.';
 }
