@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.174.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.175.0';
 
   var state = {
     screen: 'today',
@@ -21450,7 +21450,11 @@
         /* DRIVERS: WHO'S BEST (driver-scorecard-1), one tap from the roster. */
         '<div class="card lrows scard-link"><button type="button" class="lrow lrow--tap" data-act="more-open" data-id="scorecard" id="rosterScorecard">' +
           '<span class="lrow-l lrow-l--ink">Drivers: who\u2019s best</span><span class="lrow-go" aria-hidden="true">\u203a</span></button></div>' +
+        /* WHO SHARES LOCATION THE WAY HSF NEEDS (location-status-1): its own card above the roster, its own read. */
+        '<section class="card loc-status" id="locStatusCard"><h3 class="h">Location sharing</h3>' +
+          '<div id="locStatusBody"><p class="empty">Loading…</p></div></section>' +
         '<section class="card"><div id="rosterBody"><p class="empty">Loading…</p></div></section>';
+      loadLocationStatus();
       return loadRoster();
     }
     if (which === 'preferred') {
@@ -22754,6 +22758,46 @@
       });
       trucksP.then(function (t) { if (!current()) return; renderTruckList(t, byId); timing.trucks_ms = since(); });
     }).catch(function (err) { if (current()) el('rosterBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>'; });
+  }
+
+  /* LOCATION SHARING ON DRIVERS & TRUCKS (location-status-1, owner 2026-11-10). The owner wants every driver on the HSF
+     Driver iPhone app with Location on Always and Precise Location on, and to see who is not. GET
+     /operator/location-status (read-only, never a position) gives one verdict per driver; this draws one line for each
+     driver who is not there yet, worst first, and the good ones as one line of names. Nothing to tap: the fix is on
+     his phone, in the Settings words the summary line gives. */
+  var LOC_STATUS_HEAD = { DENIED: 'pill--bad', NEEDS_ALWAYS: 'pill--warn', NEEDS_PRECISE: 'pill--warn',
+    WEB_ONLY: 'pill--warn', UNCONFIRMED: 'pill--warn', NO_DATA: 'pill--warn' };
+  var LOC_STATUS_WORD = { DENIED: 'LOCATION OFF', NEEDS_ALWAYS: 'NEEDS ALWAYS', NEEDS_PRECISE: 'NEEDS PRECISE',
+    WEB_ONLY: 'NO IPHONE APP', UNCONFIRMED: 'NOT CONFIRMED', NO_DATA: 'NOTHING YET' };
+  function locationStatusHtml(d) {
+    var rows = (d && d.drivers) || [];
+    if (!rows.length) return '<p class="empty">No drivers on the roster yet.</p>';
+    var good = rows.filter(function (r) { return r.verdict === 'GOOD'; });
+    var notYet = rows.filter(function (r) { return r.verdict !== 'GOOD'; });
+    if (!notYet.length) {
+      return '<p class="loc-ok" data-loc-all-good="1">All ' + rows.length + ' drivers: iPhone app, Always, Precise.</p>';
+    }
+    return '<p class="sub">' + good.length + ' of ' + rows.length + ' on the iPhone app with Always and Precise. ' +
+        'The fix: ' + esc(d.how_to_fix || 'Settings > HSF Driver > Location > Always, and Precise Location on') + '.</p>' +
+      '<ul class="loc-lines">' + notYet.map(function (r) {
+        var heard = r.last_point && r.last_point.at ? agoWords(r.last_point.at) : null;
+        return '<li class="loc-line" data-loc-driver="' + esc(r.driver_id) + '" data-loc-verdict="' + esc(r.verdict) + '">' +
+          '<b class="loc-name">' + esc(r.name) + '</b> ' +
+          '<span class="pill ' + (LOC_STATUS_HEAD[r.verdict] || '') + '">' + esc(LOC_STATUS_WORD[r.verdict] || r.verdict) + '</span> ' +
+          '<span class="loc-says">' + esc(r.says) + (heard ? ' · last heard ' + esc(heard) : '') + '</span></li>';
+      }).join('') + '</ul>' +
+      (good.length ? '<p class="sub" data-loc-good="1">Good: ' + esc(good.map(function (r) { return r.name; }).join(', ')) + '</p>' : '');
+  }
+  var locStatusSeq = 0;
+  function loadLocationStatus() {
+    var seq = ++locStatusSeq;
+    var current = function () { return seq === locStatusSeq && !!el('locStatusBody'); };
+    api('/operator/location-status').then(function (d) {
+      if (current()) el('locStatusBody').innerHTML = locationStatusHtml(d);
+    }).catch(function (err) {
+      /* An old server or no signal: say so here, never hold the roster back. */
+      if (current()) el('locStatusBody').innerHTML = '<p class="sub">Could not read location sharing: ' + esc(err.message) + '</p>';
+    });
   }
 
   /* WHAT REAL LOADS SAID (P2R). The rule is 1 stored, 2 flagged, 3 planned on,

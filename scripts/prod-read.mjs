@@ -20,6 +20,7 @@
  *   node scripts/prod-read.mjs health                /api/health
  *   node scripts/prod-read.mjs retention-dry-run 90  what the 90-day raw-location job would summarize and delete (counts only)
  *   node scripts/prod-read.mjs retention-setting     the retention period and holds as stored
+ *   node scripts/prod-read.mjs location              which drivers share location Always + Precise from the iPhone app (never a position)
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -29,6 +30,8 @@ const READ_PATHS = [
   /^\/api\/health$/,
   /^\/api\/operator\/export\?entity=[A-Za-z_]+&format=json$/,
   /^\/api\/operator\/roster$/,
+  /* location-status-1: SELECT only (location-status.mjs; no audit, no insert, no planner), never a position. */
+  /^\/api\/operator\/location-status$/,
   /^\/api\/operator\/crew-intent\?date=\d{4}-\d{2}-\d{2}$/,
   /^\/api\/operator\/route-pins\?date=\d{4}-\d{2}-\d{2}$/,
   /^\/api\/operator\/distance$/,
@@ -92,6 +95,7 @@ async function day(date, names) {
 const [cmd, arg, flag] = process.argv.slice(2);
 try {
   if (cmd === 'day' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '')) await day(arg, flag === '--names');
+  else if (cmd === 'location') console.log(JSON.stringify(await get('/api/operator/location-status'), null, 1));
   else if (cmd === 'raw' && /^[A-Za-z_]+$/.test(arg || '')) console.log(JSON.stringify(await get(`/api/operator/export?entity=${arg}&format=json`), null, 1));
   else if (cmd === 'retention-dry-run' && /^\d{1,4}$/.test(arg || '90')) console.log(JSON.stringify(await get(`/api/operator/location-retention?days=${arg || 90}`), null, 1));
   else if (cmd === 'retention-setting') { const r = await get('/api/operator/settings'); console.log(JSON.stringify({ location: r.settings && r.settings.location, location_holds: r.settings && r.settings.location_holds }, null, 1)); }
