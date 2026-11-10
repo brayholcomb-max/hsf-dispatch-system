@@ -28,7 +28,8 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
   console.log('\nNOT RUN — no dev server'); console.log('PASSED 0   FAILED 0   NOT RUN 1'); process.exit(0);
 }
 /* The phone's own packages and the built-in secondary counts (sop-data.js), as phoneWoodPricing builds them. */
-const PK = { FRESHMAN: { count: 20, price: 39 }, SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } };
+/* price-change-1 (owner 2026-11-09): $49 / $145 / $345. */
+const PK = { FRESHMAN: { count: 20, price: 49 }, SOPHOMORE: { count: 70, price: 145 }, JUNIOR: { count: 210, price: 345 } };
 /* wood-160-1 (owner 2026-11-01, rev 7): the secondary Junior is 160 (was 180). */
 const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } } };
 const cents = (n, w) => Pricing.customTotalCents(n, Pricing.packagesForWood(PK, WC, w));
