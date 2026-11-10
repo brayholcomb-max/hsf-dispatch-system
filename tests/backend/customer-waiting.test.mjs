@@ -106,7 +106,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   await w.measure(noTime, 20);
   const b = await w.ack(noTime);
   eq('no promised time: it asks the earliest and latest before the final thanks, two packages, a DUMPED order says nothing of dumping', b.suggested_text,
-    'Hi Ms. Rimm, this is Lyle with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + ' ' +
+    'Hi Ms. Rimm, this is Bray with High School Firewood. Thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + ' ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  clean', acknowledgmentCopyProblems(b.suggested_text).length === 0);
@@ -117,7 +117,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's shape, in paragraphs. It asks only about the fee: no
      earliest/latest question (Lyle's template has none; the window comes in the day-before text). */
   eq('a far order with no promised time: First the thanks and the day, Second the fee (with YES), the day-before line, cash, the final thanks', c.suggested_text,
-    'Hi Mr. McFarrow, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + '\n\n' +
+    'Hi Mr. McFarrow, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + '\n\n' +
     'Second, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $330. ' +
     'Does that work for you? Just reply YES and we will get you on the schedule.\n\n' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of.\n\n' +
@@ -134,7 +134,7 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   await w.measure(unmapped, null);
   const e = await w.ack(unmapped);
   eq('the address variant likewise', e.suggested_text,
-    'Hi Ms. Lovelace, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE() + ' Can you confirm the full delivery address, including the city? ' +
+    'Hi Ms. Lovelace, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE() + ' Can you confirm the full delivery address, including the city? ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and the checker refuses the words the owner ruled out',
@@ -184,8 +184,8 @@ const SUN = addDays(today, 6);
     'If so, what\'s the earliest and latest time that works for you? Thanks so much!');
   ok('  never "this weekend we\'re delivering", never "if that day doesn\'t work", no stacked/dumped, no em dash',
     !/this weekend|doesn.t work|tell us|stack|dump|—/i.test(g.data.text), g.data.text);
-  eq('  Lyle’s draft is signed as Lyle, the rest is the same', (await w.call(newDayApi, 'GET', '/api/operator/new-day?order_id=' + id + '&date=' + SUN, null, LYLE_T)).data.text,
-    g.data.text.replace('this is Bray', 'this is Lyle'));
+  eq('  Lyle’s draft is the same text, signed as Bray (owner 11/10: every customer text signs as Bray)', (await w.call(newDayApi, 'GET', '/api/operator/new-day?order_id=' + id + '&date=' + SUN, null, LYLE_T)).data.text,
+    g.data.text);
   eq('  nothing is written by looking', w.raw.prepare(`SELECT COUNT(*) AS n FROM new_day_proposals`).get().n, 0);
   eq('a date in the past is refused', (await w.call(newDayApi, 'GET', '/api/operator/new-day?order_id=' + id + '&date=' + addDays(today, -1))).data.blocked_reason, 'That day has already passed.');
   eq('  and so is a date that is not a date', (await w.call(newDayApi, 'GET', '/api/operator/new-day?order_id=' + id + '&date=2026-02-31')).data.blocked_reason, 'Pick a real date.');
@@ -338,7 +338,7 @@ console.log('\n== C2. the follow-up rules (the numbers) ==');
   row = await w.rowOf(far1, base + 49 * HOUR);
   eq('49 hours: a follow-up is due, with its words', [row.follow_up.state, row.follow_up.label], ['DUE', 'FOLLOW UP']);
   eq('  short, thanks at the start, the one question again', row.follow_up.draft,
-    'Hi Mr. McFarrow, this is Lyle with High School Firewood. Thanks again for your order! Just following up: does the $35 long-distance delivery fee work for you? Just reply YES and we will get you on the schedule.');
+    'Hi Mr. McFarrow, this is Bray with High School Firewood. Thanks again for your order! Just following up: does the $35 long-distance delivery fee work for you? Just reply YES and we will get you on the schedule.');
   ok('  (signed as Bray when Bray looks)', /this is Bray/.test((await w.rowOf(far1, base + 49 * HOUR, 'BRAY')).follow_up.draft));
   /* a nudge too early is refused */
   const early = await w.call(waitingApi, 'POST', '/api/operator/waiting', { action: 'NUDGED', order_id: far1, kind: 'FEE', body_text: 'x' });

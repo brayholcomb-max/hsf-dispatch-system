@@ -149,9 +149,9 @@ console.log('\n== 4-10. the check-in, word for word ==');
   ok('4. the ACTUAL driver is inserted (the phone that recorded COMPLETE)', /your experience with Silas\?/.test(t), t);
   ok('6. stacked: the stacking clause is there', /the firewood, the stacking, and your experience/.test(t));
   const lyle = itemOf(await queue(db, 'OPERATOR', SUN), nancy)[0].draft;
-  ok('8-9. Bray signs as Bray and Lyle as Lyle, and nothing else differs',
-    /this is Bray with High School Firewood\./.test(t) && /this is Lyle with High School Firewood\./.test(lyle) &&
-    t.replace('this is Bray', 'X') === lyle.replace('this is Lyle', 'X'), lyle.slice(0, 70));
+  /* owner 2026-11-10 (today-truth-1): every customer text signs as Bray, whoever is signed in. */
+  ok('8-9. Bray\'s and Lyle\'s drafts are the same text, both signed Bray (owner 11/10)',
+    /this is Bray with High School Firewood\./.test(t) && t === lyle, lyle.slice(0, 70));
   const admin = (await call(messagesApi, 'Get', db, { path: '/messages', who: 'BRAY', qs: '?type=DAY_AFTER&as_of=' + SUN })).data;
   ok('   with nobody signed in as a person it is the company, never a guessed name',
     /this is High School Firewood\./.test(await (async () => { const { followUpText } = await import('../../functions/_lib/customer-follow-up.mjs');
@@ -513,7 +513,7 @@ console.log('\n== the owner: one follow-ups card for Bray AND Lyle, on top, neve
   const cb = await cardOf('BRAY'), cj = await cardOf('OPERATOR');
   eq('Bray\'s card: yesterday\'s one text, and one older line', [cb.title, cb.older.words], ['Yesterday\'s deliveries: 1 follow-up text', '1 older follow-up']);
   eq('   Lyle\'s card is the same rows', cj.rows.concat(cj.older.rows).map((r) => r.key), cb.rows.concat(cb.older.rows).map((r) => r.key));
-  ok('   signed by whoever is looking', /this is Lyle/.test(cj.rows[0].draft) && /this is Bray/.test(cb.rows[0].draft), [cj.rows[0].draft, cb.rows[0].draft]);
+  ok('   signed Bray for whoever is looking (owner 11/10)', /this is Bray/.test(cj.rows[0].draft) && /this is Bray/.test(cb.rows[0].draft) && !/Lyle/.test(cj.rows[0].draft), [cj.rows[0].draft, cb.rows[0].draft]);
 
   /* a busy TODAY: more than the forty-card cap of routine WARN cards; the card is not in that list, so nothing can cut it */
   for (let i = 0; i < 48; i++) {
@@ -600,7 +600,7 @@ console.log('\n== followup-seq-2: waiting for the answer, Happy then the review 
   const list = (who) => call(leadsApi, 'Get', db, { path: '/referral-leads', who });
   const lj = (await list('OPERATOR')).data, lb = (await list('BRAY')).data;
   eq('Referral leads lists both, with who referred them', lj.leads.map((l) => [l.name, l.referred_by]), [['Sarah Jones', 'Yara Yes'], ['Tom Hill', 'Yara Yes']]);
-  eq('the first text, signed by Lyle', lj.leads[0].draft, 'Hi Sarah, this is Lyle with High School Firewood. Yara Yes thought you might be interested in firewood.\n\n' +
+  eq('the first text, signed by Lyle', lj.leads[0].draft, 'Hi Sarah, this is Bray with High School Firewood. Yara Yes thought you might be interested in firewood.\n\n' +
     'We are a local high school crew that delivers and stacks firewood. Call or text (404) 698-1463, or order online:\n\nhighschoolfirewood.com');
   ok('   and by Bray for Bray', /^Hi Sarah, this is Bray with High School Firewood\./.test(lb.leads[0].draft), lb.leads[0].draft);
   ok('   no discount, nothing about a driver, nothing unfinished', lj.leads.every((l) => !/discount|free|\$|driver/i.test(l.draft) && !UNFINISHED.test(l.draft)));

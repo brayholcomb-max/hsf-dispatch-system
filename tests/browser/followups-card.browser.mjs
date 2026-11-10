@@ -6,7 +6,8 @@
  *
  * At 390 wide, as LYLE (OPERATOR) and as BRAY (operator-redesign-1, owner 2026-10-18: "Follow-up texts (ONE block to
  * click into, not per-customer cards)"):
- *   - TODAY carries ONE block, Follow-up texts, with the count of every one owed and "N from yesterday";
+ *   - TODAY carries ONE block, Follow-up texts, with the count of the ones from this week (today-truth-1: older ones stay on
+ *     the path, uncounted) and "N from yesterday";
  *   - it opens one customer per page, newest first, "1 of 7" in the header, "<driver> delivered yesterday", the words;
  *   - Text is the existing two-step sheet (number, then words), then "Did you send it?"; I sent it records through the
  *     existing endpoint and the next customer slides in, for both owners (server truth);
@@ -171,7 +172,9 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   console.log('\n== Lyle\'s TODAY: ONE block, Follow-up texts, no MORE, no filter (operator-redesign-1) ==');
   ok('the Follow-up texts path is on TODAY', await waitFor(`!!document.querySelector('#todayBlocks [data-path="follow"]')`, 40000));
   let c = JSON.parse(await js(BLOCK));
-  eq('  it counts every one owed', c.count, '7');
+  /* today-truth-1 (owner 2026-11-10): the count is what came due this week; Erin, Fred (10 days) and Gina (20) stay on the
+     path (1 of 7 below) but stop counting. */
+  eq('  it counts the ones from this week (yesterday\'s three and Dan), not the 10- and 20-day-old ones', c.count, '4');
   eq('  and says how many are yesterday\'s', c.hint, '3 from yesterday');
   ok('  one block, not a card per customer (the old card is gone)', !c.oldCard && !(await js(`!!document.querySelector('#main .fu-row')`)), c);
   ok('  inside the screen sideways at 390, the page does not scroll sideways', c.left >= -0.5 && c.right <= c.vw + 0.5 && !c.sideways, c);
@@ -185,7 +188,7 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   ok('  yesterday\'s first: one of Alice, Bob or Cara, and who delivered', [ALICE, BOB, CARA].includes(pg.order) && /^(Silas|Conrad) delivered yesterday$/.test(pg.line), pg);
   ok('  ONE main button, Text <first name>; Skip and Skip all older than 7 days (3) beside it',
     pg.mains === 1 && /^Text \w+/.test(pg.buttons[pg.buttons.length - 1]) && pg.buttons.includes('Skip') && pg.buttons.includes('Skip all older than 7 days (3)'), pg.buttons);
-  ok('  the words are on the page, signed by Lyle', /this is Lyle with High School Firewood/.test(pg.words), pg.words);
+  ok('  the words are on the page, signed as Bray (owner 11/10: every customer text)', /this is Bray with High School Firewood/.test(pg.words), pg.words);
   ok('  inside the screen at 390', !pg.sideways);
 
   console.log('\n== the customer card: the phone, Copy number, the facts, the step (follow-up-card-1) ==');
@@ -209,7 +212,7 @@ if (!lyle) { console.log('\nNOT RUN — Chrome did not start'); console.log('\nP
   LYLE_SENT = first;
   const sent = await textAndSend(t, first);
   ok('Text opens step 1: the number, with COPY NUMBER', sent.step1);
-  ok('  step 2 is the check-in\'s own words, signed by Lyle, with no em dash', sent.step2 && /^Hi .*, this is Lyle with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(sent.words) && !/—/.test(sent.words), sent.words);
+  ok('  step 2 is the check-in\'s own words, signed as Bray (owner 11/10: every customer text), with no em dash', sent.step2 && /^Hi .*, this is Bray with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(sent.words) && !/—/.test(sent.words), sent.words);
   ok('  opening the texting app recorded nothing', sent.nothingYet);
   ok('  DONE asks "Did you send it?"', sent.asked);
   ok('I sent it slides straight to the next customer (2 of 7)', await waitFor(`(document.getElementById('barCount')||{}).textContent === '2 of 7'`, 15000));

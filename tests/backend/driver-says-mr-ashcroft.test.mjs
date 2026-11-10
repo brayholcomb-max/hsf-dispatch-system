@@ -133,10 +133,11 @@ console.log('\n== 3. the words themselves ==');
   ok('  availability: a too-late start says "worth telling Mr. Ashcroft directly"', /worth telling Mr\. Ashcroft directly\./.test(late.says || ''), late);
 }
 
-console.log('\n== 4. customer texts still sign as Lyle ==');
+console.log('\n== 4. customer texts sign as Bray (owner 2026-11-10, today-truth-1), whoever is signed in ==');
 {
   const sid = readFileSync(join(ROOT, 'functions/_lib/sender-identity.mjs'), 'utf8');
-  ok('  sender-identity.mjs keeps OPERATOR: \'Lyle\' (hsf-customer-sender-identity)', /OPERATOR: 'Lyle',/.test(sid));
+  ok('  sender-identity.mjs signs OPERATOR as \'Bray\' to customers; the app still shows Lyle Ashcroft as who is signed in',
+    /OPERATOR: 'Bray',/.test(sid) && /OPERATOR: 'Lyle Ashcroft'/.test(sid));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');

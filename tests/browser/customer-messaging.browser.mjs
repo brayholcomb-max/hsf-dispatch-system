@@ -276,7 +276,7 @@ try {
     return JSON.stringify({ greet: (r.querySelector('.msgq-more .rowcard-meta strong') || {}).textContent || '',
       text: (r.querySelector('.msgq-text') || {}).value || '', name: (r.querySelector('.rowcard-top strong') || {}).textContent || '' }); })()`));
   ok('"dave" with Mr. recorded is greeted "Mr. Cmfollow2..." and capitalized in the list', /^Mr\. Cmfollow2/.test(dave.greet) && /^Dave Cmfollow2/.test(dave.name), dave);
-  ok('  and the words open with that greeting, signed by Lyle', /^Hi Mr\. Cmfollow2\d+, this is Lyle with High School Firewood\. /.test(dave.text) && !/Thanks,/.test(dave.text), dave.text.slice(0, 80));
+  ok('  and the words open with that greeting, signed as Bray (owner 11/10: every customer text)', /^Hi Mr\. Cmfollow2\d+, this is Bray with High School Firewood\. /.test(dave.text) && !/Thanks,/.test(dave.text), dave.text.slice(0, 80));
   await chrome.screenshot('messages-row-open-390');
 
   /* The owner's own words: saved for both, and the list keeps its place. */

@@ -100,7 +100,7 @@ console.log('\n== 0. the drive in plain words (under an hour: the minute; past a
   for (const [m, words] of cases) eq(m + ' minutes', driveWords(m), words);
   eq('unknown minutes: no words', [driveWords(null), driveWords(undefined), driveWords(''), driveWords(0)], [null, null, null, null]);
   ok('a caller with no minutes still says where the wood is: "more than a 45-minute drive"',
-    /^Hi Ms\. Larkspur, this is Lyle with High School Firewood\. Your address is more than a 45-minute drive from where we store your firewood in Ball Ground\. Delivery is free within 45 minutes/
+    /^Hi Ms\. Larkspur, this is Bray with High School Firewood\. Your address is more than a 45-minute drive from where we store your firewood in Ball Ground\. Delivery is free within 45 minutes/
       .test(feeQuoteText({ feeCents: 7000, totalCents: 17900, customerName: 'Rebecca Larkspur', actor: 'OPERATOR' })));
 }
 
@@ -112,7 +112,7 @@ let brownText;
   const t = acknowledgmentText({ customer_name: 'Rafe Brown', title: 'Mr.', planned_date: '2026-11-07', requested_date: '2026-11-07',
     ack_ctx: { kind: 'FEE', fee_cents: 2000, total_cents: 31500, minutes: 46, package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('the owner’s template, exactly', t,
-    'Hi Mr. Brown, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior! Your delivery is on Saturday, November 7.\n\n' +
+    'Hi Mr. Brown, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior! Your delivery is on Saturday, November 7.\n\n' +
     'Second, your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $20 long-distance delivery fee, and your total would be $315. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of.\n\n' +
     'We prefer cash, paid to your driver once it\'s delivered.\n\n' +
@@ -126,13 +126,13 @@ let brownText;
   brownText = a.suggested_text;
   eq('Mr. Brown: 46 minutes, $20, total $315, carried by the confirmation', [a.ack_fee.kind, a.ack_fee.minutes, a.ack_fee.fee_cents, a.ack_fee.total_cents], ['FEE', 46, 2000, 31500]);
   eq('  the due list’s text is Lyle’s shape on the order’s day', brownText,
-    'Hi Mr. Brown, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior! ' + DAY_LINE + '\n\n' + FEE_PARA('$20', '$315', 'about a 46-minute drive') + TAIL);
+    'Hi Mr. Brown, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior! ' + DAY_LINE + '\n\n' + FEE_PARA('$20', '$315', 'about a 46-minute drive') + TAIL);
   /* No title recorded: "Rafe" (one L) is not on the obvious-name list ("russell" is), so the existing rule greets by first
      name. Recording Mr. on the order gives "Mr. Brown". */
   const brown2 = w.order('Rafe Brown');
   await w.measure(brown2, 46, 33);
   const t2 = (await w.ackFor(brown2)).suggested_text;
-  ok('  with no title recorded the existing rule greets "Hi Rafe" (record Mr. for "Mr. Brown")', /^Hi Rafe, this is Lyle with High School Firewood\. First, I want/.test(t2), t2);
+  ok('  with no title recorded the existing rule greets "Hi Rafe" (record Mr. for "Mr. Brown")', /^Hi Rafe, this is Bray with High School Firewood\. First, I want/.test(t2), t2);
 }
 
 /* ============================================================================ 2. EVERY SHAPE */
@@ -143,14 +143,14 @@ console.log('\n== 2. the shapes: no day, a mixed cart, the sender, nothing print
   await w.measure(noDay, 52);
   const nd = (await w.ackFor(noDay)).suggested_text;
   eq('no day yet: the day sentence is dropped and the day is asked, as in the plain confirmation', nd.split('\n\n')[0],
-    'Hi Ms. Noday, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior! What day works best for your delivery?');
+    'Hi Ms. Noday, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior! What day works best for your delivery?');
   ok('  the rest is Lyle’s shape', nd.split('\n\n').slice(1).join('\n\n') === FEE_PARA('$20', '$315', 'about a 52-minute drive') + TAIL, nd);
 
   const mixed = w.order('Shawn Fixture', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }], due: 40400 });
   await w.measure(mixed, 51);
   const mx = await w.ackFor(mixed);
   eq('a mixed cart names its packages the way every confirmation does, with the cart’s fee and total', mx.suggested_text.split('\n\n').slice(0, 2),
-    ['Hi Mr. Fixture, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE,
+    ['Hi Mr. Fixture, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE,
       FEE_PARA('$35', '$439', 'about a 51-minute drive')]);
 
   const asBray = (await customerMessagesDue(w.db, { identity: 'BRAY' })).find((m) => m.order_id === mixed);
@@ -184,7 +184,7 @@ console.log('\n== 3. every door that raises a fee says the same fee sentence =='
   eq('the fee sheet (an order already confirmed without a fee): the greeting and Lyle’s fee sentence', row.fee_text,
     'Hi Mr. Fixture, this is High School Firewood. Your address is about an hour\'s drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $30 long-distance delivery fee, and your total would be $325. Does that work for you? Just reply YES and we will get you on the schedule.');
   eq('  signed by Lyle when Lyle is signed in', feeQuoteText({ feeCents: 7000, totalCents: 17900, minutes: 79, customerName: 'Rebecca Larkspur', actor: 'OPERATOR' }),
-    'Hi Ms. Larkspur, this is Lyle with High School Firewood. Your address is about a 1 hour and 20 minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $70 long-distance delivery fee, and your total would be $179. Does that work for you? Just reply YES and we will get you on the schedule.');
+    'Hi Ms. Larkspur, this is Bray with High School Firewood. Your address is about a 1 hour and 20 minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $70 long-distance delivery fee, and your total would be $179. Does that work for you? Just reply YES and we will get you on the schedule.');
   const texts = { 'fee sheet (fee_text)': row.fee_text, 'decision sheet (customer_message)': row.customer_message, 'different-fee draft': draft.fee_text,
     'customerFeeText': customerFeeText({ surchargeCents: 3000, totalCents: 32500, minutes: 60, customerName: 'Shawn Fixture', actor: 'OPERATOR' }) };
   for (const [k, t] of Object.entries(texts)) {

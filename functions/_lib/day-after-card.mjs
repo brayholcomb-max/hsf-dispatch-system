@@ -16,6 +16,11 @@
  *                thank-you (that is owed because a review has just arrived, whatever the delivery's age). It records
  *                FOLLOW_UP_SKIPPED through the existing skip (POST /api/operator/comms { skip, whole }) and sends nothing.
  *
+ *   BADGE        (today-truth-1, owner 2026-11-10: TODAY said 34 when 33 were 10-23 days old) only the rows that came due
+ *                in the last SKIP_OLDER_THAN_DAYS days count on TODAY's Follow-up texts path (`badge`). Older rows stay
+ *                on the path, in the run and behind SKIP ALL OLDER exactly as before; they just stop counting. See
+ *                inTodayBadge for what "came due" means per step.
+ *
  * Shared, not split by owner: Lyle (OPERATOR) and Bray (BRAY) get the same rows; only the sender's name in the words
  * differs. A send or skip by either is gone for both, because both read this from the server. */
 import { messageQueue, DAY_AFTER_TYPES } from './message-queue.mjs';
@@ -55,6 +60,21 @@ function driverOf(it) {
   return { first: null, words: 'Driver not recorded' };
 }
 
+/* DOES THIS ROW COUNT ON TODAY'S BADGE (today-truth-1)? A row counts while it came due within SKIP_OLDER_THAN_DAYS:
+     THANK_YOU     always (it is owed because a review just arrived, whatever the delivery's age; never bulk-skipped).
+     REFERRAL_ASK  from its own due day (the share ask is due a week after the check-in by design, so the delivery's age
+                   would never let it count).
+     the rest      from the delivery day, the same clock as SKIP ALL OLDER THAN 7 DAYS: what that button would skip
+                   never counts.
+   An undated row counts (nothing says it is old). */
+export function inTodayBadge(r, today) {
+  if (!r) return false;
+  if (r.type === 'THANK_YOU') return true;
+  const from = r.type === 'REFERRAL_ASK' ? (r.due_date || r.delivery_date) : r.delivery_date;
+  const age = from && today ? daysBetween(from, today) : null;
+  return age === null || age <= SKIP_OLDER_THAN_DAYS;
+}
+
 /* One row: the queue's own item, without its heavy source object, plus what the card prints. */
 function rowOf(it, today) {
   const { source, ...rest } = it;
@@ -65,7 +85,8 @@ function rowOf(it, today) {
     driver_first_name: drv.first, driver_words: drv.words,
     step_words: STEP_WORDS[it.type] || it.type,
     days_ago: daysAgo,
-    day_words: shortDay(it.delivery_date)
+    day_words: shortDay(it.delivery_date),
+    in_badge: inTodayBadge(it, today)
   };
 }
 
@@ -85,9 +106,13 @@ export function dayAfterCard(items, { today } = {}) {
   const title = rows.length
     ? latestWords + ' deliveries: ' + rows.length + (rows.length === 1 ? ' follow-up text' : ' follow-up texts')
     : (olderRows.length ? olderWords : null);
+  const badge = owed.filter((r) => r.in_badge).length;
   return {
     today,
     owed: owed.length,
+    /* What TODAY's path counts (today-truth-1); `owed` is still every row the path opens. */
+    badge,
+    badge_days: SKIP_OLDER_THAN_DAYS,
     title,
     latest_date: latest,
     latest_words: latestWords,
@@ -97,7 +122,9 @@ export function dayAfterCard(items, { today } = {}) {
       words: olderRows.length ? olderWords : null,
       rows: olderRows,
       skip_days: SKIP_OLDER_THAN_DAYS,
-      skippable
+      skippable,
+      /* Older rows past the badge's 7 days: on the path, not on its count. */
+      not_counted: olderRows.filter((r) => !r.in_badge).length
     },
     sending: 'HSF sends nothing. TEXT, send it from your phone, then tap I SENT IT.'
   };

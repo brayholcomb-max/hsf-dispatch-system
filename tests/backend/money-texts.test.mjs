@@ -45,7 +45,7 @@ console.log('\n== PART W: the words ==');
   const t = unpaidAfterDeliveryText({ greeting: 'Mr. Jones', actor: LYLE_ACTOR, driverFirst: 'Warrick', packageText: 'Junior',
     where: placementPhrase('On the wood rack in the backyard. Gate is unlocked.'), when: 'today', missed: true, owedCents: 29500 });
   eq('a. unpaid after delivery, the owner’s shape', t,
-    'Hi Mr. Jones, this is Lyle with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard today. Sorry we missed you!\n\n' +
+    'Hi Mr. Jones, this is Bray with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard today. Sorry we missed you!\n\n' +
     'Your total is $295. We prefer cash. If cash won\'t work, you can Zelle highschool.firewood@gmail.com.\n\nThank you!');
   ok('  a blank line between every line, no em dash, no "barn"', blankLines(t) && clean(t), t.split('\n'));
   ok('  Bray reads it signed by Bray', unpaidAfterDeliveryText({ greeting: 'Mr. Jones', actor: BRAY_ACTOR, owedCents: 100 }).includes('this is Bray with High School Firewood.'));
@@ -146,6 +146,20 @@ ins(raw, 'completion_events', { event_id: 'cn_fields', route_stop_id: 'stp_field
   client_created_at: SAT + 'T18:05:00.000Z', server_received_at: SAT + 'T18:05:00.000Z' });
 delivery({ key: 'nash', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Owen Nash', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
   received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK', link_sent_at: SAT + 'T18:02:00.000Z' } });
+/* today-truth-1 (owner 2026-11-10): the driver said "text them the link", but a Google review under their name arrived on
+   or after the delivery that nobody linked. Production 11/10: Doug Lillingham (11/8) reviewed as "Douglas Lillingham" on
+   11/9; "Anna" (11/6) as "Anna Fraley" on 11/9. No link is texted to somebody who already reviewed. Carl Moss's review is
+   from before this delivery (about an earlier one), so he is still owed the link. */
+delivery({ key: 'lane', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Doug Lane', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
+  received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+delivery({ key: 'tess', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Tess', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
+  received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+delivery({ key: 'moss', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Carl Moss', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
+  received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
+for (const [id, who, day] of [['rvw_mt_lane', 'Douglas Lane', TODAY], ['rvw_mt_tess', 'Tess Whitford', SAT], ['rvw_mt_moss', 'Carl Moss', OLD]]) {
+  ins(raw, 'review_events', { id, source: 'GOOGLE_API', external_id: id, reviewer_name: who, normalized_name: who.toLowerCase(), rating: 5,
+    review_date: day, imported_at: TS });
+}
 delivery({ key: 'nopho', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Sandra Bell', items: [['FRESHMAN', 1]], due: 3900, method: 'UNPAID', status: 'UNPAID', phone: null });
 delivery({ key: 'old', date: OLD, route: 'rte_old', driver: 'drv_conrad', name: 'Mark Ellis', items: [['SOPHOMORE', 1]], due: 10900, method: 'UNPAID', status: 'UNPAID' });
 
@@ -165,7 +179,7 @@ console.log('\n== PART Q: the queue ==');
   const j = byKey.get('UNPAID_AFTER_DELIVERY:David Jones');
   ok('a. David Jones (UNPAID at the door) owes the after-delivery text, due at once', j && j.due_date === SAT, m.texts.map((t) => t.kind + ':' + t.customer_name));
   eq('  in the owner’s words: Warrick, the Junior, where it was put, yesterday, sorry we missed you, the total', j && j.draft,
-    'Hi Mr. Jones, this is Lyle with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard yesterday. Sorry we missed you!\n\n' +
+    'Hi Mr. Jones, this is Bray with High School Firewood. Warrick stacked your Junior on your wood rack in your backyard yesterday. Sorry we missed you!\n\n' +
     'Your total is $295. We prefer cash. If cash won\'t work, you can Zelle highschool.firewood@gmail.com.\n\nThank you!');
   const r = byKey.get('BALANCE_DUE:Karen Rick');
   ok('c. Karen Rick ($429 of $439) owes the balance-due text, naming the day and $10', r && /We received \$429 of the \$439 total, so \$10 is still open/.test(r.draft), r);
@@ -175,6 +189,9 @@ console.log('\n== PART Q: the queue ==');
     byKey.get('REVIEW_LINK:Gordon Pike').draft.includes(REVIEW_LINK_URL));
   ok('  no review link where the driver\u2019s phone recorded texting it (the thank-you note, or link_sent_at)',
     !byKey.get('REVIEW_LINK:Rachel Fields') && !byKey.get('REVIEW_LINK:Owen Nash'), [...byKey.keys()]);
+  ok('  no review link to a customer who already reviewed, linked or not (today-truth-1): Doug Lane as "Douglas Lane", "Tess" as "Tess Whitford"',
+    !byKey.get('REVIEW_LINK:Doug Lane') && !byKey.get('REVIEW_LINK:Tess'), [...byKey.keys()]);
+  ok('  but a review from BEFORE the delivery is about an earlier one: Carl Moss still owes the link', !!byKey.get('REVIEW_LINK:Carl Moss'), [...byKey.keys()]);
   ok('  Gordon Pike paid at the door: no thank-you for him (nothing was chased)', !byKey.get('PAYMENT_THANKS:Gordon Pike'));
   ok('nothing for Richard Bollingham: a Venmo reported in full is the verify pile, not a debt', ![...byKey.keys()].some((k) => k.endsWith('Richard Bollingham')));
   ok('nothing for Luis Ortiz: a cash amount nobody recorded is looked at before anybody is asked', ![...byKey.keys()].some((k) => k.endsWith('Luis Ortiz')));
@@ -213,6 +230,7 @@ console.log('\n== PART Q: the queue ==');
   ok('b. two days after the text: the reminder is due', rem && rem.kind === 'UNPAID_FOLLOW_UP' && /friendly reminder that \$295 is still open/.test(rem.draft), rem);
   await call(duePost, LYLE, '/api/operator/messages-due', { order_id: 'ord_hall', type: 'PAYMENT_THANKS_SENT', revenue_id: 'rev_hall', body_text: 'x' });
   await call(duePost, LYLE, '/api/operator/messages-due', { order_id: 'ord_pike', type: 'REVIEW_LINK_TEXT_SENT', body_text: reviewLinkText() });
+  await call(duePost, LYLE, '/api/operator/messages-due', { order_id: 'ord_moss', type: 'REVIEW_LINK_TEXT_SENT', body_text: reviewLinkText() });
   const done = await moneyMessages(db, LYLE_ACTOR, { today: TODAY });
   ok('the thank-you and the review link, once sent, are gone', !done.texts.some((t) => t.kind === 'PAYMENT_THANKS' || t.kind === 'REVIEW_LINK'), done.texts.map((t) => t.kind));
   const bad = await call(duePost, LYLE, '/api/operator/messages-due', { order_id: 'ord_jones', type: 'NOT_A_TYPE' });

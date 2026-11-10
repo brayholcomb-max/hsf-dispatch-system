@@ -120,20 +120,20 @@ console.log('\n== 1. the words, exactly ==');
   stop(raw, { id: 'stp_pat', route: 'rte_l', order: pat, n: 3, arrival: 660 });
   const cards = await firsts(db);
   const say = (id) => (cardFor(cards, id) || {}).suggested_text || null;
-  const HI = 'Hi Mr. Willingham, this is Lyle with High School Firewood. ';
+  const HI = 'Hi Mr. Willingham, this is Bray with High School Firewood. ';
   const TOBIN = 'Tobin will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated arrival time when he leaves with your order. ';
   const LOWELL = TOBIN.replace('Tobin', 'Lowell');
   eq('one Junior', say(one), HI + 'We\'re looking forward to delivering your Junior tomorrow, for a total of $295. ' + TOBIN + LINE + ' Thank you!');
   eq('3 Juniors (the owner\'s example)', say(three), HI + 'We\'re looking forward to delivering your 3 Juniors tomorrow, for a total of $885. ' + TOBIN + LINE + ' Thank you!');
   eq('a Junior and a Sophomore with an accepted $35 fee: the total includes the fee', say(fee),
-    'Hi Ms. Lyllingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your Junior and Sophomore tomorrow, for a total of $525. ' + TOBIN + LINE + ' Thank you!');
+    'Hi Ms. Lyllingham, this is Bray with High School Firewood. We\'re looking forward to delivering your Junior and Sophomore tomorrow, for a total of $525. ' + TOBIN + LINE + ' Thank you!');
   eq('  and the card carries the same figure', (cardFor(cards, fee) || {}).total_cents, 52500);
   eq('custom 30 pieces', say(custom), HI + 'We\'re looking forward to delivering your 30 pieces of firewood tomorrow, for a total of $90. ' + LOWELL + LINE + ' Thank you!');
   eq('Fill My Space: "filling your space" and no total (what fits is counted at the door)', say(fill),
     HI + 'We\'re looking forward to filling your space tomorrow. ' + LOWELL + LINE + ' Thank you!');
   eq('  its card says Fill My Space and carries no total', [(cardFor(cards, fill) || {}).package_words, (cardFor(cards, fill) || {}).total_cents], ['Fill My Space', null]);
   eq('a title that is not obvious: the first name', say(pat),
-    'Hi Pat, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, for a total of $885. ' + LOWELL + LINE + ' Thank you!');
+    'Hi Pat, this is Bray with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, for a total of $885. ' + LOWELL + LINE + ' Thank you!');
   for (const [l, id] of [['one Junior', one], ['3 Juniors', three], ['fee', fee], ['custom', custom], ['fill', fill], ['first name', pat]]) guarded(l, say(id));
 
   const bray = await firsts(db, 'BRAY');
@@ -198,7 +198,7 @@ console.log('\n== 3. one order in two trucks: one text, both recorded ==');
   const card = cardFor(cards, PAY);
   const text = card && card.suggested_text;
   eq('the text: what, two trips, the single total paid on the last trip, one window for both loads', text,
-    'Hi Mr. Willingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow in two trips, ' +
+    'Hi Mr. Willingham, this is Bray with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow in two trips, ' +
     'for a total of $885 paid on the last trip. Tobin will be your driver for both trips, arriving between 7:30 AM and 1:10 PM, ' +
     'and he\'ll text you an updated arrival time each time he leaves with your order. ' + LINE + ' Thank you!');
   ok('  never the $0 visit\'s amount', !/\$0\b/.test(text || ''), text);
@@ -267,7 +267,7 @@ console.log('\n== 4. the change follow-up says what they are getting ==');
   const u = (await customerMessagesDue(db, { identity: 'OPERATOR' }, { today: TODAY })).filter((m) => m.kind === 'DAY_BEFORE_UPDATE');
   eq('one update', u.length, 1);
   ok('  "Quick update on your 3 Juniors tomorrow", the new window, and the barn line', u[0] &&
-     /^Hi Mr\. Willingham, this is Lyle with High School Firewood\. Quick update on your 3 Juniors tomorrow: Tobin is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves with your order\. Sorry for the change\./.test(u[0].suggested_text),
+     /^Hi Mr\. Willingham, this is Bray with High School Firewood\. Quick update on your 3 Juniors tomorrow: Tobin is now expected between \d{1,2}:\d{2} (AM|PM) and \d{1,2}:\d{2} (AM|PM), and he'll text you an updated arrival time when he leaves with your order\. Sorry for the change\./.test(u[0].suggested_text),
      u[0] && u[0].suggested_text);
   ok('  no em dash', u[0] && !/—/.test(u[0].suggested_text));
 }

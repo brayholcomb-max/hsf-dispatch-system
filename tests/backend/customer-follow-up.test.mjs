@@ -243,8 +243,9 @@ console.log('\n== the words, with nothing to go on ==');
   ok('  an ambiguous first name stays the first name', /^Hi Jordan, /.test(followUpText({ order: { customer_name: 'Jordan Jones' }, ...base })), null);
   ok('  with a recorded Mr. it is Mr. + last name',
      /^Hi Mr\. Jones, /.test(followUpText({ order: { customer_name: 'Gregory Jones', title: 'Mr.' }, ...base })));
-  ok('  signed in as a person, the introduction names them and no one else',
-     /this is Lyle with High School Firewood\./.test(t) && !/Bray/.test(t), t);
+  /* owner 2026-11-10 (today-truth-1): every customer text the Operator app drafts signs as Bray, whoever is signed in. */
+  ok('  signed in as a person, the introduction names Bray (owner 11/10) and no one else',
+     /this is Bray with High School Firewood\./.test(t) && !/Lyle/.test(t), t);
   ok('  with no em dash anywhere in it', !/—/.test(t), t);
   const b = followUpText({ order: { customer_name: 'Gregory Jones' }, ...base });
   ok('  with nobody signed in as a person it is the company, never a guessed person',
@@ -287,7 +288,7 @@ console.log('\n== the sequence (followup-seq-2, Lyle 2026-10-21): check in, wait
   eq('exactly seven days after the check-in (eight after the delivery): step 3', [f.step, f.referral.stage, f.referral.ask_in_text], [STEPS.REFERRAL_ASK, 'DUE', true]);
   eq('  in Lyle\'s words, signed with the sender\'s first name', f.text, "Hi Ms. Lark, it's Bray with High School Firewood. Hope you've been enjoying your firewood this past week!\n\nIf you have a friend or neighbor who could use some, we'd be grateful if you passed along our info. A quick post in your neighborhood Nextdoor or Facebook group helps a lot too.\n\nThanks for supporting our students!\n\n(404) 698-1463\n\nhighschoolfirewood.com");
   eq('  Lyle signs as Lyle', (await stateOf(db, raw, o, DAY7, 'OPERATOR')).text, shareAskText({ customer_name: 'Lena Lark' }, 'OPERATOR'));
-  ok('  "it\'s Lyle"', /^Hi Ms\. Lark, it's Lyle with High School Firewood\./.test((await stateOf(db, raw, o, DAY7, 'OPERATOR')).text));
+  ok('  "it\'s Lyle"', /^Hi Ms\. Lark, it's Bray with High School Firewood\./.test((await stateOf(db, raw, o, DAY7, 'OPERATOR')).text));
   q = await followUpQueue(db, { today: DAY7, actor: 'BRAY' });
   ok('  on the queue as a referral ask', q.by_step.REFERRAL_ASK >= 1 && q.items.some((i) => i.order_id === o && i.step === STEPS.REFERRAL_ASK), q.by_step);
   comm(raw, o, 'REFERRAL_ASK_SENT', DAY7 + 'T15:00:00.000Z');

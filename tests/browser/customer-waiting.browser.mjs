@@ -149,7 +149,7 @@ try {
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);
-    ok('the text sheet holds that one text (signed as Lyle), and has no variant buttons', !!sheet && sheet.replace('this is Lyle with High School', 'this is High School') === t && (await js(`document.querySelectorAll('#msgSheet [data-variant], #msgSheet .variantbtn').length`)) === 0, sheet);
+    ok('the text sheet holds that one text (signed as Bray, owner 11/10), and has no variant buttons', !!sheet && sheet.replace('this is Bray with High School', 'this is High School') === t && (await js(`document.querySelectorAll('#msgSheet [data-variant], #msgSheet .variantbtn').length`)) === 0, sheet);
     await js(`document.getElementById('msgSent').click()`);
     ok('I SENT THIS TEXT records it (and the fee as texted)', !!(await waitFor(async () => {
       const row = ((await api('/api/operator/distance')).data.orders || []).find((o) => o.order_id === FAR.id);
@@ -216,7 +216,7 @@ try {
     await js(`(function(){ var d = document.getElementById('nd_date'); d.value = ${JSON.stringify(SUNDAY)}; d.dispatchEvent(new Event('change', { bubbles: true })); return 1; })()`);
     const msg = await waitFor(async () => js(`(function(){ var m = document.getElementById('nd_msg'); return m && m.value ? m.value : null; })()`), 40);
     const dayWords = new Date(SUNDAY + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' });
-    ok('  picking Sunday drafts the owner\'s text', msg === 'Hi Quillan, this is Lyle with High School Firewood. Thank you for your order! Would ' + dayWords + ' work for your delivery? If so, what\'s the earliest and latest time that works for you? Thanks so much!', msg);
+    ok('  picking Sunday drafts the owner\'s text', msg === 'Hi Quillan, this is Bray with High School Firewood. Thank you for your order! Would ' + dayWords + ' work for your delivery? If so, what\'s the earliest and latest time that works for you? Thanks so much!', msg);
     ok('  no "this weekend", no "if that day doesn\'t work", no stacked/dumped', !/this weekend|doesn.t work|tell us|stack|dump/i.test(msg || ''), msg);
     await tap('#opSheet [data-act="newday-gv"]', 'OPEN GOOGLE VOICE');
     const gv = await waitFor(async () => js(`(function(){ var g = document.getElementById('gvSheet'); return g ? g.getAttribute('data-gv-step') : null; })()`), 20);
@@ -278,7 +278,7 @@ try {
     if (cfg.w === 390) {
       await js(`(function(){ var r = document.querySelector('#main .wait-row[data-wait=${JSON.stringify(LOCAL.id)}]'); r.querySelector('[data-act="wait-follow"]').click(); return 1; })()`);
       const fm = await waitFor(async () => js(`(function(){ var m = document.getElementById('wait_msg'); return m ? m.value : null; })()`), 40);
-      ok(tag + ' the follow-up sheet: short, thanks at the start, the one question again', /^Hi Barnaby, this is Lyle with High School Firewood\. Thanks again for your order! Just following up: what's the earliest and latest time that works for your delivery on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\?$/.test(fm || ''), fm);
+      ok(tag + ' the follow-up sheet: short, thanks at the start, the one question again', /^Hi Barnaby, this is Bray with High School Firewood\. Thanks again for your order! Just following up: what's the earliest and latest time that works for your delivery on [A-Z][a-z]+day, [A-Z][a-z]+ \d{1,2}\?$/.test(fm || ''), fm);
       await js(`document.querySelector('#opSheet [data-sheet-ok]').click()`);
       const next = await waitFor(async () => { const r = await waitRows(); const x = r.find((y) => y.id === LOCAL.id); return x && x.fu === 'NOT_YET' ? x : null; }, 40);
       ok(tag + ' I SENT IT records it: the row says the next follow-up is two days away, with no FOLLOW UP button', !!next && /Follow-up in 2 days/.test(next.text) && !next.buttons.includes('FOLLOW UP'), next);

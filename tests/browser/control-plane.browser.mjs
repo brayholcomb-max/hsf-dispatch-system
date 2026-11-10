@@ -180,7 +180,7 @@ console.log('\n== what Lyle sees, in order ==');
   ok('no database word leaks onto the screen', !/PROMISE_AT_RISK|OBLIGATION_|DRIVER_REQUIRED|_[A-Z]{3,}|undefined|NaN/.test(words), words.slice(0, 600));
   ok('the miss shows the text to send, and a copy button — not a send button', await js(`(function(){
     var t=document.querySelectorAll('#urgentBody .riskmsg'); var b=document.querySelectorAll('#urgentBody [data-act="risk-copy"]');
-    return t.length===1 && b.length===1 && !/send/i.test(b[0].textContent) && /this is Lyle/.test(t[0].textContent);})()`));
+    return t.length===1 && b.length===1 && !/send/i.test(b[0].textContent) && /this is Bray/.test(t[0].textContent);})()`));
   ok('  the urgent card needing no text offers no copy', await js(`document.querySelectorAll('#urgentBody .exc--urgent .riskmsg').length===0`));
   /* DP1: a promise still kept, with nothing to send, is not a card at all (WHAT CHANGED keeps it). */
   ok('the ATTENTION promise with nothing to send is neither in the red strip nor in the list', await js(`(function(){

@@ -18,7 +18,9 @@ import { isQuietHours } from '../../functions/_lib/quiet-hours.mjs';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { freshDb, ins } from './_memory-db.mjs';
-import { followUpsCard, dayAfterCard, SKIP_OLDER_THAN_DAYS } from '../../functions/_lib/day-after-card.mjs';
+import { followUpsCard, dayAfterCard, SKIP_OLDER_THAN_DAYS, inTodayBadge } from '../../functions/_lib/day-after-card.mjs';
+import { likelyReviewFor, LIKELY_REVIEW_DAYS } from '../../functions/_lib/review-match.mjs';
+import { followUpFor } from '../../functions/_lib/customer-follow-up.mjs';
 import { addDays, businessToday } from '../../functions/_lib/business-date.mjs';
 const messagesApi = await import('../../functions/api/operator/messages.js');
 const commsApi = await import('../../functions/api/operator/comms.js');
@@ -107,8 +109,8 @@ console.log('\n== Sunday after a Saturday: "Yesterday\'s deliveries", one row pe
   eq('  the step is the existing next one, the check-in, with ONE action: TEXT', [alice.type, alice.key, alice.primary && alice.primary.act, alice.primary && alice.primary.label],
     /* Quiet hours (ops-fixes-1) follow the real clock here: before 8:00 AM or after 8:30 PM it is SEND AFTER 8:00 AM. */
     isQuietHours() ? ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-later', 'SEND AFTER 8:00 AM'] : ['FOLLOW_UP', 'FOLLOW_UP:' + ids.alice, 'msgq-text', 'TEXT']);
-  ok('  its words are the check-in\'s own, signed by Lyle, with no em dash',
-    /^Hi Ms\. Ashby, this is Lyle with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(alice.draft || '') &&
+  ok('  its words are the check-in\'s own, signed Bray (owner 11/10), with no em dash',
+    /^Hi Ms\. Ashby, this is Bray with High School Firewood\. I wanted to check in after your delivery yesterday\./.test(alice.draft || '') &&
     !/—/.test(alice.draft || ''), alice.draft);
   ok('  no row carries the heavy source object', c.rows.every((r) => r.source === undefined));
 
@@ -129,7 +131,7 @@ console.log('\n== Monday after a Saturday: "Saturday\'s deliveries" ==');
   ok('  and Bray signs his own words', c.rows.every((r) => /this is Bray with High School Firewood/.test(r.draft || '')), c.rows.map((r) => r.draft));
 }
 
-console.log('\n== Lyle and Bray see the same rows; only the signature differs ==');
+console.log('\n== Lyle and Bray see the same rows and the same words (owner 11/10: both sign as Bray) ==');
 {
   const { db } = saturdayWorld();
   const SUN = addDays(SAT, 1);
@@ -137,7 +139,8 @@ console.log('\n== Lyle and Bray see the same rows; only the signature differs ==
   const bray = await followUpsCard(db, { identity: 'BRAY' }, { today: SUN });
   eq('same keys on the card', lyle.rows.map((r) => r.key), bray.rows.map((r) => r.key));
   eq('  and in the older line', lyle.older.rows.map((r) => r.key), bray.older.rows.map((r) => r.key));
-  ok('  Lyle\'s words say Lyle, Bray\'s say Bray', /this is Lyle/.test(lyle.rows[0].draft) && /this is Bray/.test(bray.rows[0].draft));
+  /* owner 2026-11-10 (today-truth-1): every customer text signs as Bray, whoever is signed in. */
+  ok('  Lyle\'s words and Bray\'s both say Bray (owner 11/10)', /this is Bray/.test(lyle.rows[0].draft) && lyle.rows[0].draft === bray.rows[0].draft);
 }
 
 console.log('\n== a sent check-in leaves the card for both; a skip of an old delivery clears it for good ==');
@@ -237,6 +240,87 @@ console.log('\n== at 11:55 PM Eastern (gate 1acba1d9): "yesterday" is Georgia\'s
   eq('the card is for Georgia\'s Sunday', c.today, '2026-10-18');
   eq('  so Saturday\'s deliveries are yesterday\'s', [c.latest_date, c.latest_words, c.title], ['2026-10-17', 'Yesterday\'s', 'Yesterday\'s deliveries: 3 follow-up texts']);
   eq('  and a UTC day would have said Saturday\'s (what this guards against)', dayAfterCard(c.rows, { today: '2026-10-19' }).latest_words, 'Saturday\'s');
+}
+
+console.log('\n== today-truth-1: TODAY\'s count is what came due this week; older rows stay on the path, uncounted ==');
+{
+  /* Production 11/10: the path said 34, and 33 of them were deliveries 10 to 23 days old. */
+  const { db, ids } = saturdayWorld();
+  const SUN = addDays(SAT, 1);
+  const c = await followUpsCard(db, { identity: 'OPERATOR' }, { today: SUN });
+  eq('every row is still owed and still on the path', [c.owed, c.rows.length + c.older.rows.length], [7, 7]);
+  eq('  the badge counts yesterday\'s three and Dan (4 days), not Erin, Fred (15) or Gina (22)', [c.badge, c.badge_days, c.older.not_counted], [4, 7, 3]);
+  eq('  each row says whether it counts', c.rows.concat(c.older.rows).filter((r) => !r.in_badge).map((r) => r.order_id).sort(), [ids.erin, ids.fred, ids.gina].sort());
+  eq('  what does not count is exactly what SKIP ALL OLDER THAN 7 DAYS offers', c.older.skippable.map((x) => x.order_id).sort(), [ids.erin, ids.fred, ids.gina].sort());
+  const T = '2026-10-18';
+  eq('a share ask counts from its own due day (it is a week past the delivery by design)',
+    [inTodayBadge({ type: 'REFERRAL_ASK', delivery_date: '2026-10-03', due_date: '2026-10-12' }, T),
+     inTodayBadge({ type: 'REFERRAL_ASK', delivery_date: '2026-10-01', due_date: '2026-10-10' }, T)], [true, false]);
+  eq('  a thank-you always counts (a review just arrived); a check-in from exactly 7 days back counts, 8 does not',
+    [inTodayBadge({ type: 'THANK_YOU', delivery_date: '2026-09-01' }, T), inTodayBadge({ type: 'FOLLOW_UP', delivery_date: '2026-10-11' }, T),
+     inTodayBadge({ type: 'FOLLOW_UP', delivery_date: '2026-10-10' }, T)], [true, true, false]);
+  const op = readFileSync(new URL('../../operator/operator.js', import.meta.url), 'utf8');
+  ok('  the Operator draws the path\'s count from `badge` (an older server without it: every row)',
+    /var fuN = typeof fu\.badge === 'number' \? fu\.badge : fu\.owed;/.test(op) && /id: 'follow', title: 'Follow-up texts', hint: fuHint\(fu\), count: fuN/.test(op));
+}
+
+console.log('\n== today-truth-1: a Google review nobody linked holds back the check-in and the review request ==');
+{
+  /* Production 11/10: Carlos Kingsford reviewed 11/4, the day of his delivery, and sat on Follow-up texts as a review request;
+     Hope Lennox, Joost Van der Linde, Tim Dallingham and Emily Dellingham the same. None of those reviews was linked (MATCHED). */
+  const w = world();
+  const drv = driver(w.raw, 'Silas Cardtest');
+  const mk = (name) => { const o = order(w.raw, { name, date: SAT }); delivered(w.raw, o, drv, SAT); return o; };
+  const ids = { hope: mk('Hope'), tim: mk('Tim Dawes'), kyle: mk('Kyle Evers'), early: mk('Nora Quill'), late: mk('Wade'), other: mk('Lena'),
+    plain: mk('Paula Reyes') };
+  /* Tim already had his check-in and answered Happy: his next step would be the review request itself. */
+  comm(w.raw, ids.tim, 'FOLLOW_UP_SENT', 'SENT', 'Hi Mr. Dawes ...');
+  comm(w.raw, ids.tim, 'FOLLOW_UP_ALL_GOOD', 'RECORDED', 'Happy');
+  let n = 0;
+  const review = (who, day, matchedTo = null) => {
+    const id = 'rvw_fc' + (++n);
+    ins(w.raw, 'review_events', { id, source: 'GOOGLE_API', external_id: id, reviewer_name: who, normalized_name: who.toLowerCase(), rating: 5,
+      review_date: day, imported_at: ts });
+    if (matchedTo) ins(w.raw, 'review_matches', { id: 'rm_fc' + n, review_event_id: id, order_id: matchedTo, status: 'MATCHED', created_at: ts });
+  };
+  review('Hope Lennox', SAT);                       // first name only on the order, same day: likely hers
+  review('Timothy Dawes', addDays(SAT, 2));        // Tim / Timothy, same surname, after the delivery
+  review('Kyle Pomeroy', SAT);                      // same first name, different surname: not him
+  review('Nora Quill', addDays(SAT, -3));          // before this delivery: about an earlier one
+  review('Wade Baxter', addDays(SAT, 9));          // first name only, 9 days later: past the 7-day window
+  review('Lena Ortiz', SAT, ids.plain);            // first name only, but already linked to another order: that customer's
+  const TUE = addDays(SAT, 3);
+  const c = await followUpsCard(w.db, { identity: 'OPERATOR' }, { today: TUE });
+  const keys = c.rows.concat(c.older.rows).map((r) => r.key);
+  ok('Hope (the order says only "Hope"; the review "Hope Lennox", same day) gets no check-in', !keys.some((k) => k.endsWith(':' + ids.hope)), keys);
+  ok('  Tim Dawes (reviewed as "Timothy Dawes" two days later) gets no review request', !keys.some((k) => k.endsWith(':' + ids.tim)), keys);
+  ok('  Kyle Evers keeps his check-in: "Kyle Pomeroy" is somebody else', keys.includes('FOLLOW_UP:' + ids.kyle), keys);
+  ok('  Nora Quill keeps hers: her review is from before this delivery', keys.includes('FOLLOW_UP:' + ids.early), keys);
+  ok('  Wade keeps his: a first name alone counts only within ' + LIKELY_REVIEW_DAYS.FIRST_NAME + ' days', keys.includes('FOLLOW_UP:' + ids.late), keys);
+  ok('  Lena keeps hers: that review is already linked to another customer', keys.includes('FOLLOW_UP:' + ids.other), keys);
+  const fu = await followUpFor(w.db, { id: ids.tim, customer_name: 'Tim Dawes', order_status: 'COMPLETED', planned_date: SAT, phone: '5550171234' },
+    { today: TUE, actor: { identity: 'OPERATOR' } });
+  eq('the order sheet says why: reviewed LIKELY, by whom, with no step and no thank-you due',
+    [fu.step, fu.review.reviewed_by, fu.review.likely_review && fu.review.likely_review.reviewer_name, fu.review.likely_review && fu.review.likely_review.basis, fu.thank_you.state],
+    [null, 'LIKELY', 'Timothy Dawes', 'FULL_NAME', 'NONE']);
+}
+
+console.log('\n== today-truth-1: likelyReviewFor, the rule itself ==');
+{
+  const D = '2026-10-31';
+  const rv = (reviewer_name, review_day, matched_order_id = null) => ({ id: 'r', reviewer_name, review_day, matched_order_id });
+  const basis = (name, list, orderId = 'o1') => { const r = likelyReviewFor({ customerName: name, deliveredDate: D, orderId }, list); return r ? r.basis : null; };
+  eq('Doug / Douglas, Pam / Pamela: the same first name', [basis('Doug Lillingham', [rv('Douglas Lillingham', '2026-11-09')]),
+    basis('Pamela Stellingham', [rv('pam stellingham', D)])], ['FULL_NAME', 'FULL_NAME']);
+  eq('"Josh & Jenna Carbridge" is Josh Carbridge', basis('Josh Carbridge', [rv('Josh & Jenna Carbridge', D)]), 'FULL_NAME');
+  eq('a note in brackets on the order is not a name', basis('(Customer Service Appt) Nancy Mallingham', [rv('Nancy Mallingham', D)]), 'FULL_NAME');
+  eq('a spouse (same surname, other first name) within ' + LIKELY_REVIEW_DAYS.SURNAME + ' days, not after',
+    [basis('Jason Rorbridge', [rv('Kristina Rorbridge', '2026-11-10')]), basis('Jason Rorbridge', [rv('Kristina Rorbridge', '2026-11-20')])], ['SURNAME', null]);
+  eq('  and never when that review is already linked to another order', basis('Jason Rorbridge', [rv('Kristina Rorbridge', D, 'o2')]), null);
+  eq('a full name stays likely for ' + LIKELY_REVIEW_DAYS.FULL_NAME + ' days', [basis('Tim Dallingham', [rv('Tim Dallingham', '2026-11-30')]), basis('Tim Dallingham', [rv('Tim Dallingham', '2026-12-01')])], ['FULL_NAME', null]);
+  eq('different surname, the day before, undated, or no usable name: nothing',
+    [basis('Kyle Evellingham', [rv('Kyle Pomeroy', D)]), basis('Tim Dallingham', [rv('Tim Dallingham', '2026-10-30')]), basis('Tim Dallingham', [rv('Tim Dallingham', null)]),
+     basis('Jo', [rv('Jo Smith', D)]), basis('', [rv('Tim Dallingham', D)])], [null, null, null, null, null]);
 }
 
 console.log('\n== TODAY no longer carries the old day-after line (delete-first) ==');

@@ -145,7 +145,7 @@ console.log('\n== 11-16. the running-late text, and when it is owed again ==');
   ok('12. well outside it, a draft is prepared with a time rounded to five minutes',
     over.needed && over.estimate_min === 925 && /around 3:25 PM/.test(over.text), over.text);
   ok('   it is signed by whoever is signed in, and never sends itself',
-    /this is Lyle with High School Firewood/.test(over.text) && over.sends_itself === false);
+    /this is Bray with High School Firewood/.test(over.text) && over.sends_itself === false);
   ok('   and carries no em dash', !/—/.test(over.text));
 
   const told = { level: 'PUSH', estimate_min: 925, at: TS };
@@ -250,7 +250,7 @@ console.log('\n== 22-25. the quiet rules ==');
   ok('25. with no confirmed driver the check-in names nobody', !/Bowman/.test(t) && /your delivery\? Is there anything/.test(t), t);
   ok('   and the words the customer reads carry no em dash (owner rule)', !/—/.test(t), t);
   ok('   and it is introduced by the person sending it, with no sign-off to contradict it',
-    /this is Lyle with High School Firewood/.test(t) && !/Thanks,/.test(t), t.slice(0, 70));
+    /this is Bray with High School Firewood/.test(t) && !/Thanks,/.test(t), t.slice(0, 70));
 }
 
 console.log('\n== the shapes production already holds ==');

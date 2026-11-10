@@ -36,7 +36,7 @@ const LYLE_ACTOR = { identity: 'OPERATOR' }, BRAY_ACTOR = { identity: 'BRAY' };
 /* ===================================================================================== PART W */
 console.log('\n== PART W: the rules ==');
 {
-  ok('a plain short text passes', lintText('Hi Mr. Jones, this is Lyle with High School Firewood. Thank you!', LYLE_ACTOR).ok);
+  ok('a plain short text passes', lintText('Hi Mr. Jones, this is Bray with High School Firewood. Thank you!', LYLE_ACTOR).ok);
   const c = lintText('You’re all set — thanks!', LYLE_ACTOR);
   ok('curly quotes and a long dash are refused, with the plain version offered', !c.ok && c.problems[0].code === 'CURLY' &&
     c.plain === "You're all set, thanks!", c);
@@ -51,7 +51,11 @@ console.log('\n== PART W: the rules ==');
   const w = lintText('Hi Ms. Rimm, this is Lyle with High School Firewood.', BRAY_ACTOR);
   ok('Bray sending a text signed "this is Lyle" is refused, and the fix says Bray', !w.ok && w.problems.some((p) => p.code === 'WRONG_SENDER') &&
     w.plain === 'Hi Ms. Rimm, this is Bray with High School Firewood.', w);
-  ok('  Lyle sending Lyle’s text is fine', lintText('Hi Ms. Rimm, this is Lyle with High School Firewood.', LYLE_ACTOR).ok);
+  /* owner 2026-11-10 (today-truth-1): every customer text signs as Bray, whoever is signed in, so Lyle sends Bray's words. */
+  ok('  Lyle sending a text signed Bray is fine (owner 11/10)', lintText('Hi Ms. Rimm, this is Bray with High School Firewood.', LYLE_ACTOR).ok);
+  const wj = lintText('Hi Ms. Rimm, this is Lyle with High School Firewood.', LYLE_ACTOR);
+  ok('  Lyle sending one signed "this is Lyle" is refused, and the fix says Bray', !wj.ok && wj.problems.some((p) => p.code === 'WRONG_SENDER') &&
+    wj.plain === 'Hi Ms. Rimm, this is Bray with High School Firewood.', wj);
   eq('plainText', plainText('“Hi” … it’s 8–10'), '"Hi" ... it\'s 8-10');
   eq('phones Quo can text', [toE164('(404) 555-0101'), toE164('14045550101'), toE164('555-0101'), toE164(''), toE164('1234567890')],
     ['+14045550101', '+14045550101', null, null, null]);
@@ -200,8 +204,9 @@ console.log('\n== PART S: one send ==');
   const longText = h0.draft + '\n\n' + 'We really appreciate your business and hope the wood keeps you warm all winter long. '.repeat(7).trim();
   const lg = await send(LYLE, h0, { text: longText });
   ok('  a long text refused with the split offered', lg.status === 409 && lg.err.code === 'TOO_LONG' && Array.isArray(lg.err.split) && lg.err.split.length === 2, lg.body);
-  const wrong = await send(BRAY, h0);
-  ok('  Lyle’s words sent by Bray refused (the sign-off follows who is signed in)', wrong.status === 409 && wrong.err.code === 'WRONG_SENDER', wrong.body);
+  /* owner 2026-11-10: the draft says Bray for Lyle too; a text edited to say "this is Lyle" is the wrong sender for anyone. */
+  const wrong = await send(BRAY, h0, { text: h0.draft.replace('this is Bray', 'this is Lyle') });
+  ok('  a text signed "this is Lyle" refused (every customer text signs as Bray, owner 11/10)', wrong.status === 409 && wrong.err.code === 'WRONG_SENDER', wrong.body);
   const moved = await send(LYLE, h0, { draft_version: 'v00000000' });
   ok('  a phone holding old facts is refused and shown the new words', moved.status === 409 && moved.err.code === 'FACTS_CHANGED' && moved.err.draft === h0.draft, moved.body);
   headerNow = TODAY + 'T10:30:00.000Z'; /* 6:30 AM in Georgia in summer, 5:30 AM in winter: early either way */

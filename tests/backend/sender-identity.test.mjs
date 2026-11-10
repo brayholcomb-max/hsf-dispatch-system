@@ -13,6 +13,10 @@
    THE INTERNAL IDENTITY IS NOT RENAMED. Auth and audit still attribute writes
    to the real account. This is only about the sentence a customer reads.
 
+   OWNER RULE 2026-11-10 (today-truth-1): every customer text the Operator app drafts signs as Bray, whoever is signed
+   in. Lyle (OPERATOR) still shows as Lyle Ashcroft in the app and in the audit; only the sentence a customer reads says
+   Bray. ADMIN still falls back to the company, and driver texts are untouched.
+
    Synthetic data only.
 */
 
@@ -40,16 +44,17 @@ const ADMIN = { identity: 'ADMIN' };
 
 console.log('\n== the mapping, once ==');
 {
-  eq('the day-to-day Operator is Lyle', customerFacingSenderName(LYLE), 'Lyle');
+  eq('the day-to-day Operator (Lyle) signs customer texts as Bray (owner 11/10)', customerFacingSenderName(LYLE), 'Bray');
   eq('the owner is Bray', customerFacingSenderName(BRAY), 'Bray');
   /* ADMIN is the emergency secret, not a person signed in. */
   eq('the admin secret is nobody', customerFacingSenderName(ADMIN), null);
   eq('  and so is no session at all', customerFacingSenderName(null), null);
-  eq('a bare identity string works too', customerFacingSenderName('OPERATOR'), 'Lyle');
+  eq('a bare identity string works too', customerFacingSenderName('OPERATOR'), 'Bray');
   eq('  and is case-insensitive', customerFacingSenderName('bray'), 'Bray');
 
-  eq('the sentence names the person', senderPhrase(LYLE),
-     'this is Lyle with High School Firewood.');
+  eq('the sentence names Bray for Lyle', senderPhrase(LYLE),
+     'this is Bray with High School Firewood.');
+  eq('  and for Bray', senderPhrase(BRAY), 'this is Bray with High School Firewood.');
   eq('  and falls back to the company, never a guessed person',
      senderPhrase(ADMIN), 'this is High School Firewood.');
 }
@@ -78,23 +83,22 @@ console.log('\n== the same unsent message, opened by either of them ==');
 
   for (const [what, build] of cases) {
     const lyle = build(LYLE), bray = build(BRAY), nobody = build(ADMIN);
-    ok(what + ': Lyle sees Lyle',
-       /this is Lyle with High School Firewood\./.test(lyle), lyle.slice(0, 80));
+    ok(what + ': Lyle\'s draft signs as Bray (owner 11/10)',
+       /this is Bray with High School Firewood\./.test(lyle), lyle.slice(0, 80));
     ok('  Bray sees Bray',
        /this is Bray with High School Firewood\./.test(bray), bray.slice(0, 80));
-    ok('  Lyle never sees Bray', !/this is Bray/.test(lyle), lyle.slice(0, 80));
+    ok('  no draft says Lyle', !/this is Lyle|it.s Lyle/.test(lyle + bray), lyle.slice(0, 80));
     ok('  and an unattributed session invents nobody',
        /this is High School Firewood\./.test(nobody) && !/this is (Lyle|Bray)/.test(nobody),
        nobody.slice(0, 80));
     /* THE REST OF THE MESSAGE IS THE SAME MESSAGE. */
-    eq('  and only the name differs',
-       lyle.replace('this is Lyle', 'X'), bray.replace('this is Bray', 'X'));
+    eq('  and the two drafts are the same text', lyle, bray);
   }
 
   /* Every acknowledgment variant, not just the default. */
   for (const v of acknowledgmentVariants(order, LYLE)) {
-    ok('the ' + v.id + ' acknowledgment variant says Lyle',
-       /this is Lyle with High School Firewood\./.test(v.text), v.text.slice(0, 70));
+    ok('the ' + v.id + ' acknowledgment variant (Lyle signed in) says Bray',
+       /this is Bray with High School Firewood\./.test(v.text), v.text.slice(0, 70));
   }
 }
 
@@ -175,10 +179,11 @@ console.log('\n== the app shows the same human it signs as ==');
     const sender = customerFacingSenderName(identity);
     ok(identity + ' has a display name', !!full, full);
     ok('  and a customer-facing name', !!sender, sender);
-    /* THE CONTRACT. The first word of the displayed name IS the name the
-       customer reads. Anything else is two people. */
-    eq('  and they are the same human', String(full).split(' ')[0], sender);
+    /* THE CONTRACT, AS OF 2026-11-10 (owner): the customer reads Bray whoever is signed in; the app still shows the
+       person who is signed in. So Bray's display name starts with the name customers read, and Lyle's does not. */
+    eq('  and the customer reads Bray', sender, 'Bray');
   }
+  eq('  Bray: the same human', String(displayName('BRAY')).split(' ')[0], customerFacingSenderName('BRAY'));
   eq('the day-to-day Operator is Lyle', FULL_NAMES.OPERATOR, 'Lyle Ashcroft');
   eq('  and the owner is Bray', FULL_NAMES.BRAY, 'Bray Holcomb');
 

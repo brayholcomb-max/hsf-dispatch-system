@@ -82,7 +82,7 @@ console.log('\n== the customer update is prepared, never sent ==');
   eq('a few minutes over: watched, not texted', customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(14, 20), minutesOver: 4 }).reason, 'WATCHING');
   const d = customerUpdateDraft({ customerName: 'Pat Smith', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
   ok('more than 5 minutes over: a draft', d.needed && typeof d.text === 'string', d);
-  ok('  from the person who will send it', /this is Lyle with High School Firewood/.test(d.text), d.text);
+  ok('  from the person who will send it', /this is Bray with High School Firewood/.test(d.text), d.text);
   ok('  with an honest, rounded estimate — not an invented exact minute', /around 3:20 PM/.test(d.text), d.text);
   /* SUPERSEDED POLICY (owner rule 2026-09-25). This asserted "first name only: HSF never guesses a
      Mr. or Mrs." The owner has since ruled that every customer contact is addressed as Mr. + LAST
@@ -92,7 +92,7 @@ console.log('\n== the customer update is prepared, never sent ==');
   const noLast = customerUpdateDraft({ customerName: 'Pat', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
   /* owner rule 2026-10-05, first name only when no reliable title; matches live since 38ebb0a: a first name alone is a draft greeted by that first name. */
   ok('  first name only: a draft greeted by the first name, no title, no invented surname',
-     noLast.needed && /^Hi Pat, this is Lyle with High School Firewood\. /.test(String(noLast.text)) && noLast.reason === 'OUTSIDE_PROMISE', noLast);
+     noLast.needed && /^Hi Pat, this is Bray with High School Firewood\. /.test(String(noLast.text)) && noLast.reason === 'OUTSIDE_PROMISE', noLast);
   ok('  and no "Mr."/"Ms." when no title is stored', !/\b(Mr|Ms|Mrs)\.|\bMiss\b/.test(String(noLast.text)), noLast.text);
   const noName = customerUpdateDraft({ customerName: '', forecastArrivalMin: M(15, 17), minutesOver: 22, actor: 'OPERATOR' });
   /* owner rule 2026-10-06: the words are CUSTOMER NAME REQUIRED; a recorded Mrs. reads Ms. */

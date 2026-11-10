@@ -133,10 +133,12 @@ export function linkSentContext({ driverFirstName = null, whenWords = null } = {
 /* WHERE THIS DELIVERY STANDS FOR A REVIEW REQUEST. */
 export function reviewStageFor({ delivered = true, issueOpen = false, reviewedMark = false,
                                  matchedReview = null, driverReview = null, requestSent = false,
-                                 linkSent = false, notNowUntil = null, today = null } = {}) {
+                                 linkSent = false, notNowUntil = null, today = null, likelyReview = null } = {}) {
   const r = inPersonRead(driverReview);
-  const reviewedBy = reviewedMark ? 'MARKED' : (matchedReview ? 'MATCHED' : (r.already_reviewed ? 'DRIVER' : null));
-  const base = { reviewed_by: reviewedBy, in_person: r };
+  /* LIKELY (today-truth-1): a dated Google review under their name since the delivery, not linked by anybody
+     (review-match.mjs likelyReviewFor). Weakest of the four, so a mark, a match or the driver's word always names it. */
+  const reviewedBy = reviewedMark ? 'MARKED' : (matchedReview ? 'MATCHED' : (r.already_reviewed ? 'DRIVER' : (likelyReview ? 'LIKELY' : null)));
+  const base = { reviewed_by: reviewedBy, in_person: r, likely_review: reviewedBy === 'LIKELY' ? likelyReview : null };
   if (!delivered) return { ...base, stage: STAGES.NOT_DELIVERED, says: STAGE_WORDS.NOT_DELIVERED, eligible: false };
   if (reviewedBy) return { ...base, stage: STAGES.ALREADY_REVIEWED, says: STAGE_WORDS.ALREADY_REVIEWED, eligible: false };
   if (issueOpen) return { ...base, stage: STAGES.ISSUE_OPEN, says: STAGE_WORDS.ISSUE_OPEN, eligible: false };

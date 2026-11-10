@@ -266,7 +266,8 @@ console.log('\n== 3b. the sender is who is signed in, never hard-coded ==');
 {
   const lyle = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'OPERATOR' });
   const bray = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'BRAY' });
-  ok('Lyle signs as Lyle', /this is Lyle with High School Firewood\./.test(lyle) && !/Bray/.test(lyle), lyle);
+  /* owner 2026-11-10 (today-truth-1): every customer text signs as Bray, whoever is signed in. */
+  ok('Lyle\'s draft signs as Bray (owner 11/10)', /this is Bray with High School Firewood\./.test(lyle) && !/Lyle/.test(lyle), lyle);
   ok('Bray signs as Bray', /this is Bray with High School Firewood\./.test(bray) && !/Lyle/.test(bray), bray);
   const nobody = dayBeforeRouteText({ customerName: NICO, customerTitle: 'Mr.', ...route, actor: 'ADMIN' });
   ok('with no person signed in it is the company, and names nobody', /this is High School Firewood\./.test(nobody) &&

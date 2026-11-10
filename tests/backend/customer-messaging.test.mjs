@@ -262,7 +262,7 @@ console.log('\n== 4. one shared queue: whoever sends it, it is gone for both =='
   const rowJ = lyle.data.items.find((i) => i.key === 'FOLLOW_UP:' + fu);
   const rowB = bray.data.items.find((i) => i.key === 'FOLLOW_UP:' + fu);
   ok('Lyle and Bray see the same message', !!rowJ && !!rowB && rowJ.status === 'READY' && rowB.status === 'READY');
-  ok('  signed by whoever reads it (Lyle signs as Lyle, Bray as Bray)', /this is Lyle with High School Firewood\./.test(rowJ.draft) && /this is Bray with High School Firewood\./.test(rowB.draft), [rowJ.draft, rowB.draft]);
+  ok('  signed by whoever reads it (Lyle signs as Lyle, Bray as Bray)', /this is Bray with High School Firewood\./.test(rowJ.draft) && /this is Bray with High School Firewood\./.test(rowB.draft), [rowJ.draft, rowB.draft]);
   eq('  the same draft version for both', rowJ.draft_version, rowB.draft_version);
   eq('  greeted by the helper', rowJ.customer, 'Mr. Followup');
   /* Quiet hours (ops-fixes-1): this suite runs with production's rules and the real clock, so before 8:00 AM or after

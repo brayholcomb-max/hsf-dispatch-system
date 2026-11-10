@@ -38,7 +38,7 @@ console.log('\n== C1: a plain-window customer, exactly, with the change line ON 
   const args = { ...base, customerName: 'Colin Lyllingham', rangeStart: 480, rangeEnd: 840, actor: lyle, what: '3 Juniors', totalCents: 88500 };
   const on = dayBeforeRouteText(args);
   eq('default (line on): Lyle\'s style, exactly', on,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, ' +
+    'Hi Mr. Lyllingham, this is Bray with High School Firewood. We\'re looking forward to delivering your 3 Juniors tomorrow, ' +
     'for a total of $885. Lowell will be your driver, arriving between 8:00 AM and 2:00 PM, and he\'ll text you an updated ' +
     'arrival time when he leaves with your order. This could change, and we\'ll let you know if it does. Thank you!');
   const off = dayBeforeRouteText({ ...args, changeLine: OFF });
@@ -63,7 +63,7 @@ const SPLIT = '8:00am-10:00am or 11:00am-6:00pm';
   eq('"appointment" in the notes says an appointment', after && after.noun, 'an appointment');
   const t = dayBeforeRouteText({ ...base, rangeStart: 660, rangeEnd: 720, actor: lyle, gap: after, what: 'Junior', totalCents: 29500 });
   eq('appointment, after the gap, exactly', t,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. We\'re looking forward to delivering your Junior tomorrow, for a total of $295. ' +
+    'Hi Mr. Lyllingham, this is Bray with High School Firewood. We\'re looking forward to delivering your Junior tomorrow, for a total of $295. ' +
     'Lowell will be your driver. We know you have an appointment from 10:00 AM to 11:00 AM, so we will make sure to get there after it, between 11:00 AM and 12:00 PM. ' +
     'He\'ll text you an updated arrival time when he leaves with your order. ' +
     LINE + ' Thank you!');
@@ -120,7 +120,7 @@ console.log('\n== C1: the follow-up, in the three cases ==');
 {
   const time = dayBeforeUpdateText({ ...base, rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'TIME' });
   eq('the time or driver changed', time,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update on your delivery tomorrow: Lowell is now expected between 10:00 AM and 11:30 AM, ' +
+    'Hi Mr. Lyllingham, this is Bray with High School Firewood. Quick update on your delivery tomorrow: Lowell is now expected between 10:00 AM and 11:30 AM, ' +
     'and he\'ll text you an updated arrival time when he leaves with your order. Sorry for the change. Please let me know if that creates any issue.');
   eq('the time changed, with what they are getting named', dayBeforeUpdateText({ ...base, rangeStart: 600, rangeEnd: 690, actor: lyle, what: '3 Juniors' }),
     time.replace('your delivery tomorrow', 'your 3 Juniors tomorrow'));
@@ -128,7 +128,7 @@ console.log('\n== C1: the follow-up, in the three cases ==');
 
   const day = dayBeforeUpdateText({ ...base, when: 'on Saturday, October 17', rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'DAY' });
   eq('the day moved', day,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update: we need to move your delivery to Saturday, October 17. Lowell is expected between 10:00 AM and 11:30 AM that day, ' +
+    'Hi Mr. Lyllingham, this is Bray with High School Firewood. Quick update: we need to move your delivery to Saturday, October 17. Lowell is expected between 10:00 AM and 11:30 AM that day, ' +
     'and he\'ll text you an updated arrival time when he leaves with your order. Sorry for the change. Please let me know if that creates any issue.');
   ok('  it does not say "now expected"', !/now expected/.test(day), day);
   const dayTomorrow = dayBeforeUpdateText({ ...base, when: 'tomorrow', rangeStart: 600, rangeEnd: 690, actor: lyle, kind: 'DAY' });
@@ -136,7 +136,7 @@ console.log('\n== C1: the follow-up, in the three cases ==');
 
   const off = dayBeforeUpdateText({ ...base, rangeStart: null, rangeEnd: null, actor: lyle, kind: 'CANCEL' });
   eq('the delivery is off', off,
-    'Hi Mr. Lyllingham, this is Lyle with High School Firewood. Quick update: we are not able to deliver your firewood tomorrow after all. Sorry for the change. Please let me know what day works for you and I\'ll do my best to make it happen.');
+    'Hi Mr. Lyllingham, this is Bray with High School Firewood. Quick update: we are not able to deliver your firewood tomorrow after all. Sorry for the change. Please let me know what day works for you and I\'ll do my best to make it happen.');
   ok('  it states no time and is not "now expected"', !/\d:\d\d/.test(off) && !/now expected/.test(off), off);
   const offCo = dayBeforeUpdateText({ ...base, when: 'on Saturday, October 10', rangeStart: null, rangeEnd: null, actor: 'ADMIN', kind: 'CANCEL' });
   ok('  the company voice says us', /Please let us know what day works for you and we'll do our best to make it happen\./.test(offCo) &&

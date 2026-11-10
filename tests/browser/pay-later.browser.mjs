@@ -252,7 +252,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.173.0', /OPERATOR_BUILD = 'Operator 5\.0H\.173\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.174.0', /OPERATOR_BUILD = 'Operator 5\.0H\.174\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY has a Still owed path', await waitFor(`/\\bowed\\b/.test((document.getElementById('todayBlocks') || {}).getAttribute ? document.getElementById('todayBlocks').getAttribute('data-paths') || '' : '')`, 30000));
   await shot('pay-later-06-today-390');
   await click('[data-path="owed"]');
@@ -265,7 +265,7 @@ try {
     /Phone: 555-017-/.test(txt) && /Last text: Pay link texted, .*\(Alton\)/.test(txt) && /Next: Payment reminder on /.test(txt), txt);
   await click(sel + ' [data-act="owed-more"]'); await sleep(400);
   const ready = String(await js(`(document.querySelector(${J(sel + ' [data-owed-ready]')}) || {}).value || ''`));
-  ok('  MORE: Lyle\'s reminder, ready to copy for its day', /^Hi Mr\. Hartwell, this is Lyle with High School Firewood\. Just a friendly reminder that \$\d+/.test(ready) &&
+  ok('  MORE: the reminder (signed Bray, owner 11/10), ready to copy for its day', /^Hi Mr\. Hartwell, this is Bray with High School Firewood\. Just a friendly reminder that \$\d+/.test(ready) &&
     await has(sel + ' [data-act="owed-copy"]'), ready);
   eq('  nothing sideways at 390', await sideways(), false);
   await js(`(function(){ var r = document.querySelector(${J(sel)}); if (r) r.scrollIntoView({ block: 'start' }); window.scrollBy(0, -90); return 1; })()`);

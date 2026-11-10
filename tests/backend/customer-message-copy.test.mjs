@@ -55,7 +55,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   const order = { customer_name: 'ZZ Test Customer', title: 'Mr.', time_commitment: 'between 9 and 11' };   /* a time is promised */
   const text = acknowledgmentText({ ...order, ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('Lyle, the one confirmation', text,
-    'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
+    'Hi Mr. Customer, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'Thanks again for choosing High School Firewood!');
   eq('the approved wording passes its own forbidden-words check', acknowledgmentCopyProblems(text).length, 0);
@@ -66,7 +66,7 @@ console.log('\n== 1. the confirmation is the owner\'s wording, word for word (ow
   /* with NO time promised the one text also asks the earliest and latest, before the final thanks */
   const noTime = acknowledgmentText({ customer_name: 'ZZ Test Customer', title: 'Mr.', requested_date: '2026-10-10', ack_ctx: { package_words: 'a Junior' } }, { actor: 'OPERATOR' });
   eq('no time promised: the confirmation asks for one (and names the day)', noTime,
-    'Hi Mr. Customer, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' +
+    'Hi Mr. Customer, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' +
     'Your delivery is on Saturday, October 10. ' +
     'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. ' +
     'What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
@@ -91,7 +91,7 @@ console.log('\n== 2. day-before: Lyle\'s style (owner 2026-10-16): what they get
     what: '3 Juniors', totalCents: 88500 };
   const t = dayBeforeRouteText({ ...base, when: 'tomorrow' });
   ok('greets the customer as Mr. + last name', t.startsWith('Hi Mr. Customer, '), t.slice(0, 20));
-  ok('signed by Lyle', /this is Lyle with High School Firewood\./.test(t), t);
+  ok('signed by Lyle', /this is Bray with High School Firewood\./.test(t), t);
   ok('says what they are getting and when', /We're looking forward to delivering your 3 Juniors tomorrow, /.test(t), t);
   ok('says again what they owe, once, in the owner\'s words', /, for a total of \$885\. /.test(t) && (t.match(/\$/g) || []).length === 1, t);
   ok('names the assigned driver and gives a general window', /Sam will be your driver, arriving between 9:00 AM and 10:30 AM, /.test(t), t);

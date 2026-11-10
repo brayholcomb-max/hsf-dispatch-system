@@ -529,7 +529,7 @@ console.log('\n== Lyle: the same card on his TODAY (followups-card-1), and he ca
     await js(`document.querySelector('#msgqDayAfter [data-act="dayafter-open"]').click()`);
     ok('  it opens the same sheet', await waitFor(`document.querySelector('#daBody[data-da-step="FOLLOW_UP"]')`, 20000));
     const m = JSON.parse(await js(MEASURE));
-    ok('  signed as Lyle (the sender is whoever is signed in)', /this is Lyle with High School Firewood\./.test(m.text), m.text);
+    ok('  signed as Bray (owner 11/10: every customer text signs as Bray)', /this is Bray with High School Firewood\./.test(m.text), m.text);
     const order = await js(`document.getElementById('daBody').getAttribute('data-da-order')`);
     await js(`document.querySelector('#daBody [data-act="da-sent"]').click()`);
     await wait(2000);

@@ -136,7 +136,7 @@ console.log('\n== 2. Still owed: "not home, will pay later", the phone, a text r
   const t = textFor(m, H);
   eq('the payment text is due now (Lyle\'s, as before)', t && [t.kind, t.due_date], ['UNPAID_AFTER_DELIVERY', today]);
   eq('  and says why', t && t.why, 'Not home today, will pay later ($295)');
-  ok('  the words: Lyle, Alton, sorry we missed you, the total, Zelle first (not home, owner 11/7)', t && /^Hi Mr\. Hartwell, this is Lyle with High School Firewood\. Alton stacked your Junior/.test(t.draft) &&
+  ok('  the words: Lyle, Alton, sorry we missed you, the total, Zelle first (not home, owner 11/7)', t && /^Hi Mr\. Hartwell, this is Bray with High School Firewood\. Alton stacked your Junior/.test(t.draft) &&
     /Sorry we missed you!/.test(t.draft) && /Your total is \$295\. Zelle is easiest: highschool\.firewood@gmail\.com\. Cash works too\./.test(t.draft) && !/[—–]/.test(t.draft), t && t.draft);
   const g = await call(stillOwed, 'GET', '/api/operator/still-owed');
   const go = (g.data.owed || []).find((x) => x.order_id === H.id);
@@ -299,7 +299,7 @@ console.log('\n== 5. the words and the wiring ==');
   ok('the not-home ask leads with Zelle and Venmo', /Since you weren\\'t home, Zelle or Venmo is easiest\./.test(sop));
   ok('Still owed shows the phone and the ready reminder; TODAY counts a pay-later debt', /data-owed-phone="1"/.test(op) && /function owedPayLaterWaiting/.test(op) &&
     /count: owDue \+ owLater\.length/.test(op));
-  ok('Operator 5.0H.173.0', /OPERATOR_BUILD = 'Operator 5\.0H\.173\.0'/.test(op));
+  ok('Operator 5.0H.174.0', /OPERATOR_BUILD = 'Operator 5\.0H\.174\.0'/.test(op));
   ok('Driver 4.40.0 / hsf-driver-v117', /APP_BUILD = 'Driver build 4\.40\.0'/.test(app) &&
     /Driver build 4\.40\.0 \/ hsf-driver-v117/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
     /HSF_CACHE = 'hsf-driver-v117'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));

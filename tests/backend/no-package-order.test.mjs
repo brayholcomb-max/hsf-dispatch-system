@@ -56,7 +56,7 @@ eq('  she, when the title or first name says so', noPackageSummary({ customer_na
 eq('  they, when the name does not say', noPackageSummary({ customer_name: 'Pat Lee' }), 'Pat’s order has no package. Ask what they want.');
 const LYLE_ACTOR = { identity: 'OPERATOR' };
 eq('the ready text, word for word, signed as Lyle', noPackageText(WILLINGHAM, LYLE_ACTOR),
-   'Hi Mr. Willingham, this is Lyle with High School Firewood. Thank you so much for your order! It came through without a package selected. ' +
+   'Hi Mr. Willingham, this is Bray with High School Firewood. Thank you so much for your order! It came through without a package selected. ' +
    'Would you like us to fill your space (we price it by what fits) or a specific size like a Junior? Thanks again!');
 const bray = noPackageText(WILLINGHAM, { identity: 'BRAY' });
 ok('  signed as Bray when Bray sends it', /this is Bray with High School Firewood\./.test(bray), bray);
@@ -156,7 +156,7 @@ eq('  its line', card.title, 'Raymond’s order has no package. Ask what he want
 ok('  it is a decision, not a toast: HARD severity', card.severity === 'HARD', card.severity);
 ok('  Lyle owns it', (card.owner || card.owned_by || card.ownership && card.ownership.owner) !== 'BRAY', { owner: card.owner, o2: card.ownership });
 ok('  it carries the ready text, signed as Lyle, in the canonical salutation',
-   card.body_text === 'Hi Mr. Zznopkg, this is Lyle with High School Firewood. Thank you so much for your order! It came through without a package selected. ' +
+   card.body_text === 'Hi Mr. Zznopkg, this is Bray with High School Firewood. Thank you so much for your order! It came through without a package selected. ' +
    'It sounds like you may want us to fill your space (we price it by what fits). Is that right, or would you rather have a specific size like a Junior? Thanks again!', card.body_text);
 ok('  the text: no em dash, never "stacked"', !/—/.test(card.body_text) && !/stack/i.test(card.body_text));
 ok('  it suggests Fill My Space (the note says bins) but SETS nothing', /Fill My Space may be what they want/.test(card.detail || '') &&

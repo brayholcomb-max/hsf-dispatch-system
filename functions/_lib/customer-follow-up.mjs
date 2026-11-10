@@ -60,6 +60,7 @@ import { shareAskText, doorAskRead, doorAskWords, REFERRAL_ASK_SENT, REFERRAL_LE
 import { phoneKey } from './review-lineage.mjs';
 import { seasonOf } from './repeat-revenue.mjs';
 import { moneyHolds } from './money-texts.mjs';
+import { likelyReviewFor, reviewsSince } from './review-match.mjs';
 
 export { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT };
 
@@ -204,10 +205,10 @@ const payloadOf = (ev) => { try { return JSON.parse(ev.payload || '{}') || {}; }
 const COMM_TYPES = [FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, FOLLOW_UP_SNOOZED, ...OUTCOME_TYPES,
   REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT, REFERRAL_ASK_SENT, REFERRAL_LEAD];
 
-async function readFacts(db, orders) {
+async function readFacts(db, orders, { today = null } = {}) {
   const ids = orders.map((o) => o.id);
-  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [], asks: [] };
-  const [attribution, evs, comms, recov, matches, asks] = await Promise.all([
+  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [], asks: [], reviews: [] };
+  const [attribution, evs, comms, recov, matches, asks, reviews] = await Promise.all([
     deliveredByMany(db, ids).catch(() => new Map()),
     chunked(ids, async (part) => (await db.prepare(
       `SELECT s.order_id, c.event_type, c.event_payload_json AS payload, c.client_created_at AS client_at,
@@ -235,9 +236,12 @@ async function readFacts(db, orders) {
          FROM review_matches m JOIN review_events re ON re.id = m.review_event_id
         WHERE m.order_id IN (${inList(part.length)}) AND m.status IN ('MATCHED', 'CONFIRMED')`).bind(...part).all()
       .catch(() => ({ results: [] }))).results || []),
-    seasonAsks(db)
+    seasonAsks(db),
+    /* today-truth-1: the dated Google reviews since the oldest delivery this queue reads, linked or not, for
+       likelyReviewFor (review-match.mjs). */
+    reviewsSince(db, today ? addDays(today, -(EXPIRED_COUNT_DAYS + 3)) : null).catch(() => [])
   ]);
-  return { attribution, evs, comms, recov, matches, asks };
+  return { attribution, evs, comms, recov, matches, asks, reviews };
 }
 
 /* EVERY SHARE ASK ON RECORD, BY PHONE (referral-followup-1; followup-seq-2: the driver's door ask no longer counts),
@@ -308,6 +312,12 @@ function stateFor(order, f, { today, actor }) {
   const match = f.matches.find((m) => m.order_id === id &&
     !(m.review_date && deliveredDate && (businessDayOf(m.review_date) || '') < deliveredDate)) || null;
   const matchedReview = match ? { review_event_id: match.review_event_id, rating: match.rating } : null;
+  /* A REVIEW NOBODY LINKED YET (today-truth-1, owner 2026-11-10): a dated Google review under this customer's name, on or
+     after the delivery (review-match.mjs likelyReviewFor has the whole rule). It holds back the check-in and the review
+     request exactly as a matched review does ("already left a review"); it never makes a thank-you due and never counts
+     as "reviewed" for the share ask, because nobody has confirmed it is theirs. */
+  const likelyReview = match ? null
+    : likelyReviewFor({ customerName: order.customer_name, deliveredDate, orderId: id }, f.reviews || []);
   const reviewedMark = !!lastOf(REVIEW_ALREADY_REVIEWED);
   const thanked = !!sentOf(THANK_YOU_SENT) || !!(match && Number(match.thanked) > 0);
 
@@ -326,7 +336,7 @@ function stateFor(order, f, { today, actor }) {
   /* ---- the review request and the thank-you ---- */
   const review = reviewStageFor({
     delivered: !blockers.includes('NOT_DELIVERED_YET') && !blockers.includes('ARCHIVED'),
-    issueOpen, reviewedMark, matchedReview, driverReview,
+    issueOpen, reviewedMark, matchedReview, driverReview, likelyReview,
     requestSent: !!sentOf(REVIEW_REQUEST_SENT), linkSent: linkRead.sent,
     notNowUntil: (lastOf(REVIEW_NOT_NOW) || {}).body_text || null, today
   });
@@ -527,7 +537,7 @@ async function candidates(db, { today, limit }) {
 
 /* THE STATE OF EVERY DELIVERY GIVEN, bulk. */
 export async function dayAfterStates(db, orders, { today, actor = null } = {}) {
-  const facts = await readFacts(db, orders);
+  const facts = await readFacts(db, orders, { today });
   return orders.map((o) => stateFor(o, facts, { today, actor }));
 }
 

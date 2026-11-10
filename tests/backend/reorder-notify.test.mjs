@@ -138,7 +138,7 @@ console.log('\n== 3. both see one TODAY card; whoever acts first wins ==');
   const qJ = await queueAs(db, LYLE), qB = await queueAs(db, BRAY);
   eq('Lyle and Bray read the same queue', [qJ.count, qB.count], [4, 4]);
   const target = qJ.opportunities.find((o) => o.id === 'rro_1');
-  ok('  with a drafted text that greets by surname', !!target && /^Hi Mr\. Rrdue1, this is Lyle with High School Firewood\. /.test(target.draft || ''), target && target.draft);
+  ok('  with a drafted text that greets by surname', !!target && /^Hi Mr\. Rrdue1, this is Bray with High School Firewood\. /.test(target.draft || ''), target && target.draft);
   ok('  and the text ENDS with the website on its own last line (owner 2026-10-08)', !!target && (target.draft || '').split('\n').pop() === 'highschoolfirewood.com' && / You can order anytime on our website:\n\nhighschoolfirewood\.com$/.test(target.draft), target && target.draft);
   ok('  no em dash in the reorder text', !!target && !/\u2014/.test(target.draft));
   const ap = await act(db, LYLE, { id: 'rro_1', action: 'APPROVE' });

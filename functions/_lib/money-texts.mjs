@@ -39,6 +39,8 @@ export { ZELLE_EMAIL };
 import { REVIEW_LINK } from './review-request.mjs';
 /* pay-later-1: what the driver's phone said about a customer paying later (the pay link, the ask). */
 import { payLaterFacts, awaitingWords, FOLLOW_UP_HOURS, zelleFirstLine } from './pay-later.mjs';
+/* today-truth-1: a review nobody linked yet still means the link is not texted (review-match.mjs likelyReviewFor). */
+import { likelyReviewFor, reviewsSince } from './review-match.mjs';
 export { payLaterFacts };
 export const REVIEW_LINK_URL = REVIEW_LINK;
 
@@ -339,7 +341,7 @@ async function reviewLinkFacts(db, today) {
   ).bind(floor, today).all().catch(() => ({ results: [] }));
   if (!rows.length) return [];
   const ids = [...new Set(rows.map((r) => r.order_id))];
-  const [comms, matches] = await Promise.all([
+  const [comms, matches, reviews] = await Promise.all([
     chunked(ids, async (part) => (await db.prepare(
       `SELECT order_id, type FROM communication_events
         WHERE order_id IN (${inList(part.length)}) AND status = 'SENT'
@@ -347,7 +349,8 @@ async function reviewLinkFacts(db, today) {
       .bind(...part).all().catch(() => ({ results: [] }))).results || []),
     chunked(ids, async (part) => (await db.prepare(
       `SELECT order_id FROM review_matches WHERE order_id IN (${inList(part.length)}) AND status IN ('MATCHED', 'CONFIRMED')`)
-      .bind(...part).all().catch(() => ({ results: [] }))).results || [])
+      .bind(...part).all().catch(() => ({ results: [] }))).results || []),
+    reviewsSince(db, floor).catch(() => [])
   ]);
   /* THE DRIVER ALREADY TEXTED THE LINK (coordinator 2026-10-25): his thank-you to a NEEDS_LINK customer carries the link,
      so any recorded sign of that text on the delivery means nothing is queued. What a phone records today: REVIEW_STATUS
@@ -374,6 +377,10 @@ async function reviewLinkFacts(db, today) {
   const out = [];
   for (const r of latest.values()) {
     if (done.has(r.order_id)) continue;
+    /* THEY ALREADY REVIEWED US (today-truth-1, owner 2026-11-10): a dated Google review under their name on or after
+       the delivery, linked or not. Texting "here's our review link" to somebody who just left five stars is the
+       mistake; the rule is likelyReviewFor's (review-match.mjs), the same one the day-after queue uses. */
+    if (likelyReviewFor({ customerName: r.customer_name, deliveredDate: r.route_date, orderId: r.order_id }, reviews)) continue;
     const p = payloadOf(r.payload);
     if (String(p.outcome || '').toUpperCase() !== 'ASKED' || String(p.detail || '').toUpperCase() !== 'NEEDS_LINK') continue;
     /* The driver's phone said it texted the link itself: nothing to send twice. */

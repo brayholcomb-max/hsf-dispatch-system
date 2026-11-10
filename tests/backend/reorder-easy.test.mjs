@@ -75,7 +75,7 @@ console.log('\n== (c) the words (pure) ==');
       !/[^\n]\n[^\n]/.test(t) && !/—/.test(t) && !/[‘’“”]/.test(t) && t.length < 600, t);
     ok(l + ': no sign-off name at the end', !/(Lyle|Bray)\s*$/.test(parts[0]) && !/-\s*(Lyle|Bray)/.test(t), t);
   }
-  ok('the greeting follows the title rule: "Hi Mr. Barton"', /^Hi Mr\. Barton, this is Lyle with High School Firewood\./.test(texts[0][1].text), texts[0][1].text);
+  ok('the greeting follows the title rule: "Hi Mr. Barton"', /^Hi Mr\. Barton, this is Bray with High School Firewood\./.test(texts[0][1].text), texts[0][1].text);
   ok('  an unclear first name alone is the first name, never invented', /^Hi Jordan, /.test(texts[4][1].text), texts[4][1].text);
 }
 
@@ -157,7 +157,7 @@ ok('each row: the greeting name, the number, when they last ordered and what', !
   holden.phone === phone(1) && holden.last_order_date === '2025-11-10' && holden.last_package_words === 'Junior', holden);
 ok('  the same key and words as Customer messages', !!holden && (q0.items || []).some((i) => i.key === holden.key && i.draft === holden.draft), holden && holden.key);
 ok('  ready to send: words with the link alone on the last line, ANNIVERSARY timing (11/10 is within 14 days)', !!holden &&
-  /^Hi Mr\. Holden, this is Lyle with High School Firewood\. You ordered firewood from us around this time before/.test(holden.draft) &&
+  /^Hi Mr\. Holden, this is Bray with High School Firewood\. You ordered firewood from us around this time before/.test(holden.draft) &&
   /\n\nhighschoolfirewood\.com$/.test(holden.draft) && holden.trigger_model === 'ANNIVERSARY', holden && holden.draft);
 const kessler = v0.items.find((i) => i.display_name === 'Glen Kessler');
 eq('  a history row with no real date says so (no invented date), package Junior', [kessler && kessler.last_order_date, kessler && kessler.last_package_words], [null, 'Junior']);
@@ -200,7 +200,7 @@ console.log('\n== (f) a canceled order this season, and the answers nobody recor
 const hurley = v0.items.concat(v0.rest).find((i) => i.display_name === 'Laura Hurley');
 ok('a customer whose only order this season was CANCELED is on Reorder texts (she got no wood)', !!hurley && hurley.canceled_this_season === true, v0.left_out);
 ok('  with words that are true for her: no "a little while", no "around this time before"', !!hurley &&
-  /^Hi Ms\. Hurley, this is Lyle with High School Firewood\. I saw your firewood order with us this season didn't go through\./.test(hurley.draft) &&
+  /^Hi Ms\. Hurley, this is Bray with High School Firewood\. I saw your firewood order with us this season didn't go through\./.test(hurley.draft) &&
   !/little while|around this time/.test(hurley.draft) && /\n\nhighschoolfirewood\.com$/.test(hurley.draft), hurley && hurley.draft);
 ok('  and her canceled order is not an anniversary', !!hurley && hurley.trigger_model === 'PAST_CUSTOMER', hurley && hurley.trigger_model);
 const whit = v0.items.find((i) => i.display_name === 'Dale Whitlock');
@@ -258,7 +258,7 @@ ok('the screen carries when to send', /^Best times: Saturday 9 to 11 AM, or Tues
 console.log('\n== (e) the Operator client ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('the build says 5.0H.173.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.173\.0'/.test(op));
+  ok('the build says 5.0H.174.0 (order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.174\.0'/.test(op));
   ok('TODAY has a Reorder texts path, read from ?view=reorder-texts', /id: 'reorder', title: 'Reorder texts'/.test(op) && /\/operator\/messages\?view=reorder-texts/.test(op));
   ok('  REORDERS_DUE is that path, not a card in Other things as well', /REORDERS_DUE: 'reorder'/.test(op));
   ok('  the reorder page shows the last order date, never the package (owner 10/31)', /function rrLastWords/.test(op) &&

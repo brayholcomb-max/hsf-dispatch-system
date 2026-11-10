@@ -145,7 +145,7 @@ let feeText, plainText, addressText;
   plainText = a0.suggested_text;
   eq('no fee needed: the confirmation is the plain one, unchanged', a0.ack_fee, null);
   eq('  word for word (owner 2026-10-12: thanks at both ends, the package, THE DAY, the promise, the ask for a time)', plainText,
-    'Hi Ms. Nearby, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE + ' We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
+    'Hi Ms. Nearby, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE + ' We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of. What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and it promises nothing it should not', acknowledgmentCopyProblems(plainText).length === 0, acknowledgmentCopyProblems(plainText));
 
   /* WITH THE FEE: 51 minutes, a Junior and a Sophomore. */
@@ -155,7 +155,7 @@ let feeText, plainText, addressText;
   feeText = a1.suggested_text;
   eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43900, 51, 2]);
   /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's own shape, in paragraphs; no earliest/latest question in it. */
-  eq('  the exact text (Lyle\'s shape: First the thanks and the day, Second the fee, the day-before line, cash, thanks)', feeText, 'Hi Mr. Fixture, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE + '\n\nSecond, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
+  eq('  the exact text (Lyle\'s shape: First the thanks and the day, Second the fee, the day-before line, cash, thanks)', feeText, 'Hi Mr. Fixture, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE + '\n\nSecond, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
   ok('  no em dash, and the copy check accepts the owner’s own fee sentence', !/—/.test(feeText) && acknowledgmentCopyProblems(feeText).length === 0, acknowledgmentCopyProblems(feeText));
   eq('  one variant, as before', (a1.variants || []).map((v) => v.id), ['RECOMMENDED']);
 
@@ -164,8 +164,8 @@ let feeText, plainText, addressText;
   await w.measure(promised, 60);
   const a2 = await w.ackFor(promised);
   eq('a time already promised: it is not asked again; a recorded title is used; the wood has no price yet, so no total is said',
-    a2.suggested_text, 'Hi Mr. Titled, this is Lyle with High School Firewood. First, I want to thank you so much for your order of a Junior! ' + DAY_LINE + '\n\nSecond, your address is about an hour\'s drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
-  eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, minutes: 60, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Lyle with High School Firewood\. /, ''),
+    a2.suggested_text, 'Hi Mr. Titled, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior! ' + DAY_LINE + '\n\nSecond, your address is about an hour\'s drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
+  eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, minutes: 60, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Bray with High School Firewood\. /, ''),
     a2.suggested_text.split('\n\n')[1].replace(/^Second, your/, 'Your'));
 
   /* A DUMPED order and a quantity. */
@@ -180,7 +180,7 @@ let feeText, plainText, addressText;
   const a3 = await w.ackFor(off);
   addressText = a3.suggested_text;
   eq('the map is off: the confirmation asks for the address, not the fee', a3.ack_fee && a3.ack_fee.kind, 'ADDRESS');
-  eq('  the exact text (it does not show the address back; it keeps the day and the day-before line)', addressText, 'Hi Ms. Unmapped, this is Lyle with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE + ' Can you confirm the full delivery address, including the city? ' + PROMISE + ' What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
+  eq('  the exact text (it does not show the address back; it keeps the day and the day-before line)', addressText, 'Hi Ms. Unmapped, this is Bray with High School Firewood. Thank you so much for your order of a Junior! ' + DAY_LINE + ' Can you confirm the full delivery address, including the city? ' + PROMISE + ' What\'s the earliest and latest time that works for you? Thanks again for choosing High School Firewood!');
   ok('  and it carries no money at all', !/\$/.test(addressText), addressText);
 
   /* ADDRESS: the map is on and cannot find it. */
@@ -446,7 +446,7 @@ console.log('\n== 6. I SENT THIS TEXT records the fee as texted, exactly as the 
   const w = world();
   const id = w.order('Edit Path');
   await w.measure(id, 51);
-  const r = await w.call(messagesDuePost, 'POST', '/api/operator/messages-due', { order_id: id, type: 'ACK_SENT', body_text: 'Hi Edit, this is Lyle with High School Firewood. Thanks, we got your order.', idempotency_key: 'e-' + id });
+  const r = await w.call(messagesDuePost, 'POST', '/api/operator/messages-due', { order_id: id, type: 'ACK_SENT', body_text: 'Hi Edit, this is Bray with High School Firewood. Thanks, we got your order.', idempotency_key: 'e-' + id });
   eq('a confirmation sent without the fee in it is recorded as a confirmation', [r.status, r.data.recorded], [200, true]);
   eq('  but no fee is recorded as texted, and it says why', [r.data.fee_quote.recorded, /does not state the fee/.test(r.data.fee_quote.reason)], [false, true]);
   eq('  no quote exists; the fee text is still owed', w.raw.prepare(`SELECT COUNT(*) AS n FROM delivery_fee_quotes`).get().n, 0);

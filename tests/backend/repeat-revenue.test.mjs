@@ -50,7 +50,7 @@ console.log('\n== the words: Mr. + last name, the sender who is signed in, no di
   /* owner rule 2026-10-06: "Mr. Pureton" only because Mr. is recorded (no "Mr." default). */
   const o = { customer_name: 'ZZ Wren Pureton', title: 'Mr.', trigger_model: 'ANNIVERSARY' };
   ok('Bray signs as Bray', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. /.test(draftFor(o, 'BRAY').text), draftFor(o, 'BRAY'));
-  ok('Lyle signs as Lyle', /^Hi Mr\. Pureton, this is Lyle with High School Firewood\. /.test(draftFor(o, 'OPERATOR').text));
+  ok('Lyle signs as Lyle', /^Hi Mr\. Pureton, this is Bray with High School Firewood\. /.test(draftFor(o, 'OPERATOR').text));
   ok('nobody signed in: the company, never an invented person', /this is High School Firewood\./.test(draftFor(o, 'ADMIN').text));
   ok('a recorded Ms. is kept', /^Hi Ms\. Pureton,/.test(draftFor({ ...o, title: 'Ms.' }, 'BRAY').text));
   const f = followUpDraftFor(o, 'BRAY').text;
@@ -221,7 +221,7 @@ console.log('\n== delivered this season (reorder-season-1, owner 2026-10-27): ne
     ['ELIGIBLE', 'ELAPSED', '2026-12-02', '2027-06-30']);
   const words = draftFor({ ...c60, customer_name: 'Chas Ballingham', title: 'Mr.' }, 'OPERATOR').text;
   eq('  the words are true: the month of the delivery, no "a little while"', words,
-    "Hi Mr. Ballingham, this is Lyle with High School Firewood. Hope the wood from October has kept you warm. Running low? We'd be glad to bring more whenever you're ready. You can order anytime on our website:\n\nhighschoolfirewood.com");
+    "Hi Mr. Ballingham, this is Bray with High School Firewood. Hope the wood from October has kept you warm. Running low? We'd be glad to bring more whenever you're ready. You can order anytime on our website:\n\nhighschoolfirewood.com");
   ok('  plain quotes, no em dash, under 600 characters', !/[\u2018\u2019\u201C\u201D\u2014]/.test(words) && words.length < 600 && !/little while/.test(words), words);
   const soph = P({ orders: [o('s2', '(970) 555-0302', '2026-10-03', { pkg: 'SOPHOMORE' })] });
   eq('a Sophomore waits its own 45 days', [judge(soph, '2026-11-16')[0].suppress_reason, judge(soph, '2026-11-17')[0].trigger_model], ['DELIVERED_THIS_SEASON', 'ELAPSED']);

@@ -157,7 +157,7 @@ try {
     await js(`!!document.querySelector('#todayRunPg .cc-phone [data-act="cc-copy-num"]')`), pg);
   ok('  the suggested text: "Hi Mr. Hollister...", the website alone on the last line', pg.label === 'Suggested text' &&
     /* the server row's words, but for who signs (the suite's API token may not be Lyle's once earlier suites ran) */
-    pg.words.replace('this is Lyle with High School', 'this is High School') === wadeRow.draft.replace('this is Lyle with High School', 'this is High School') && new RegExp('^Hi Mr\\. ' + WADE.last + ', this is Lyle with High School Firewood\\.').test(pg.words) &&
+    pg.words.replace('this is Bray with High School', 'this is High School') === wadeRow.draft.replace('this is Bray with High School', 'this is High School') && new RegExp('^Hi Mr\\. ' + WADE.last + ', this is Bray with High School Firewood\\.').test(pg.words) &&
     /\n\nhighschoolfirewood\.com$/.test(pg.words), pg.words);
   eq('  ONE main button, "Text Mr. Hollister", and the quiet choices', [pg.mains, pg.main,
     ['Copy text', 'Not now', 'Doesn’t want more', 'Asked us to stop texting'].every((b) => pg.buttons.includes(b))],

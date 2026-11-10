@@ -27,6 +27,7 @@
 import { salutationOrNull } from './customer-name.mjs';
 import { normalizePhone, normalizeAddress, lastNameOf } from './canonical.mjs';
 import { senderPhrase } from './sender-identity.mjs';
+import { businessDayOf } from './business-date.mjs';
 
 export const CONFIDENCE = [
   'OPERATOR_CONFIRMED', 'RELATED_CUSTOMER', 'PHONE_EXACT',
@@ -208,4 +209,86 @@ export function serviceFollowUpText(name, actor = null, title = null) {
 export function isCritical(review) {
   const r = Number(review && review.rating);
   return Number.isFinite(r) && r > 0 && r <= 3;
+}
+
+/* ---------------------------------------------------------------------------
+   A REVIEW THAT IS VERY LIKELY THIS CUSTOMER'S, THOUGH NOBODY LINKED IT
+   (today-truth-1, owner 2026-11-10)
+   ---------------------------------------------------------------------------
+
+   decideMatch above answers "who wrote this review?" for thank-yous and bonuses, and it is strict on purpose: most new
+   Google reviews sit NEEDS_REVIEW (production 11/10: 164 of 222 matches) because a display name is weak evidence. The
+   day-after queue and the review-link text read only MATCHED rows, so a customer who reviewed us on the day of the
+   delivery was still offered a review request (Carlos Kingsford reviewed 11/4 and sat on Follow-up texts; Hope Lennox, Joost Van der Linde, Tim Dallingham, Emily Dellingham and Doug Lillingham the same). Asking somebody who just left five stars for a
+   review is the embarrassing mistake; NOT asking one customer is the cheap one.
+
+   So this answers a narrower question, for one purpose only: "should HSF hold back a review request / the review link
+   from this customer?" It never MATCHES anything, never credits a driver, never offers a thank-you (those still need
+   decideMatch or a person), and nothing here is written down.
+
+   THE RULE (conservative; every case also needs the review dated, in Georgia, ON OR AFTER the delivery day: a review
+   written before the delivery is about an earlier one, and an undated review says nothing):
+     FULL_NAME   same surname and the first names agree (equal, or one is the other's start: Doug / Douglas, Pam /
+                 Pamela; "Josh & Jenna Carbridge" agrees with Josh Carbridge), within LIKELY_REVIEW_DAYS.FULL_NAME.
+     SURNAME     same surname, different first name (a spouse wrote it: Jason Rorbridge's order, Kristina Rorbridge's
+                 review), within LIKELY_REVIEW_DAYS.SURNAME, and only when the review is not already linked to another
+                 order (then it is that customer's).
+     FIRST_NAME  one side has only a first name (the order says "Hope", the review "Hope Lennox"), the first names are
+                 exactly equal, within LIKELY_REVIEW_DAYS.FIRST_NAME, and the review is not linked to another order.
+   A name with nothing usable (empty, one or two letters) never matches. */
+export const LIKELY_REVIEW_DAYS = Object.freeze({ FULL_NAME: 30, SURNAME: 14, FIRST_NAME: 7 });
+
+/* The words of a person's name: no "(Customer Service Appt)" note, no fixture "ZZ", no titles or "and". */
+const NAME_NOISE = new Set(['and', 'mr', 'mrs', 'ms', 'miss', 'dr', 'the', 'family', 'zz']);
+export function nameWords(raw) {
+  const s = String(raw || '').replace(/\([^)]*\)/g, ' ');
+  return normalizeName(s).split(' ').filter((w) => w && !NAME_NOISE.has(w));
+}
+const firstsAgree = (a, b) => !!a && !!b && (a === b || (Math.min(a.length, b.length) >= 3 && (a.startsWith(b) || b.startsWith(a))));
+
+/**
+ * `customerName`, `deliveredDate` (YYYY-MM-DD, Georgia) and the order's id; `reviews` are
+ * { id, reviewer_name, review_day (YYYY-MM-DD, Georgia, or null), matched_order_id (an order this review is
+ * MATCHED / CONFIRMED to, or null) }. Returns { review_event_id, reviewer_name, review_day, basis } or null.
+ */
+export function likelyReviewFor({ customerName, deliveredDate, orderId = null }, reviews = []) {
+  const c = nameWords(customerName);
+  if (!c.length || !/^\d{4}-\d{2}-\d{2}$/.test(String(deliveredDate || ''))) return null;
+  const best = { FULL_NAME: null, SURNAME: null, FIRST_NAME: null };
+  for (const rv of reviews || []) {
+    const day = rv && rv.review_day;
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < deliveredDate) continue;
+    const after = Math.round((Date.parse(day + 'T12:00:00Z') - Date.parse(deliveredDate + 'T12:00:00Z')) / 86400000);
+    const r = nameWords(rv.reviewer_name);
+    if (!r.length) continue;
+    const elsewhere = !!rv.matched_order_id && rv.matched_order_id !== orderId;
+    let basis = null;
+    if (c.length >= 2 && r.length >= 2) {
+      const cs = c[c.length - 1], rs = r[r.length - 1];
+      if (cs.length < 2 || cs !== rs) continue;
+      if (r.slice(0, -1).some((w) => firstsAgree(w, c[0]))) basis = 'FULL_NAME';
+      else if (!elsewhere) basis = 'SURNAME';
+    } else if (!elsewhere && c[0].length >= 3 && c[0] === r[0]) {
+      basis = 'FIRST_NAME';
+    }
+    if (!basis || after > LIKELY_REVIEW_DAYS[basis]) continue;
+    if (!best[basis] || day < best[basis].review_day) {
+      best[basis] = { review_event_id: rv.id || null, reviewer_name: rv.reviewer_name || null, review_day: day, basis };
+    }
+  }
+  return best.FULL_NAME || best.SURNAME || best.FIRST_NAME || null;
+}
+
+/* The dated Google reviews from `sinceDay` on, shaped for likelyReviewFor: each with its Georgia day and the order it is
+   already MATCHED / CONFIRMED to (if any). One flat read; a season has a few hundred reviews at most. */
+export async function reviewsSince(db, sinceDay) {
+  const { results = [] } = await db.prepare(
+    `SELECT re.id, re.reviewer_name, re.review_date,
+            (SELECT m.order_id FROM review_matches m WHERE m.review_event_id = re.id AND m.status IN ('MATCHED', 'CONFIRMED')
+              ORDER BY m.created_at LIMIT 1) AS matched_order_id
+       FROM review_events re
+      WHERE re.review_date IS NOT NULL AND TRIM(re.review_date) <> '' AND re.review_date >= ?`
+  ).bind(String(sinceDay || '0000-00-00')).all().catch(() => ({ results: [] }));
+  return results.map((r) => ({ id: r.id, reviewer_name: r.reviewer_name, review_day: businessDayOf(r.review_date),
+    matched_order_id: r.matched_order_id || null }));
 }

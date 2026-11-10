@@ -213,7 +213,8 @@ try {
   ok('  Other things, when there is any, comes last', paths.indexOf('more') === -1 || paths.indexOf('more') === paths.length - 1, paths);
   eq('  Orders to answer counts the three', await text('#todayBlocks [data-path="answer"] .path-count'), '3');
   eq('  and says who is first', await text('#todayBlocks [data-path="answer"] .path-hint'), 'Start with Wade');
-  eq('  Follow-up texts counts the four', await text('#todayBlocks [data-path="follow"] .path-count'), '4');
+  /* today-truth-1 (owner 2026-11-10): the count is what came due this week; Nell and Opal (10 days) stay on the path, uncounted. */
+  eq('  Follow-up texts counts the two from this week (Nell and Opal, 10 days back, stay on the path uncounted)', await text('#todayBlocks [data-path="follow"] .path-count'), '2');
   eq('  "2 from yesterday"', await text('#todayBlocks [data-path="follow"] .path-hint'), '2 from yesterday');
   ok('  each block is ONE button (the whole block taps)', await js(`[].every.call(document.querySelectorAll('#todayBlocks .path'), function (p) { return p.tagName === 'BUTTON' && !p.querySelector('button'); })`));
   ok('  no customer card, no text and no I SENT IT on TODAY itself',
@@ -305,7 +306,7 @@ try {
   ok('  and asks Did you send it?', await waitFor(`document.querySelector('#todayRunPg .run[data-phase="ask"]')`));
   await click('#todayRunPg [data-act="run-sent"]');
   ok('O6: All orders answered.', await waitFor(`document.querySelector('#todayRunPg .run[data-phase="done"]')`, 20000) && (await text('#todayRunPg .done-title')) === 'All orders answered.');
-  ok('  Next: Follow-up texts (4)', (await text('#todayRunPg .btn-main')) === 'Next: Follow-up texts (4)', await text('#todayRunPg .btn-main'));
+  ok('  Next: Follow-up texts (2) (the count is this week\u2019s, today-truth-1)', (await text('#todayRunPg .btn-main')) === 'Next: Follow-up texts (2)', await text('#todayRunPg .btn-main'));
   const yuri = (await call('/api/operator/comms?order_id=' + ACK[2])).data;
   ok('  Yuri’s confirmation is recorded as SENT', (yuri.events || []).some((e) => e.type === 'ACK_SENT' && e.status === 'SENT'), yuri);
   await shot('O6-done');

@@ -105,7 +105,7 @@ console.log('\n== 3. the follow-up rule is the waiting box’s ==');
   const due = await card(id, { nowMs: t0 + 49 * HOUR });
   eq('49 hours on: a follow-up is due, with words that restate the one question', [due.asked.follow_up.state,
     !!due.asked.follow_up.draft && /Thanks again for your order! Just following up: would you like us to fill your space/.test(due.asked.follow_up.draft)], ['DUE', true]);
-  ok('  thanks at the start, the same question, no "stacked"', /^Hi .*this is Lyle with High School Firewood\. Thanks again for your order!/.test(due.asked.follow_up.draft) && !/stack/i.test(due.asked.follow_up.draft), due.asked.follow_up.draft);
+  ok('  thanks at the start, the same question, no "stacked"', /^Hi .*this is Bray with High School Firewood\. Thanks again for your order!/.test(due.asked.follow_up.draft) && !/stack/i.test(due.asked.follow_up.draft), due.asked.follow_up.draft);
   eq('  the box row says so too', (await rowOf(id, 'OPERATOR', t0 + 49 * HOUR)).follow_up.state, 'DUE');
   eq('a follow-up recorded too early is refused', (await call(waitingApi, 'POST', '/api/operator/waiting', { action: 'NUDGED', order_id: id, kind: 'PACKAGE', now_ms: t0 + 10 * HOUR })).status, 400);
   const n1 = await call(waitingApi, 'POST', '/api/operator/waiting', { action: 'NUDGED', order_id: id, kind: 'PACKAGE', body_text: due.asked.follow_up.draft, now_ms: t0 + 49 * HOUR });

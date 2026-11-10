@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.173.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.174.0';
 
   var state = {
     screen: 'today',
@@ -2895,9 +2895,22 @@
       return o.pay_later && !o.next_item && (!o.last_text || o.last_text.by_driver);
     });
   }
-  /* Texts to send now: a debt's next text that is due, and the thank-you / review link rows. */
+  /* Texts to send now ABOUT A DEBT: a debt's next text that is due. (today-truth-1, owner 2026-11-10: this used to count the
+     thank-you and review-link rows too, so TODAY showed a red 26 "Still owed" with nobody owing a cent: all 26 were review
+     links. Those are owedOtherRows, a neutral line of their own.) */
   function owedDueCount(d) {
-    return owedItems(d).filter(function (i) { return i.status !== 'SUPPRESSED'; }).length;
+    return ((d && d.owed) || []).filter(function (o) { return o.next_item && o.next_item.status !== 'SUPPRESSED'; }).length;
+  }
+  /* The money texts that are not a debt: "Got it, thank you" and the review link (Still owed's "Also to send"). */
+  function owedOtherRows(d) {
+    return ((d && d.other_texts) || []).filter(function (i) { return i.status !== 'SUPPRESSED'; });
+  }
+  /* Came due within the follow-up badge's 7 days (today-truth-1): the review link from the delivery day, the thank-you from
+     the day it was paid. Older ones stay on the page and stop counting. */
+  var OWED_OTHER_BADGE_DAYS = 7;
+  function owedOtherFresh(i) {
+    var from = isoOf(i.due_date || i.delivery_date);
+    return !from || from >= HSFBusinessDate.addDays(HSFBusinessDate.today(), -OWED_OTHER_BADGE_DAYS);
   }
   function loadTodayOwed() {
     return api('/operator/still-owed').then(function (d) {
@@ -5490,6 +5503,8 @@
       var w = String(fu.latest_words || '').replace(/[’']s$/, '');
       return rows.length + ' from ' + (w === 'Yesterday' ? 'yesterday' : (w || 'the last delivery day'));
     }
+    /* today-truth-1: the count is this week's; say how many more are older, so the two numbers never disagree. */
+    if (typeof fu.badge === 'number' && fu.badge && fu.owed > fu.badge) return fu.badge + ' this week \u00b7 ' + (fu.owed - fu.badge) + ' older';
     return (fu.older && fu.older.words) || '';
   }
   function waitingDue() {
@@ -5509,7 +5524,13 @@
     var pd = todayPlanDay();
     if (pd) out.push({ id: 'plan', title: pd.title, hint: pd.hint, alert: !!(pd.action || pd.texts.length) });
     var fu = state.fuCard;
-    if (fu && fu.owed) out.push({ id: 'follow', title: 'Follow-up texts', hint: fuHint(fu), count: fu.owed, tone: 'ink' });
+    /* THE COUNT IS WHAT CAME DUE THIS WEEK (today-truth-1, owner 2026-11-10: it said 34 when 33 were 10 to 23 days old). The
+       server's `badge` (day-after-card.mjs inTodayBadge); older rows stay on the path and behind SKIP ALL OLDER, uncounted.
+       With none this week the path stays, quiet, with no count. An older server without `badge` counts them all. */
+    if (fu && fu.owed) {
+      var fuN = typeof fu.badge === 'number' ? fu.badge : fu.owed;
+      out.push({ id: 'follow', title: 'Follow-up texts', hint: fuHint(fu), count: fuN, tone: 'ink' });
+    }
     /* REFERRAL LEADS (referral-followup-1): friends a customer sent us, each with a first text to send. */
     var leads = state.leadRows || [];
     if (leads.length) {
@@ -5527,6 +5548,18 @@
         hint: !owDue && owLater.length === 1 ? (owLater[0].pay_link_sent_at ? 'Awaiting payment from ' + plWho : plWho + ' will pay later')
           : (ow.totals && ow.totals.customers ? owedDollars(ow.totals.owed_cents) + ' from ' + ow.totals.customers +
             (ow.totals.customers === 1 ? ' customer' : ' customers') : 'Money texts to send') });
+    } else if (ow && owedOtherRows(ow).length) {
+      /* NOBODY OWES, BUT A THANK-YOU OR A REVIEW LINK IS WAITING (today-truth-1): the same page, a neutral line, never red and
+         never called Still owed. Counted while it came due this week; older ones are on the page without a count. */
+      var oth = owedOtherRows(ow);
+      var othN = oth.filter(owedOtherFresh).length;
+      var links = oth.filter(function (i) { return i.type === 'REVIEW_LINK'; }).length;
+      var othTitle = links === oth.length ? 'Review links to text' : (links ? 'Review links and thank-yous' : 'Payment thank-yous');
+      var othOld = oth.length - othN;
+      /* "Nobody owes money" only when that is true: a debt whose next reminder is days away is still a debt. */
+      var nobody = !(ow.totals && ow.totals.customers);
+      out.push({ id: 'owed', title: othTitle, count: othN, tone: 'ink',
+        hint: (nobody ? 'Nobody owes money' : 'No payment text due today') + (othOld ? ' \u00b7 ' + othOld + ' older' : '') });
     }
     /* REORDER TEXTS (reorder-easy-1, Lyle 2026-10-31: "it is really hard to send reorder texts"). Last season's customers
        in today's batch, one per page, ready to text. Never a customer who ordered this season (the server leaves them out). */
@@ -6557,6 +6590,7 @@
       delivered_label: dayIso ? 'Delivered' : 'Order',
       driver: driver, paid: paid,
       fu: fu, loaded: !!d, step: step, text: text, kind: kind, reviewed_by: reviewedBy,
+      likely_review: fu && fu.review ? (fu.review.likely_review || null) : null,
       hold: fu ? fu.hold : null, says: fu ? fu.in_person_says : (row.in_person_says || null),
       thanked: !!(fu && fu.thank_you && fu.thank_you.state === 'SENT'),
       /* Step 3 (referral-followup-1): the words are the ask; what the driver heard at the door; the names question. */
@@ -6582,7 +6616,12 @@
   /* The step, the review mark, and what is held and why: only what applies. */
   function ccStatusHtml(m) {
     var out = '';
-    if (m.reviewed_by) out += '<p class="cc-mark" id="ccReviewed" data-reviewed-by="' + esc(m.reviewed_by) + '">Left a review ✓</p>';
+    /* LIKELY (today-truth-1): a Google review under their name since the delivery that nobody has linked; said as what it
+       is, so no review request goes out and nobody mistakes it for a confirmed one. */
+    var lk = m.reviewed_by === 'LIKELY' ? m.likely_review : null;
+    if (m.reviewed_by) out += '<p class="cc-mark" id="ccReviewed" data-reviewed-by="' + esc(m.reviewed_by) + '">' +
+      (lk ? 'Likely left a review: ' + esc(lk.reviewer_name || 'a Google review') + (lk.review_day ? ', ' + esc(longDayWords(lk.review_day)) : '')
+        : 'Left a review ✓') + '</p>';
     if (ccStepWords(m) && m.kind !== 'none' && m.kind !== 'hold') out += '<p class="cc-step" id="ccStep">' + esc(ccStepWords(m)) + '</p>';
     /* WAITING FOR THEIR ANSWER (followup-seq-2): on Follow-up texts until they answer, however late. */
     if (m.kind === 'answer') {

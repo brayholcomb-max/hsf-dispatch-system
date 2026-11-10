@@ -22,13 +22,20 @@
    does, because either of them might be the one who actually sends it. A draft
    persisted with a name in it would eventually be handed to the wrong person.
 
+   OWNER RULE 2026-11-10 (today-truth-1): EVERY CUSTOMER TEXT THE OPERATOR APP DRAFTS SIGNS AS BRAY, whoever is signed in.
+   The OPERATOR identity (Lyle) now reads "Bray" to a customer too, so senderPhrase is the Bray sentence for OPERATOR and
+   BRAY alike. What did NOT change: FULL_NAMES / displayName (the app still shows Lyle Ashcroft as who is signed in), audit
+   attribution (writes are still OPERATOR / BRAY / ADMIN), ADMIN's company fallback (no person), and driver-authored texts.
+   Everything still goes through senderPhrase; no template carries a literal name. (This supersedes "Lyle signs as Lyle"
+   from 5.0H.67 and the 10/30 sender-identity memory; the 11/8 "confirmations sign as Bray" rule is now the whole rule.)
+
    THIS DOES NOT TOUCH DRIVER MESSAGES. When Conrad texts a customer his ETA,
    that is Conrad writing to them. An Operator template must never sign a
    driver's message with an Operator's name. */
 
 /* The one mapping. Authenticated identity → the name a customer reads. */
 const NAMES = {
-  OPERATOR: 'Lyle',   // the operator, the day-to-day Operator
+  OPERATOR: 'Bray',   // owner rule 2026-11-10: Lyle (the operator, the day-to-day Operator) sends as Bray
   BRAY: 'Bray'        // the owner
 };
 
@@ -46,8 +53,8 @@ export const FULL_NAMES = {
   BRAY: 'Bray Holcomb'
 };
 
-/* The first name a customer reads must be the first name of the person the
-   Operator app says is signed in. */
+/* Who the Operator app says is signed in. Since 2026-11-10 this is NOT the name a customer reads for OPERATOR
+   (customerFacingSenderName: every customer text signs as Bray); it is still the person, for the app and the audit. */
 export function displayName(actorOrIdentity) {
   const identity = typeof actorOrIdentity === 'string'
     ? actorOrIdentity

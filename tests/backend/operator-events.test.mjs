@@ -203,7 +203,7 @@ console.log('\n== promise risk: escalates, holds through jitter, recovers ==');
   r = await at(M(14, 27));                       // finish 3:12 → 12 over
   eq('12 minutes over → PROJECTED MISS', r.risks.map((x) => x.level), ['MISS']);
   const draft = r.risks[0].customer_update;
-  ok('  with a customer update prepared for Lyle to send', draft.needed && /this is Lyle/.test(draft.text) && draft.sends_itself === false, draft);
+  ok('  with a customer update prepared for Lyle to send, signed Bray (owner 11/10)', draft.needed && /this is Bray/.test(draft.text) && draft.sends_itself === false, draft);
   r = await at(M(13, 30));                       // back to 15 to spare after waiting? arrival 1:30 waits to 2:00 → 15
   ok('recovering eases the level (not straight to calm)', r.risks.length === 1 && r.risks[0].level !== 'MISS', r.risks);
   r = await at(M(13, 0));
