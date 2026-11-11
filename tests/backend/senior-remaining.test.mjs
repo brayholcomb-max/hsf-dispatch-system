@@ -14,13 +14,19 @@
  *                     SENIOR_REMAINING_SENT, never due twice; delivery 2 -> "latest", one more Junior's worth; delivery 3
  *                     -> nothing; an undone delivery or a cancelled Senior owes nothing; a newer delivery supersedes an
  *                     unsent older text; a smaller delivery leaves more
+ *   5. OFF (OWNER 11/9: "we don't need to text the senior people and let them know about how much is left"): the rule
+ *                     above is kept as seniorRemainingWouldOwe, but nothing drafts, queues, counts or offers the text:
+ *                     seniorRemainingTexts answers nothing, Customer messages has no row, messages?type=SENIOR_REMAINING
+ *                     is empty, TODAY has no SENIOR_REMAINING_TEXT card. The Senior's own bookkeeping (TODAY's
+ *                     SENIOR_LOADS_LEFT card) stays.
  *
  *   node tests/backend/senior-remaining.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
 import { ensureSeniorLoads } from '../../functions/_lib/senior-loads.mjs';
-import { seniorRemainingText, remainingWords, seniorRemainingDueAt, seniorRemainingTexts, SENIOR_SEASON_END,
-  SENIOR_REMAINING_SENT } from '../../functions/_lib/senior-remaining.mjs';
+import { seniorRemainingText, remainingWords, seniorRemainingDueAt, seniorRemainingTexts, seniorRemainingWouldOwe,
+  SENIOR_SEASON_END, SENIOR_REMAINING_SENT, SENIOR_REMAINING_TEXT_ON } from '../../functions/_lib/senior-remaining.mjs';
+import { onRequestGet as messagesGet } from '../../functions/api/operator/messages.js';
 import { messageQueue } from '../../functions/_lib/message-queue.mjs';
 import { ownerOf } from '../../functions/_lib/task-ownership.mjs';
 import { onRequestPost as duePost } from '../../functions/api/operator/messages-due.js';
@@ -114,7 +120,7 @@ function world() {
       event_payload_json: JSON.stringify({ completed_at: Date.parse(at) }), client_created_at: at, server_received_at: at });
     raw.prepare(`UPDATE orders SET order_status = 'COMPLETED', updated_at = ? WHERE id = ?`).run(at, orderId);
   };
-  const due = (now) => seniorRemainingTexts(db, { now: Date.parse(now) });
+  const due = (now) => seniorRemainingWouldOwe(db, { now: Date.parse(now) });
   const send = (orderId, text) => call(duePost, 'POST', '/api/operator/messages-due', { order_id: orderId, type: SENIOR_REMAINING_SENT, body_text: text });
   const sent = (orderId) => raw.prepare(`SELECT type FROM communication_events WHERE order_id = ? AND type = ?`).all(orderId, SENIOR_REMAINING_SENT).length;
   return { raw, db, call, senior, deliver, due, send, sent };
@@ -133,12 +139,10 @@ console.log('\n== 3. the flow, one Senior ==');
   eq('24 hours after: one text, for delivery 1, 2.1 Juniors left', r1.map((r) => [r.order_id, r.first, r.remaining_je]), [['ord_gib', true, 2.1]]);
   eq('  the words', r1[0] && r1[0].draft, seniorRemainingText({ greeting: 'Mr. Ginsworth', first: true, remainingJe: 2.1 }));
   const q1 = await messageQueue(w.db, { identity: 'OPERATOR' }, { quietHours: false, now: Date.parse('2026-11-08T20:00:00.000Z') });
-  const it = (q1.items || []).find((i) => i.type === 'SENIOR_REMAINING');
-  ok('Customer messages has it: its own key, the words, ready, COPY / I SENT IT / SEND WITH QUO ride the queue row',
-    !!it && it.key === 'SENIOR_REMAINING:ord_gib' && it.draft === r1[0].draft && it.status === 'READY' && !it.blocked_reason && it.phone === '5550001111', it);
-  const qq = await messageQueue(w.db, { identity: 'OPERATOR' }, { quietHours: true, now: Date.parse('2026-11-09T02:00:00.000Z') });
-  const itq = (qq.items || []).find((i) => i.type === 'SENIOR_REMAINING');
-  ok('  at 9 PM it is held by the sending hours like every other day-after text', !!itq && itq.quiet_hours === true && !!itq.send_window, itq);
+  eq('OFF (owner 11/9): Customer messages has no Senior "what is left" row even when it would be owed',
+    (q1.items || []).filter((i) => i.type === 'SENIOR_REMAINING').length, 0);
+  eq('  seniorRemainingTexts (what every drafting path reads) answers nothing', (await seniorRemainingTexts(w.db, { now: Date.parse('2026-11-08T20:00:00.000Z') })).length, 0);
+  eq('  the switch is off', SENIOR_REMAINING_TEXT_ON, false);
   eq('  the card is Lyle\'s', ownerOf('SENIOR_REMAINING_TEXT').owner, 'OPERATOR');
 
   const s1 = await w.send('ord_gib', r1[0].draft);
@@ -210,9 +214,14 @@ console.log('\n== 4. the edges ==');
   w.deliver('ord_now', new Date(Date.now() - 48 * H).toISOString());
   const t = (await w.call(todayGet, 'GET', '/api/operator/today')).data;
   const card = (t.needs_you || []).find((n) => n.type === 'SENIOR_REMAINING_TEXT');
-  ok('TODAY: one card "Text Mr. Now what is left of the Senior", opening its Customer messages rows', !!card && /^Text Mr\. Now what is left of the Senior$/.test(card.title) &&
-    card.card_action === 'msgq-open' && card.message_filter === 'SENIOR_REMAINING' && /two more Juniors/.test(card.suggested_text || ''), card);
-  eq('  the card is Lyle\'s on the wire', card && card.owner, 'OPERATOR');
+  ok('  (the rule would owe Mr. Now a text now)', (await seniorRemainingWouldOwe(w.db)).some((r) => r.order_id === 'ord_now' && r.due_now), null);
+  eq('OFF: TODAY has no "Text Mr. Now what is left of the Senior" card', card || null, null);
+  const kept = (t.needs_you || []).find((n) => n.type === 'SENIOR_LOADS_LEFT');
+  ok('  the Senior\'s own bookkeeping stays: TODAY\'s SENIOR_LOADS_LEFT card (what is left, SCHEDULE NEXT)', !!kept && kept.remaining_loads === 2, kept || (t.needs_you || []).map((n) => n.type));
+  const m = (await w.call(messagesGet, 'GET', '/api/operator/messages?type=SENIOR_REMAINING')).data;
+  eq('  Customer messages filtered to SENIOR_REMAINING: answers, and has nothing to send', [!!m && Array.isArray(m.items), m && m.filtered_to, m && m.items && m.items.length], [true, 'SENIOR_REMAINING', 0]);
+  const all = (await w.call(messagesGet, 'GET', '/api/operator/messages')).data;
+  eq('  and nothing of that type anywhere on Customer messages', [!!all && Array.isArray(all.items), ((all && all.items) || []).filter((i) => i.type === 'SENIOR_REMAINING').length], [true, 0]);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

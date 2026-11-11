@@ -1446,7 +1446,7 @@
     FOLLOW_UP_SENT: 'Check-in', ETA_SENT: 'Arrival text', THANK_YOU_SENT: 'Thank-you', REFERRAL_ASK_SENT: 'Share ask',
     CUSTOMER_UPDATE_SENT: 'Customer update', SENIOR_REMAINING_SENT: 'Senior: what is left',
     NEW_DAY_PROPOSED: 'Move to a new day', NO_PACKAGE_ASKED: 'Package question',
-    WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
+    FEE_TEXT_SENT: 'Fee text', WAIT_NUDGE_FEE_SENT: 'Follow-up (fee)', WAIT_NUDGE_NEW_DAY_SENT: 'Follow-up (new day)', WAIT_NUDGE_TIME_WINDOW_SENT: 'Follow-up (time window)',
     WAIT_NUDGE_ADDRESS_SENT: 'Follow-up (address)', WAIT_NUDGE_PACKAGE_SENT: 'Follow-up (package)',
     WAIT_NUDGE_DAY_SENT: 'Follow-up (which day)'
   };
@@ -6059,7 +6059,7 @@
         /* A CONFIRMATION THAT ALSO DOES SOMETHING ABOUT THE DRIVE (owner 2026-10-12): said before the words. */
         (fee && fee.kind === 'FEE'
           ? '<p class="run-note" data-ack-fee="FEE">This text also tells them the ' + esc(feeWordsClient(fee.fee_cents)) +
-              ' long-distance fee. I sent it records the fee as texted.</p>' : '') +
+              ' long-distance fee. I sent it records the fee as texted; the confirmation comes back here once they say yes.</p>' : '') +
         (fee && fee.kind === 'ADDRESS' ? '<p class="run-note" data-ack-fee="ADDRESS">This text asks them to confirm their address.</p>' : '') +
         (!phoneOk ? '<p class="run-note run-note--bad">No usable phone number on this order. Add one, or call them.</p>' : '') +
         (!draft ? '<p class="run-note run-note--bad">' + esc(lastNameNeededWords()) + '</p>' : '');
@@ -23382,7 +23382,8 @@
               ? ' (total ' + esc(feeWordsClient(row.ack_fee.total_cents)) + ')' : '') + '</strong><br>' +
             esc(row.ack_fee.minutes ? row.ack_fee.minutes + ' min one way' : 'Outside the normal area') +
             (row.ack_fee.trips > 1 ? ' \u00b7 ' + row.ack_fee.trips + ' trips' : '') +
-            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order.</div>'
+            '. I SENT THIS TEXT also records the fee as texted. There is no separate fee text for this order. ' +
+            'The confirmation (the day, cash) comes back here once they say yes to the fee.</div>'
         : '') +
       (isAck && row.ack_fee && row.ack_fee.kind === 'ADDRESS'
         ? '<div class="note-inline note-inline--warn" data-ack-fee="ADDRESS"><strong>THIS TEXT ASKS THEM TO CONFIRM THEIR ADDRESS</strong><br>' +

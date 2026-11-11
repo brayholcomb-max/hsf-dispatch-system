@@ -128,8 +128,7 @@ console.log('\n== the message is the owner\'s words (Lyle\'s fee sentence, fee-t
   const msg = customerMessage({ surchargeCents: 3500, totalCents: 33000 });
   eq('word for word', msg,
      'Your address is more than a 45-minute drive from where we store your firewood in Ball Ground. ' +
-     'Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $330. ' +
-     'Does that work for you? Just reply YES and we will get you on the schedule.');
+     'Delivery is free within 45 minutes, so there is a $35 long-distance delivery fee. Does that work for you?');
 }
 
 console.log('\n== which states are settled, and which hold everything up ==');
@@ -213,8 +212,8 @@ let farId = null;
   eq('  the proposed total', row.proposed_total_display, '$325.00');
   ok('  the working, so a person can check it', (row.working || []).length === 3, row.working);
   ok('  and one message to copy',
-     /long-distance delivery fee, and your total would be \$325\b/.test(String(row.customer_message)) &&
-     /\$30 long-distance delivery fee, and your total would be \$325\b/.test(String(row.fee_text)),
+     /there is a \$30 long-distance delivery fee\. Does that work for you\?$/.test(String(row.customer_message)) &&
+     /there is a \$30 long-distance delivery fee\. Does that work for you\?$/.test(String(row.fee_text)),
      row.customer_message);
   ok('  the list gives the doorstep to nobody', !/\d+ Far Ridge/.test(JSON.stringify(row)),
      row.area);
@@ -258,8 +257,8 @@ console.log('\n== nothing is promised while it is waiting ==');
   ok('the order is confirmed with its fee in the confirmation (and when TODAY draws the card it is Lyle\u2019s)', acks.every((a) => a.owner === 'OPERATOR'), acks.map((a) => a.owner));
   const md = await req('/api/operator/messages-due');
   const mine = ((md.data && md.data.due) || []).find((d) => d.order_id === farId);
-  ok('  the text states the $30 fee and the $325 total, and nothing is charged by sending it',
-     !!mine && /\$30 long-distance delivery fee, and your total would be \$325\b/.test(mine.suggested_text), mine && mine.suggested_text);
+  ok('  the text states the $30 fee (fee only, no total), and nothing is charged by sending it',
+     !!mine && /there is a \$30 long-distance delivery fee\. Does that work for you\?$/.test(mine.suggested_text) && !/total/.test(mine.suggested_text), mine && mine.suggested_text);
 }
 
 console.log('\n== and the day cannot be approved with it on ==');

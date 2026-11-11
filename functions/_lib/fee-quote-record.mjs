@@ -15,7 +15,7 @@
 import { newId, nowIso, audit } from './db.mjs';
 import { readPolicy, recommendDeliveryFee } from './delivery-fee-policy.mjs';
 import { offerFor, latestFeeQuote } from './delivery-fee-offer.mjs';
-import { feeSaid } from './long-distance.mjs';
+import { feeSaid, FEE_SENTENCE_RE } from './long-distance.mjs';
 import { raiseDistanceObligations } from '../api/operator/distance.js';
 import { eventsInBackground } from './operator-events.mjs';
 import { recordAcknowledgment } from './acknowledgment.mjs';
@@ -123,6 +123,46 @@ export function textStatesFee(bodyText, feeCents) {
    fails the confirmation stays recorded (it was sent) and the separate fee card comes back by itself: the fee text
    is still owed, and the answer says so. */
 export async function recordAckAndFee(context, db, actor, args) {
+  /* THE FIRST TEXT TO A FAR ORDER IS THE FEE ONLY (OWNER 11/10, acknowledgment.mjs feeConfirmation): it carries no
+     confirmation, so I SENT IT on it records the FEE as texted and NOT the confirmation. The order is then the fee
+     flow's (ack-context HOLD) until the customer answers; once the fee is accepted or waived the plain confirmation is
+     offered on Customer messages. A text rewritten so it no longer states the fee, or ALREADY HANDLED, is recorded as a
+     confirmation, as before. */
+  if (!args.alreadyHandled) {
+    let order = null, ctx = null;
+    try {
+      order = await db.prepare(`SELECT * FROM orders WHERE id = ?`).bind(args.orderId).first();
+      ctx = order ? await ackContext(db, order) : null;
+    } catch { ctx = null; }
+    /* The fee text tapped again after it was recorded (the order is now the fee flow's): the same fact twice, never a
+       confirmation. */
+    if (ctx && ctx.kind === 'HOLD' && ctx.reason === 'FEE_ALREADY_TEXTED' && FEE_SENTENCE_RE.test(String(args.bodyText || ''))) {
+      return { rec: { recorded: false, already: true, fee_only: true, communication_id: null, sent_at: null, sent_by: null },
+        fee: { recorded: false, already: true, state: 'QUOTED', confirmation_follows: true } };
+    }
+    if (ctx && ctx.kind === 'FEE' && textStatesFee(args.bodyText, ctx.fee_cents)) {
+      const dq = await db.prepare(
+        `SELECT * FROM order_distance_quotes WHERE order_id = ? ORDER BY quote_version DESC LIMIT 1`)
+        .bind(args.orderId).first();
+      const r = await recordFeeQuoteSent(context, db, { order, dq, actor, via: 'CONFIRMATION' });
+      if (r.error) return { rec: { recorded: false, conflict: true, error: r.error }, fee: { recorded: false, reason: r.error } };
+      /* The words that went, for the order sheet's "Texts already sent": a FEE_TEXT_SENT row, never an ACK_SENT. */
+      if (r.recorded) {
+        const at = nowIso();
+        await db.prepare(
+          `INSERT INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at)
+           VALUES (?, ?, 'FEE_TEXT_SENT', 'SMS', ?, 'OPERATOR', ?, 'SENT', ?, ?)`
+        ).bind(newId('com'), args.orderId, args.bodyText || null, args.actorId || (actor && actor.identity) || 'OPERATOR', at, at)
+          .run().catch(() => null);
+      }
+      return {
+        rec: { recorded: !!r.recorded, already: !!r.already, fee_only: true, communication_id: null,
+          sent_at: nowIso(), sent_by: args.actorId || (actor && actor.identity) || null },
+        fee: { recorded: !!r.recorded, already: !!r.already, quote_id: r.quote_id, quoted_fee_cents: r.quoted_fee_cents,
+          state: 'QUOTED', confirmation_follows: true }
+      };
+    }
+  }
   const rec = await recordAcknowledgment(db, args);
   const out = { rec, fee: null };
   if (!rec.recorded || args.alreadyHandled) return out;

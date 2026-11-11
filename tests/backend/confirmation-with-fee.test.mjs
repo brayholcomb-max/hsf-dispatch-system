@@ -155,7 +155,9 @@ let feeText, plainText, addressText;
   feeText = a1.suggested_text;
   eq('a far order (a Junior and a Sophomore is two loads: $20 x 1.75 = $35): the confirmation carries the fee, and says so', a1.ack_fee && [a1.ack_fee.kind, a1.ack_fee.fee_cents, a1.ack_fee.total_cents, a1.ack_fee.minutes, a1.ack_fee.trips], ['FEE', 3500, 43900, 51, 2]);
   /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's own shape, in paragraphs; no earliest/latest question in it. */
-  eq('  the exact text (Lyle\'s shape: First the thanks and the day, Second the fee, the day-before line, cash, thanks)', feeText, 'Hi Mr. Fixture, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE + '\n\nSecond, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $439. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
+  /* OWNER 11/10: the fee text is FEE ONLY: the thanks, then the fee. No day, no total, no reply-YES, no day-before line,
+     no cash line, no second thanks. The plain confirmation follows once they accept. */
+  eq('  the exact text (fee only: the thanks, then the drive and the fee and one question)', feeText, 'Hi Mr. Fixture, this is Bray with High School Firewood. Thank you so much for your order of a Junior and a Sophomore!\n\nYour address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so there is a $35 long-distance delivery fee. Does that work for you?');
   ok('  no em dash, and the copy check accepts the owner’s own fee sentence', !/—/.test(feeText) && acknowledgmentCopyProblems(feeText).length === 0, acknowledgmentCopyProblems(feeText));
   eq('  one variant, as before', (a1.variants || []).map((v) => v.id), ['RECOMMENDED']);
 
@@ -163,16 +165,16 @@ let feeText, plainText, addressText;
   const promised = w.order('Pat Titled', { title: 'Mr.', time: 'between 9 and 11', due: 0 });
   await w.measure(promised, 60);
   const a2 = await w.ackFor(promised);
-  eq('a time already promised: it is not asked again; a recorded title is used; the wood has no price yet, so no total is said',
-    a2.suggested_text, 'Hi Mr. Titled, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior! ' + DAY_LINE + '\n\nSecond, your address is about an hour\'s drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $30 long-distance delivery fee. Does that work for you? Just reply YES and we will get you on the schedule.\n\n' + PROMISE + '\n\nWe prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
+  eq('a time already promised, a recorded title, no price yet: the same fee-only text',
+    a2.suggested_text, 'Hi Mr. Titled, this is Bray with High School Firewood. Thank you so much for your order of a Junior!\n\nYour address is about an hour\'s drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so there is a $30 long-distance delivery fee. Does that work for you?');
   eq('  (the fee sheet’s own sentence for a priced-later order has no total either)', feeQuoteText({ feeCents: 3000, totalCents: null, minutes: 60, customerName: 'Pat Titled', title: 'Mr.', actor: 'OPERATOR' }).replace(/^Hi Mr\. Titled, this is Bray with High School Firewood\. /, ''),
-    a2.suggested_text.split('\n\n')[1].replace(/^Second, your/, 'Your'));
+    a2.suggested_text.split('\n\n')[1]);
 
   /* A DUMPED order and a quantity. */
   const dumped = w.order('Dee Dumped', { items: [{ package: 'SOPHOMORE', quantity: 2 }], service: 'DUMPED', due: 50000 });
   await w.measure(dumped, 52);
   { const t = (await w.ackFor(dumped)).suggested_text;
-    ok('the package is said as a customer says it: "2 Sophomores", never how it is loaded', /thank you so much for your order of 2 Sophomores!/.test(t) && !/dump|stack/i.test(t), t); }
+    ok('the package is said as a customer says it: "2 Sophomores", never how it is loaded', /Thank you so much for your order of 2 Sophomores!/.test(t) && !/dump|stack/i.test(t), t); }
 
   /* ADDRESS: the map is off. */
   const off = w.order('Ada Unmapped', { items: [{ package: 'JUNIOR', quantity: 1 }] });
@@ -208,7 +210,7 @@ let feeText, plainText, addressText;
   eq('the messages door lists the same text', [md.suggested_text, md.ack_fee.fee_cents], [adminText, 3500]);
   /* Signed by whoever is signed in; Bray's reads Bray. */
   const asBray = (await w.due(BRAY)).find((m) => m.order_id === far);
-  ok('signed by the person opening it (Bray reads "this is Bray")', /^Hi Mr\. Fixture, this is Bray with High School Firewood\. First, I want to thank you so much for your order of/.test(asBray.suggested_text), asBray.suggested_text);
+  ok('signed by the person opening it (Bray reads "this is Bray")', /^Hi Mr\. Fixture, this is Bray with High School Firewood\. Thank you so much for your order of/.test(asBray.suggested_text), asBray.suggested_text);
 }
 
 /* ============================================================================ 2b. PRODUCTION PRICES */
@@ -227,7 +229,7 @@ console.log('\n== 2b. at the standards the server prices with, the total is the 
   eq('the server priced a Junior and a Sophomore, stacked, at $404', [o.amount_due_cents, o.distance_state], [40400, 'AWAITING_DISTANCE_FEE_APPROVAL']);
   const a = await w.ackFor(id);
   eq('the confirmation\u2019s total is the amount due plus the fee ($404 + $35 = $439)', [a.ack_fee.fee_cents, a.ack_fee.total_cents, a.ack_fee.total_cents - o.amount_due_cents], [3500, 43900, 3500]);
-  ok('  and the words say $439', /and your total would be \$439\. Does that/.test(a.suggested_text), a.suggested_text);
+  ok('  and the words say the $35 fee and no total (fee only, owner 11/10)', /there is a \$35 long-distance delivery fee\. Does that work for you\?$/.test(a.suggested_text) && !/total|\$439/.test(a.suggested_text), a.suggested_text);
 }
 
 /* ============================================================================ 3. THE FIGURE */
@@ -238,51 +240,52 @@ console.log('\n== 3. the figure is the fee sheet’s, never a second calculation
   await w.measure(id, 71);
   const row = (await w.call(distanceGet, 'GET', '/api/operator/distance')).data.orders.find((o) => o.order_id === id);
   const ack = await w.ackFor(id);
-  const sentence = (t) => { const m = /[Yy](our address is [^\n]*?on the schedule\.)/.exec(t || ''); return m ? m[1] : ''; };
+  const sentence = (t) => { const m = /[Yy](our address is [^\n]*?Does that work for you\?)/.exec(t || ''); return m ? m[1] : ''; };
   eq('71 minutes: the fee sheet says $50 (2 x 26 = $52, to the nearest $5)', row.recommended_fee_cents, 5000);
   eq('the confirmation’s fee and total are the sheet’s', [ack.ack_fee.fee_cents, ack.ack_fee.total_cents], [row.recommended_fee_cents, row.subtotal_cents + row.recommended_fee_cents]);
   eq('the sentence in the confirmation is the sentence in the fee text, word for word', sentence(ack.suggested_text), sentence(row.fee_text));
-  ok('  (and there is a fee sentence to compare)', sentence(ack.suggested_text).length > 100, ack.suggested_text);
+  ok('  (and there is a fee sentence to compare)', sentence(ack.suggested_text).length > 80, ack.suggested_text);
   const src = readFileSync(join(ROOT, 'functions/_lib/ack-context.mjs'), 'utf8') + readFileSync(join(ROOT, 'functions/_lib/acknowledgment.mjs'), 'utf8');
   ok('the confirmation code has no fee arithmetic of its own (no rate, no recommendation call)', !/per_minute|round_to|recommendDeliveryFee/.test(src.replace(/\/\*[\s\S]*?\*\//g, '')), null);
 }
 
 /* ============================================================================ 3b. A PRICE SET BY HAND */
-console.log('\n== 3b. a price set by hand: a FINAL TOTAL already has the fee in it, a base price does not ==');
+console.log('\n== 3b. a price set by hand: a FINAL TOTAL already has the fee in it, a base price does not (figures; the fee text itself says no total since 11/10) ==');
 {
   const w = world();
   const items2 = [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }];   // two loads: the fee is $35
   const sheet = async (id) => (await w.call(distanceGet, 'GET', '/api/operator/distance')).data.orders.find((o) => o.order_id === id);
+  /* The text no longer says a total (fee only, owner 11/10): totalOf reads null; the figures still agree. */
   const totalOf = (t) => { const m = /and your total would be \$([\d,.]+)\. Does that/.exec(t || ''); return m ? Math.round(Number(m[1].replace(/,/g, '')) * 100) : null; };
 
   /* NORMAL: the amount due is the wood; the fee goes on top ($404 + $35). */
   const normal = w.order('Norma Normal', { items: items2, due: 40400 });
   await w.measure(normal, 51);
   const an = await w.ackFor(normal); const sn = await sheet(normal);
-  eq('a normal order: the total is the amount due plus the fee', [an.ack_fee.fee_cents, an.ack_fee.total_cents, totalOf(an.suggested_text)], [3500, 43900, 43900]);
-  eq('  the fee sheet says the same figure and the same words', [sn.proposed_total_cents, totalOf(sn.fee_text)], [43900, 43900]);
+  eq('a normal order: the total is the amount due plus the fee', [an.ack_fee.fee_cents, an.ack_fee.total_cents, totalOf(an.suggested_text)], [3500, 43900, null]);
+  eq('  the fee sheet says the same figure and the same words', [sn.proposed_total_cents, totalOf(sn.fee_text)], [43900, null]);
 
   /* HAND-SET FINAL TOTAL that already includes the fee: the total IS that figure, nothing is added. Set before the drive
      was measured, and set after it (the measurement's snapshot of the wood is then stale). */
   const fin = w.order('Fiona Final', { items: items2, due: 40400, extra: { amount_override_cents: 42000, pricing_treatment: 'FINAL_TOTAL' } });
   await w.measure(fin, 51);
   const af = await w.ackFor(fin); const sf = await sheet(fin);
-  eq('a hand-set FINAL TOTAL of $420 (fee inside): the confirmation says $420, not $455', [af.ack_fee.fee_cents, af.ack_fee.total_cents, totalOf(af.suggested_text)], [3500, 42000, 42000]);
-  eq('  the fee sheet agrees: the total, the text and the line under it', [sf.proposed_total_cents, totalOf(sf.fee_text), /set by hand with the fee included: \$420\.00/.test(sf.total_line || '')], [42000, 42000, true]);
+  eq('a hand-set FINAL TOTAL of $420 (fee inside): the confirmation says $420, not $455', [af.ack_fee.fee_cents, af.ack_fee.total_cents, totalOf(af.suggested_text)], [3500, 42000, null]);
+  eq('  the fee sheet agrees: the total, the text and the line under it', [sf.proposed_total_cents, totalOf(sf.fee_text), /set by hand with the fee included: \$420\.00/.test(sf.total_line || '')], [42000, null, true]);
   eq('  and the fee itself is unchanged by it', [sf.recommended_fee_cents], [3500]);
 
   const later = w.order('Lena Later', { items: items2, due: 40400 });
   await w.measure(later, 51);                                       // measured at $404 ...
   w.raw.prepare(`UPDATE orders SET amount_override_cents = 41000, pricing_treatment = 'FINAL_TOTAL' WHERE id = ?`).run(later);   // ... then a final total is set by hand
   const al = await w.ackFor(later);
-  eq('a FINAL TOTAL set after the drive was measured: the confirmation says that figure ($410), not the old snapshot plus the fee', [al.ack_fee.total_cents, totalOf(al.suggested_text)], [41000, 41000]);
+  eq('a FINAL TOTAL set after the drive was measured: the confirmation says that figure ($410), not the old snapshot plus the fee', [al.ack_fee.total_cents, totalOf(al.suggested_text)], [41000, null]);
 
   /* HAND-SET PRICE THAT EXCLUDES THE FEE (a base price, or an override nobody classified): the price plus the fee. */
   const base = w.order('Bea Base', { items: items2, due: 40400, extra: { amount_override_cents: 38000, pricing_treatment: 'BASE_PRICE' } });
   await w.measure(base, 51);
   const ab = await w.ackFor(base); const sb = await sheet(base);
-  eq('a hand-set BASE price of $380: the confirmation says $380 + $35 = $415', [ab.ack_fee.total_cents, totalOf(ab.suggested_text)], [41500, 41500]);
-  eq('  the fee sheet agrees', [sb.proposed_total_cents, totalOf(sb.fee_text)], [41500, 41500]);
+  eq('a hand-set BASE price of $380: the confirmation says $380 + $35 = $415', [ab.ack_fee.total_cents, totalOf(ab.suggested_text)], [41500, null]);
+  eq('  the fee sheet agrees', [sb.proposed_total_cents, totalOf(sb.fee_text)], [41500, null]);
   const legacy = w.order('Lee Legacy', { items: items2, due: 40400, extra: { amount_override_cents: 38000 } });
   await w.measure(legacy, 51);
   eq('an override nobody classified is the wood, as before: $380 + $35 = $415', (await w.ackFor(legacy)).ack_fee.total_cents, 41500);
@@ -390,7 +393,7 @@ console.log('\n== 5. the fee alert opens the confirmation while it is unsent =='
 }
 
 /* ============================================================================ 6. SENDING IT */
-console.log('\n== 6. I SENT THIS TEXT records the fee as texted, exactly as the fee sheet does ==');
+console.log('\n== 6. I SENT THIS TEXT on the fee text records the fee as texted, exactly as the fee sheet does (and, since 11/10, not the confirmation) ==');
 {
   const w = world();
   const viaSheet = w.order('Sheet Path');
@@ -405,7 +408,7 @@ console.log('\n== 6. I SENT THIS TEXT records the fee as texted, exactly as the 
 
   const card = await w.ackFor(viaAck);
   const r = await w.call(messagesDuePost, 'POST', '/api/operator/messages-due', { order_id: viaAck, type: 'ACK_SENT', body_text: card.suggested_text, idempotency_key: 'ack-' + viaAck });
-  eq('the confirmation is recorded', [r.status, r.data.recorded], [200, true]);
+  eq('the fee text is recorded', [r.status, r.data.recorded], [200, true]);
   eq('  and says the fee was recorded as texted', r.data.fee_quote && [r.data.fee_quote.recorded, r.data.fee_quote.state, r.data.fee_quote.quoted_fee_cents], [true, 'QUOTED', 2000]);
 
   const cols = 'one_way_minutes, road_miles, package, order_je, computed_trips, expected_trips, subtotal_cents, estimated_cost_cents, policy_version, recommended_fee_cents, quoted_fee_cents, approved_by, overridden, override_reason, service_mode, outcome, outcome_at, quoted_by';
@@ -416,14 +419,14 @@ console.log('\n== 6. I SENT THIS TEXT records the fee as texted, exactly as the 
   const a1 = w.raw.prepare(`SELECT action, after_json FROM audit_log WHERE entity_id = ? AND action = 'DELIVERY_FEE_TEXT_SENT'`).get(viaAck);
   ok('  audited as the fee text sent, saying it went in the confirmation', a1 && /"via":"CONFIRMATION"/.test(a1.after_json), a1);
   const c1 = w.raw.prepare(`SELECT type, status, body_text FROM communication_events WHERE order_id = ?`).all(viaAck);
-  eq('  the confirmation is a SENT ACK_SENT event carrying the fee in its words', [c1.length, c1[0].type, c1[0].status, /\$20 long-distance delivery fee/.test(c1[0].body_text)], [1, 'ACK_SENT', 'SENT', true]);
-  eq('  the order is acknowledged', w.raw.prepare('SELECT order_status FROM orders WHERE id = ?').get(viaAck).order_status, 'ACKNOWLEDGED');
+  eq('  it is NOT a confirmation (fee only, owner 11/10): no ACK_SENT; the plain confirmation follows their YES', c1.filter((c) => c.type === 'ACK_SENT').length, 0);
+  eq('  the order is not acknowledged yet', w.raw.prepare('SELECT order_status FROM orders WHERE id = ?').get(viaAck).order_status, 'NEW');
   const o1 = w.raw.prepare(`SELECT summary, urgency FROM operator_obligations WHERE type = 'LONG_DISTANCE_PRICE_REQUIRED' AND entity_id = ? AND completed_at IS NULL`);
   eq('  the card is now "waiting on <name> about the fee", the same words the fee sheet path gives', [o1.get(viaAck).summary, o1.get(viaSheet).summary], ['Waiting on Ack about the $20 fee', 'Waiting on Sheet about the $20 fee']);
 
   /* Again: one quote, not two. */
   const again = await w.call(messagesDuePost, 'POST', '/api/operator/messages-due', { order_id: viaAck, type: 'ACK_SENT', body_text: card.suggested_text, idempotency_key: 'ack-' + viaAck });
-  eq('a second tap changes nothing (one confirmation, one quote)', [again.data.already, w.raw.prepare(`SELECT COUNT(*) AS n FROM delivery_fee_quotes WHERE order_id = ?`).get(viaAck).n], [true, 1]);
+  eq('a second tap changes nothing (one quote, still no confirmation)', [again.data.already, w.raw.prepare(`SELECT COUNT(*) AS n FROM delivery_fee_quotes WHERE order_id = ?`).get(viaAck).n], [true, 1]);
 
   /* The other door (the orders door) does the same. */
   const viaOrders = w.order('Orders Door');
@@ -494,7 +497,7 @@ console.log('\n== 7. the planner still refuses it until the fee is accepted; the
   eq('before anything is sent: refused by name', await refused(), 1);
   const card = await w.ackFor(id);
   await w.call(messagesDuePost, 'POST', '/api/operator/messages-due', { order_id: id, type: 'ACK_SENT', body_text: card.suggested_text, idempotency_key: 'g-' + id });
-  eq('the confirmation with the fee is sent: STILL refused (a told fee is not an accepted fee)', await refused(), 1);
+  eq('the fee text is sent: STILL refused (a told fee is not an accepted fee)', await refused(), 1);
   eq('  the order still waits on the fee', w.raw.prepare('SELECT distance_state, distance_fee_cents FROM orders WHERE id = ?').get(id), { distance_state: 'AWAITING_DISTANCE_FEE_APPROVAL', distance_fee_cents: null });
 
   /* NO ANSWER after 24 h: the follow-up an ordinary fee text gets. */

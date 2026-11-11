@@ -99,7 +99,7 @@ console.log('\n== 1. I SENT IT records one QUOTED row at the policy fee ==');
   const r3 = w.raw.prepare('SELECT computed_trips, expected_trips FROM delivery_fee_quotes WHERE order_id = ?').get(o3.id);
   eq('  both the computed and the quoted trips are on the row', [r3.computed_trips, r3.expected_trips], [1, 2]);
   const draft = await w.call(feePost, 'POST', '/api/operator/delivery-fee', { action: 'DRAFT', order_id: o3.id, fee_cents: 4000, reason: 'x' });
-  ok('DRAFT shows the words for a different fee and writes nothing', /\$40 long-distance delivery fee, and your total would be \$335\b/.test(draft.data.fee_text) &&
+  ok('DRAFT shows the words for a different fee (fee only, no total since 11/10) and writes nothing', /there is a \$40 long-distance delivery fee\. Does that work for you\?$/.test(draft.data.fee_text) && !/total/.test(draft.data.fee_text) &&
      w.raw.prepare('SELECT COUNT(*) AS n FROM delivery_fee_quotes WHERE order_id = ?').get(o3.id).n === 1, draft.data);
   const dump = w.order('d', { extra: { service: 'DUMPED' } }); await dump.measure(); await sent(w, dump.id);
   eq('a dumped delivery records DUMP (no dump pricing exists)', w.raw.prepare('SELECT service_mode AS m, quoted_fee_cents AS f FROM delivery_fee_quotes WHERE order_id = ?').get(dump.id), { m: 'DUMP', f: 3000 });
@@ -120,8 +120,8 @@ console.log('\n== an order edited after it was measured follows its new number o
 console.log('\n== the text itself ==');
 {
   const t = feeQuoteText({ feeCents: 3000, totalCents: 32500, customerName: 'Colin', actor: 'OPERATOR' });
-  eq('first-name greeting, signed by Lyle, the fee and the total', t,
-    'Hi Colin, this is Bray with High School Firewood. Your address is more than a 45-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $30 long-distance delivery fee, and your total would be $325. Does that work for you? Just reply YES and we will get you on the schedule.');
+  eq('first-name greeting, signed, the fee and nothing else (fee only, owner 11/10)', t,
+    'Hi Colin, this is Bray with High School Firewood. Your address is more than a 45-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so there is a $30 long-distance delivery fee. Does that work for you?');
   ok('  no em dash', !/—/.test(t));
   ok('  no recorded title, an obvious first name: Mr. + the surname (owner 2026-10-12)', /^Hi Mr\. Fixture, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'colin fixture', actor: 'BRAY' })));
   ok('  no recorded title, an ambiguous first name: the first name, never a guessed Mr./Ms.', /^Hi Casey, this is Bray/.test(feeQuoteText({ feeCents: 3000, customerName: 'casey fixture', actor: 'BRAY' })));

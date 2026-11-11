@@ -114,21 +114,15 @@ console.log('\n== A. the confirmation: one version, thanks at both ends, the pac
   const far = w.order('Silas McFarrow', { items: [{ package: 'JUNIOR', quantity: 1 }, { package: 'SOPHOMORE', quantity: 1 }] });
   await w.measure(far, 51);
   const c = await w.ack(far);
-  /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's shape, in paragraphs. It asks only about the fee: no
-     earliest/latest question (Lyle's template has none; the window comes in the day-before text). */
-  eq('a far order with no promised time: First the thanks and the day, Second the fee (with YES), the day-before line, cash, the final thanks', c.suggested_text,
-    'Hi Mr. McFarrow, this is Bray with High School Firewood. First, I want to thank you so much for your order of a Junior and a Sophomore! ' + DAY_LINE() + '\n\n' +
-    'Second, your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so delivery to you has a $35 long-distance delivery fee, and your total would be $330. ' +
-    'Does that work for you? Just reply YES and we will get you on the schedule.\n\n' +
-    'We\'ll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of.\n\n' +
-    'We prefer cash, paid to your driver once it\'s delivered.\n\nThanks again for choosing High School Firewood!');
-  /* walkthrough 2026-10-22, finding 14: the fee version used to drop the day-before line; the owner wants it in every one. */
-  ok('  the fee confirmation keeps the day-before line, once', (c.suggested_text.match(/We'll text you the day before/g) || []).length === 1, c.suggested_text);
-  ok('  and names the delivery day, never a time window', c.suggested_text.includes(DAY_LINE()) && !/between \d/.test(c.suggested_text));
+  /* OWNER 11/10: the first text to a far order is the FEE ONLY: the thanks, then the drive, the fee and one question.
+     The plain confirmation (the day, the day-before line, the time question) follows their YES. */
+  eq('a far order: fee only (the thanks, then the fee); no day, no total, no reply-YES, no day-before line, no cash, no second thanks', c.suggested_text,
+    'Hi Mr. McFarrow, this is Bray with High School Firewood. Thank you so much for your order of a Junior and a Sophomore!\n\n' +
+    'Your address is about a 51-minute drive from where we store your firewood in Ball Ground. Delivery is free within 45 minutes, so there is a $35 long-distance delivery fee. Does that work for you?');
   const farTimed = w.order('Silas McFarrow', { extra: { time_commitment: '9:00 AM-11:00 AM' } });
   await w.measure(farTimed, 51);
   const d = await w.ack(farTimed);
-  ok('  a far order with a promised time: no ask, and still thanks at the end', !/earliest and latest/.test(d.suggested_text) && d.suggested_text.endsWith(ACK_THANKS_END), d.suggested_text);
+  ok('  a far order with a promised time: the same fee-only text, no time question', !/earliest and latest/.test(d.suggested_text) && d.suggested_text.endsWith('Does that work for you?'), d.suggested_text);
 
   const unmapped = w.order('Ada Lovelace', {});
   await w.measure(unmapped, null);
@@ -364,7 +358,7 @@ console.log('\n== C2. the follow-up rules (the numbers) ==');
   {
     const gotOrder = await w.call({ onRequestGet: orderApi.onRequestGet }, 'GET', '/api/operator/orders/' + far1, null, LYLE_T, { orderId: far1 });
     const kinds = ((gotOrder.data || {}).sent_texts || []).map((t) => t.type);
-    eq('the order sheet\u2019s "Texts already sent" has the fee confirmation and both follow-ups', kinds.slice().sort(), ['ACK_SENT', 'WAIT_NUDGE_FEE_SENT', 'WAIT_NUDGE_FEE_SENT']);
+    eq('the order sheet\u2019s "Texts already sent" has the fee text and both follow-ups', kinds.slice().sort(), ['FEE_TEXT_SENT', 'WAIT_NUDGE_FEE_SENT', 'WAIT_NUDGE_FEE_SENT']);
     const rowNow = await w.rowOf(far1, Date.now() + 500 * HOUR);
     ok('the waiting box row carries no sent words at all: it is a status, never the text (what, when, follow-up state)',
       !/Thank|Hi Mr|[Yy]our address is|Just reply/.test(JSON.stringify({ ...rowNow, follow_up: { ...rowNow.follow_up, draft: null } })), rowNow);

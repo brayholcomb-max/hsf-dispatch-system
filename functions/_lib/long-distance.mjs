@@ -235,12 +235,11 @@ export function feeSaid(c) {
    the sentence says how long the drive from there really is. A customer never reads "barn".
 
      Your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free within
-     45 minutes, so delivery to you has a $20 long-distance delivery fee, and your total would be $315. Does that work
-     for you? Just reply YES and we will get you on the schedule.
+     45 minutes, so there is a $20 long-distance delivery fee. Does that work for you?
 
-   The fee sheet's own text and the order confirmation that carries a fee (acknowledgment.mjs, "Second, your address
-   ...") both say it, word for word, so the two can never differ. `totalCents` is null when the wood has no price yet,
-   and then no total is said. `minutes` is the measured one-way road minutes (order_distance_quotes.road_minutes). */
+   (FEE ONLY since OWNER 11/10: no total and no "Just reply YES" any more.) The fee sheet's own text and the order
+   confirmation that carries a fee (acknowledgment.mjs) both say it, word for word, so the two can never differ.
+   `minutes` is the measured one-way road minutes (order_distance_quotes.road_minutes). */
 export const STORAGE_TOWN = 'Ball Ground';
 
 /* THE DRIVE IN PLAIN WORDS, from the measured one-way road minutes.
@@ -265,23 +264,30 @@ export function driveWords(minutes) {
   return 'about a ' + h + ' hour and ' + r + ' minute drive';
 }
 
+/* FEE ONLY (OWNER 11/10): the fee text says the drive, the free area, the fee and one question, and nothing else: no
+   total, no "Just reply YES", no day. `totalCents` is still accepted from older callers and never said.
+
+     Your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free within
+     45 minutes, so there is a $20 long-distance delivery fee. Does that work for you? */
 export function feeQuoteSentence({ feeCents, totalCents = null, minutes = null }) {
   if (feeCents === null || feeCents === undefined || !Number.isFinite(Number(feeCents))) return null;
-  const totalPart = totalCents === null || totalCents === undefined
-    ? '' : ', and your total would be ' + feeSaid(totalCents);
+  void totalCents;
   /* A fee is only offered on a measured drive; a caller that passed no minutes still says where the wood is and that
      the drive is past the free area. */
   const drive = driveWords(minutes) || 'more than a ' + FREE_MINUTES + '-minute drive';
   return 'Your address is ' + drive + ' from where we store your firewood in ' + STORAGE_TOWN + '. ' +
-    'Delivery is free within ' + FREE_MINUTES + ' minutes, so delivery to you has a ' + feeSaid(feeCents) +
-    ' long-distance delivery fee' + totalPart + '. Does that work for you? Just reply YES and we will get you on the schedule.';
+    'Delivery is free within ' + FREE_MINUTES + ' minutes, so there is a ' + feeSaid(feeCents) +
+    ' long-distance delivery fee. Does that work for you?';
 }
 /* The sentence as it appears inside any text (for the copy check and for "did the sent text carry the fee"). It may start
    lower case ("Second, your address ..." in the confirmation). The older wordings still match, so a text saved or sent
    in them reads as the owner's own sentence: "Because your address is more than a 45-minute drive from us, ..." (to
    11/3) and the short 11/3 storage question ("Our firewood storage is in Ball Ground, which is ..."). */
 export const FEE_SENTENCE_RE = new RegExp(
+  /* FEE ONLY, 11/10 (feeQuoteSentence above). */
   '(?:[Yy]our address is [^.!?]*? drive from where we store your firewood in ' + STORAGE_TOWN + '\\. ' +
+    'Delivery is free within \\d+ minutes, so there is a \\$[\\d,]+(?:\\.\\d{2})? long-distance delivery fee\\. Does that work for you\\?' +
+  '|[Yy]our address is [^.!?]*? drive from where we store your firewood in ' + STORAGE_TOWN + '\\. ' +
     'Delivery is free within \\d+ minutes, so delivery to you has a [^?]*\\? Just reply YES and we will get you on the schedule\\.' +
   '|[Bb]ecause your address is more than a \\d+-minute drive from (?:us|our barn), [^?]*\\? Just reply YES and we will get you on the schedule\\.' +
   '|Our firewood storage is in ' + STORAGE_TOWN + ', which is [^.!?]*? from your home\\. Delivery is free within \\d+ minutes, ' +

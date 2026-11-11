@@ -19,7 +19,7 @@ import { hasNoPackage, NO_PACKAGE_WORDS } from './no-package.mjs';
 import { feeQuoteSentence, FEE_SENTENCE_RE } from './long-distance.mjs';
 
 import { withAckContext, ackFeeSummary } from './ack-context.mjs';
-import { withCashLine, CASH_LINE } from './zelle.mjs';
+import { withCashLine } from './zelle.mjs';
 
 /* MR. + LAST NAME (owner rule 2026-09-25). Never the first name. The variants are only built
    when this is known; `acknowledgmentVariants` returns none otherwise, and the card says
@@ -40,8 +40,8 @@ export const ackCanBeDrafted = (o) => customerSalutation(o && o.customer_name, {
    It names the PACKAGE only ("a Junior", "a Junior and a Sophomore"), never how it is loaded: no "stacked", "unstacked" or
    "dumped". It never says "a closer time". Two things can sit between the thanks:
 
-     A FEE (a far order): LYLE'S OWN SHAPE (fee-text-1, OWNER/LYLE 2026-11-03), in paragraphs: see feeConfirmation below.
-       It is the one text a far order gets; after their YES nothing else is owed until the day-before text.
+     A FEE (a far order): the fee and only the fee (OWNER 11/10), see feeConfirmation below. The plain confirmation
+       follows once they accept it.
      NO PROMISED TIME: "What's the earliest and latest time that works for you?" before the final thanks. A question promises
        nothing; the answer is what the owner records as a time window (and the WAITING box tracks it until then).
      AN UNMEASURABLE ADDRESS: "Can you confirm the full delivery address, including the city?" instead of the fee, and nothing
@@ -87,38 +87,25 @@ export const ackDeliveryDate = (o) => String((o && (o.planned_date || o.requeste
    `middle` is the fee sentence (a far order) or the address question (cannot be measured), else nothing. THE DAY-BEFORE LINE
    STAYS IN EVERY VERSION (walkthrough finding 14: the fee and address versions dropped it): the customer always hears when
    the next text comes. */
-/* THE CONFIRMATION THAT CARRIES A FEE: ONE TEXT, LYLE'S OWN WORDS (fee-text-1, OWNER/LYLE 2026-11-03). Lyle sends every
-   customer text and wanted the fee and the confirmation in ONE text, not a fee question first and a confirmation after the
-   yes. Paragraphs with a blank line between them (texts paste clean):
+/* THE FIRST TEXT TO A FAR ORDER IS THE FEE, AND ONLY THE FEE (OWNER 11/10; it replaced fee-text-1's one long text with
+   the day, the total, "Just reply YES", the day-before line, the cash line and a second thanks). Two paragraphs:
 
-     Hi Mr. Brown, this is <sender> with High School Firewood. First, I want to thank you so much for your order of a Junior!
-     Your delivery is on Saturday, November 7.
+     Hi Mr. Brown, this is <sender> with High School Firewood. Thank you so much for your order of a Junior!
 
-     Second, your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free
-     within 45 minutes, so delivery to you has a $20 long-distance delivery fee, and your total would be $315. Does that
-     work for you? Just reply YES and we will get you on the schedule.
+     Your address is about a 46-minute drive from where we store your firewood in Ball Ground. Delivery is free within
+     45 minutes, so there is a $20 long-distance delivery fee. Does that work for you?
 
-     We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time
-     when he leaves the day of.
-
-     We prefer cash, paid to your driver once it's delivered.
-
-     Thanks again for choosing High School Firewood!
-
-   The fee sentence is long-distance.mjs feeQuoteSentence, the fee sheet's own, so the two can never differ; it says the
-   measured drive in plain words (driveWords: "about a 46-minute drive", "about an hour's drive", "about a 1 hour and 20
-   minute drive"). An order with no day drops the day sentence and asks the day instead, as the plain
-   confirmation does. It has no earliest/latest question (Lyle's template asks only about the fee; the arrival window
-   comes in the day-before text). */
-export const ACK_FEE_THANKS_START = (ctx) => 'First, I want to thank you so much for your order' + (ctx && ctx.package_words ? ' of ' + ctx.package_words : '') + '!';
-const lowerFirst = (t) => t ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+   The fee sentence is long-distance.mjs feeQuoteSentence, the fee sheet's own, so the two can never differ. Sending it
+   records the FEE as texted (fee-quote-record.mjs recordAckAndFee), not the confirmation: the order is then the fee
+   flow's (ack-context HOLD, FEE_ALREADY_TEXTED) until the customer answers, and once the fee is ACCEPTED (or waived)
+   the plain confirmation below is offered on Customer messages, as it already was after a fee sheet text. */
+/* Kept for older callers and tests; the fee text now opens with the plain thanks (ACK_THANKS_START). */
+export const ACK_FEE_THANKS_START = (ctx) => ACK_THANKS_START(ctx);
 function feeConfirmation(o, actor, ctx) {
-  const day = hasNoDay(o) ? null : ackDayWords(ackDeliveryDate(o));
-  const sentence = feeQuoteSentence({ feeCents: ctx.fee_cents, totalCents: ctx.total_cents, minutes: ctx.minutes });
-  const opening = [hi(o) + senderPhrase(actor),
-    ACK_FEE_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null }),
-    day ? ACK_DAY(day) : null, hasNoDay(o) ? ACK_ASK_DAY : null].filter(Boolean).join(' ');
-  return withoutEmDash([opening, 'Second, ' + lowerFirst(sentence), ACK_PROMISE, CASH_LINE, ACK_THANKS_END].join('\n\n'));
+  const sentence = feeQuoteSentence({ feeCents: ctx.fee_cents, minutes: ctx.minutes });
+  const opening = hi(o) + senderPhrase(actor) + ' ' +
+    ACK_THANKS_START({ package_words: (ctx && ctx.package_words) || o.ack_package_words || null });
+  return withoutEmDash([opening, sentence].join('\n\n'));
 }
 
 function confirmation(o, actor, ctx, middle) {

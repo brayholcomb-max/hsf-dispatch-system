@@ -141,11 +141,11 @@ try {
     const dayLine = ('Your delivery is on ' + ackDayWords(DAY) + '.').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     /* fee-text-1 (OWNER/LYLE 2026-11-03): ONE text in Lyle's shape, in paragraphs; it asks only about the fee (no
        earliest/latest question). cash-first-1: we prefer cash, on its own line before the final thanks. */
-    ok('  thanks at the start and the end; the package named (not DUMPED); the day; the fee sentence; the day-before line; cash',
-      new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. First, I want to thank you so much for your order of a Junior! " + dayLine +
-        "\n\nSecond, your address is about a 51-minute drive from where we store your firewood in Ball Ground\\. Delivery is free within 45 minutes, so delivery to you has a \\$20 long-distance delivery fee, and your total would be \\$\\d+(\\.\\d\\d)?\\. Does that work for you\\? Just reply YES and we will get you on the schedule\\.\n\n" +
-        "We'll text you the day before with your driver and arrival window, and your driver will text you an exact arrival time when he leaves the day of\\.\n\n" +
-        "We prefer cash, paid to your driver once it's delivered\\.\n\nThanks again for choosing High School Firewood!$").test(t || ''), t);
+    /* OWNER 11/10: the first text to a far order is the fee only (the thanks, then the drive, the fee, one question). */
+    void dayLine;
+    ok('  fee only: the thanks with the package named (not DUMPED), then the fee sentence; no day, total, day-before line or cash',
+      new RegExp("^Hi Cornelius, this is (Lyle with )?High School Firewood\\. Thank you so much for your order of a Junior!" +
+        "\n\nYour address is about a 51-minute drive from where we store your firewood in Ball Ground\\. Delivery is free within 45 minutes, so there is a \\$20 long-distance delivery fee\\. Does that work for you\\?$").test(t || ''), t);
     ok('  never "stacked", "unstacked", "dumped" or "a closer time"', !/stack|dump|closer time/i.test(t || ''), t);
     await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'ack'); b.setAttribute('data-id', ${JSON.stringify(FAR.id)}); document.getElementById('main').appendChild(b); b.click(); return 1; })()`);
     const sheet = await waitFor(async () => js(`document.getElementById('msgSheet') && document.getElementById('msgText') ? document.getElementById('msgText').value : null`), 40);

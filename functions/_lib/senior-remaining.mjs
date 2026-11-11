@@ -30,7 +30,10 @@
  * the newest is owed (it says what is left now). A delivery that is undone (no longer COMPLETED), or a Senior that is
  * cancelled, owes nothing.
  *
- * HSF SENDS NOTHING by itself: these are drafts on Customer messages (and one Lyle card on TODAY). */
+ * HSF SENDS NOTHING by itself: these were drafts on Customer messages (and one Lyle card on TODAY).
+ *
+ * OFF SINCE 11/9 (owner: "we don't need to text the senior people and let them know about how much is left"): see
+ * SENIOR_REMAINING_TEXT_ON below. Nothing drafts, queues, counts or offers this text. */
 import Pricing from '../../pricing.js';
 import { businessDate, businessHHMM, businessInstant, addDays } from './business-date.mjs';
 import { SEND_FROM, SEND_UNTIL } from './quiet-hours.mjs';
@@ -115,10 +118,24 @@ const instantOf = (ev) => {
   return Number.isFinite(b) ? b : null;
 };
 
-/* Every Senior delivery that owes (or will owe) the text, newest delivery of each Senior only. Each row:
+/* THE TEXT IS OFF (location-status-1, OWNER 11/9: "we don't need to text the senior people and let them know about how
+   much is left"). Every place that drafts, queues, counts or sends it (Customer messages through message-queue.mjs,
+   TODAY's SENIOR_REMAINING_TEXT card, messages?type=SENIOR_REMAINING, SEND WITH QUO, which only sends a queued row)
+   reads seniorRemainingTexts, and while this is false it answers nothing. The Senior's own bookkeeping is untouched:
+   senior-loads.mjs (what is delivered and left, TODAY's SENIOR_LOADS_LEFT card, SET UP / SCHEDULE NEXT) never read this
+   file. A SENIOR_REMAINING_SENT already recorded stays history. Turning it back on is this one constant, with the
+   owner's say-so. */
+export const SENIOR_REMAINING_TEXT_ON = false;
+
+/* What the text WOULD owe, for the record and the suites: the same rule, never handed to anything that drafts or sends.
+   Every Senior delivery that owes (or will owe) the text, newest delivery of each Senior only. Each row:
    { senior_order_id, order_id, ordinal, first, delivered_at, due_at, due_now, remaining_je, greeting, phone, draft,
      blocked_reason, customer_name, title }. `now` is a ms clock (tests pin it). */
-export async function seniorRemainingTexts(db, { now = Date.now(), includeLater = false, seniors: known = null } = {}) {
+export async function seniorRemainingTexts(db, opts = {}) {
+  if (!SENIOR_REMAINING_TEXT_ON) return [];
+  return seniorRemainingWouldOwe(db, opts);
+}
+export async function seniorRemainingWouldOwe(db, { now = Date.now(), includeLater = false, seniors: known = null } = {}) {
   /* `seniors`: liveSeniors' answer when the caller already has it (TODAY reads it for its Senior card): no second read. */
   const seniors = known || await liveSeniors(db).catch(() => []);
   const candidates = seniors.filter((f) => f.loads.some((l) => l.state === 'DELIVERED'));
