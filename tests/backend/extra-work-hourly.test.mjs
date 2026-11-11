@@ -297,7 +297,7 @@ console.log('\n== 8. migration, export, labels, CSS ==');
   ok('0116 is additive (no DROP, no UPDATE)', !/\bDROP\s|\bUPDATE\s/i.test(mig) && /CREATE TABLE IF NOT EXISTS order_extra_work/.test(mig) && /ALTER TABLE orders ADD COLUMN extra_work_cents INTEGER/.test(mig));
   ok('the export registers order_extra_work', /order_extra_work: 'SELECT \* FROM order_extra_work/.test(readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('Operator 5.0H.175.0, driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.175\.0'/.test(op));
+  ok('Operator 5.0H.176.0, driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.176\.0'/.test(op));
   ok('Driver 4.40.0 / hsf-driver-v117', /Driver build 4\.40\.0 \/ hsf-driver-v117/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
     /HSF_CACHE = 'hsf-driver-v117'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
     /APP_BUILD = 'Driver build 4\.40\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')));

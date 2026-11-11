@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.175.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.176.0';
 
   var state = {
     screen: 'today',
@@ -242,6 +242,95 @@
     });
   }
 
+  /* NO SIGNAL IS NOT "LOADING…" FOREVER (operator-offline-1, Lyle on an airplane 2026-11-11: TODAY said "Loading…" and
+     never anything else). A read through readKept() waits OFFLINE_WAIT_MS for HSF; past that, or on a failed read, the
+     screen gets the last good answer THIS phone loaded for THIS person (localStorage, one entry per screen read) and a
+     line saying when it was loaded. With nothing kept, the caller's catch says there is no connection and offers a retry.
+     The request is not abandoned: an answer that arrives late is kept and handed to onLate, so a slow connection still
+     ends on fresh data. Only reads are kept; nothing is ever written from a kept copy (writes stay blocked offline). A
+     401/403 is never answered from the copy: a signed-out phone sees nothing. Sign-out forgets every copy. */
+  var OFFLINE_KEY = 'hsfOperatorOffline_v1';
+  var OFFLINE_WAIT_MS = 8000;
+  var staleReads = {};   // name -> { at, offline } while a screen shows a kept copy
+  function offlineKeyOf(name) { return OFFLINE_KEY + ':' + String(state.identity || 'OPERATOR') + ':' + name; }
+  function offlineSave(name, data) {
+    try { localStorage.setItem(offlineKeyOf(name), JSON.stringify({ at: Date.now(), data: data })); }
+    catch (e) { /* storage full or refused: this read is simply not kept */ }
+  }
+  function offlineLoad(name) {
+    try {
+      var v = JSON.parse(localStorage.getItem(offlineKeyOf(name)) || 'null');
+      return v && v.data && typeof v.at === 'number' ? v : null;
+    } catch (e) { return null; }
+  }
+  function offlineForget() {
+    try {
+      for (var i = localStorage.length - 1; i >= 0; i--) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf(OFFLINE_KEY + ':') === 0) localStorage.removeItem(k);
+      }
+    } catch (e) { /* nothing kept to forget */ }
+    staleReads = {};
+  }
+  function readKept(name, path, onLate) {
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var fallback = function (err) {
+        var kept = name ? offlineLoad(name) : null;
+        if (!kept) { reject(err); return; }
+        staleReads[name] = { at: kept.at, offline: !!(err && (err.timeout || !err.status)) };
+        resolve(kept.data);
+      };
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        var e = new Error('No answer from HSF. The connection may be down.');
+        e.timeout = true;
+        fallback(e);
+      }, OFFLINE_WAIT_MS);
+      api(path).then(function (d) {
+        clearTimeout(timer);
+        if (name) { offlineSave(name, d); delete staleReads[name]; }
+        if (!settled) { settled = true; resolve(d); return; }
+        if (typeof onLate === 'function') { try { onLate(d); } catch (e) { /* the next read paints */ } }
+      }, function (err) {
+        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        if (err && (err.status === 401 || err.status === 403)) { reject(err); return; }
+        fallback(err);
+      });
+    });
+  }
+  /* A failure with no HTTP status never reached HSF: the phone has no connection (or it timed out). */
+  function noSignal(err) { return !err || !!err.timeout || !err.status; }
+  /* "3:52 PM", or "Tue, Nov 10 at 3:52 PM" when it was not loaded today. */
+  function keptWhenWords(at) {
+    var dt = new Date(at), now = new Date();
+    var t = clock12(dt.getHours() + ':' + ('0' + dt.getMinutes()).slice(-2));
+    if (dt.toDateString() === now.toDateString()) return t;
+    var day = '';
+    try { day = dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); } catch (e) { day = dt.toDateString(); }
+    return day + ' at ' + t;
+  }
+  /* The one line over a screen drawn from a kept copy, with a way to ask again. */
+  function keptLineHtml(name, what) {
+    var s = staleReads[name];
+    if (!s) return '';
+    return '<section class="card offline-line" data-offline-line="' + esc(name) + '">' +
+      '<p class="note-inline"><strong>' + (s.offline ? 'Offline.' : 'HSF did not answer.') + ' Showing ' + esc(what) +
+        ' as loaded at ' + esc(keptWhenWords(s.at)) + '.</strong> Tap TRY AGAIN when you have signal.</p>' +
+      '<button type="button" class="btn btn--quiet btn--sm" data-act="offline-retry">TRY AGAIN</button></section>';
+  }
+  /* Nothing kept and nothing reached: say so, with the retry, instead of "Loading…". */
+  function noConnectionHtml(err, what) {
+    return '<section class="card offline-none" data-offline-none="1">' +
+      (noSignal(err)
+        ? '<h2>No connection.</h2><p class="sub">Reconnect to load ' + esc(what) + '.</p>'
+        : '<h2>Could not load ' + esc(what) + '.</h2><p class="err">' + esc(err && err.message || 'HSF did not answer.') + '</p>') +
+      '<button type="button" class="btn btn--primary" data-act="offline-retry">RETRY</button></section>';
+  }
+
   /* ONE SAFE MUTATION (5.0H.81B).
    *
    * On 12 September the Operator tapped SUGGEST ASSIGNMENTS three times before
@@ -361,7 +450,8 @@
     try { return JSON.parse(localStorage.getItem(DEVICE_KEY) || 'null'); } catch (e) { return null; }
   }
   function saveDevice(d) { localStorage.setItem(DEVICE_KEY, JSON.stringify(d)); }
-  function forgetDevice() { localStorage.removeItem(DEVICE_KEY); }
+  /* A phone that forgets who it is forgets every kept screen too (operator-offline-1). */
+  function forgetDevice() { localStorage.removeItem(DEVICE_KEY); offlineForget(); }
 
   /* THE NOT-SIGNED-IN STATE, SET IN ONE PLACE (5.0H.11, Gate 6). Since 5.0H.134 it is only ever
      on while the sign-in (enrolment) screen is up; there is no PIN lock.
@@ -862,7 +952,13 @@
   function openDirect(device) {
     state.token = device.token;
     state.identity = device.identity;
+    /* A CONNECTION THAT HANGS IS NOT A SIGN-IN SCREEN FOREVER (operator-offline-1): past OFFLINE_WAIT_MS the app opens
+       anyway, and each screen says what it cannot reach. A 401 that arrives later still signs the phone out. */
+    var shown = false;
+    var show = function () { if (!shown) { shown = true; showApp(); } };
+    var slow = setTimeout(show, OFFLINE_WAIT_MS);
     return api('/operator/enroll').then(function (d) {
+      clearTimeout(slow);
       if (d && d.this_device_id && !device.deviceId) {
         var known = loadDevice();
         if (known && known.token === device.token) {
@@ -870,8 +966,9 @@
           try { saveDevice(known); } catch (e) { /* storage refused: sign-out falls back to forgetting */ }
         }
       }
-      showApp();
+      show();
     }).catch(function (err) {
+      clearTimeout(slow);
       if (err && err.status === 401) {
         forgetDevice();
         state.token = '';
@@ -879,7 +976,7 @@
         return;
       }
       /* No signal is not a sign-out: open the app and let each screen say what it cannot reach. */
-      showApp();
+      show();
     });
   }
 
@@ -2913,11 +3010,12 @@
     return !from || from >= HSFBusinessDate.addDays(HSFBusinessDate.today(), -OWED_OTHER_BADGE_DAYS);
   }
   function loadTodayOwed() {
-    return api('/operator/still-owed').then(function (d) {
+    var took = function (d) {
       state.owedToday = d;
       if (state.screen === 'today') applyTodayPage();
       return d;
-    }).catch(function () { return state.owedToday || null; });
+    };
+    return readKept('today-owed', '/operator/still-owed', took).then(took).catch(function () { return state.owedToday || null; });
   }
   function openOwed(from) {
     state.owedFrom = from === 'money' ? 'money' : 'today';
@@ -3801,15 +3899,19 @@
     ensureNowTicker();
     var date = nowDay();
     if (!state.nowDriver) loadNowProblems(date, seq);
-    return api('/operator/where-trucks?date=' + encodeURIComponent(date)).then(function (d) {
+    /* NOT KEPT (operator-offline-1): where the trucks are is only worth showing live. Past the wait it says there is no
+       connection, with RETRY, instead of "Finding the trucks…" for ever; an answer that arrives late is still painted. */
+    var took = function (d) {
       if (seq !== nowSeq || state.screen !== 'now' || !el('nowList')) return;
       state.nowData = d;
       paintNow(d);
       paintNowProblems();
-    }).catch(function (err) {
+    };
+    return readKept(null, '/operator/where-trucks?date=' + encodeURIComponent(date), took).then(took).catch(function (err) {
       if (seq !== nowSeq) return;
       var box = el('nowList');
-      if (box) box.innerHTML = '<section class="card"><p class="err">Could not load the drivers: ' + esc(err.message) + '</p></section>';
+      if (box) box.innerHTML = noSignal(err) ? noConnectionHtml(err, 'the trucks')
+        : '<section class="card"><p class="err">Could not load the drivers: ' + esc(err.message) + '</p></section>';
     });
   }
   document.addEventListener('visibilitychange', function () {
@@ -4156,6 +4258,8 @@
         '<div class="dayhead-tools"><span class="sub sch-updated" id="schedUpdated"></span>' +
           '<button type="button" class="btn btn--quiet btn--sm" data-act="crew-week" id="crewWeekBtn">CREW TEXT</button></div>' +
       '</div>' +
+      /* operator-offline-1: the kept-copy line when HSF could not be reached. */
+      '<div id="schedOffline">' + keptLineHtml('schedule', 'the schedule') + '</div>' +
       /* THE WEEK AS A CALENDAR (schedule-calendar-1) above the day-by-day list, which keeps every detail it had. */
       '<div id="schedCal">' + (state.schedData ? schedCalHtml(state.schedData) : '') + '</div>' +
       '<h2 class="sch-listhead" id="schedListHead">Day by day</h2>' +
@@ -4178,20 +4282,23 @@
     schedLastAsk = Date.now();
     ensureSchedTicker();
     /* From this phone's business day (the server's default is the same day), so the schedule and its clock agree. */
-    return api('/operator/schedule?from=' + encodeURIComponent(HSFBusinessDate.today()) + '&days=7').then(function (d) {
+    /* Kept for no signal (operator-offline-1): the last schedule this phone loaded, with the time it was loaded. */
+    var took = function (d) {
       if (seq !== schedSeq || state.screen !== 'schedule' || !el('schedList')) return;
       state.schedData = d;
-      state.schedAt = Date.now();
+      state.schedAt = staleReads.schedule ? staleReads.schedule.at : Date.now();
+      if (el('schedOffline')) el('schedOffline').innerHTML = keptLineHtml('schedule', 'the schedule');
       paintSchedCal(d);
       el('schedList').innerHTML = schedDaysHtml(d);
       schedGoogleToday(d);
       paintSchedUpdated();
       document.body.setAttribute('data-hsf-schedule', String(state.schedAt));
-    }).catch(function (err) {
+    };
+    return readKept('schedule', '/operator/schedule?from=' + encodeURIComponent(HSFBusinessDate.today()) + '&days=7', took).then(took).catch(function (err) {
       if (seq !== schedSeq) return;
       var box = el('schedList');
       /* A failed refresh keeps what is on the screen; only an empty screen says why. */
-      if (box && !state.schedData) box.innerHTML = '<section class="card"><p class="err">Could not load the schedule: ' + esc(err.message) + '</p></section>';
+      if (box && !state.schedData) box.innerHTML = noConnectionHtml(err, 'the schedule');
       else if (el('schedUpdated')) el('schedUpdated').textContent = 'Not updated: no connection';
     });
   }
@@ -5711,17 +5818,19 @@
   function loadTodayFollowups() {
     /* The follow-up card is a path now; nothing paints the old card on TODAY (fuReload sees no host). */
     state.fuHost = null;
-    return api('/operator/messages?view=followups').then(function (d) {
+    /* Kept for no signal like TODAY itself (operator-offline-1), so a kept TODAY keeps its paths. */
+    var took = function (d) {
       state.fuCard = d; state.fuLoaded = true;
       runForget('follow', fuRunRows().map(function (x) { return x.key; }), 'key');
       if (state.screen === 'today') applyTodayPage();
       return d;
-    }).catch(function () { state.fuLoaded = true; if (state.screen === 'today') applyTodayPage(); return state.fuCard; });
+    };
+    return readKept('today-followups', '/operator/messages?view=followups', took).then(took).catch(function () { state.fuLoaded = true; if (state.screen === 'today') applyTodayPage(); return state.fuCard; });
   }
   /* THE REFERRAL LEADS STILL TO TEXT (referral-followup-1), as run items: the friend's name and number, who sent them,
      and the first text signed by whoever is using this phone. */
   function loadTodayLeads() {
-    return api('/operator/referral-leads').then(function (d) {
+    var took = function (d) {
       state.leadRows = (d.leads || []).map(function (l) {
         return { key: l.id, lead_id: l.id, order_id: l.referred_by_order_id, customer_name: l.name, phone: l.phone,
           referred_by: l.referred_by, suggested_text: l.draft, added_at: l.added_at };
@@ -5729,18 +5838,20 @@
       runForget('lead', state.leadRows.map(function (x) { return x.lead_id; }), 'lead_id');
       if (state.screen === 'today') applyTodayPage();
       return state.leadRows;
-    }).catch(function () { if (state.screen === 'today') applyTodayPage(); return state.leadRows || []; });
+    };
+    return readKept('today-leads', '/operator/referral-leads', took).then(took).catch(function () { if (state.screen === 'today') applyTodayPage(); return state.leadRows || []; });
   }
   /* THE REORDER TEXTS (reorder-easy-1): today's batch of last season's customers Lyle can text now, then the rest of the
      season's list behind KEEP GOING. One read; the server leaves out anyone who ordered this season. */
   function loadTodayReorders() {
-    return api('/operator/messages?view=reorder-texts').then(function (d) {
+    var took = function (d) {
       state.rrRun = d;
       state.rrRows = (d && d.items) || [];
       runForget('reorder', state.rrRows.concat((d && d.rest) || []).map(function (x) { return x.key; }), 'key');
       if (state.screen === 'today') applyTodayPage();
       return state.rrRows;
-    }).catch(function () { if (state.screen === 'today') applyTodayPage(); return state.rrRows || []; });
+    };
+    return readKept('today-reorders', '/operator/messages?view=reorder-texts', took).then(took).catch(function () { if (state.screen === 'today') applyTodayPage(); return state.rrRows || []; });
   }
   /* A customer handled on this phone leaves both lists at once (the server says the same on the next read). */
   function rrDrop(it) {
@@ -5755,13 +5866,14 @@
     return ((state.rrRun && state.rrRun.rest) || []).filter(function (x) { return !seen[x.key]; });
   }
   function loadTodayAnswers() {
-    return api('/operator/messages-due').then(function (d) {
+    var took = function (d) {
       state.dueRows = (d.due || []).filter(function (x) { return x.due_status !== 'SENT'; });
       state.dueLoaded = true;
       runForget('answer', state.dueRows.filter(function (x) { return x.kind === 'ACKNOWLEDGMENT'; }).map(function (x) { return x.order_id; }), 'order_id');
       if (state.screen === 'today') applyTodayPage();
       return state.dueRows;
-    }).catch(function () { state.dueLoaded = true; if (state.screen === 'today') applyTodayPage(); return state.dueRows || []; });
+    };
+    return readKept('today-due', '/operator/messages-due', took).then(took).catch(function () { state.dueLoaded = true; if (state.screen === 'today') applyTodayPage(); return state.dueRows || []; });
   }
 
   /* A RUN FOLLOWS THE SERVER. Something sent, skipped or handled somewhere else (the other owner, the day-after sheet,
@@ -7164,10 +7276,8 @@
     var gen = writeGen;
     todayAskedGen = gen;
     if (!quiet) el('main').innerHTML =
-      (state.online ? '' :
-        '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
-        'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
-        'Changes are blocked until you are back on.</p></section>') +
+      /* OFFLINE (operator-offline-1): the kept-copy line, or the old one-line warning. Painted again when TODAY answers. */
+      '<div id="todayOffline">' + todayOfflineHtml() + '</div>' +
       /* TODAY IS A FEW PATHS, ONE AT A TIME (operator-redesign-1, owner 2026-10-18: "a few clear paths he clicks
        * into, each fast and smooth, one at a time / page by page"; Claude Design O1-O7).
        *
@@ -7229,7 +7339,11 @@
     /* TODAY FIRST (operator-parity-1, owner 2026-10-20 "the Operator is slow to load"): TODAY's own answer is asked
        alone, and the rest (the follow-up and orders-to-answer lists, the daily plan) only once it has been painted, so
        nothing else holds the database while Lyle waits for the screen. */
-    var todayP = api('/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : ''));
+    /* KEPT FOR NO SIGNAL (operator-offline-1): the last good TODAY on this phone stands in when HSF cannot be reached, and
+       an answer that arrives after the wait is painted when it comes. */
+    var todayP = readKept(state.todayViewAll ? 'today-all' : 'today',
+      '/operator/today?date=' + today + (state.todayViewAll ? '&view=all' : ''),
+      function (d) { paintTodayAnswer(d); });
     var afterToday = function () { setTimeout(function () {
       if (state.screen !== 'today') return;
       paintDailyPlan('dailyPlanBody');
@@ -7241,10 +7355,11 @@
       loadTodayLiveAdd();
     }, 0); };
     todayP.then(afterToday, afterToday);
-    todayP.then(function (d) {
+    var paintTodayAnswer = function (d) {
       if (seq !== todaySeq || state.screen !== 'today' || !el('cycleBody')) return;
       todayLoadedGen = Math.max(todayLoadedGen, gen);
       state.todayData = d;
+      paintTodayOffline();
       /* FOLDED UNDER THE DAY CARD (OS1-C): the server tagged them; they are drawn inside the card,
          not in the list, and the badge already counts them once. */
       var dayCard = d.saturday && d.saturday.cycle;
@@ -7489,13 +7604,33 @@
          nothing. */
       var count = (d.action_count === undefined || d.action_count === null) ? 0 : d.action_count;
       if (badge) { if (count) { badge.textContent = count; badge.hidden = false; } else { badge.hidden = true; } }
-    }).catch(function (err) {
+    };
+    todayP.then(paintTodayAnswer).catch(function (err) {
       /* A quiet re-read that failed leaves the last answer standing, and says nothing over it; the
          next close or change asks again. */
       if (seq === todaySeq) todayAskedGen = todayLoadedGen;
       if (seq !== todaySeq || quiet || !el('needsBody')) return;
       el('needsBody').innerHTML = '<section class="card"><p class="err">' + esc(err.message) + '</p></section>';
+      /* NOTHING KEPT AND NOTHING REACHED (operator-offline-1): TODAY's own page says so, with RETRY. The error used to
+         go only to Other things, a hidden page, so TODAY said "Loading…" for ever. */
+      var blocks = el('todayBlocks');
+      if (blocks && !state.todayData) { blocks.innerHTML = noConnectionHtml(err, 'Today'); blocks._html = null; }
     });
+  }
+  /* The line over TODAY: a kept copy says when it was loaded; otherwise, with the phone offline, the old warning. */
+  function todayOfflineHtml() {
+    var name = state.todayViewAll ? 'today-all' : 'today';
+    if (staleReads[name]) return keptLineHtml(name, 'Today');
+    return state.online ? '' :
+      '<section class="card"><p class="note-inline"><strong>OFFLINE — WHAT YOU ARE ' +
+      'LOOKING AT MAY BE OUT OF DATE.</strong> This is the last thing that loaded. ' +
+      'Changes are blocked until you are back on.</p></section>';
+  }
+  function paintTodayOffline() {
+    var box = el('todayOffline');
+    if (!box) return;
+    var html = todayOfflineHtml();
+    if (box._html !== html) { box.innerHTML = html; box._html = html; }
   }
 
   /* A DRIVER LATE TO THE BARN (on-time-1, owner 2026-11-06). Who, how late, and the customers it now puts past (or close
@@ -8384,6 +8519,8 @@
           '<button type="button" class="btn btn--quiet btn--sm addbyhand" data-act="new-order" aria-label="Add an order by hand">' +
             '+ Add by hand</button>' +
         '</div>' +
+        /* operator-offline-1: the kept-copy line when HSF could not be reached (empty, and no height, otherwise). */
+        '<div id="ordersOffline"></div>' +
         '<div id="orderList"><p class="empty">Loading…</p></div>' +
       '</section>';
       /* ACTIVE ORDERS ONLY (owner bug 2026-10-06; customer-messaging-2 on 5.0H.106.1). The reorder
@@ -8484,7 +8621,10 @@
   }
 
   function loadOrders() {
-    return api('/operator/orders').then(function (data) {
+    /* Kept for no signal (operator-offline-1): the last list this phone loaded, with the time it was loaded. */
+    var took = function (data) {
+      var off = el('ordersOffline');
+      if (off) off.innerHTML = keptLineHtml('orders', 'the orders');
       state.orders = data.orders || [];
       state.ordersActiveCount = typeof data.active_count === 'number' ? data.active_count : null;
       /* WHAT HSF STILL OWES IN WOOD, ON THE ORDERS SCREEN (5.0H.73).
@@ -8492,9 +8632,10 @@
          recorded as a service recovery and rendered nowhere the owner looks. */
       state.recoveries = data.service_recovery || [];
       paintOrders();
-    }).catch(function (err) {
+    };
+    return readKept('orders', '/operator/orders', took).then(took).catch(function (err) {
       var box = el('orderList');
-      if (box) box.innerHTML = '<p class="err">' + esc(err.message) + '</p>';
+      if (box) box.innerHTML = noSignal(err) ? noConnectionHtml(err, 'the orders') : '<p class="err">' + esc(err.message) + '</p>';
     });
   }
 
@@ -14662,6 +14803,8 @@
   });
   var TAP_ALSO_OPENS = { 'repair-settle': 1, 'msg-open': 1, 'pair-driver': 1, 'roster-open': 1, 'dayafter-open': 1, 'dm-hours': 1,
     'go-labor-end': 1, 'preflight-retry': 1,
+    /* operator-offline-1: asking again for a screen that could not be reached is only looking. */
+    'offline-retry': 1,
     /* The day card's customer-texts button (Bray's since owner rule 2026-10-11) opens the review sheet of the day's texts and sends nothing,
        like msg-open: tapping the card is the way in. */
     'texts-open': 1 };
@@ -14744,6 +14887,8 @@
         .catch(function (e) { toast('Could not record that: ' + e.message); });
     }
     if (act === 'preflight-retry') { renderToday({ quiet: true }); return; }
+    /* TRY AGAIN / RETRY over a kept copy or "No connection." (operator-offline-1): the screen is drawn and asked again. */
+    if (act === 'offline-retry') { render(); return; }
     if (act === 'dayafter-open' || act.indexOf('da-') === 0) { if (dayAfterAction(act, t)) return; }
     if (act === 'messages-open') { openMessages(t.getAttribute('data-filter') || ''); return; }
 
