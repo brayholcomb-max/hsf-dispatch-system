@@ -236,7 +236,8 @@ try {
     }, 40);
     ok('I sent it records the fee as texted: the order now waits on their answer, at $20', !!rec && rec.fee_quote && rec.fee_quote.quoted_fee_cents === 2000, rec && rec.fee_quote);
     const ackSent = (await api('/api/operator/orders/' + FAR.id + '/acknowledge', { body: { preview: true } })).data;
-    ok('  and the order is confirmed (the confirmation is recorded as sent)', ackSent.already_acknowledged === true, ackSent && ackSent.already_acknowledged);
+    /* OWNER 11/10: the fee text is fee only, so it is not the confirmation; the plain one follows their yes. */
+    ok('  and it is NOT recorded as the confirmation (that follows their yes to the fee)', ackSent.already_acknowledged !== true, ackSent && ackSent.already_acknowledged);
     await wait(1500);
     await openTab('today');
     await wait(800);

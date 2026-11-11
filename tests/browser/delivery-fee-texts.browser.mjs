@@ -220,7 +220,7 @@ try {
     ok(tag + '   and not the local order', !!rowsText && rowsText.indexOf('Elbert') === -1, rowsText);
     await tap('#orderList .feerow', 'Text Quillan');
     const rs = await waitFor(async () => { const s = await sheetState(); return s.open && s.msg ? s : null; });
-    ok(tag + '   a row opens the same TEXT QUILLAN sheet as the TODAY card', !!rs && /^text quillan/i.test(rs.title) && rs.okLabel === 'I SENT IT' && /\$315\b/.test(rs.msg), rs && [rs.title, rs.okLabel]);
+    ok(tag + '   a row opens the same TEXT QUILLAN sheet as the TODAY card', !!rs && /^text quillan/i.test(rs.title) && rs.okLabel === 'I SENT IT' && /there is a \$20 long-distance delivery fee\./.test(rs.msg), rs && [rs.title, rs.okLabel, rs.msg]);
     await closeAnySheet();
 
     await tap('#feeChips .feechip', 'WAITING FOR AN ANSWER');
