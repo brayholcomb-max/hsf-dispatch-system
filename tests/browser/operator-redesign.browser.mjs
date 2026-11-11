@@ -308,7 +308,9 @@ try {
   ok('O6: All orders answered.', await waitFor(`document.querySelector('#todayRunPg .run[data-phase="done"]')`, 20000) && (await text('#todayRunPg .done-title')) === 'All orders answered.');
   ok('  Next: Follow-up texts (2) (the count is this week\u2019s, today-truth-1)', (await text('#todayRunPg .btn-main')) === 'Next: Follow-up texts (2)', await text('#todayRunPg .btn-main'));
   const yuri = (await call('/api/operator/comms?order_id=' + ACK[2])).data;
-  ok('  Yuri’s confirmation is recorded as SENT', (yuri.events || []).some((e) => e.type === 'ACK_SENT' && e.status === 'SENT'), yuri);
+  /* OWNER 11/10: Yuri's text was the FEE-ONLY text, so it is a FEE_TEXT_SENT row; her confirmation (ACK_SENT) waits for her yes. */
+  ok('  Yuri’s fee text is recorded as SENT (fee only, not yet the confirmation)', (yuri.events || []).some((e) => e.type === 'FEE_TEXT_SENT' && e.status === 'SENT' && /Does that work for you\?/.test(e.body_text || ''))
+    && !(yuri.events || []).some((e) => e.type === 'ACK_SENT' && e.status === 'SENT'), yuri);
   await shot('O6-done');
   await js(`localStorage.setItem('hsf_operator_texting', 'GOOGLE_VOICE'); 1`);
 
