@@ -32,19 +32,21 @@ export const DEFAULT_PACKAGES = {
 
 /* THE MEXICAN WOOD (wood-type-1, owner 2026-10-24). Counts only: a Mexican Junior is 160 bigger
    pieces (wood-160-1, owner 2026-11-01, standards rev 7; it was 180 under rev 6, 10/25, and 190 on
-   10/24 morning), the Sophomore 60 and the Freshman 20 (both unchanged by the 11/1 rule; 60 was a
-   third of 180, it is not a third of 160). The prices are the revision's own, for every wood
+   10/24 morning), the Sophomore 53 (a third of 160, owner 2026-11-06, production rev 8; it was 60 on
+   revs 6-7) and the Freshman 20. The prices are the revision's own, for every wood
    (pricing.js packagesForWood), unchanged. Stored per revision in standards_revisions.wood_counts_json
    (0111); a revision without it has one list for all wood. These defaults seed a FRESH database and
    the phone's sop-data.js WOOD_COUNT_DEFAULTS must equal them; production's numbers are its active
    revision (POST /api/operator/standards), not this constant. */
 export const DEFAULT_WOOD_COUNTS = {
-  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } }
+  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 53 }, JUNIOR: { count: 160 } }
 };
 export const WOOD_TYPES = Pricing.WOOD_TYPES;
 /* Never "Mexican" on any screen or text (pay-wood-1, owner 2026-10-25): the stored value stays MEXICAN, the words are these. */
 export const WOOD_LABELS = { NORMAL: 'Normal wood', MEXICAN: 'Secondary wood' };
 export const normalizeWoodType = Pricing.normalizeWoodType;
+/* No wood given = SECONDARY (price-calc-1, owner 2026-11-08 / 11-13). pricing.js holds the one value. */
+export const DEFAULT_WOOD_TYPE = Pricing.DEFAULT_WOOD_TYPE;
 
 const BP = 10000;
 
@@ -152,7 +154,7 @@ export function packagesFor(std, woodType) {
 }
 export function forWood(std, woodType) {
   if (!std || !std.woodCounts) return std;
-  const t = normalizeWoodType(woodType) || 'NORMAL';
+  const t = Pricing.woodOrDefault(woodType);
   if (t === 'NORMAL') return std;
   const packages = packagesFor(std, t);
   return packages === std.packages ? std : { ...std, packages, woodType: t };
@@ -305,8 +307,8 @@ export function deriveStandards(std) {
    math, and the driver's custom final-count edit — one implementation, so a
    changed count can never reprice one place and not another. */
 export function priceStop(std, { pkg, service, customPieces, amountOverrideCents, atDoorDump, woodType }) {
-  /* The stop's wood picks the counts (wood-type-1); a one-list revision ignores it. */
-  const wood = normalizeWoodType(woodType) || 'NORMAL';
+  /* The stop's wood picks the counts (wood-type-1); a one-list revision ignores it. No wood = secondary (price-calc-1). */
+  const wood = Pricing.woodOrDefault(woodType);
   const p = packagesFor(std, wood);
   const key = String(pkg || '').toUpperCase();
   let baseCents = null;
@@ -367,12 +369,12 @@ export function doorService(orderedService, payload) {
    wood; the phone sends what it said (`wood_type`) with the count, and prices the count with that
    wood's curve. The server prices the same count with the same wood. A payload without a wood (an
    older phone) is priced with the stop's own wood, which approval stamped from the order and the
-   day; a stop with no wood at all is NORMAL. */
+   day; a stop with no wood at all is SECONDARY (price-calc-1: it was NORMAL, against the owner's 11/8 rule). */
 export function doorWood(stopWood, payload) {
   const said = normalizeWoodType(payload && payload.wood_type);
   const stop = normalizeWoodType(stopWood);
-  const wood = said || stop || 'NORMAL';
-  return { wood, said_at_door: !!said, changed_at_door: !!said && wood !== (stop || 'NORMAL') };
+  const wood = said || stop || DEFAULT_WOOD_TYPE;
+  return { wood, said_at_door: !!said, changed_at_door: !!said && wood !== (stop || DEFAULT_WOOD_TYPE) };
 }
 
 /* A driver's final custom count, priced — the one call both the payment check

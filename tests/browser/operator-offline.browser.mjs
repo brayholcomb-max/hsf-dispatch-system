@@ -1,4 +1,4 @@
-/* TODAY WITH NO SIGNAL (operator-offline-1, Operator 5.0H.176.0; Lyle on an airplane 2026-11-11).
+/* TODAY WITH NO SIGNAL (operator-offline-1, Operator 5.0H.177.0; Lyle on an airplane 2026-11-11).
  *
  * Lyle's phone showed "Today / Loading…" for ever with no connection: TODAY's read had no time limit, and its failure was
  * painted only on Other things, a hidden page. Now a TODAY read that does not answer in 8 seconds (or fails) shows the
@@ -74,7 +74,7 @@ try {
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     return 'OPEN'; })()`);
   ok('the Operator opens', await waitFor(`!document.getElementById('tabs').hidden`, 40000));
-  ok('  and is Operator 5.0H.176.0', /OPERATOR_BUILD = 'Operator 5\.0H\.176\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('  and is Operator 5.0H.177.0', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
 
   console.log('\n== 1. with signal: TODAY loads and is kept ==');
   await click('.tab[data-screen="today"]');

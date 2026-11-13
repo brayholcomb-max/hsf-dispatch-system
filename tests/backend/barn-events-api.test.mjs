@@ -74,7 +74,8 @@ for (let i = 0; i < 4; i++) {
     customer_name: 'ZZ Count Cust ' + i + ' ' + stamp,
     phone: '(555) 082-' + i + stamp.slice(-3),
     address: (i + 1) + ' Count Way, Cumming', service: 'STACKED',
-    requested_date: DAY, items: [{ package: 'JUNIOR', quantity: 1 }] } });
+    /* price-calc-1: no wood is SECONDARY now (owner 11/8); these targets are normal-wood pieces, so the orders say NORMAL. */
+    requested_date: DAY, items: [{ package: 'JUNIOR', quantity: 1 }], wood_type: 'NORMAL' } });
   if (o.data && o.data.order_id) orderIds.push(o.data.order_id);
   await req('/api/operator/assign', { body: { order_id: o.data && o.data.order_id, driver_id: DRIVER, date: DAY } });
 }

@@ -82,7 +82,8 @@ try {
       customer_name: names[i], phone: '(555) 83' + (2 + i) + '-' + String(stamp).slice(-4),
       address: (i + 1) + ' Load Way, Cumming', service: 'STACKED', requested_date: date,
       source_timestamp: new Date().toISOString(),
-      items: [{ package: 'JUNIOR', quantity: 1 }] } });
+      /* price-calc-1: no wood is SECONDARY now (owner 11/8); these targets are normal-wood pieces, so the orders say NORMAL. */
+      items: [{ package: 'JUNIOR', quantity: 1 }], wood_type: 'NORMAL' } });
     if (r.data && r.data.order_id) orderIds.push(r.data.order_id);
     await api('/api/operator/assign', { body: { order_id: r.data.order_id, driver_id: driverId, date } });
   }

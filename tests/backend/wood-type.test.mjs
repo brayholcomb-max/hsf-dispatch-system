@@ -67,6 +67,8 @@ const STOPGAP = { FRESHMAN: { label: 'Freshman', count: 20, price: 39 }, SOPHOMO
    database seeds these (DEFAULT_WOOD_COUNTS). WC6 is rev 6 (180 / 60 / 20), which migration 0111 still writes as history. */
 const WC = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } } };
 const WC6 = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 180 } } };
+/* price-calc-1: the fresh database now seeds production's rev 8-9 counts (owner 11/6: Sophomore 53, a third of 160). */
+const WC8 = { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 53 }, JUNIOR: { count: 160 } } };
 
 console.log('\n== 1. pricing.js: one price list, two woods ==');
 {
@@ -137,11 +139,14 @@ const std0 = await getActiveStandards(db);
   eq('server: 160 Mexican stacked = $295', priceCountedCustom(std0, 'STACKED', { custom_pieces: 160, wood_type: 'MEXICAN' }).amount_due_cents, 29500);
   eq('server: 210 normal stacked = $295', priceCountedCustom(std0, 'STACKED', { custom_pieces: 210, wood_type: 'NORMAL' }).amount_due_cents, 29500);
   eq('server: 160 Mexican pre-selected dumped = $287.62', priceCountedCustom(std0, 'DUMPED', { custom_pieces: 160, wood_type: 'MEXICAN', service: 'DUMPED' }).amount_due_cents, 28762);
-  eq('server: 110 Mexican stacked = $202, 110 normal = $162.14', [priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'MEXICAN' }).amount_due_cents,
-    priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'NORMAL' }).amount_due_cents], [20200, 16214]);
+  /* price-calc-1: the seed's secondary Sophomore is 53 (rev 8), so 110 secondary = $109 + 57 x $186/107 = $208.08. */
+  eq('server: 110 Mexican stacked = $208.08, 110 normal = $162.14', [priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'MEXICAN' }).amount_due_cents,
+    priceCountedCustom(std0, 'STACKED', { custom_pieces: 110, wood_type: 'NORMAL' }).amount_due_cents], [20808, 16214]);
   eq('no wood said: the stop\'s wood (MEXICAN)', priceCountedCustom(std0, 'STACKED', { custom_pieces: 160 }, 'MEXICAN').amount_due_cents, 29500);
-  eq('no wood anywhere: NORMAL', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180 }, null).amount_due_cents,
-    Pricing.customTotalCents(180, NORMAL));
+  /* price-calc-1 (owner 2026-11-08 / 11-13): no wood anywhere is SECONDARY, never normal. */
+  eq('no wood anywhere: SECONDARY (price-calc-1)', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180 }, null).amount_due_cents,
+    Pricing.customTotalCents(180, Pricing.packagesForWood(NORMAL, WC8, 'MEXICAN')));
+  eq('  and it says so', priceCountedCustom(std0, 'STACKED', { custom_pieces: 180 }, null).final_wood_type, 'MEXICAN');
   const said = priceCountedCustom(std0, 'STACKED', { custom_pieces: 180, wood_type: 'NORMAL' }, 'MEXICAN');
   eq('the driver\'s word wins over the stop\'s: NORMAL, changed at the door', [said.final_wood_type, said.wood_changed_at_door], ['NORMAL', true]);
 }
@@ -158,7 +163,7 @@ console.log('\n== 3. junior-equivalents, pieces and the barn count ==');
   eq('a counted Mexican Junior is 160 pieces', piecesFor({ package: 'JUNIOR' }, mx), 160);
   eq('  its barn count target is 168 (160 x 1.05)', countTargetPieces(piecesFor({ package: 'JUNIOR' }, mx)), 168);
   eq('a normal Junior: 210 pieces, target 221', [piecesFor({ package: 'JUNIOR' }, std0), countTargetPieces(210)], [210, 221]);
-  eq('2 Mexican Sophomores + a Freshman = 140 pieces', piecesFor({ items: [{ package: 'SOPHOMORE', quantity: 2 }, { package: 'FRESHMAN', quantity: 1 }] }, mx), 140);
+  eq('2 Mexican Sophomores + a Freshman = 126 pieces (53 + 53 + 20)', piecesFor({ items: [{ package: 'SOPHOMORE', quantity: 2 }, { package: 'FRESHMAN', quantity: 1 }] }, mx), 126);
   ok('forWood on a plain standards object (tests, old callers) is the object', forWood({ packages: NORMAL }, 'MEXICAN').packages === NORMAL);
 }
 
@@ -204,7 +209,7 @@ console.log('\n== 4. the migration on a production-shaped database ==');
   eq('  and a stop stamped rev 3 prices 210 at $305 in either wood',
     [priceStop(await getStandardsByRev(pdb, 3), { pkg: 'CUSTOM', customPieces: 210, woodType: 'MEXICAN' }).amount_due_cents], [30500]);
   const w = await woodContext(pdb);
-  eq('  an order with no wood on a day with no setting is NORMAL', [w.of({ planned_date: DAY }), w.dayInfo(DAY).source], ['NORMAL', 'FALLBACK']);
+  eq('  an order with no wood on a day with no setting is SECONDARY (price-calc-1)', [w.of({ planned_date: DAY }), w.dayInfo(DAY).source], ['MEXICAN', 'FALLBACK']);
   p.exec(sql.slice(sql.indexOf('-- The two-wood revision.')));
   eq('its data steps run again change nothing (only a one-list active revision is upgraded)',
     [p.prepare(`SELECT COUNT(*) AS n FROM standards_revisions`).get().n, p.prepare(`SELECT rev FROM standards_revisions WHERE active = 1`).get().rev], [4, 4]);
@@ -232,7 +237,8 @@ console.log('\n== 4. the migration on a production-shaped database ==');
 console.log('\n== 5. which wood: the order, else its day, else the default, else NORMAL ==');
 {
   const w0 = woodResolver({ default: null, days: new Map() });
-  eq('nothing set: NORMAL (FALLBACK)', [w0.of({ planned_date: DAY }), w0.dayInfo(DAY).source], ['NORMAL', 'FALLBACK']);
+  eq('nothing set: SECONDARY (FALLBACK, price-calc-1)', [w0.of({ planned_date: DAY }), w0.dayInfo(DAY).source], ['MEXICAN', 'FALLBACK']);
+  eq('  described as "Secondary wood"', w0.describe({ planned_date: DAY }), { wood_type: 'MEXICAN', label: 'Secondary wood', source: 'FALLBACK' });
   const w1 = woodResolver({ default: 'MEXICAN', days: new Map([[DAY2, 'NORMAL']]) });
   eq('default MEXICAN', w1.of({ requested_date: DAY }), 'MEXICAN');
   eq('the day beats the default', w1.of({ requested_date: DAY2 }), 'NORMAL');
@@ -241,7 +247,7 @@ console.log('\n== 5. which wood: the order, else its day, else the default, else
   eq('  and says so', w1.describe({ wood_type: 'MEXICAN', requested_date: DAY2 }), { wood_type: 'MEXICAN', label: 'Secondary wood', source: 'ORDER' });
 
   const g = await call(woodGet, '/api/operator/wood-type?date=' + DAY);
-  eq('GET: the day follows the fallback', [g.status, g.data.day.wood_type, g.data.day.source], [200, 'NORMAL', 'FALLBACK']);
+  eq('GET: the day follows the fallback (secondary)', [g.status, g.data.day.wood_type, g.data.day.source], [200, 'MEXICAN', 'FALLBACK']);
   eq('  and names both woods\' Junior', g.data.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR]), [['NORMAL', 210], ['MEXICAN', 160]]);
   const bad = await call(woodPost, '/api/operator/wood-type', { method: 'POST', body: { date: DAY, wood_type: 'OAK' } });
   eq('an unknown wood is refused', bad.status, 400);
@@ -269,7 +275,7 @@ const CN = await create([{ package: 'CUSTOM', quantity: 1, custom_pieces: 110 }]
 {
   ok('three orders created', !!(C110.id && JR.id && CN.id), [C110.data, JR.data, CN.data]);
   eq('a by-hand custom on a Mexican day is priced Mexican (110 pieces)', order(C110.id).amount_due_cents,
-    Pricing.customTotalCents(110, Pricing.packagesForWood(NORMAL, WC, 'MEXICAN')));
+    Pricing.customTotalCents(110, Pricing.packagesForWood(NORMAL, WC8, 'MEXICAN')));
   eq('  its wood column stays NULL: it follows its day', order(C110.id).wood_type, null);
   eq('one set NORMAL on the order is priced normal', [order(CN.id).wood_type, order(CN.id).amount_due_cents], ['NORMAL', Pricing.customTotalCents(110, NORMAL)]);
   eq('a Junior is $295 in any wood', order(JR.id).amount_due_cents, 29500);
@@ -433,12 +439,15 @@ console.log('\n== 8. nothing changes for orders with no wood, and for stops on a
   const plain = freshDb();
   const s = await getActiveStandards(plain.db);
   const w = await woodContext(plain.db);
-  eq('no setting anywhere: every order is NORMAL', w.of({ requested_date: DAY }), 'NORMAL');
+  /* price-calc-1 (owner 2026-11-08: "It should always be secondary"): no wood anywhere is SECONDARY, and an order with
+     no wood is priced exactly like one set to secondary wood. It was NORMAL here until 11/13. */
+  eq('no setting anywhere: every order is SECONDARY', w.of({ requested_date: DAY }), 'MEXICAN');
   for (const n of [20, 60, 110, 180, 190, 210, 300]) {
     const a = priceStop(s, { pkg: 'CUSTOM', customPieces: n, service: 'STACKED' }).amount_due_cents;
     const b = priceStop(s, { pkg: 'CUSTOM', customPieces: n, service: 'STACKED', woodType: w.of({}) }).amount_due_cents;
-    const legacy = Pricing.customTotalCents(n, NORMAL);
-    ok('  ' + n + ' pieces: the same price as before this release', a === b && b === legacy, [a, b, legacy]);
+    const sec = priceStop(s, { pkg: 'CUSTOM', customPieces: n, service: 'STACKED', woodType: 'MEXICAN' }).amount_due_cents;
+    const curve = Pricing.customTotalCents(n, Pricing.packagesForWood(NORMAL, WC8, 'MEXICAN'));
+    ok('  ' + n + ' pieces: no wood = secondary wood = the secondary curve', a === b && b === sec && sec === curve, [a, b, sec, curve]);
   }
   eq('the input hash gains no wood line until a wood is set', hashPartForDay(w, DAY), null);
   const h1 = await computeInputHash(plain.db, DAY);
@@ -458,7 +467,7 @@ console.log('\n== 8. nothing changes for orders with no wood, and for stops on a
 console.log('\n== 8b. the standards screen and a price edit keep both woods ==');
 {
   const d = deriveStandards(await getActiveStandards(db));
-  eq('the screen shows both woods\' counts', d.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR, t.counts.SOPHOMORE]), [['NORMAL', 210, 70], ['MEXICAN', 160, 60]]);
+  eq('the screen shows both woods\' counts', d.wood_types.map((t) => [t.wood_type, t.counts.JUNIOR, t.counts.SOPHOMORE]), [['NORMAL', 210, 70], ['MEXICAN', 160, 53]]);
   eq('  and the curve ends at $295 for each Junior', d.wood_types.map((t) => t.custom_curve[t.custom_curve.length - 1].total_cents), [29500, 29500]);
   const saved = await saveStandards(db, { JUNIOR: { price: 305 } }, { id: 'test' });
   eq('a Junior price edit reaches both woods and keeps the Mexican counts', [saved.packages.JUNIOR.price, packagesFor(saved, 'MEXICAN').JUNIOR.count,
@@ -473,7 +482,8 @@ console.log('\n== 8b. the standards screen and a price edit keep both woods ==')
 console.log('\n== 9. the phone source ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('stdPk prices through Pricing.packagesForWood with the stop\'s woodPricing', /function stdPk\(s\)[\s\S]{0,300}Pricing\.packagesForWood\(s\.woodPricing\.packages, s\.woodPricing\.woodCounts \|\| null, stopWood\(s\) \|\| 'NORMAL'\)/.test(app));
+  ok('stdPk prices through Pricing.packagesForWood with the stop\'s woodPricing', /function stdPk\(s\)[\s\S]{0,300}Pricing\.packagesForWood\(s\.woodPricing\.packages, s\.woodPricing\.woodCounts \|\| null, stopWood\(s\) \|\| DEFAULT_WOOD\)/.test(app) &&
+    /var DEFAULT_WOOD = \(Pricing && Pricing\.DEFAULT_WOOD_TYPE\) \|\| 'MEXICAN';/.test(app));
   /* pay-wood-1 (owner 2026-10-25): the wood is asked AFTER the final count and BEFORE the total, never before the count. */
   ok('the count page asks the wood after "Customer said stop", on a custom stop', /function rdCountPage\(s\) \{\s*if \(woodAskDue\(s\)\) return rdWoodPage\(s\);/.test(app));
   ok('  "Which wood did you stack?" with two big buttons, Normal wood / Secondary wood', /Which wood did you stack\?/.test(app) && /'rd-wood'/.test(app) &&
@@ -494,9 +504,9 @@ console.log('\n== 9. the phone source ==');
   eq('  DELIVERED (x2) and COMPLETE say when the wood was said at the door', (app.match(/wood_said: s\.flow && woodNorm\(s\.flow\.woodDoor\) \? 'DOOR' : null/g) || []).length, 3);
   const n = (app.match(/wood_type: stopWood\(s\) \|\| null/g) || []).length;
   eq('DELIVERED (x2), PAYMENT and COMPLETE carry wood_type', n, 4);
-  ok('Driver 4.40.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /var APP_BUILD = 'Driver build 4\.40\.0'/.test(app));
-  ok('hsf-driver-v117', /self\.HSF_CACHE = 'hsf-driver-v117'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
-  ok('Operator 5.0H.176.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.176\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Driver 4.41.0 (wood-at-barn-1, hotfix-stop-card-1, route-merge-fix-1, driver-flow-next-1, pay-wood-1, wood-early-1, cash-first-1, order-photos-1 and wood-160-1 follow)', /var APP_BUILD = 'Driver build 4\.41\.0'/.test(app));
+  ok('hsf-driver-v118', /self\.HSF_CACHE = 'hsf-driver-v118'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Operator 5.0H.177.0 (planner-fit-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   ok('Operator: the day control and the order sheet picker', /data-act="wood-day"/.test(op) && /woodSelectHtml\('o_wood'/.test(op));
 }
@@ -509,15 +519,15 @@ console.log('\n== 10. Practice and the Help custom counter ask the wood too (woo
   const ctx = {}; ctx.window = ctx; vm.createContext(ctx);
   vm.runInContext(readFileSync(join(ROOT, 'sop-data.js'), 'utf8'), ctx);
   const SOP = ctx.window.HSF;
-  eq('the phone\'s built-in secondary counts are the server\'s DEFAULT_WOOD_COUNTS (160 / 60 / 20)',
+  eq('the phone\'s built-in secondary counts are the server\'s DEFAULT_WOOD_COUNTS (160 / 53 / 20)',
     JSON.parse(JSON.stringify(SOP.WOOD_COUNT_DEFAULTS)), DEFAULT_WOOD_COUNTS);
   /* What phoneWoodPricing returns with no route on the phone: this phone's packages + the built-in counts. */
   const pk = JSON.parse(JSON.stringify(SOP.PACKAGE_DEFAULTS));
   const wc = JSON.parse(JSON.stringify(SOP.WOOD_COUNT_DEFAULTS));
   ok('  with them the wood matters on the phone\'s own packages', Pricing.woodMatters(pk, wc) === true);
   const sec = Pricing.packagesForWood(pk, wc, 'MEXICAN'), nor = Pricing.packagesForWood(pk, wc, 'NORMAL');
-  eq('  Secondary 160 / 60 / 20, Normal 210 / 70 / 20', [sec.JUNIOR.count, sec.SOPHOMORE.count, sec.FRESHMAN.count, nor.JUNIOR.count, nor.SOPHOMORE.count, nor.FRESHMAN.count],
-    [160, 60, 20, 210, 70, 20]);
+  eq('  Secondary 160 / 53 / 20, Normal 210 / 70 / 20', [sec.JUNIOR.count, sec.SOPHOMORE.count, sec.FRESHMAN.count, nor.JUNIOR.count, nor.SOPHOMORE.count, nor.FRESHMAN.count],
+    [160, 53, 20, 210, 70, 20]);
   /* price-change-1 (owner 2026-11-09): the phone's own list is the new one, $345 a Junior; the server's fresh-database
      seed stays production's rev 1 ($295), and a real stop always brings its own revision. */
   eq('  the phone\'s own list is the 11/9 list ($49 / $145 / $345)', [pk.FRESHMAN.price, pk.SOPHOMORE.price, pk.JUNIOR.price], [49, 145, 345]);
@@ -525,19 +535,22 @@ console.log('\n== 10. Practice and the Help custom counter ask the wood too (woo
   eq('  and the server prices a counted custom the same, both woods', [Pricing.customTotalCents(150, sec), Pricing.customTotalCents(150, nor)],
     [Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'MEXICAN')),
       Pricing.customTotalCents(150, packagesFor({ packages: pk, woodCounts: DEFAULT_WOOD_COUNTS }, 'NORMAL'))]);
-  ok('phoneWoodPricing: the route\'s own revision first (highest that knows both woods, from the real shift), else the built-in counts',
-    /function phoneWoodPricing\(\) \{[\s\S]{0,400}realShift && realShift\.stops[\s\S]{0,200}stopWoodMatters\(s\)[\s\S]{0,400}SOP\.WOOD_COUNT_DEFAULTS/.test(app));
-  ok('every Practice stop (pStop) gets that woodPricing and a NORMAL order wood, so the real wood steps apply',
-    /function pStop\(cfg\) \{[\s\S]{0,500}if \(!st\.woodPricing\) st\.woodPricing = phoneWoodPricing\(\);\s*if \(!st\.woodType\) st\.woodType = 'NORMAL';/.test(app));
+  /* price-calc-1: the newest list wins: HSF's active revision (settings.liveStandards), a route stop only when it is newer,
+     else the shipped list as SOP.STANDARDS_SHIPPED_REV; an older route on the phone never wins. */
+  ok('phoneWoodPricing: the shipped list as its revision, HSF\'s active revision over it, a real stop only when newer',
+    /function phoneWoodPricing\(\) \{[\s\S]{0,200}SOP\.WOOD_COUNT_DEFAULTS[\s\S]{0,300}SOP\.STANDARDS_SHIPPED_REV[\s\S]{0,300}settings\.liveStandards[\s\S]{0,400}realShift && realShift\.stops[\s\S]{0,120}stopWoodMatters\(s\) && Number\(s\.woodPricing\.rev\) > Number\(best\.rev\)/.test(app));
+  ok('every Practice stop (pStop) gets that woodPricing and a SECONDARY order wood (price-calc-1), so the real wood steps apply',
+    /function pStop\(cfg\) \{[\s\S]{0,500}if \(!st\.woodPricing\) st\.woodPricing = phoneWoodPricing\(\);[\s\S]{0,160}if \(!st\.woodType\) st\.woodType = DEFAULT_WOOD;/.test(app));
   ok('  the door page and the counter share one wood-button builder (woodChoiceHtml)',
     /woodChoiceHtml\('door', lit, 'rd-wood-door'/.test(app) && /woodChoiceHtml\('calc', wood, 'calc-wood'/.test(app));
-  ok('the Help custom counter: "Which wood are you stacking?", priced on that wood\'s curve, no total until a wood is tapped, Call Bray',
-    /Screens\.calculator = function \(\) \{\s*var wp = phoneWoodPricing\(\);[\s\S]{0,300}var p = Pricing\.packagesForWood\(wp\.packages, wp\.woodCounts \|\| null, wood \|\| 'NORMAL'\);/.test(app) &&
+  /* price-calc-1 (owner 2026-11-13): the counter starts on SECONDARY and shows its total at once; he can switch. */
+  ok('the Help custom counter: "Which wood are you stacking?", Secondary unless switched, priced on that wood\'s curve, Call Bray',
+    /Screens\.calculator = function \(\) \{\s*var wp = phoneWoodPricing\(\);\s*var wood = wp\.woodMatters \? \(woodNorm\(shift\.calcWood\) \|\| DEFAULT_WOOD\) : 'NORMAL';\s*var p = Pricing\.packagesForWood\(wp\.packages, wp\.woodCounts \|\| null, wood\);/.test(app) &&
     /data-wood-calc="1">Which wood are you stacking\?/.test(app) && /customTotalCentsNow\(count, p\)/.test(app) &&
-    /if \(!wood && !hasOverride\) \{\s*priceHtml = '<div class="note note--warn" data-calc-needs-wood="1">/.test(app) &&
+    !/data-calc-needs-wood/.test(app) &&
     /'calc-wood': function \(d\) \{[\s\S]{0,120}shift\.calcWood = v;/.test(app) &&
     /woodChoiceHtml\('calc'[\s\S]{0,300}woodCallHtml\(\)/.test(app));
-  ok('  the counter\'s wood is kept on the shift (calcWood), blank until he taps one', /calcWood: '',/.test(app));
+  ok('  the counter\'s wood is kept on the shift (calcWood); blank means secondary', /calcWood: '',/.test(app));
   ok('  never "Mexican" on screen', !/'Mexican wood'|>Mexican/.test(app));
 }
 
@@ -551,7 +564,8 @@ console.log('\n== 11. rev 7 on production: the exact standards POST that makes t
     method: 'POST', headers: { Authorization: 'Bearer test-admin', 'Content-Type': 'application/json' },
     body: JSON.stringify(body) }), env: wenv, params: {}, waitUntil: () => {} }); return { status: r.status, data: await r.json() }; };
   await getActiveStandards(w.db);
-  const r6 = await saveStandards(w.db, { MEXICAN: { JUNIOR: { count: 180 } }, note: 'rev 6 shape' }, { id: 'test' });
+  /* The fresh seed is rev 8's 53 now (price-calc-1); rev 6 is written as it was, Sophomore 60. */
+  const r6 = await saveStandards(w.db, { MEXICAN: { JUNIOR: { count: 180 }, SOPHOMORE: { count: 60 } }, note: 'rev 6 shape' }, { id: 'test' });
   eq('the rev-6 shape: secondary 20 / 60 / 180', ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map((k) => packagesFor(r6, 'MEXICAN')[k].count), [20, 60, 180]);
   const res = await post({ MEXICAN: { JUNIOR: { count: 160 } },
     note: 'OWNER 11/1: secondary (Mexican) wood Junior is 160 pieces (Sophomore 60, Freshman 20 unchanged). Normal unchanged 210/70/20; prices unchanged.' });

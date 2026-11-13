@@ -71,11 +71,13 @@ await api('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, 
 const o = await api('/api/operator/orders', { body: {
   source_type: 'MANUAL', source_key: 'barnwood-ui-' + stamp, customer_name: 'ZZ Barnwood Junior ' + stamp,
   phone: '(555) 019-' + stamp.slice(-4), address: '7 Zzbarnwood ' + stamp + ' Ct, Cumming', service: 'STACKED',
-  requested_date: DAY, planned_date: DAY, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
+  /* price-calc-1: no wood now means SECONDARY (owner 11/8); this order is set NORMAL, as one a customer asked normal wood for. */
+  requested_date: DAY, planned_date: DAY, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }],
+  wood_type: 'NORMAL' } });
 const ORDER = o.data && o.data.order_id;
 ok('a Junior order exists', !!ORDER, o.data);
 const ap = await approveDay((p, x = {}) => api(p, x), DAY);
-ok('its day is approved (normal wood)', ap.ok, { status: ap.status });
+ok('its day is approved (normal wood, set on the order)', ap.ok, { status: ap.status });
 const STOP = sql(`SELECT id FROM route_stops WHERE order_id = ${lit(ORDER)} AND status != 'CANCELED'`);
 eq('the stop goes out as normal wood', sql(`SELECT COALESCE(wood_type, '') FROM route_stops WHERE id = ${lit(STOP)}`), 'NORMAL');
 

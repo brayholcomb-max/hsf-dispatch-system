@@ -194,8 +194,8 @@
 
      HSF now sells "Mexican wood" beside its normal wood. The pieces are bigger, so the same pile
      is fewer pieces: a Mexican Junior is 160 pieces (standards rev 7, owner 2026-11-01; 180 under rev 6)
-     where a normal Junior is 210, a Mexican Sophomore 60 where a normal one is 70 (a third of rev 6's
-     180; the 11/1 rule left it at 60), and a Freshman
+     where a normal Junior is 210, a Mexican Sophomore 53 where a normal one is 70 (a third of 160, owner
+     2026-11-06, rev 8; it was 60 on revs 6-7), and a Freshman
      is 20 either way. THE PRICES DO NOT CHANGE: a Junior is one price whichever wood it is.
 
      What changes is the CUSTOM curve, because a custom order is priced by the piece and the curve
@@ -218,6 +218,13 @@
     var s = upperService(v).trim();
     return (s === 'NORMAL' || s === 'MEXICAN') ? s : null;
   }
+  /* THE WOOD WHEN NOTHING SAYS WHICH (price-calc-1; owner Bray 2026-11-08: "It should always be secondary ... It should
+     only be normal if we specify that there's a difference or the customer is specifically asking for it", and
+     2026-11-13: the calculator "should default to SECONDARY"). Every "no wood given" in the phone and the server falls
+     back to this one value, never to NORMAL: an order, a day, a stop or a calculator with no wood of its own is
+     secondary ("MEXICAN" stored; "Secondary wood" on every screen). NORMAL only where something set it. */
+  var DEFAULT_WOOD_TYPE = 'MEXICAN';
+  function woodOrDefault(v) { return normalizeWoodType(v) || DEFAULT_WOOD_TYPE; }
   function packagesForWood(packages, woodCounts, woodType) {
     var t = normalizeWoodType(woodType);
     var counts = (t && t !== 'NORMAL' && woodCounts && woodCounts[t]) || null;
@@ -319,6 +326,8 @@
   var api = {
     agreedCountedCents: agreedCountedCents,
     WOOD_TYPES: WOOD_TYPES,
+    DEFAULT_WOOD_TYPE: DEFAULT_WOOD_TYPE,
+    woodOrDefault: woodOrDefault,
     normalizeWoodType: normalizeWoodType,
     packagesForWood: packagesForWood,
     woodMatters: woodMatters,

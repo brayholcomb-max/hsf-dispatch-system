@@ -111,7 +111,7 @@ export function priceItems(std, items, { service, amountOverrideCents, atDoorDum
   const finalCents = overridden ? Math.round(Number(amountOverrideCents)) : afterDump;
   return {
     standards_rev: std.rev,
-    wood_type: Pricing.normalizeWoodType(woodType) || 'NORMAL',
+    wood_type: Pricing.woodOrDefault(woodType),
     lines,
     additive_base_cents: base,
     dump_discount_applied: dumpedApplies,

@@ -67,6 +67,16 @@ export function breaksOf(plannedScheduleJson) {
 
 const newDownloadId = () => newId('dl');
 
+/* THE PRICE LIST THE PHONE SHOWS WHEN NO STOP IS BEING PRICED (price-calc-1, owner Bray 2026-11-13: "In practice mode
+   ... the order calculator ... I'm seeing the OLD pricing"). Help's Order calculator and every Practice stop priced
+   themselves from the highest revision any stop on the phone carried, so a phone still holding last weekend's route
+   (stamped rev 8, $295) showed $295 after the 11/9 price change. Each stop keeps its own revision (an honored old
+   quote stays old); this is the ACTIVE revision, sent with every answer to this GET, route or no route, in the same
+   shape a stop's wood_pricing has, so the phone prices the calculator and Practice from today's list. */
+async function activeStandardsForPhone(db) {
+  try { return woodPricingFor(await getActiveStandards(db)); } catch { return null; }
+}
+
 /* THE ROUTE A DRIVER SHOULD BE WORKING (livefix-2, 2026-10-11).
 
    This returned the EARLIEST approved route from yesterday on, finished or not. Two things went wrong on the
@@ -145,7 +155,8 @@ export const onRequestGet = handler(async (context) => {
           AND route_date >= ? ORDER BY route_date ASC LIMIT 1`
     ).bind(who.driverId, pinned || floor).first();
     return fail(404, 'NOT_FOUND', 'No approved route is assigned to you yet',
-      { draft_pending: !!draft, draft_date: draft ? draft.route_date : null });
+      { draft_pending: !!draft, draft_date: draft ? draft.route_date : null,
+        active_standards: await activeStandardsForPhone(db) });
   }
 
   const { results: stops = [] } = await db.prepare(
@@ -312,6 +323,8 @@ export const onRequestGet = handler(async (context) => {
   try { brayPhone = ownersRow ? (JSON.parse(ownersRow.value_json) || {}).bray_phone || null : null; } catch { brayPhone = null; }
 
   return ok({
+    /* price-calc-1: the ACTIVE revision, beside the route (each stop still carries its own). */
+    active_standards: await activeStandardsForPhone(db),
     route: {
       route_id: route.id,
       route_date: route.route_date,

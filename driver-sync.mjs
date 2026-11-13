@@ -929,13 +929,15 @@ export async function fetchAssignedRoute() {
        (5.0H.81): "not sent yet" and "no route" are different sentences. */
     const err = (data && data.error) || {};
     return { ok: false, error: 'NO_ROUTE_ASSIGNED',
-      draftPending: !!err.draft_pending, draftDate: err.draft_date || null };
+      draftPending: !!err.draft_pending, draftDate: err.draft_date || null,
+      activeStandards: woodPricingSeed(err.active_standards) };
   }
   if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
   if (!res.ok || !data || data.ok === false) {
     return { ok: false, error: (data && data.error && data.error.message) || ('HTTP ' + res.status) };
   }
-  return { ok: true, remote: data };
+  /* price-calc-1: the active revision rides with every answer (route or not), for the calculator and Practice. */
+  return { ok: true, remote: data, activeStandards: woodPricingSeed(data.active_standards) };
 }
 
 /* ONE ORDER PHOTO'S BYTES (order-photos-1), through this phone's device token. Only this driver's own photo endpoint;
@@ -1000,7 +1002,8 @@ export async function uploadStackPhoto(rec) {
 export async function checkForAssignedRoute(localShift) {
   const fetched = await fetchAssignedRoute();
   if (!fetched.ok) return fetched;
-  return { ok: true, remote: fetched.remote, plan: planRouteSync(localShift, fetched.remote) };
+  return { ok: true, remote: fetched.remote, activeStandards: fetched.activeStandards || null,
+    plan: planRouteSync(localShift, fetched.remote) };
 }
 
 /* Browser convenience: if a page loads this as a module, expose it under the

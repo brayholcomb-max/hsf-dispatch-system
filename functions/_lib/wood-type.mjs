@@ -14,7 +14,7 @@
  *   1. the order's own wood        orders.wood_type, set on the order sheet ("this one is normal")
  *   2. the day's wood              operator_settings `wood_type:<date>` — "Mexican is going out Sat"
  *   3. the business default        operator_settings `wood_type_default`
- *   4. NORMAL
+ *   4. SECONDARY (MEXICAN)         price-calc-1, owner 2026-11-08; it was NORMAL
  *
  * An order with no wood of its own FOLLOWS ITS DAY: moving it to another day, or changing what is
  * going out that day, changes its wood, which is what the owner means by "today's wood". Approval
@@ -27,10 +27,13 @@
  * makes an open plan stale; an order's own wood is a column with its own 0111 trigger.
  */
 import { nowIso, audit } from './db.mjs';
-import { normalizeWoodType, WOOD_TYPES, WOOD_LABELS } from './standards.mjs';
+import { normalizeWoodType, WOOD_TYPES, WOOD_LABELS, DEFAULT_WOOD_TYPE } from './standards.mjs';
 
 export { normalizeWoodType, WOOD_TYPES, WOOD_LABELS };
-export const FALLBACK_WOOD = 'NORMAL';
+/* price-calc-1 (owner Bray 2026-11-08: "It should always be secondary"; 11-13 again): with no wood on the order, the
+   day or the business default, the answer is SECONDARY. It was NORMAL, and production has never saved a business
+   default, so every order without its own wood (36 of 38 open on 11/13) priced and counted as normal wood. */
+export const FALLBACK_WOOD = DEFAULT_WOOD_TYPE;
 export const DEFAULT_KEY = 'wood_type_default';
 export const dayKey = (date) => 'wood_type:' + date;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;

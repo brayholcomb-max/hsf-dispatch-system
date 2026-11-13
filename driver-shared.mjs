@@ -2364,6 +2364,9 @@ async function sync({ manual = false, nextAfterClose = false } = {}) {
   let shift = a.getShift();
   const result = await checkForAssignedRoute(shift);
   state.syncing = false;
+  /* THE ACTIVE PRICE LIST (price-calc-1): kept on the phone for Help's Order calculator and Practice, whatever the
+     route answer was. A stop is never priced from it; each stop keeps its own revision. */
+  try { if (result && result.activeStandards && a.setLiveStandards) a.setLiveStandards(result.activeStandards); } catch { /* never blocks a sync */ }
   /* Anything typed with no signal goes up on the next successful sync. */
   flushTruckDraft();
   flushCorrections();

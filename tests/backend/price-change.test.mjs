@@ -91,9 +91,12 @@ const FILL = await create([{ package: 'CUSTOM', quantity: 1, custom_pieces: null
 const FILL_SEC = await create([{ package: 'CUSTOM', quantity: 1, custom_pieces: null }], { fill_mode: 'FILL_SPACE', wood_type: 'MEXICAN' });
 const MAKEGOOD = await create([{ package: 'CUSTOM', quantity: 1, custom_pieces: 50 }], { fill_mode: 'FILL_SPACE',
   amount_override_cents: 0, amount_override_reason: 'Complimentary make-up delivery. No charge.' });
-eq('a Junior is $295, a Sophomore $109, 140 custom pieces $202', [orderOf(JR.id).amount_due_cents, orderOf(SO.id).amount_due_cents,
-  orderOf(CU.id).amount_due_cents], [29500, 10900, Pricing.customTotalCents(140, { FRESHMAN: { count: 20, price: 39 },
-    SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } })]);
+/* price-calc-1: an order with no wood is SECONDARY (owner 2026-11-08), so 140 custom pieces are on the secondary curve
+   (Sophomore 53, Junior 160): $109 + 87 x $186/107 = $260.23. It was the normal curve's $202 until 11/13. */
+eq('a Junior is $295, a Sophomore $109, 140 custom pieces (secondary, no wood said) $260.23', [orderOf(JR.id).amount_due_cents, orderOf(SO.id).amount_due_cents,
+  orderOf(CU.id).amount_due_cents], [29500, 10900, Pricing.customTotalCents(140, Pricing.packagesForWood({ FRESHMAN: { count: 20, price: 39 },
+    SOPHOMORE: { count: 70, price: 109 }, JUNIOR: { count: 210, price: 295 } },
+    { MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 53 }, JUNIOR: { count: 160 } } }, 'MEXICAN'))]);
 eq('  and the intake leaves orders.standards_rev empty (so screens price from the ACTIVE revision)', orderOf(JR.id).standards_rev, null);
 raw.prepare(`UPDATE orders SET distance_state = 'FEE_ACCEPTED', distance_fee_cents = 2000 WHERE id = ?`).run(FEE.id);
 

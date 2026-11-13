@@ -72,14 +72,16 @@ for (const [k, items] of [['junior', [{ package: 'JUNIOR', quantity: 1 }]], ['so
     source_type: 'MANUAL', source_key: 'barnwood-' + k + '-' + stamp,
     customer_name: 'ZZ Barnwood ' + k + ' ' + stamp, phone: '(555) 01' + (k.length % 10) + '-' + stamp.slice(-4),
     address: (k.length + 10) + ' Zzbarnwood ' + k + ' ' + stamp + ' Ln, Cumming', service: 'STACKED',
-    requested_date: DAY, planned_date: DAY, source_timestamp: new Date().toISOString(), items } });
+    /* price-calc-1: no wood now means SECONDARY (owner 11/8), so this day is set NORMAL on each order, the way an order
+       the customer asked normal wood for is: the barn answer (secondary) is then a real change from the plan. */
+    requested_date: DAY, planned_date: DAY, source_timestamp: new Date().toISOString(), items, wood_type: 'NORMAL' } });
   orders[k] = o.data && o.data.order_id;
   await req('/api/operator/assign', { body: { order_id: orders[k], driver_id: DRIVER, date: DAY } });
 }
 ok('a Junior, a Sophomore and a custom order on the day', !!(orders.junior && orders.soph && orders.custom), orders);
 
 const ap = await approveDay((p, x = {}) => req(p, x), DAY);
-ok('the day is approved (normal wood: nothing set)', ap.ok, { status: ap.status, data: ap.data && ap.data.reason });
+ok('the day is approved (normal wood, set on each order)', ap.ok, { status: ap.status, data: ap.data && ap.data.reason });
 
 const current = async () => (await req('/api/driver/route/current?date=' + DAY, { token: TOKEN })).data || {};
 let cur = await current();

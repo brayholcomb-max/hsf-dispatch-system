@@ -195,10 +195,11 @@ try {
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.promiseOpenMin = null; s.promiseCloseMin = null; s.flow.etaTextSent = true; HSFApp.saveShift(); HSFApp.render(); return 1; })()`); await wait(400);
   await click('#actionbar [data-act="rd-parked"]'); await wait(800);
 
+  /* price-calc-1: the order has no wood, so it is SECONDARY (owner 11/8) and the truck went out with secondary wood. */
   console.log('\n== WOOD: which wood he is stacking (wood-early-1, owner 2026-10-26) ==');
   s = await screen();
   eq('  Which wood are you stacking?', s.h1, 'Which wood are you stacking?');
-  ok('  Step 2 of 13, the truck\'s wood lit, with the call hint', /^Step 2 of 13$/.test(s.step) && /Your truck has normal wood\./.test(s.text) &&
+  ok('  Step 2 of 13, the truck\'s wood lit, with the call hint', /^Step 2 of 13$/.test(s.step) && /Your truck has secondary wood\./.test(s.text) &&
     /Not sure which wood\? Call/.test(s.text), s.text.slice(0, 400));
   noDash('WOOD', s);
   await click('[data-act="rd-wood-door"].btn--primary'); await wait(600);

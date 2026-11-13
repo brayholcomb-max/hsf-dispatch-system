@@ -20,12 +20,18 @@ HSF.PACKAGE_DEFAULTS = {
   JUNIOR:    { label: 'Junior',    count: 210, price: 345, exact: false }
 };
 HSF.PACKAGE_PRICES_BEFORE = { FRESHMAN: 39, SOPHOMORE: 109, JUNIOR: 295 };
+/* The production standards revision the list above (with the counts below) IS: rev 9, saved 2026-11-10 03:05 UTC
+   (price-change-1). price-calc-1: Help's Order calculator and Practice price from the newest list the phone knows, and
+   a route on the phone stamped with an OLDER revision (rev 8, $295) must never win over the shipped list. HSF's own
+   active revision, saved from the last route check, wins over both. */
+HSF.STANDARDS_SHIPPED_REV = 9;
 
 /* The secondary wood's counts when no route has brought the revision's own (wood-practice-1, owner 2026-10-30):
    Practice and the Help custom counter. Counts only; prices are the packages above. The same numbers as the
-   server's DEFAULT_WOOD_COUNTS and standards rev 7 (wood-160-1, owner 11/1: 160 / 60 / 20; rev 6 was 180 / 60 / 20). */
+   server's DEFAULT_WOOD_COUNTS and production standards revs 8-9 (owner 11/6: Sophomore 53, a third of the 160 Junior;
+   it was 60 on revs 6-7, which is what this said until price-calc-1). */
 HSF.WOOD_COUNT_DEFAULTS = {
-  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 60 }, JUNIOR: { count: 160 } }
+  MEXICAN: { FRESHMAN: { count: 20 }, SOPHOMORE: { count: 53 }, JUNIOR: { count: 160 } }
 };
 
 HSF.DUMP_DISCOUNT = 0.025; // 2.5% no-stacking discount, pre-selected orders only
@@ -732,15 +738,15 @@ HSF.REFERENCE = [
   {
     id: 'visual',
     title: 'Package visual standard',
-    tags: 'freshman sophomore junior senior count photo generous 20 70 210 standards current',
+    tags: 'freshman sophomore junior senior count photo generous 20 53 70 160 210 secondary normal wood standards current',
     body: [
       { t: 'current' },
       { t: 'quote', v: 'The count gets you close. The official package photo is the final VOLUME control for Sophomore and Junior deliveries. Customers are buying an amount of wood, not a shape. When uncertain, err slightly generous rather than short.' },
       { t: 'p', v: 'The photos are VOLUME/QUANTITY references \u2014 they show how much wood the package is, never an exact rack or stack shape you must reproduce. Customer racks and spaces can have a different height, width, or shape.' },
       { t: 'ul', v: [
         'Freshman: exactly 20 pieces. Count every piece. Photo is available as a reference but the exact count controls.',
-        'Sophomore: current count about 70 pieces. Count carefully, then compare the overall delivered VOLUME to the official Sophomore photo. If it looks materially short, add wood.',
-        'Junior: current target about 210 pieces. Count carefully, then compare the overall delivered VOLUME to the official Junior photo. If it looks materially short, add wood.',
+        'Sophomore: about 53 pieces of secondary wood, the usual wood (about 70 when the order says normal wood). Count carefully, then compare the overall delivered VOLUME to the official Sophomore photo. If it looks materially short, add wood.',
+        'Junior: about 160 pieces of secondary wood, the usual wood (about 210 when the order says normal wood). Count carefully, then compare the overall delivered VOLUME to the official Junior photo. If it looks materially short, add wood.',
         'Senior: complete as three Junior-sized sections. Compare each section\u2019s VOLUME to the Junior reference photo as you go.'
       ] },
       { t: 'p', v: 'Current package counts and public prices should be reconfirmed by the operator whenever wood size or website pricing changes. As of November 9, 2026, the website shows approximately 20 sticks for $49, 70 for $145, and 210 for $345 (a Senior is $1,299).' }

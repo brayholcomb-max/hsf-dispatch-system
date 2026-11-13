@@ -12,7 +12,7 @@
  *   - in Practice, Text copies the words and opens nothing;
  *   - "I'm parked" is refused until "I sent it. Start driving", in Practice too;
  *   - then "Which wood are you stacking?" as on a route (wood-practice-1, owner 2026-10-30): both choices, the piece
- *     words, the Call hint; Secondary makes the stacking target about 60 for the Sophomore;
+ *     words, the Call hint; Secondary makes the stacking target about 53 for the Sophomore (price-calc-1; 60 before);
  *   - every customer text the real flow has is on the way (the on-my-way text, the referral note, the thank-you),
  *     and the score counts each one; finishing shows the result, all steps done.
  *
@@ -108,8 +108,10 @@ try {
     lit: (document.querySelector('[data-wood-choice="door"]') || { getAttribute: function () { return ''; } }).getAttribute('data-wood-lit'),
     pieces: Array.prototype.map.call(document.querySelectorAll('[data-wood-pieces]'), function (e) { return e.getAttribute('data-wood-pieces') + ':' + e.textContent; }),
     help: (document.querySelector('[data-wood-help]') || { getAttribute: function () { return ''; } }).getAttribute('data-wood-help') })`));
-  eq('  both choices, Normal wood pre-selected', [woodPage.choices, woodPage.lit], [['NORMAL', 'MEXICAN'], 'NORMAL']);
-  eq('  each says its pieces (Sophomore about 70 normal / about 60 secondary)', woodPage.pieces, ['NORMAL:About 70 pieces', 'MEXICAN:About 60 pieces']);
+  /* price-calc-1 (owner 2026-11-08): a practice stop is secondary wood unless its scenario says normal; secondary
+     Sophomore 53 (owner 11/6, production revs 8-9). */
+  eq('  both choices, Secondary wood pre-selected', [woodPage.choices, woodPage.lit], [['NORMAL', 'MEXICAN'], 'MEXICAN']);
+  eq('  each says its pieces (Sophomore about 70 normal / about 53 secondary)', woodPage.pieces, ['NORMAL:About 70 pieces', 'MEXICAN:About 53 pieces']);
   ok('  "Secondary wood (bigger pieces)", never "Mexican", and the Call hint', /Normal wood/.test(s.text) && /Secondary wood/.test(s.text) && /bigger pieces/.test(s.text) &&
     !/Mexican/i.test(s.text) && /Not sure which wood\? Call/.test(s.text) && woodPage.help !== '', { text: s.text.slice(0, 500), help: woodPage.help });
   await snap('wood');
@@ -125,7 +127,7 @@ try {
   await click('#actionbar [data-act="rd-placement"]'); await wait(400);
   s = await screen(); eq('  stack and count', s.h1, 'Stack and count');
   const target = Number(await js(`((document.querySelector('[data-of="0"]') || {}).textContent || '0 of 0').split(' of ')[1]`));
-  ok('  the stacking target follows the wood: Secondary wood, about 60 pieces', /Secondary wood · about 60 pieces/.test(s.text) && target === 60, { target, text: s.text.slice(0, 300) });
+  ok('  the stacking target follows the wood: Secondary wood, about 53 pieces', /Secondary wood · about 53 pieces/.test(s.text) && target === 53, { target, text: s.text.slice(0, 300) });
   await js(`(function(){ var i = document.getElementById('rdload-' + HSFApp.getShift().stops[0].id + '-0'); i.value = '${target}'; return 1; })()`);
   await click('[data-act="rd-count-load"]'); await wait(300);
   await snap('count');

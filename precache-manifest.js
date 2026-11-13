@@ -208,6 +208,10 @@
    v116: 4.39.0 - price-photo-1 (owner Bray 2026-11-09; v115 / 4.38.0 is wood-from-order-1, unshipped on this base).
    v117: 4.40.0 - price-change-1 (owner Bray 2026-11-09): the new list $49 / $145 / $345 / Senior $1,299 on the phone (a
          phone still holding $39 / $109 / $295 takes it once), a door upgrade priced from the stop's revision.
+   v118: 4.41.0 - price-calc-1 (owner Bray 2026-11-13: Help's Order calculator and Practice showed the OLD prices, and
+         the custom amount had no primary/secondary switch that started on secondary). The calculator and Practice price
+         from HSF's ACTIVE revision (sent with every route check; never the oldest route on the phone), the wood switch
+         starts on Secondary and the total shows at once; no wood anywhere is secondary on the phone and the server.
    THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
    final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
    the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK
@@ -221,7 +225,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v117';
+self.HSF_CACHE = 'hsf-driver-v118';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

@@ -200,7 +200,8 @@ try {
   ok('  the counter is the one design: minus, the number, plus, and This wheelbarrow / Add', !!(await js(`!!document.querySelector('.rd-counter [data-act="rd-count-adj"][data-n="-1"]') && !!document.querySelector('.rd-counter input') && !!document.querySelector('.rd-load [data-act="rd-count-load"]')`)));
   await js(`(function(){ var i = document.querySelector('.rd-load input'); i.value = '35'; return 1; })()`);
   await click('.rd-load [data-act="rd-count-load"]'); await wait(400);
-  await js(`(function(){ var i = document.querySelector('.rd-load input'); i.value = '35'; return 1; })()`);
+  /* price-calc-1: the pre-selected wood is SECONDARY now (owner 11/8), and a secondary Sophomore is 53 pieces. */
+  await js(`(function(){ var i = document.querySelector('.rd-load input'); i.value = '18'; return 1; })()`);
   await click('.rd-load [data-act="rd-count-load"]'); await wait(400);
   await click('#actionbar [data-act="rd-count-done"]'); await wait(600); await label();
   await click('#actionbar [data-act="visual-set"][data-v="MATCHES"]'); await wait(600); await label();

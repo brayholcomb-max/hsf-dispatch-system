@@ -102,7 +102,7 @@ try {
   await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); return 1; })()`);
   await sleep(3000);
   eq('the stop is on the phone', await stopJs(`return s.sharedStopId || 'NO_SHARED_ID';`), STOP);
-  ok('Driver build 4.40.0', /APP_BUILD = 'Driver build 4\.40\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.41.0', /APP_BUILD = 'Driver build 4\.41\.0'/.test(await (await fetch(API + '/app.js')).text()));
 
   /* At the door: the customer answered, the wood is stacked, the payment step. */
   await stopJs(`if (!sh.startedAt) sh.startedAt = Date.now();
@@ -252,7 +252,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.176.0', /OPERATOR_BUILD = 'Operator 5\.0H\.176\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.177.0', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY has a Still owed path', await waitFor(`/\\bowed\\b/.test((document.getElementById('todayBlocks') || {}).getAttribute ? document.getElementById('todayBlocks').getAttribute('data-paths') || '' : '')`, 30000));
   await shot('pay-later-06-today-390');
   await click('[data-path="owed"]');

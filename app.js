@@ -68,6 +68,8 @@
     var w = String(v || '').toUpperCase();
     return w === 'MEXICAN' || w === 'NORMAL' ? w : '';
   }
+  /* No wood said anywhere = SECONDARY (price-calc-1, owner 2026-11-08 / 11-13); pricing.js holds the one value. */
+  var DEFAULT_WOOD = (Pricing && Pricing.DEFAULT_WOOD_TYPE) || 'MEXICAN';
   /* WHICH WOOD THIS STOP IS NOW (wood-at-barn-1, owner 2026-10-24 9:40 PM: the driver says, at the barn, which wood
      he loaded). A custom stop's own answer at the door wins; else the answer for the stop's LOAD at the barn; else
      the wood the stop came with (approval's, or the driver's once HSF has it). The count target, the door's piece
@@ -81,7 +83,7 @@
   }
   /* The wood the approved plan (and its barn count target) was worked out in. */
   function approvedWoodOf(s) {
-    return woodNorm(s && s.approvedWood) || woodNorm(s && s.woodType) || 'NORMAL';
+    return woodNorm(s && s.approvedWood) || woodNorm(s && s.woodType) || DEFAULT_WOOD;
   }
   /* The driver's answer for load n at the barn, or '' (never read through loadState, which creates rows). */
   function loadWoodOf(n) {
@@ -94,7 +96,7 @@
   }
   function stdPk(s) {
     if (s && s.woodPricing && s.woodPricing.packages) {
-      return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, stopWood(s) || 'NORMAL');
+      return Pricing.packagesForWood(s.woodPricing.packages, s.woodPricing.woodCounts || null, stopWood(s) || DEFAULT_WOOD);
     }
     return (s && s.std && s.std.packages) ? s.std.packages : settings.packages;
   }
@@ -130,16 +132,49 @@
      the revision a real route on this phone came with (the highest one that knows both woods; the real shift, even
      while Practice is on), else this phone's packages with the built-in secondary counts (SOP.WOOD_COUNT_DEFAULTS,
      the same as the server's). Same shape as driver-sync's seed, so every wood helper reads it unchanged. */
+  /* THE ACTIVE REVISION, NOT THE OLDEST ROUTE ON THE PHONE (price-calc-1, owner Bray 2026-11-13: "In practice mode
+     ... the order calculator ... I'm seeing the OLD pricing"). This took the highest revision any stop of the real
+     shift carried, so a phone still holding last weekend's route (every stop stamped rev 8, $295 / $109 / $39) priced
+     Help's calculator and every Practice stop at the old list after the 11/9 change. A stop keeps its own revision
+     (an honored old quote stays old); the calculator and Practice price from the newest list the phone knows:
+       1. the server's ACTIVE revision, saved from the last route check (settings.liveStandards, route or no route)
+       2. a revision a real stop came with, only when it is NEWER than (1) (a route synced after the last check)
+       3. this phone's packages (sop-data.js, the 11/9 list) with the built-in secondary counts, as revision
+          SOP.STANDARDS_SHIPPED_REV, so a stale route older than the shipped list never wins over it. */
+  function liveStandardsOk(wp) {
+    return !!(wp && wp.packages && wp.packages.FRESHMAN && wp.packages.SOPHOMORE && wp.packages.JUNIOR &&
+      isFinite(Number(wp.rev)) && Number(wp.rev) > 0);
+  }
+  function setLiveStandards(wp) {
+    if (!liveStandardsOk(wp)) return false;
+    var next = { rev: Number(wp.rev), packages: JSON.parse(JSON.stringify(wp.packages)),
+      woodCounts: wp.woodCounts ? JSON.parse(JSON.stringify(wp.woodCounts)) : null,
+      woodMatters: wp.woodMatters === true, at: Date.now() };
+    var cur = settings.liveStandards;
+    var same = cur && JSON.stringify([cur.rev, cur.packages, cur.woodCounts, cur.woodMatters]) ===
+      JSON.stringify([next.rev, next.packages, next.woodCounts, next.woodMatters]);
+    settings.liveStandards = next;
+    saveSettings();
+    if (!same) refreshPracticeWoodPricing();
+    return true;
+  }
   function phoneWoodPricing() {
-    var best = null;
-    ((realShift && realShift.stops) || []).forEach(function (s) {
-      if (stopWoodMatters(s) && (!best || Number(s.woodPricing.rev) > Number(best.rev))) best = s.woodPricing;
-    });
-    if (best) return JSON.parse(JSON.stringify(best));
     var counts = SOP.WOOD_COUNT_DEFAULTS || null;
     var packages = JSON.parse(JSON.stringify(settings.packages || SOP.PACKAGE_DEFAULTS));
-    return { rev: settings.pkgRev || 1, packages: packages, woodCounts: counts,
-      woodMatters: !!counts && Pricing.woodMatters(packages, counts) };
+    var best = { rev: Number(SOP.STANDARDS_SHIPPED_REV) || settings.pkgRev || 1, packages: packages, woodCounts: counts,
+      woodMatters: !!counts && Pricing.woodMatters(packages, counts), source: 'PHONE' };
+    var live = settings.liveStandards;
+    if (liveStandardsOk(live) && Number(live.rev) >= Number(best.rev)) {
+      best = { rev: Number(live.rev), packages: live.packages, woodCounts: live.woodCounts || null,
+        woodMatters: live.woodMatters === true, source: 'HSF' };
+    }
+    ((realShift && realShift.stops) || []).forEach(function (s) {
+      if (stopWoodMatters(s) && Number(s.woodPricing.rev) > Number(best.rev)) {
+        best = { rev: Number(s.woodPricing.rev), packages: s.woodPricing.packages, woodCounts: s.woodPricing.woodCounts || null,
+          woodMatters: true, source: 'ROUTE' };
+      }
+    });
+    return JSON.parse(JSON.stringify(best));
   }
   function customTotalCentsNow(count, pkgs) { return Pricing.customTotalCents(count, pkgs || settings.packages); }
   function seniorPriceCentsNow(pkgs) { return Pricing.seniorPriceCents(pkgs || settings.packages); }
@@ -237,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.40.0';
+  var APP_BUILD = 'Driver build 4.41.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -298,15 +333,22 @@
 
   /* The active package standards, shown before a route so the operator can
      verify a phone is running the current counts/prices. */
+  /* price-calc-1: the list is HSF's active revision (phoneWoodPricing), and the counts are SECONDARY wood's (the
+     default, owner 2026-11-08) with normal wood's beside them; it read this phone's own Settings and normal counts. */
   function standardsHtml() {
-    var p = settings.packages;
-    return '<div class="note note--info small">' +
-      '<strong>Active standards (rev ' + (settings.pkgRev || 1) +
-      (settings.pkgRevAt ? ', ' + esc(fmtDateShort(settings.pkgRevAt)) : '') + '):</strong> ' +
-      'Freshman ' + p.FRESHMAN.count + ' pc / $' + esc(money(p.FRESHMAN.price)) +
-      ' · Sophomore ~' + p.SOPHOMORE.count + ' pc / $' + esc(money(p.SOPHOMORE.price)) +
-      ' · Junior ~' + p.JUNIOR.count + ' pc / $' + esc(money(p.JUNIOR.price)) +
-      ' · Senior = a little more than 3 Juniors in 3 deliveries (' + Pricing.seniorTotalCount(p) + ' pc / $' + esc(money(fromCents(seniorPriceCentsNow()))) + ')' +
+    var wp = phoneWoodPricing();
+    var p = wp.packages;
+    var sec = wp.woodMatters ? Pricing.packagesForWood(p, wp.woodCounts || null, 'MEXICAN') : null;
+    var cnt = function (k) {
+      return sec && Number(sec[k].count) !== Number(p[k].count)
+        ? sec[k].count + ' secondary (' + p[k].count + ' normal)' : String(p[k].count);
+    };
+    return '<div class="note note--info small" data-standards-rev="' + esc(String(wp.rev)) + '">' +
+      '<strong>Active standards (rev ' + esc(String(wp.rev)) + '):</strong> ' +
+      'Freshman ' + cnt('FRESHMAN') + ' pc / $' + esc(money(p.FRESHMAN.price)) +
+      ' · Sophomore ~' + cnt('SOPHOMORE') + ' pc / $' + esc(money(p.SOPHOMORE.price)) +
+      ' · Junior ~' + cnt('JUNIOR') + ' pc / $' + esc(money(p.JUNIOR.price)) +
+      ' · Senior = a little more than 3 Juniors in 3 deliveries (' + Pricing.seniorTotalCount(sec || p) + ' pc / $' + esc(money(fromCents(seniorPriceCentsNow()))) + ')' +
       '</div>';
   }
 
@@ -512,6 +554,36 @@
   }
 
   function savePractice() { writeJSON(PRACTICE_KEY, practiceState); }
+  /* A PRACTICE SESSION LEFT OPEN ON AN OLD LIST (price-calc-1). Practice stops are built with the price list of the
+     moment (pStop -> phoneWoodPricing), and a session stays open across app updates, so a stop built before 11/9, or
+     before wood-practice-1 gave practice stops a woodPricing at all (no wood question, the phone's own old list),
+     kept teaching old prices. Every practice stop not yet finished takes today's list when it is older, and a stop
+     with no wood is secondary. Real stops are never touched. */
+  function refreshPracticeWoodPricing() {
+    if (!practiceState || !practiceState.active || !practiceState.shift) return false;
+    var wp = phoneWoodPricing(), changed = false;
+    (practiceState.shift.stops || []).forEach(function (s) {
+      if (!s || s.status === 'COMPLETE' || (s.flow && s.flow.customFinal)) return;
+      var cur = s.woodPricing;
+      if (!cur || !cur.packages || !(Number(cur.rev) >= Number(wp.rev))) {
+        /* A package stop's amount follows only while it is still the old list's own price for that package. */
+        var oldPk = (cur && cur.packages) || (s.std && s.std.packages) || null;
+        var priceIn = function (pk) {
+          if (!pk || !pk[s.pkg]) return null;
+          var c = toCents(pk[s.pkg].price);
+          return s.service === 'DUMPED' ? dumpedTotalCents(c) : c;
+        };
+        var was = priceIn(oldPk), now = priceIn(wp.packages);
+        if (was !== null && now !== null && toCents(parseMoney(s.amountDue)) === was) s.amountDue = money(fromCents(now));
+        s.woodPricing = JSON.parse(JSON.stringify(wp));
+        changed = true;
+      }
+      if (!woodNorm(s.woodType)) { s.woodType = DEFAULT_WOOD; changed = true; }
+    });
+    if (changed) savePractice();
+    return changed;
+  }
+  refreshPracticeWoodPricing();
 
   /* TUTORIAL MODE (5.0H.63) — a Practice scenario that is allowed to open
      Messages, to the reserved fictitious number and to nothing else.
@@ -1329,6 +1401,10 @@
       unresolvedDays = { checked: true, list: list || [] };
     },
     isPracticeMode: function () { return !!practiceState.active; },
+    /* price-calc-1: the server's ACTIVE standards revision, handed over on every route check (route or no route). */
+    setLiveStandards: function (wp) { return setLiveStandards(wp); },
+    /* Read by the calculator suite: the price list Help's Order calculator and Practice use now. */
+    phoneWoodPricingForTest: function () { return phoneWoodPricing(); },
     /* Read by the shared layer when it builds the readiness receipt: did this driver tick what he
        brings for that date (night-before ticks for the date, or a finished setup)? */
     gearConfirmed: function (date) { return gearConfirmedFor(date); },
@@ -2007,10 +2083,12 @@
   }
 
   function totalPieces(stop) {
+    /* price-calc-1: in the stop's own wood and revision (stdPk), never the phone's normal-wood Settings. */
+    var pk = stdPk(stop);
     return stopLines(stop).reduce(function (n, l) {
       var per = l.package === 'CUSTOM'
         ? (Number(l.customPieces) || 0)
-        : pkgTargetCount(l.package);
+        : pkgTargetCount(l.package, pk);
       return n + per * (Number(l.quantity) || 1);
     }, 0);
   }
@@ -4346,7 +4424,7 @@
   }
   function rdWoodPage(s) {
     var f = s.flow;
-    var lit = woodNorm(f.woodPrev) || stopWood(s) || 'NORMAL';
+    var lit = woodNorm(f.woodPrev) || stopWood(s) || DEFAULT_WOOD;
     var pieces = rdCountTotal(s);
     var known = woodNorm(f.woodDoor) ? 'At the door you said ' + WOOD_WORDS[woodNorm(f.woodDoor)].toLowerCase() + '.'
       : loadWoodOf(stopLoad(s)) ? 'Your truck has ' + WOOD_WORDS[loadWoodOf(stopLoad(s))].toLowerCase() + '.'
@@ -4371,7 +4449,7 @@
   }
   function rdWoodLineHtml(s) {
     if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s) || !s.flow.customFinal) return '';
-    var w = stopWood(s) || 'NORMAL';
+    var w = stopWood(s) || DEFAULT_WOOD;
     return '<p class="rd-sub" data-wood="' + w + '"><b>' + esc(WOOD_WORDS[w]) + '</b> · ' + stdPk(s).JUNIOR.count +
       ' pieces is a Junior</p>';
   }
@@ -4379,13 +4457,13 @@
   function rdWoodRateHtml(s) {
     /* wood-early-1: a package stop says the wood it was stacked in (the door answer); the price is the package's. */
     if (s.pkg !== 'CUSTOM' && stopWoodMatters(s)) {
-      var pw = stopWood(s) || 'NORMAL';
+      var pw = stopWood(s) || DEFAULT_WOOD;
       var n = stopTotalPieces(s);
       return '<p class="rd-sub" data-pay-wood="' + pw + '"><b>' + esc(WOOD_WORDS[pw]) + '</b> \u00b7 ' +
         esc(itemsLabel(s) || pkgLabel(s)) + (n ? ', ' + n + ' pieces' : '') + '.</p>';
     }
     if (s.pkg !== 'CUSTOM' || !stopWoodMatters(s) || !customCountFinal(s)) return '';
-    var w = stopWood(s) || 'NORMAL';
+    var w = stopWood(s) || DEFAULT_WOOD;
     return '<p class="rd-sub" data-pay-wood="' + w + '">' + stopTotalPieces(s) + ' pieces. Priced at the ' +
       (w === 'MEXICAN' ? 'secondary' : 'normal') + ' wood rate.</p>';
   }
@@ -4576,7 +4654,7 @@
       d.v = w;
       return btn(woodBtnName(w) +
         (pcs ? '<span class="small" data-wood-pieces="' + w + '">' + esc(pcs) + '</span>' : '') +
-        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">Selected. Tap to confirm</span>' : ''),
+        (on ? '<span class="small rd-wood-on" data-wood-preselected="1">' + (kind === 'calc' ? 'Selected' : 'Selected. Tap to confirm') + '</span>' : ''),
         act, (on ? 'btn--primary rd-main' : 'btn--ghost rd-quiet') + ' rd-wood-btn', d);
     };
     return '<div class="rd-wood-choice" data-wood-choice="' + kind + '" data-wood-lit="' + (lit || '') + '">' +
@@ -4594,7 +4672,7 @@
       ? (isFillStop(s) ? 'Fill the space. Count what you stack.' : 'Stack until the customer says stop. Count what you stack.')
       : 'This trip: <b>' + esc(itemsLabel(s) || pkgLabel(s)) + '</b>' +
         /* wood-at-barn-1: "Junior · Mexican wood · about N pieces" (N from the revision), the wood his load went out as. */
-        (stopWoodMatters(s) ? ' · <span data-stop-wood="' + (stopWood(s) || 'NORMAL') + '">' + esc(WOOD_WORDS[stopWood(s) || 'NORMAL']) + '</span>' +
+        (stopWoodMatters(s) ? ' · <span data-stop-wood="' + (stopWood(s) || DEFAULT_WOOD) + '">' + esc(WOOD_WORDS[stopWood(s) || DEFAULT_WOOD]) + '</span>' +
           (target ? ' · about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')
           : (target ? ', about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')) + '.';
     if (s.pkg === 'FRESHMAN') what = 'This trip: <b>' + esc(pkgLabel(s)) + '</b>, exactly <b>' + target + ' pieces</b>.';
@@ -7029,11 +7107,12 @@
     var st = (shift.loads && shift.loads[String(n)]) || {};
     return !st.confirmedAt && !st.leftBarnAt;
   }
-  /* The wood the load was planned in: what most of its stops were approved as (NORMAL on a tie or none). */
+  /* The wood the load was planned in: what most of its stops were approved as (secondary on a tie or none,
+     price-calc-1: it was NORMAL, against the owner's 11/8 rule). */
   function loadApprovedWood(n) {
     var m = 0, k = 0;
     stopsInLoad(n).forEach(function (s) { if (stopWoodMatters(s)) { if (approvedWoodOf(s) === 'MEXICAN') m++; else k++; } });
-    return m > k ? 'MEXICAN' : 'NORMAL';
+    return k > m ? 'NORMAL' : 'MEXICAN';
   }
   function loadWoodPricing(n) {
     var st = stopsInLoad(n).filter(function (s) { return stopWoodMatters(s); })[0];
@@ -10052,19 +10131,26 @@
      normal 210 / 70 / 20 curve, so a secondary Junior's pieces (180 then, 160 on rev 7) showed less than a Junior's $295. It asks the wood the way a
      custom stop does (the same buttons, the same "Call Bray"), and the counts, the curve and the total follow the
      answer (phoneWoodPricing -> Pricing.packagesForWood, the same chain a stop prices with). No total until he taps one. */
+  /* SECONDARY UNTIL HE SWITCHES IT, ON TODAY'S LIST (price-calc-1, owner Bray 2026-11-13: "I'm seeing the OLD pricing
+     when a custom order is put together. I type in an amount and I'm not able to select primary or secondary ... The
+     order calculator should have the option to switch, and it should default to SECONDARY"). The list is HSF's active
+     revision (phoneWoodPricing, never the oldest route on the phone); the wood is a two-way switch that starts on
+     Secondary, so a count shows its total at once and the per-piece math is the chosen wood's (Junior 160 secondary,
+     210 normal on rev 9). A revision with one list for every wood has nothing to switch. */
   Screens.calculator = function () {
     var wp = phoneWoodPricing();
-    var wood = wp.woodMatters ? woodNorm(shift.calcWood) : 'NORMAL';
-    var p = Pricing.packagesForWood(wp.packages, wp.woodCounts || null, wood || 'NORMAL');
+    var wood = wp.woodMatters ? (woodNorm(shift.calcWood) || DEFAULT_WOOD) : 'NORMAL';
+    var p = Pricing.packagesForWood(wp.packages, wp.woodCounts || null, wood);
     var count = sumLoads(shift.calcLoads, shift.calcAdj);
     var dumped = !!shift.calcDumped;
     var opRaw = String(shift.calcOperatorTotal || '').trim();
     var opCents = toCents(parseMoney(opRaw));
     var hasOverride = opRaw !== '' && opCents > 0;
     var woodHtml = wp.woodMatters
-      ? '<div class="card" data-calc-wood="' + (wood || '') + '">' +
+      ? '<div class="card" data-calc-wood="' + wood + '">' +
           '<h2 class="h" data-wood-calc="1">Which wood are you stacking?</h2>' +
-          '<p class="small muted">The piece count is different for each wood. The price of a Junior is the same.</p>' +
+          '<p class="small muted">Secondary wood unless the order says normal wood. Tap the other one to switch. ' +
+            'The piece count is different for each wood; the price of a Junior is the same.</p>' +
           woodChoiceHtml('calc', wood, 'calc-wood', null, function (w) {
             return 'A Junior is about ' + Pricing.packagesForWood(wp.packages, wp.woodCounts || null, w).JUNIOR.count + ' pieces';
           }) +
@@ -10078,9 +10164,7 @@
     var rate = Pricing.customRateCents(count, p);
 
     var priceHtml;
-    if (!wood && !hasOverride) {
-      priceHtml = '<div class="note note--warn" data-calc-needs-wood="1">Tap the wood you are stacking to see the total.</div>';
-    } else if (hasOverride) {
+    if (hasOverride) {
       priceHtml =
         '<div class="total"><span class="total-label">Operator override</span><span class="total-value">$' + esc(money(fromCents(opCents))) + '</span></div>' +
         '<div class="note note--warn small">An operator-approved override replaces the formula amount' +
@@ -10099,11 +10183,11 @@
           '<div class="kv"><dt>Final count</dt><dd>' + count + ' pieces</dd></div>' +
           (wp.woodMatters ? '<div class="kv" data-calc-wood-line="' + wood + '"><dt>Wood</dt><dd>' + esc(WOOD_WORDS[wood]) +
             ' · ' + p.JUNIOR.count + ' pieces is a Junior</dd></div>' : '') +
-          '<div class="kv"><dt>Segment</dt><dd>' + esc(segLabel) + ' ($' + esc(money(fromCents(rate))) + '/pc marginal)</dd></div>' +
+          '<div class="kv" data-calc-rate="' + Math.round(rate * 100) / 100 + '"><dt>Segment</dt><dd>' + esc(segLabel) + ' ($' + esc(money(fromCents(rate))) + '/pc marginal)</dd></div>' +
           '<div class="kv"><dt>Custom total</dt><dd>$' + esc(money(fromCents(baseCents))) + '</dd></div>' +
           (dumped ? '<div class="kv"><dt>Less 2.5% (pre-selected dump)</dt><dd>&minus;$' + esc(money(fromCents(baseCents - dueCents))) + '</dd></div>' : '') +
         '</dl>' +
-        '<div class="total"><span class="total-label">Current total</span><span class="total-value">$' + esc(money(fromCents(dueCents))) + '</span></div>' +
+        '<div class="total" data-calc-total="' + dueCents + '"><span class="total-label">Current total</span><span class="total-value">$' + esc(money(fromCents(dueCents))) + '</span></div>' +
         '<p class="small muted">On a real stop the exact customer total is presented once the customer says STOP / the space is filled.</p>' +
         bvHtml;
     } else {
@@ -10115,7 +10199,10 @@
       showBack: true,
       html:
         '<div class="note note--info"><strong>The final count sets the price.</strong> ' +
-          'Approved HSF formula, computed for you — never estimate arithmetic in your head. Standards rev ' + (wp.rev || settings.pkgRev || 1) + '.</div>' +
+          'Approved HSF formula, computed for you — never estimate arithmetic in your head. ' +
+          '<span data-calc-rev="' + esc(String(wp.rev || '')) + '" data-calc-source="' + esc(wp.source || '') + '">Standards rev ' +
+          esc(String(wp.rev || settings.pkgRev || 1)) + (wp.source === 'PHONE' ? ' (built into this app; it updates when the phone next checks for a route)' : '') +
+          '</span>.</div>' +
 
         woodHtml +
 
@@ -10135,7 +10222,7 @@
         priceHtml +
 
         '<h2 class="h" style="margin-top:22px">Current package pricing' + (wp.woodMatters && wood ? ' · ' + esc(WOOD_WORDS[wood]) : '') + '</h2>' +
-        '<dl class="kvlist card">' +
+        '<dl class="kvlist card" data-calc-packages="1">' +
           ['FRESHMAN', 'SOPHOMORE', 'JUNIOR'].map(function (k) {
             var dumpedPrice = fromCents(dumpedTotalCents(toCents(p[k].price)));
             return '<div class="kv"><dt>' + esc(SOP.PACKAGE_META[k].label) +
@@ -10145,7 +10232,7 @@
           }).join('') +
         '</dl>' +
         '<p class="small muted">Dumped prices assume the 2.5% discount was selected before delivery. The route total still controls.</p>' +
-        '<p class="small muted">Change these in Settings when the operator updates counts or website pricing.</p>' +
+        '<p class="small muted">These come from HSF\u2019s current standards. A real stop always shows its own total.</p>' +
 
         helpBlock('More detail — how the formula works',
           '• HSF keeps stacking until the customer asks you to stop; the final count sets the price.\n' +
@@ -10166,6 +10253,13 @@
      horrible."). Clean headings, one item per row, the three codes in a grid with a short label under each, and
      nothing that overflows or jumbles at 320, 390, 430 or 200%. Every picture still opens full screen on a tap. */
   Screens.resources = function () {
+    /* price-calc-1: a package's pieces in secondary wood (the default), normal wood's beside when they differ. */
+    var rwp = phoneWoodPricing();
+    var rsec = rwp.woodMatters ? Pricing.packagesForWood(rwp.packages, rwp.woodCounts || null, 'MEXICAN') : rwp.packages;
+    var resPieces = function (k) {
+      var a = rsec[k] ? Number(rsec[k].count) : null, n = rwp.packages[k] ? Number(rwp.packages[k].count) : null;
+      return a !== null && n !== null && a !== n ? a + ' secondary (' + n + ' normal)' : String(n);
+    };
     var pkgRow = function (img, name, words) {
       return '<div class="rd-res-row" data-res-photo="' + esc(name) + '">' +
         '<img data-zoom="1" src="' + img + '" alt="Official ' + esc(name) + ' package reference photo">' +
@@ -10185,9 +10279,9 @@
         '<p class="rd-sub">They work with no signal. Tap any one to show it full screen.</p>',
         '<h2 class="rd-sec">Package photos</h2>',
         '<div class="rd-res-list">' +
-          pkgRow('./assets/img/ref-freshman.jpg', 'Freshman', 'Exactly ' + settings.packages.FRESHMAN.count + ' pieces') +
-          pkgRow('./assets/img/ref-sophomore.jpg', 'Sophomore', 'About ' + settings.packages.SOPHOMORE.count + ' pieces') +
-          pkgRow('./assets/img/ref-junior.jpg', 'Junior', 'About ' + settings.packages.JUNIOR.count + ' pieces') +
+          pkgRow('./assets/img/ref-freshman.jpg', 'Freshman', 'Exactly ' + resPieces('FRESHMAN') + ' pieces') +
+          pkgRow('./assets/img/ref-sophomore.jpg', 'Sophomore', 'About ' + resPieces('SOPHOMORE') + ' pieces') +
+          pkgRow('./assets/img/ref-junior.jpg', 'Junior', 'About ' + resPieces('JUNIOR') + ' pieces') +
           '<div class="rd-res-row rd-res-row--text" data-res-photo="Senior"><span class="rd-res-txt"><b>Senior</b>' +
             '<span>Three Junior sections. Check each one against the Junior photo.</span></span></div>' +
         '</div>',
@@ -10346,7 +10440,8 @@
     /* wood-practice-1 (owner 2026-10-30): a practice stop knows both woods like a real one, so "Which wood are you
        stacking?" comes after I'm parked, the targets follow it, and a custom count asks it before the total. */
     if (!st.woodPricing) st.woodPricing = phoneWoodPricing();
-    if (!st.woodType) st.woodType = 'NORMAL';
+    /* price-calc-1: a practice stop is secondary wood unless its scenario says normal (owner 2026-11-08). */
+    if (!st.woodType) st.woodType = DEFAULT_WOOD;
     return st;
   }
 
@@ -10374,8 +10469,10 @@
 
   /* Scenario amounts always come from the CURRENT configured standards, so a
      package-settings change propagates into training too. */
-  function pkgPriceStr(k) { return money(fromCents(pkgPriceCents(k))); }
-  function dumpedPriceStr(k) { return money(fromCents(dumpedTotalCents(pkgPriceCents(k)))); }
+  /* price-calc-1: a practice stop's package price is today's list (phoneWoodPricing: HSF's active revision), the same
+     list its woodPricing carries, never the phone's install-time Settings. */
+  function pkgPriceStr(k) { return money(fromCents(pkgPriceCents(k, phoneWoodPricing().packages))); }
+  function dumpedPriceStr(k) { return money(fromCents(dumpedTotalCents(pkgPriceCents(k, phoneWoodPricing().packages)))); }
 
   var SCENARIOS = {
     /* THE ONE THING PRACTICE COULD NEVER TEACH (5.0H.63).
@@ -10592,7 +10689,7 @@
         ['Delivery steps complete', function (s) { return workStepsComplete(s); }],
         ['Matched the official Sophomore photo', function (s) { return visualSatisfied(s); }],
         ['Collected the exact pre-discounted route total (no new discount)', function (s) {
-          var expect = dumpedTotalCents(pkgPriceCents('SOPHOMORE'));
+          var expect = dumpedTotalCents(pkgPriceCents('SOPHOMORE', stdPk(s)));
           var amt = s.result.amountCollected === '' ? stopDueCents(s) : toCents(parseMoney(s.result.amountCollected));
           return amt === expect;
         }],
@@ -10733,7 +10830,7 @@
       checks: [
         ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
         ['Final package is Junior', function (s) { return s.pkg === 'JUNIOR'; }],
-        ['Amount updated to the configured Junior price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('JUNIOR'); }],
+        ['Amount updated to the configured Junior price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('JUNIOR', stdPk(s)); }],
         ['Junior photo matched after the change', function (s) { return visualSatisfied(s); }],
         ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
         ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
@@ -10758,7 +10855,7 @@
       checks: [
         ['Order change recorded (no approval needed)', function (s) { return !!(s.change && s.change.status === 'RECORDED'); }],
         ['Final package is Sophomore', function (s) { return s.pkg === 'SOPHOMORE'; }],
-        ['Amount updated to the configured Sophomore price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('SOPHOMORE'); }],
+        ['Amount updated to the configured Sophomore price', function (s) { return toCents(parseMoney(s.amountDue)) === pkgPriceCents('SOPHOMORE', stdPk(s)); }],
         ['Sophomore photo matched after the change', function (s) { return visualSatisfied(s); }],
         ['Change noted in the Issue field', function (s) { return /changed/i.test(String(s.result.issue || '')); }],
         ['Delivery completed', function (s) { return s.status === 'COMPLETE'; }]
@@ -10899,7 +10996,7 @@
           placement: 'By the garage.',
           notes: 'PRACTICE: this stop is already COMPLETE, recorded as CASH \u2014 but the customer actually paid by Zelle. Reopen it, fix the payment, and save the CORRECTION.'
         });
-        var pk = settings.packages;
+        var pk = stdPk(st);
         st.status = 'COMPLETE';
         st.flow.parked = true; st.flow.cardReviewed = true; st.flow.enoughWood = true;
         st.flow.present = true; st.flow.pulledAway = true; st.flow.thankYouSent = true;
@@ -14152,7 +14249,9 @@
         if (d.v === 'MATCHES') {
           var total = stopSectionTotal(s, sec);
           if (total <= 0) { toast('Record your count first'); return; }
-          var target = stopTargetCount(s);
+          /* price-calc-1: the target in the stop's own wood (stdPk); it read the phone's normal-wood Settings, so a
+             secondary Sophomore counted 53 against 70 was sent back to recheck. */
+          var target = stopTargetCount(s, stdPk(s));
           if (materiallyOff(total, target)) { s.flow.visual[sec] = 'RECHECK'; return; }
         }
         s.flow.visual[sec] = d.v;
