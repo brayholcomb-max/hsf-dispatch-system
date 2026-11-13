@@ -23,6 +23,7 @@
    Synthetic data only. No real customer, address, phone or payment.
 */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { driverReminder, reminderFor } from '../../functions/_lib/driver-reminder.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 

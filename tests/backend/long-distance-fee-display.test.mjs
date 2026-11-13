@@ -18,6 +18,7 @@
  *
  *   node tests/backend/long-distance-fee-display.test.mjs   (the API half needs a dev server)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { feePresentation, feeSentence, feeAmountWords, orderPriceKnown, distanceQuote }
   from '../../functions/_lib/long-distance.mjs';
 import { distanceSummary } from '../../functions/_lib/distance-on-arrival.mjs';

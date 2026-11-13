@@ -7,6 +7,7 @@
  *
  * Synthetic customers only. Nothing leaves this machine.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';

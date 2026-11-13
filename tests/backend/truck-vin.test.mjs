@@ -1,6 +1,7 @@
 /* A truck's VIN belongs to the truck (OS1, migration 0080). Checked on write so a misread photo is
    caught; only the last six characters leave the server in a view; never inferred.
    Uses the public textbook example VIN, not a customer's or driver's. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { vinProblem, normalizeVin, vinLast6 } from '../../functions/_lib/trucks.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';

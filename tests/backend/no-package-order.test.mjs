@@ -21,6 +21,7 @@
  * Synthetic customers, 555-01xx phones, invented streets.
  *     node tests/backend/no-package-order.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { MAPPED_TYPES, isMapped } from '../../functions/_lib/task-ownership.mjs';
 import { noPackageText, noPackageSummary, fillHint, hasNoPackage } from '../../functions/_lib/no-package.mjs';

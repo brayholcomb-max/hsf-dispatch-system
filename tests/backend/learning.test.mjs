@@ -15,6 +15,7 @@
  *   node tests/backend/learning.test.mjs
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { median, mad, modifiedZ, judge, environmentOf, structurallyExcluded,
          summarise, buildRecommendation, recommendedValue, PLAUSIBLE,
          MODIFIED_Z_THRESHOLD, MIN_SAMPLE } from '../../functions/_lib/learning.mjs';

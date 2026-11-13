@@ -20,6 +20,7 @@
  *
  *   node tests/backend/staffing-self-updating.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { giveTruck } from './_approve-helper.mjs';

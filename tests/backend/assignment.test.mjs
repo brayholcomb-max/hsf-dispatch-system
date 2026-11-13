@@ -8,6 +8,7 @@
 
      node tests/backend/assignment.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';

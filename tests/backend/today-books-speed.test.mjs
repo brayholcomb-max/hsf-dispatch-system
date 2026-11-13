@@ -6,6 +6,7 @@
  *
  *   node tests/backend/today-books-speed.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
 let passes = 0, failures = 0;

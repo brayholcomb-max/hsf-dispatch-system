@@ -12,6 +12,7 @@
  *
  *   node tests/backend/day-cycle.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { dayCycle, pickFocus, alsoLine, staffingFacts, planStageLabel, nextDeliveryDay, STAGES, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
 import { readFileSync } from 'node:fs';
 import { addDays } from '../../functions/_lib/business-date.mjs';

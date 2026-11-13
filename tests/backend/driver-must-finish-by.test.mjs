@@ -13,6 +13,7 @@
  *   the driver's constraint, which may not.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');

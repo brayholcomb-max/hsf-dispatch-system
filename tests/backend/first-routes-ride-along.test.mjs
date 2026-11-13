@@ -23,6 +23,7 @@
  *
  *   node tests/backend/first-routes-ride-along.test.mjs        (API=http://127.0.0.1:8788)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { freshDb, ins } from './_memory-db.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
 import { sendCheck } from '../../functions/_lib/send-check.mjs';

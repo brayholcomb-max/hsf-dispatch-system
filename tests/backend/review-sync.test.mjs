@@ -10,6 +10,7 @@
      npx wrangler pages dev --port 8788
      node tests/backend/review-sync.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';

@@ -6,6 +6,7 @@
  * This suite pins the owner's historical-capture rule and the money categories. Synthetic
  * customers only; dates are in 2019 so the year's totals belong to this suite alone.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 

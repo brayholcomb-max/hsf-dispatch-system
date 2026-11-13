@@ -16,6 +16,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/push-pipeline.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { VAPID_PUBLIC_KEY, NOTIFICATION_TEXT, DEAD_STATUSES, sendPush } from '../../functions/_lib/web-push.mjs';
 

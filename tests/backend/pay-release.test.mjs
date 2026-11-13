@@ -18,6 +18,7 @@
  * for work he actually did. The last section is the one that matters most.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');

@@ -15,6 +15,7 @@
  *      worse than no health endpoint.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { trialStatus, MAINTENANCE, GOOGLE_TRIAL_ENDS, TRIAL_WARN_DAYS }
   from '../../functions/_lib/maintenance.mjs';
 

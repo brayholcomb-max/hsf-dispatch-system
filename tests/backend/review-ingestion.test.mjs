@@ -13,6 +13,7 @@
  *
  *   node tests/backend/review-ingestion.test.mjs     (needs the dev server)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { manifestEntry, resolveReviewHeaders } from '../../functions/_lib/review-lineage.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');

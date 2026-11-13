@@ -15,6 +15,7 @@
  * Synthetic ZZ customers, invented streets, 555 numbers only.
  *     node tests/backend/intake-stack-and-access.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from './_approve-helper.mjs';
 import { stopSeedFromSnapshot } from '../../driver-sync.mjs';

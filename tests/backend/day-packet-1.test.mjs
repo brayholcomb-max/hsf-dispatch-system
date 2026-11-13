@@ -18,6 +18,7 @@
  *
  *   node tests/backend/day-packet-1.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { toldClockFromPlan } from '../../functions/_lib/told-barn-time.mjs';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';

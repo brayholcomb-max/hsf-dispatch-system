@@ -17,6 +17,7 @@
  * And the anchor is the same evidence the mid-day repair plans from, so the map
  * and the plan cannot disagree about where somebody is.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';

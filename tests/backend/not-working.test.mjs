@@ -20,6 +20,7 @@
  * route, a stale version and anything from Practice.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { WORK_STATES, WORK_STATE_WORDS, NOT_A_START, isWorking, deliveriesDone, startRefusal }
   from '../../functions/_lib/work-state.mjs';
 import { emptyDays } from '../fixture-day.mjs';

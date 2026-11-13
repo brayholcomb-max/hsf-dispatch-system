@@ -18,6 +18,7 @@
  *
  *   node tests/backend/dp1-operator.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { dayCycle, pickFocus, staffingFacts, dayCard, LYLE, BRAY } from '../../functions/_lib/day-cycle.mjs';
 import { decide, staffingWords, staffingObligations } from '../../functions/_lib/staffing-decision.mjs';
 import { addDays, businessToday } from '../../functions/_lib/business-date.mjs';

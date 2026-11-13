@@ -9,6 +9,7 @@
    Proves the whole point of Pass 5.0A: an operator can import an order, assign
    it to a driver at a position, approve the route, and that exact driver's
    phone receives it — with no manual Add Stop, and with another driver denied. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 
 const API = (process.env.API || 'http://localhost:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';

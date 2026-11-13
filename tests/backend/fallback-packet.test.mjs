@@ -26,6 +26,7 @@
  *   proposal would put a route in a driver's hands that he never agreed to.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, routeForDriver, giveTruck } from './_approve-helper.mjs';
 

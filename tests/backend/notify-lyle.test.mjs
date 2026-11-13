@@ -21,6 +21,7 @@
  *
  *   node tests/backend/notify-lyle.test.mjs            (API half: API=http://127.0.0.1:8788)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { freshDb, ins } from './_memory-db.mjs';
 import { raiseMany } from '../../functions/_lib/obligations.mjs';
 import { syncOperatorEvents, dispatchPending, dispatchPushes, latestPushFor, PUSH, pushSentence }

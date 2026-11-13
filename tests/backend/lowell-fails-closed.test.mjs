@@ -18,6 +18,7 @@
  *   node tests/backend/lowell-fails-closed.test.mjs
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { capacityOf, capacityDetail, readiness } from '../../functions/_lib/trucks.mjs';
 import { modelFromMeasuredBed } from '../../functions/_lib/capacity-model.mjs';
 import { readFileSync } from 'node:fs';

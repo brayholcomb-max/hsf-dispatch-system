@@ -21,6 +21,7 @@
  *   node tests/backend/demand-supply.test.mjs
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { cordsFromJe, cuftFromJe, jeForOrder, pricingVerdict, whichLever,
          CUFT_PER_CORD, MIN_DAYS_FOR_A_PATTERN, PRESSURE_SHARE }
   from '../../functions/_lib/demand.mjs';

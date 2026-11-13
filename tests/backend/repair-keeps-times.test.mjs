@@ -16,6 +16,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/repair-keeps-times.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck, approveDay } from './_approve-helper.mjs';
 

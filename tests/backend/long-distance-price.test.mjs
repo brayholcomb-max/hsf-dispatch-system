@@ -18,6 +18,7 @@
  *   the address moving re-measures the drive
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import {
   distanceQuote, customerMessage, isSettled, blocksPromise, roadFailureState,
   FREE_MINUTES, MANUAL_QUOTE_MINUTES, BARN_ADDRESS

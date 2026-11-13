@@ -5,6 +5,7 @@
  * safe to resend, exactly undoable, and still true when the day changes under
  * them — a new order arrives, a driver withdraws, a delivery leaves the day.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');

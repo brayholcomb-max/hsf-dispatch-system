@@ -23,6 +23,7 @@
  * Synthetic ZZ customers, invented streets, 555 numbers only.
  *     node tests/backend/custom-count-review.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay, giveTruck } from './_approve-helper.mjs';
 import { execFileSync } from 'node:child_process';

@@ -26,6 +26,7 @@
  * capacity observation out of an abandoned day.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { classifyStop, needsAttention, STOP_OUTCOMES, outcomeRank }
   from '../../functions/_lib/stop-outcome.mjs';
 import { emptyDays } from '../fixture-day.mjs';

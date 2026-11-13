@@ -3,6 +3,7 @@
  *   quote → Lyle records yes → approve → the phone says wood + fee → collect → one charge of wood + fee →
  *   a fee agreed after the day was sent reaches the phone → a door correction keeps the fee → a waived fee is never charged →
  *   reconciliation adds nothing twice. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';

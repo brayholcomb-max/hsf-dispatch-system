@@ -23,6 +23,7 @@
  * Invented ZZ customers, 555 numbers and invented streets only.
  *     node tests/backend/fill-space-truth.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';

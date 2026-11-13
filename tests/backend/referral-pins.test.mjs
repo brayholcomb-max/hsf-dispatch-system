@@ -16,6 +16,7 @@
  *   - the referrer's name rides on the order in the referrals read and the order export.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck, approveDay } from './_approve-helper.mjs';
 

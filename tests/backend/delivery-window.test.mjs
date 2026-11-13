@@ -23,6 +23,7 @@
  * truck arrives.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { commitmentInterval } from '../../functions/_lib/commitments.mjs';
 import { readFileSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';

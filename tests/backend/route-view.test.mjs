@@ -27,6 +27,7 @@
  *   node tests/backend/route-view.test.mjs
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { duration, shortClock, money, keepsPromise, routeView }
   from '../../functions/_lib/route-view.mjs';
 import { emptyDays } from '../fixture-day.mjs';

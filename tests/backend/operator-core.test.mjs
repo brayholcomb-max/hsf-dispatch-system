@@ -35,6 +35,7 @@ async function req(path, { method = 'GET', body, token = OP, headers = {} } = {}
   return { status: res.status, data };
 }
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { ackDayWords } from '../../functions/_lib/acknowledgment.mjs';
 const stamp = Date.now();
 

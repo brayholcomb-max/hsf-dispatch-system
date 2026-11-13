@@ -16,6 +16,7 @@
  *
  *   node tests/backend/cash-and-amount-truth.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';

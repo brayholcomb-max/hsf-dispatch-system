@@ -17,6 +17,7 @@
  *   a draft that is still in its window is left alone;
  *   the route itself is not deleted or changed.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
 const OP = process.env.TOKEN || 'local-dev-operator-token-abc123';

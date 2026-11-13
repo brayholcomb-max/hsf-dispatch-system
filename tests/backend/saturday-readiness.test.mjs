@@ -15,6 +15,7 @@
  *
  *   node tests/backend/saturday-readiness.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';

@@ -15,6 +15,7 @@
  *
  * Pure rules first, without a server; then the real endpoints on a fixture day. */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { speedFor, activityTimeline, activityAt, motionNow, seenNow, summarizeDay, thinTrail,
          mph, MOVING_MPS } from '../../functions/_lib/location-activity.mjs';
 import { emptyDays } from '../fixture-day.mjs';

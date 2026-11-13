@@ -28,6 +28,7 @@
 
      node tests/backend/order-split-drivers.test.mjs            (Part A always; Part B with npx wrangler pages dev --port 8788) */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { splitDay, DATE as MEM_DATE } from './_split-day-shape.mjs';

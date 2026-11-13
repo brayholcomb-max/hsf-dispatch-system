@@ -24,6 +24,7 @@
  * Transactional behaviour under test: ALL OR NOTHING. Any stale, conflicting or invalid record
  * refuses the whole apply and writes nothing. */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync, spawnSync } from 'node:child_process';
 import { globSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';

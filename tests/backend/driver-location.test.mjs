@@ -12,6 +12,7 @@
  * Each of those is a named test below. The pure rules are checked without a
  * server; the policy boundary is checked through the real endpoint. */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { classifySample, freshness, cadenceFor, sessionShouldEnd, driverStatus,
          haversineMetres, CADENCE, MAX_PLAUSIBLE_MPS }
   from '../../functions/_lib/location.mjs';

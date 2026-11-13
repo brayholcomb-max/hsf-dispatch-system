@@ -32,6 +32,7 @@ const ADMIN = process.env.TOKEN || 'local-dev-operator-token-abc123';
    the TRUCK class is raced: trucks have no HTTP writer — they are changed by
    scripts and console SQL — and a direct write is exactly that writer, which
    the 0016 trigger must catch all the same. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';

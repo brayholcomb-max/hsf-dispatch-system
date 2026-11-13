@@ -14,6 +14,7 @@
  *
  *   node tests/backend/fee-total-display.test.mjs   (the API half needs a dev server)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { customerTotalView, shortMoney } from '../../functions/_lib/price-truth.mjs';
 import { woodLabel } from '../../functions/_lib/customer-total.mjs';
 import { routeView } from '../../functions/_lib/route-view.mjs';

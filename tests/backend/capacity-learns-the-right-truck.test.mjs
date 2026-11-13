@@ -29,6 +29,7 @@
  * moved: a bound that moved on the wrong truck is the failure, not the pass.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { recordObservation, refreshBounds, ineligibleReason }
   from '../../functions/_lib/capacity-learning.mjs';
 import { capacityDetail } from '../../functions/_lib/trucks.mjs';

@@ -18,6 +18,7 @@
  *
  * Synthetic ZZ customers and 555-01xx phones only; the season is 2033-34 so no real day is touched.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { optOutFrom, nextMessage, judge, draftFor, followUpDraftFor, salutationFor, reorderGreeting, POLICY } from '../../functions/_lib/repeat-revenue.mjs';

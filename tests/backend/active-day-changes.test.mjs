@@ -31,6 +31,7 @@
  *    sends somebody looking for wood rather than for the other truck.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { WOOD_ANSWERS, saysAboutSwitch, onboardIsPromisable }
   from '../../functions/_lib/truck-switch.mjs';
 import { canServeFromOnboard } from '../../functions/_lib/onboard-inventory.mjs';

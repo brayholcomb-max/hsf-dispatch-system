@@ -18,6 +18,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/wood-at-barn.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay } from './_approve-helper.mjs';
 import { readFileSync } from 'node:fs';

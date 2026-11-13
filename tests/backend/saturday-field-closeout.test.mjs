@@ -23,6 +23,7 @@
  *    beside "PROMISED 5:00am-10:00am".
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { unfinishedStops, saysAbout, needsAPerson, STALLED_AFTER_MINUTES,
          ARRIVAL_EVENTS, FINISHING_EVENTS } from '../../functions/_lib/unfinished-stops.mjs';
 import { timingState, compareForActive, effectiveDate, promiseStartMinutes,

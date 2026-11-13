@@ -10,6 +10,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/backend/distance-on-arrival.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 
 let failures = 0, passes = 0;

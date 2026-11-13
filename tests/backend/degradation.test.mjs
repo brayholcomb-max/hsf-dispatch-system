@@ -14,6 +14,7 @@
  * Each block turns something off and then asserts what a person can still do.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { freshness, driverStatus, PROVIDER_WORDS } from '../../functions/_lib/location.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 

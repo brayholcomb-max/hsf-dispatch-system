@@ -22,6 +22,7 @@
  *
  *   node tests/backend/approve-send-truth.test.mjs        (API=http://127.0.0.1:8788)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { freshDb, ins } from './_memory-db.mjs';
 import { sendCheck, pastTimes, fixFor, FIXES, testNowMs } from '../../functions/_lib/send-check.mjs';

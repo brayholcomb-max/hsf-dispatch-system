@@ -11,6 +11,7 @@
  *
  *   node tests/backend/distance-days-early.test.mjs   (the API half needs a dev server)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { freshDb, ins } from './_memory-db.mjs';
 import { preflightFrom } from '../../functions/_lib/saturday-preflight.mjs';
 import { preflight as commitPreflight } from '../../functions/_lib/day-commit.mjs';

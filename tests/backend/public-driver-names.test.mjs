@@ -9,6 +9,7 @@
    between two real-shaped names, pairing by id, and what the Operator still sees.
    All names below are invented. */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

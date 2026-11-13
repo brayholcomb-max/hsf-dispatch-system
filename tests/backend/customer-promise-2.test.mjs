@@ -19,6 +19,7 @@
  *     npx wrangler pages dev --port 8788
  *     node tests/backend/customer-promise-2.test.mjs
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { promiseWindow, arrivalRange, dayBeforeDeliveryDate, materialChanges,

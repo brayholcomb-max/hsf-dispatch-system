@@ -24,6 +24,7 @@
  * Synthetic data only (invented addresses, fixture names). Parts 1-4 need no server.
  *   node tests/backend/plan-cpu.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { recommendPlan, searchMeter, clearSolveMemo, REQUEST_SEARCH_UNITS, MIN_SOLVE_UNITS }
   from '../../functions/_lib/optimizer/adapter.mjs';
 import { solve, searchUnitCost } from '../../functions/_lib/optimizer/vendor/optimizer/solve.ts';

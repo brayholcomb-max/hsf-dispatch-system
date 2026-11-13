@@ -28,6 +28,7 @@
      npx wrangler pages dev --port 8788
      node tests/backend/load-bands.test.mjs */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { giveTruck } from './_approve-helper.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 

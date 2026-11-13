@@ -15,6 +15,7 @@
  *
  *   node scripts/run-targeted.mjs backend/operator-name-enroll */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

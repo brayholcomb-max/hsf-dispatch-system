@@ -21,6 +21,7 @@
  * matters.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { DELIVERY, CALL_HIM_AFTER_MINUTES, routeDeliveryState, deliveryStatesForDate }
   from '../../functions/_lib/delivery-state.mjs';
 import { emptyDays } from '../fixture-day.mjs';

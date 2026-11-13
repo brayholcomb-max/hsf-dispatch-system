@@ -5,6 +5,7 @@
  * count was lost, the order landed with no lines and $0 due, and it was routed at a made-up size.
  * Synthetic customers only.
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { execFileSync } from 'node:child_process';
 import { globSync } from 'node:fs';
 import { emptyDays } from '../fixture-day.mjs';

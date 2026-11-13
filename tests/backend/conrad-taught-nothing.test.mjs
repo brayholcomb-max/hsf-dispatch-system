@@ -41,6 +41,7 @@
  * silently moving a standard the business is run on.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { judge, PLAUSIBLE, QUALITY, METRICS } from '../../functions/_lib/learning.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 

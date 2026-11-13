@@ -29,6 +29,7 @@
  *      with the name of the customer it would have cost.
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { onboardInventory, canServeFromOnboard, compositionSnapshot }
   from '../../functions/_lib/onboard-inventory.mjs';
 

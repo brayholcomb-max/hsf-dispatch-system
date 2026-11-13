@@ -21,6 +21,7 @@
  * Part B fires overlapping HTTP requests at the dev server (local D1) when one is running.
  *
  * FAKE DATA ONLY.   node tests/backend/duplicate-money.test.mjs */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';

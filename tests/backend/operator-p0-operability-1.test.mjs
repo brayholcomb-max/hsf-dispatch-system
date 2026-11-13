@@ -18,6 +18,7 @@
  *
  * Invented ZZ fixtures, 555-01xx phones, invented streets. The VIN used is built here from a base
  * and its check digit; it is never printed in full. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck } from './_approve-helper.mjs';
 import { freshDb, ins } from './_memory-db.mjs';

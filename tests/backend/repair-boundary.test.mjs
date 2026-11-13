@@ -10,6 +10,7 @@
  *
  *   node tests/backend/repair-boundary.test.mjs     (integration half needs the dev server)
  */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { classifyRepair, respectBarnWood, REPAIR_POLICY } from '../../functions/_lib/route-repair-auto.mjs';
 import { giveTruck } from './_approve-helper.mjs';
 import { emptyDays } from '../fixture-day.mjs';

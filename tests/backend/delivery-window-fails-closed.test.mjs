@@ -16,6 +16,7 @@
  *   never saved, never planned, never approved        the typed values survive
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { validateDeliveryWindow, validateWindowPair, windowPreview }
   from '../../functions/_lib/delivery-window.mjs';
 import { emptyDays } from '../fixture-day.mjs';

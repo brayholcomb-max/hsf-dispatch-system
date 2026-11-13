@@ -9,6 +9,7 @@
      OBLIGATION_APPROVE_ROUTE                carries the day (route_date), read from the obligation's sentence
 
    Synthetic data only. Every name is prefixed ZZ. */
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');

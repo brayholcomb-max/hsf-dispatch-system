@@ -18,6 +18,7 @@
  *   node tests/backend/reload-elsewhere.test.mjs
  */
 
+import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { emptyDays } from '../fixture-day.mjs';
 import { readyByMinutes, planningShape, effectOfChoice, COST_BASIS }
   from '../../functions/_lib/reload-points.mjs';
