@@ -55,8 +55,25 @@ const call = async (p, o = {}) => {
   const r = await fetch(API + p, { method: o.method || (o.body ? 'POST' : 'GET'),
     headers: { Authorization: 'Bearer ' + (o.token || ADMIN), 'Content-Type': 'application/json' },
     body: o.body ? JSON.stringify(o.body) : undefined });
-  return { status: r.status, data: await r.json().catch(() => null), ms: Date.now() - t };
+  const raw = await r.text().catch(() => '');
+  let data = null; try { data = JSON.parse(raw); } catch { data = null; }
+  return { status: r.status, data, raw: data ? null : raw, ms: Date.now() - t };
 };
+/* WRANGLER'S DEV PROXY CAN DROP A WRITE (tests/browser/_dev-proxy.mjs; the same rule as plan-cpu's write()).
+   Gate 2026-11-12, f13b192, both rounds: "wrangler's dev proxy failed POST /api/operator/orders (Network
+   connection lost.)", then `o.data.order_id` of null. Every refresh this suite triggers solves a day in the
+   background (waitUntil); on the gate's accumulated database that solve holds the single-threaded local
+   workerd for seconds, and the next POST meets workers-sdk#14641. Its own text/plain 500 is not an app reply.
+   A write is sent again ONLY when that is what came back AND the database says the write did not land: the
+   server provably never stored it. Anything else is returned as it is, and the assertions decide. */
+const isProxyDrop = (r) => r.status === 500 && !r.data && /^Error: Network connection lost\./.test(r.raw || '');
+async function write(p, o, landed) {
+  const r = await call(p, o);
+  if (!isProxyDrop(r)) return r;
+  if (landed()) return { ...r, proxy_drop: true, resent: false };
+  console.log('   (dev proxy dropped ' + (o.method || 'POST') + ' ' + p + ' and it did not land: sent once more)');
+  return { ...(await call(p, o)), proxy_drop: true, resent: true };
+}
 const up = (await call('/api/health').catch(() => ({ status: 0 }))).status === 200;
 const DB_FILE = (() => { try { return globSync('.wrangler/state/v3/d1/miniflare-D1DatabaseObject/*.sqlite',
   { exclude: (f) => /metadata/.test(f) })[0] || null; } catch { return null; } })();
@@ -112,11 +129,25 @@ const TRUCK = (await giveTruck(call, DRIVER, { capacity_juniors: 3, evidence_not
 const truckId = sql(`SELECT id FROM trucks WHERE driver_id = ${lit(DRIVER)} ORDER BY created_at DESC LIMIT 1`);
 const orderIds = [];
 const mk = async (n) => {
-  const o = await call('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'staffself-' + tag + '-' + n,
+  const key = 'staffself-' + tag + '-' + n;
+  /* Re-importing the same (source_type, source_key) is a no-op (idx_raw_source_key), so the order on file for this
+     key is the answer whichever way the POST went. */
+  const onFile = () => sql(`SELECT canonical_order_id FROM raw_order_sources
+    WHERE source_type = 'MANUAL' AND source_key = ${lit(key)} AND canonical_order_id IS NOT NULL LIMIT 1`);
+  const o = await write('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: key,
     customer_name: 'Zzstaff Cust' + n + ' ' + tag, phone: '(555) 099-' + String(1000 + n),
     address: n + ' Staff Rd, Cumming', service: 'STACKED', requested_date: DAY,
-    source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
-  orderIds.push(o.data.order_id);
+    source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } }, () => !!onFile());
+  const id = (o.data && o.data.order_id) || onFile() || null;
+  if (!id) throw new Error('order ' + n + ' was not created: ' + o.status + ' ' + JSON.stringify(o.data || o.raw).slice(0, 300));
+  orderIds.push(id);
+};
+/* An availability answer is an upsert of one row; it landed when that row's updated_at moved. */
+const setAvailability = async (body) => {
+  const stamp = () => sql(`SELECT COALESCE(MAX(updated_at), '') FROM driver_availability
+    WHERE delivery_date = ${lit(body.date)} AND driver_id = ${lit(body.driver_id)}`);
+  const before = stamp();
+  return write('/api/operator/availability', { body }, () => stamp() !== before);
 };
 
 try {
@@ -140,7 +171,7 @@ try {
   console.log('\n== 11. REQUIRED, and 4. the driver says YES ==');
   ok('11. with nobody confirmed the card is REQUIRED (HIGH, FIND …)', /HIGH\|FIND/.test(card()), card());
   const t4 = computedAt();
-  await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'YES' } });
+  await setAvailability({ date: DAY, driver_id: DRIVER, response: 'YES' });
   ok('4. YES re-solves the day', await settle(refreshedSince(t4)), { before: t4, after: computedAt() });
   ok('12. and the request for a driver clears (at most a NORMAL "getting tight" heads-up remains)',
      !/FIND|MORE DRIVER/.test(card()) && (card() === '' || /^NORMAL\|STAFFING READY — GETTING TIGHT/.test(card())), card());
@@ -148,7 +179,7 @@ try {
 
   console.log('\n== 6. the hard end changes ==');
   const t6 = computedAt();
-  await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'YES', must_be_done_by: '10:00' } });
+  await setAvailability({ date: DAY, driver_id: DRIVER, response: 'YES', must_be_done_by: '10:00' });
   ok('6. a hard end re-solves the day', await settle(refreshedSince(t6)), { before: t6, after: computedAt() });
 
   console.log('\n== 7. the truck’s working capacity changes (what P2R learns) ==');
@@ -159,16 +190,23 @@ try {
 
   console.log('\n== 5. the driver says NO ==');
   const t5 = computedAt();
-  await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'NO' } });
+  await setAvailability({ date: DAY, driver_id: DRIVER, response: 'NO' });
   ok('5. NO re-solves the day', await settle(refreshedSince(t5)), { before: t5, after: computedAt() });
   ok('   and the shortage is back (REQUIRED)', /HIGH\|FIND/.test(card()), card());
 
   console.log('\n== 8. a burst of changes ==');
   await wait((COALESCE_SECONDS + 2) * 1000);
   const r8 = runs();
+  const b0 = Date.now();
   for (let n = 3; n <= 7; n++) await mk(n);              // five orders, seconds apart
+  const burstMs = Date.now() - b0;
   await wait(3000);
-  ok('8. five changes inside one window started at most one run', runs() - r8 <= 1, { before: r8, after: runs() });
+  /* The promise is ONE RUN PER COALESCE WINDOW. Five orders normally land well inside one window; when the local server
+     is slow (a background solve holding it, a dropped write sent again) the burst can outlast the window, and a second
+     run is then the design working, not a failure. */
+  const windows = 1 + Math.floor(burstMs / (COALESCE_SECONDS * 1000));
+  ok('8. five changes inside one window started at most one run (per ' + COALESCE_SECONDS + ' s window)',
+     runs() - r8 <= windows, { before: r8, after: runs(), burst_ms: burstMs, windows });
 
   console.log('\n== 9. concurrent attempts ==');
   await wait((COALESCE_SECONDS + 2) * 1000);
@@ -197,7 +235,7 @@ try {
     await call('/api/operator/orders/' + id, { method: 'PATCH', body: { order_status: 'CANCELED',
       cancel_reason: 'staffing-self-updating fixture' } });
   }
-  await call('/api/operator/availability', { body: { date: DAY, driver_id: DRIVER, response: 'NO' } });
+  await setAvailability({ date: DAY, driver_id: DRIVER, response: 'NO' });
   sql(`DELETE FROM operator_settings WHERE key = 'staffing_refresh_fail_next'`);
   sql(`UPDATE operator_obligations SET completed_at = datetime('now'), evidence_ref = 'fixture cleanup'
         WHERE entity_id = ${lit(DAY)} AND completed_at IS NULL`);
