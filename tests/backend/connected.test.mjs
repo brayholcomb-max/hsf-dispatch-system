@@ -377,7 +377,9 @@ let orderId;
   const custom = await req('/api/operator/orders/' + orderId, {
     method: 'PATCH', token: opToken, body: { package: 'CUSTOM', custom_pieces: 45 }
   });
-  eq('custom pieces price from the approved formula', custom.data.pricing.amount_due_display, '74.00');
+  /* price-calc-1: an order with no wood is SECONDARY (owner 11/8): 45 pieces on the secondary curve (Sophomore 53),
+     $39 + 25 x $70/33 = $92.03 (it was the normal curve's $74.00). */
+  eq('custom pieces price from the approved formula (secondary wood, the default)', custom.data.pricing.amount_due_display, '92.03');
   ok('and change the load estimate for the optimizer', custom.data.pricing.junior_equivalent > 0,
     { je: custom.data.pricing.junior_equivalent });
   const je45 = custom.data.pricing.junior_equivalent;

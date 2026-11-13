@@ -212,7 +212,11 @@ console.log('\n== the planner sizes the make-good itself ==');
     const std = await req('/api/operator/export?entity=standards_revisions&format=json');
     const active = (((std.data || {}).rows) || []).filter((r) => r.active)
       .sort((x, y) => Number(y.rev) - Number(x.rev))[0];
-    const juniorCount = JSON.parse(active.packages_json).JUNIOR.count;
+    /* price-calc-1: the make-good has no wood, so it is SECONDARY (owner 11/8): its sticks divide by the secondary
+       Junior count when the revision knows two woods. */
+    const woodCounts = active.wood_counts_json ? JSON.parse(active.wood_counts_json) : null;
+    const juniorCount = (woodCounts && woodCounts.MEXICAN && woodCounts.MEXICAN.JUNIOR && Number(woodCounts.MEXICAN.JUNIOR.count)) ||
+      JSON.parse(active.packages_json).JUNIOR.count;
     const expectedJE = 3 + (220 / juniorCount);
     const totalJE = (plan.data.plan.assignments || [])
       .reduce((n, x) => n + Number(x.total_junior_equivalents || 0), 0);

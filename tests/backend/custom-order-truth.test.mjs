@@ -106,7 +106,9 @@ console.log('\n== 120 sticks all the way to the load and the driver ==');
 const pl = (await req('/api/operator/plan?date=' + SAT)).data;
 const stop = pl.plan.assignments.flatMap((a) => a.stops).find((s) => s.order_id === LEG);
 ok('the delivery is planned once', !!stop, pl.plan);
-const pieceStd = Number(sql(`SELECT COALESCE(json_extract(packages_json,'$.JUNIOR.count'), 210) FROM standards_revisions WHERE active = 1 ORDER BY rev DESC LIMIT 1`) || 210);
+/* price-calc-1: the order has no wood, so it is SECONDARY (owner 11/8): a Junior of its wood is the revision's secondary
+   Junior count when the revision knows two woods, else the one list's. */
+const pieceStd = Number(sql(`SELECT COALESCE(json_extract(wood_counts_json,'$.MEXICAN.JUNIOR.count'), json_extract(packages_json,'$.JUNIOR.count'), 210) FROM standards_revisions WHERE active = 1 ORDER BY rev DESC LIMIT 1`) || 210);
 ok('its planning size comes from 120 sticks, not a guessed package',
   Math.abs(Number(stop.junior_equivalent) - 120 / pieceStd) < 0.02, { je: stop.junior_equivalent, expected: 120 / pieceStd });
 ok('the plan says 120 sticks in words', /120/.test(String(stop.package_label || '')), stop.package_label);
