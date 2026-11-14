@@ -149,7 +149,7 @@ delivery({ key: 'nash', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name
 /* today-truth-1 (owner 2026-11-10): the driver said "text them the link", but a Google review under their name arrived on
    or after the delivery that nobody linked. Production 11/10: Doug Lillingham (11/8) reviewed as "Douglas Lillingham" on
    11/9; "Anna" (11/6) as "Anna Fraley" on 11/9. No link is texted to somebody who already reviewed. Carl Moss's review is
-   from before this delivery (about an earlier one), so he is still owed the link. */
+   from before this delivery: since review-ref-1 (owner 11/14) that means he already reviewed, so no link either. */
 delivery({ key: 'lane', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Doug Lane', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
   received: 29500, status: 'RECEIVED', review: { outcome: 'ASKED', detail: 'NEEDS_LINK' } });
 delivery({ key: 'tess', date: SAT, route: 'rte_sat', driver: 'drv_warrick', name: 'Tess', items: [['JUNIOR', 1]], due: 29500, method: 'CASH', reported: 29500,
@@ -191,7 +191,10 @@ console.log('\n== PART Q: the queue ==');
     !byKey.get('REVIEW_LINK:Rachel Fields') && !byKey.get('REVIEW_LINK:Owen Nash'), [...byKey.keys()]);
   ok('  no review link to a customer who already reviewed, linked or not (today-truth-1): Doug Lane as "Douglas Lane", "Tess" as "Tess Whitford"',
     !byKey.get('REVIEW_LINK:Doug Lane') && !byKey.get('REVIEW_LINK:Tess'), [...byKey.keys()]);
-  ok('  but a review from BEFORE the delivery is about an earlier one: Carl Moss still owes the link', !!byKey.get('REVIEW_LINK:Carl Moss'), [...byKey.keys()]);
+  /* review-ref-1 (owner Bray 2026-11-14: the review-request texts use the driver's "already reviewed" check): Carl Moss's
+     review is from before this delivery, under his full name, and nobody else has that name, so HSF is sure he already
+     reviewed (prior-review.mjs, HIGH). Google allows one review per person: no link. Was "he still owes the link". */
+  ok('  a review from BEFORE the delivery under his full name: he already reviewed, so no link (review-ref-1)', !byKey.get('REVIEW_LINK:Carl Moss'), [...byKey.keys()]);
   ok('  Gordon Pike paid at the door: no thank-you for him (nothing was chased)', !byKey.get('PAYMENT_THANKS:Gordon Pike'));
   ok('nothing for Richard Bollingham: a Venmo reported in full is the verify pile, not a debt', ![...byKey.keys()].some((k) => k.endsWith('Richard Bollingham')));
   ok('nothing for Luis Ortiz: a cash amount nobody recorded is looked at before anybody is asked', ![...byKey.keys()].some((k) => k.endsWith('Luis Ortiz')));

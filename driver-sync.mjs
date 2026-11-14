@@ -1205,6 +1205,10 @@ export function correctOrderItems({ routeStopId, items, reason, writeKey, expect
 
 /* WHICH OF HIS TRUCKS IS COMING ON A DAY (truck-pick-1). Asked only of a driver with two or more; the server says
    whether to ask at all, so a one-truck driver never sees the question. */
+/* HIS OWN REFERRALS (review-ref-1): friends he named at the door, how many ordered, how many were delivered. */
+export function fetchMyReferrals() {
+  return driverGet('/api/driver/referrals');
+}
 export function fetchDayTruck(date) {
   return driverGet('/api/driver/day-truck?date=' + encodeURIComponent(date));
 }

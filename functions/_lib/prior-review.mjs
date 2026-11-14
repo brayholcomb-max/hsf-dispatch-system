@@ -147,55 +147,56 @@ const all = async (db, sql, binds = []) => {
   try { const { results = [] } = await db.prepare(sql).bind(...binds).all(); return results; } catch { return []; }
 };
 
-/* THE RECORDS, every one HSF holds (bounded by how many reviews and marks exist), each with its phone key. */
-async function loadRecords(db) {
+/* THE READS, ASKED TOGETHER (TODAY's budget, today-round-trips): the records (bounded by how many reviews and marks
+   exist), every stored review with the households it is matched to, and the phones' known identities. They are all
+   started before anything is awaited, so on TODAY's coalescing binding (d1-coalesce.mjs) they ride the same round trip as
+   the reads issued beside them; elsewhere they run in parallel. */
+const RECORD_SQL = [
+  `SELECT 'ORDER' AS kind, id AS order_id, phone, updated_at AS at, NULL AS review_date, NULL AS reviewer_name, NULL AS review_event_id, NULL AS payload
+     FROM orders WHERE UPPER(TRIM(COALESCE(review_status, ''))) = 'ALREADY'`,
+  `SELECT 'MARKED' AS kind, c.order_id, o.phone, c.occurred_at AS at, NULL AS review_date, NULL AS reviewer_name, NULL AS review_event_id, NULL AS payload
+     FROM communication_events c JOIN orders o ON o.id = c.order_id WHERE c.type = 'REVIEW_ALREADY_REVIEWED'`,
+  `SELECT 'MATCHED' AS kind, m.order_id, o.phone, NULL AS at, e.review_date, e.reviewer_name, m.review_event_id, NULL AS payload
+     FROM review_matches m JOIN orders o ON o.id = m.order_id JOIN review_events e ON e.id = m.review_event_id WHERE m.status = 'MATCHED'`,
+  `SELECT 'DOOR' AS kind, s.order_id, o.phone, COALESCE(ce.client_created_at, ce.server_received_at) AS at, NULL AS review_date,
+          NULL AS reviewer_name, NULL AS review_event_id, ce.event_payload_json AS payload
+     FROM completion_events ce JOIN route_stops s ON s.id = ce.route_stop_id JOIN orders o ON o.id = s.order_id
+    WHERE ce.event_type = 'REVIEW_STATUS' AND ce.event_payload_json LIKE '%ALREADY REVIEWED%'`,
+  `SELECT 'SHEET' AS kind, NULL AS order_id, phone, NULL AS at, review_date, reviewer_name, id AS review_event_id, NULL AS payload
+     FROM review_events WHERE phone IS NOT NULL AND TRIM(phone) <> ''`
+];
+const REVIEWS_SQL = `SELECT id, source, reviewer_name, review_date, confirmed_date, imported_at, raw_json FROM review_events`;
+const MATCHED_SQL = `SELECT m.review_event_id, o.phone FROM review_matches m JOIN orders o ON o.id = m.order_id WHERE m.status = 'MATCHED'`;
+
+/* Every statement is issued synchronously here (all() calls prepare/all before its first await). */
+const readMany = (db, list) => Promise.all(list.map(([sql, binds]) => all(db, sql, binds || [])));
+
+function recordsOf(rows) {
   const out = [];
-  for (const r of await all(db,
-    `SELECT id, phone, updated_at FROM orders WHERE UPPER(TRIM(COALESCE(review_status, ''))) = 'ALREADY'`)) {
-    out.push({ basis: BASIS.ORDER, order_id: r.id, pk: phoneKey(r.phone), day: businessDayOf(r.updated_at) });
-  }
-  for (const r of await all(db,
-    `SELECT c.order_id, c.occurred_at, o.phone FROM communication_events c JOIN orders o ON o.id = c.order_id
-      WHERE c.type = 'REVIEW_ALREADY_REVIEWED'`)) {
-    out.push({ basis: BASIS.MARKED, order_id: r.order_id, pk: phoneKey(r.phone), day: businessDayOf(r.occurred_at) });
-  }
-  for (const r of await all(db,
-    `SELECT m.order_id, m.review_event_id, o.phone, e.review_date, e.reviewer_name, e.raw_json
-       FROM review_matches m JOIN orders o ON o.id = m.order_id JOIN review_events e ON e.id = m.review_event_id
-      WHERE m.status = 'MATCHED'`)) {
-    out.push({ basis: BASIS.MATCHED, order_id: r.order_id, pk: phoneKey(r.phone), review_date: isDay(r.review_date) ? r.review_date : null,
-      reviewer_name: r.reviewer_name || null, review_event_id: r.review_event_id });
-  }
-  for (const r of await all(db,
-    `SELECT s.order_id, ce.event_payload_json, ce.client_created_at, ce.server_received_at, o.phone
-       FROM completion_events ce JOIN route_stops s ON s.id = ce.route_stop_id JOIN orders o ON o.id = s.order_id
-      WHERE ce.event_type = 'REVIEW_STATUS' AND ce.event_payload_json LIKE '%ALREADY REVIEWED%'`)) {
-    const p = parse(r.event_payload_json);
-    if (String(p.outcome || '').toUpperCase().trim() !== 'ALREADY REVIEWED') continue;
-    /* ON_FILE is the phone repeating THIS module's answer back (the driver page knew); it is not new evidence, and
-       counting it would turn a name match into a record forever. */
-    if (String(p.detail || '').toUpperCase().trim() === 'ON_FILE') continue;
-    out.push({ basis: BASIS.DOOR, order_id: r.order_id, pk: phoneKey(r.phone), day: businessDayOf(r.client_created_at || r.server_received_at) });
-  }
-  for (const r of await all(db,
-    `SELECT id, phone, review_date, reviewer_name FROM review_events WHERE phone IS NOT NULL AND TRIM(phone) <> ''`)) {
+  for (const r of rows) {
+    if (r.kind === 'DOOR') {
+      const p = parse(r.payload);
+      if (String(p.outcome || '').toUpperCase().trim() !== 'ALREADY REVIEWED') continue;
+      /* ON_FILE is the phone repeating THIS module's answer back (the driver page knew); it is not new evidence, and
+         counting it would turn a name match into a record forever. */
+      if (String(p.detail || '').toUpperCase().trim() === 'ON_FILE') continue;
+    }
     const pk = phoneKey(r.phone);
-    if (pk) out.push({ basis: BASIS.SHEET, pk, review_date: isDay(r.review_date) ? r.review_date : null,
-      reviewer_name: r.reviewer_name || null, review_event_id: r.id });
+    if (r.kind === 'SHEET' && !pk) continue;
+    out.push({ basis: BASIS[r.kind], order_id: r.order_id || null, pk, day: businessDayOf(r.at),
+      review_date: isDay(r.review_date) ? r.review_date : null, reviewer_name: r.reviewer_name || null,
+      review_event_id: r.review_event_id || null });
   }
   return out;
 }
 
-/* EVERY REVIEW HSF HOLDS, shaped for the decision, with the households it is already matched to. */
-async function loadReviews(db) {
+function reviewsOf(rows, matchedRows) {
   const matched = new Map();
-  for (const r of await all(db,
-    `SELECT m.review_event_id, o.phone FROM review_matches m JOIN orders o ON o.id = m.order_id WHERE m.status = 'MATCHED'`)) {
+  for (const r of matchedRows) {
     if (!matched.has(r.review_event_id)) matched.set(r.review_event_id, []);
     matched.get(r.review_event_id).push(phoneKey(r.phone));
   }
-  return (await all(db,
-    `SELECT id, source, reviewer_name, review_date, confirmed_date, imported_at, raw_json FROM review_events`)).map((r) => {
+  return rows.map((r) => {
     const raw = parse(r.raw_json);
     const name = String(r.reviewer_name || '').trim();
     const day = isDay(r.review_date) ? r.review_date : (businessDayOf(r.confirmed_date) || null);
@@ -206,45 +207,47 @@ async function loadReviews(db) {
 }
 
 /* Who else holds a full name: every HSF customer (by phone key) whose order or known identity is that first+last. Read
-   by last name only, so it stays small. */
+   by last name only, so it stays small; all names asked together. */
 async function ownersOf(db, fullKeys) {
   const out = new Map();
-  for (const k of fullKeys) {
-    const [, last] = k.split('|');
-    if (!last || last.length < 2) continue;
-    const like = '%' + last + '%';
-    const set = new Set();
-    for (const r of await all(db, `SELECT customer_name, phone FROM orders WHERE LOWER(customer_name) LIKE ?
-                                     AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION' AND practice_session_id IS NULL`, [like])) {
-      if (nameKeys(r.customer_name).includes(k)) set.add(phoneKey(r.phone) || '(no phone)');
-    }
-    for (const r of await all(db, `SELECT canonical_name, phone_key FROM customer_identities WHERE LOWER(canonical_name) LIKE ?`, [like])) {
-      if (nameKeys(r.canonical_name).includes(k)) set.add(r.phone_key);
-    }
-    out.set(k, set);
+  const keys = fullKeys.filter((k) => { const last = k.split('|')[1]; return last && last.length >= 2; });
+  if (!keys.length) return out;
+  const list = [];
+  for (const k of keys) {
+    const like = '%' + k.split('|')[1] + '%';
+    list.push([`SELECT customer_name AS name, phone FROM orders WHERE LOWER(customer_name) LIKE ?
+                 AND COALESCE(data_mode, 'PRODUCTION') = 'PRODUCTION' AND practice_session_id IS NULL`, [like]]);
+    list.push([`SELECT canonical_name AS name, phone_key AS phone FROM customer_identities WHERE LOWER(canonical_name) LIKE ?`, [like]]);
   }
+  const res = await readMany(db, list);
+  keys.forEach((k, i) => {
+    const set = new Set();
+    for (const r of res[2 * i].concat(res[2 * i + 1])) if (nameKeys(r.name).includes(k)) set.add(phoneKey(r.phone) || '(no phone)');
+    out.set(k, set);
+  });
   return out;
 }
 
 /* THE ANSWER FOR SEVERAL CUSTOMERS AT ONCE. `customers` are orders: { id, customer_name, phone }. `asOf` is the day the
    question is asked for (a route's day; default today). Returns Map(order_id -> decision). Never throws: a failed read is
-   "nothing known", which is today's behaviour. */
+   "nothing known", which is today's behaviour. One round of reads, two when a full name needs its owners checked. */
 export async function priorReviewsFor(db, customers, { asOf = businessDate(Date.now()) } = {}) {
   const out = new Map();
   const list = (customers || []).filter((c) => c && c.id);
   if (!list.length) return out;
   try {
-    const records = await loadRecords(db);
-    const reviews = await loadReviews(db);
     const pks = [...new Set(list.map((c) => phoneKey(c.phone)).filter(Boolean))];
-    const identities = new Map();
+    const idReads = [];
     for (let i = 0; i < pks.length; i += 80) {
       const part = pks.slice(i, i + 80);
-      for (const r of await all(db, `SELECT phone_key, canonical_name FROM customer_identities WHERE phone_key IN (${part.map(() => '?').join(',')})`, part)) {
-        identities.set(r.phone_key, r.canonical_name);
-      }
+      idReads.push([`SELECT phone_key, canonical_name FROM customer_identities WHERE phone_key IN (${part.map(() => '?').join(',')})`, part]);
     }
-    /* First pass: the decision without owners, to learn which full names need an owner check. */
+    const res = await readMany(db, RECORD_SQL.map((q) => [q]).concat([[REVIEWS_SQL], [MATCHED_SQL]], idReads));
+    const records = recordsOf([].concat(...res.slice(0, RECORD_SQL.length)));
+    const reviews = reviewsOf(res[RECORD_SQL.length], res[RECORD_SQL.length + 1]);
+    const identities = new Map();
+    for (const r of [].concat(...res.slice(RECORD_SQL.length + 2))) identities.set(r.phone_key, r.canonical_name);
+
     const pending = [];
     for (const c of list) {
       const pk = phoneKey(c.phone);
@@ -254,9 +257,10 @@ export async function priorReviewsFor(db, customers, { asOf = businessDate(Date.
       const customer = { order_id: c.id, customer_name: c.customer_name, phone: c.phone, identity_name: pk ? identities.get(pk) || null : null };
       pending.push({ c, customer, records: mine });
     }
+    /* Which full names need an owner check: only those on a review that could make a HIGH answer. */
     const wanted = new Set();
     for (const p of pending) {
-      if (p.records.length) continue;
+      if (p.records.length || !phoneKey(p.c.phone)) continue;
       const keys = customerNameKeys(p.customer.customer_name, p.customer.identity_name);
       for (const rv of reviews) {
         if (!rv.anonymous && !rv.deleted && nameRelation(rv.reviewer_name, keys, rv.parts) === 'FULL') wanted.add(fullKey(rv.parts));

@@ -19,7 +19,7 @@ import {
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
   refreshStopLive, fetchOrderPhoto, uploadStackPhoto, createStackPhotoQueue, idbPhotoStore,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
-  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime
+  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime, fetchMyReferrals
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -4135,6 +4135,38 @@ export async function alertsTest() {
 }
 
 /* ---------------------------------------------------------------------------
+   HIS OWN REFERRALS (review-ref-1, owner 2026-11-14: "a clear way for the guys to level up")
+
+   { named, ordered, delivered, recent } from the server, kept on the phone per driver so Home and Help show the last
+   numbers with no signal. Practice never calls out. Nothing about pay.
+   --------------------------------------------------------------------------- */
+const MY_REFERRALS_KEY = 'hsfMyReferrals_v1';
+function myReferrals() {
+  if (state.myReferrals) return state.myReferrals;
+  try {
+    const kept = JSON.parse(localStorage.getItem(MY_REFERRALS_KEY) || 'null');
+    if (kept && kept.data && kept.driver === ((identity() || {}).id || null)) return kept.data;
+  } catch { /* an unreadable copy is no copy */ }
+  return null;
+}
+async function loadMyReferrals() {
+  if (!sharedDataEnabled() || isPracticeMode() || state.myReferralsLoading) return;
+  state.myReferralsLoading = true;
+  const res = await fetchMyReferrals().catch(() => ({ ok: false }));
+  state.myReferralsLoading = false;
+  if (res && res.ok && res.data) {
+    const d = res.data;
+    const next = { named: Number(d.named) || 0, ordered: Number(d.ordered) || 0, delivered: Number(d.delivered) || 0,
+      recent: Array.isArray(d.recent) ? d.recent.slice(0, 5) : [] };
+    const changed = JSON.stringify(next) !== JSON.stringify(myReferrals());
+    state.myReferrals = next;
+    try { localStorage.setItem(MY_REFERRALS_KEY, JSON.stringify({ driver: (identity() || {}).id || null, data: next })); } catch { /* best effort */ }
+    const a = app();
+    if (changed && a) a.renderIfIdle();
+  }
+}
+
+/* ---------------------------------------------------------------------------
    Wire-up
    --------------------------------------------------------------------------- */
 const api = {
@@ -4162,6 +4194,8 @@ const api = {
   loadTruck, saveTruck, flushTruckDraft, openTruck, closeTruck,
   /* truck-pick-1 */
   loadDayTruck, pickDayTruck, flushDayTruck, dayTruckState,
+  /* review-ref-1 */
+  loadMyReferrals, myReferrals,
   /* on-time-1 */
   reportRunningLate, reportGapReason, flushOnTime, lateReportFor,
   /* no-idle-1 */

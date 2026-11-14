@@ -7,10 +7,13 @@
 
 import { handler, ok, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
+import { claimDoorReferrals } from '../../_lib/door-referrals.mjs';
 
 export const onRequestGet = handler(async (context) => {
   const { denied } = await requireOperator(context); if (denied) return denied;
   const db = requireDb(context.env);
+  /* review-ref-1: a friend named at the door who has now ordered is that driver's referral (door-referrals.mjs). */
+  await claimDoorReferrals(db).catch(() => []);
   const { results = [] } = await db.prepare(
     `SELECT o.id AS order_id, o.preferred_driver_id AS driver_id, d.display_name AS driver_name,
             COALESCE(o.planned_date, o.requested_date) AS date

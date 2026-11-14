@@ -29,6 +29,11 @@ import { onRequestGet as ordersGet } from '../../functions/api/operator/orders.j
 import { buildCommit } from '../../functions/_lib/day-commit.mjs';
 import { openLeads, doorLeadStatement } from '../../functions/_lib/referral-followup.mjs';
 import { stopSeedFromSnapshot, refreshStopLive, priorReviewSeed } from '../../driver-sync.mjs';
+import { claimDoorReferrals, driverReferralCounts, DOOR_REFERRAL_NOTE, DOOR_REFERRALS_PAID } from '../../functions/_lib/door-referrals.mjs';
+import { deliveredReferrals } from '../../functions/_lib/referral-bonus.mjs';
+import { dayAfterStates } from '../../functions/_lib/customer-follow-up.mjs';
+import { onRequestGet as driverReferralsGet } from '../../functions/api/driver/referrals.js';
+import { onRequestGet as operatorReferralsGet } from '../../functions/api/operator/referrals.js';
 import { businessToday, addDays } from '../../functions/_lib/business-date.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -301,16 +306,16 @@ console.log('\n== 7. the driver page and the owner\'s words ==');
   const sop = readFileSync(join(ROOT, 'sop-data.js'), 'utf8');
   ok('the lead line, word for word', sop.includes("priorReviewLead: 'They already left us a review. Thank them for it and ask for a referral instead:'"));
   ok('the owner\'s words, word for word (no comma before a name, none here)', sop.includes(
-    "referralAskKnownReviewed: 'Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?'"));
+    "referralAskReviewed: 'Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?'"));
   ok('today\'s review ask is unchanged', sop.includes("reviewRequest: 'Would you be willing to leave a review today?'"));
-  ok('  and the 10/25 referral words for "they said they already left one" are unchanged',
-    sop.includes("referralAskReviewed: 'Do you know anyone who might want firewood?'"));
+  ok('  the old 10/25 words are gone: "they said they already left one" uses the same words (owner 11/14)',
+    !sop.includes('Do you know anyone who might want firewood?') && !/referralAskKnownReviewed/.test(sop));
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('app.js: the review page asks rdKnownReviewed (order, on file, or prior_review)', /var already = rdKnownReviewed\(s\);/.test(app) &&
     /function rdKnownReviewed\(s\)[\s\S]{0,260}!!s\.priorReview;/.test(app));
   ok('app.js: the customer saying they never did wins', /if \(!s \|\| \(s\.flow && s\.flow\.priorReviewWrong\)\) return false;/.test(app));
   ok('app.js: the referral-instead page says the lead line and the words', /esc\(SOP\.MESSAGES\.priorReviewLead\)/.test(app) &&
-    /data-say="referral-reviewed">“' \+ esc\(SOP\.MESSAGES\.referralAskKnownReviewed\)/.test(app));
+    /data-say="referral-reviewed">“' \+ esc\(SOP\.MESSAGES\.referralAskReviewed\)/.test(app));
   ok('app.js: one tap records the review as ALREADY REVIEWED / ON_FILE and the referral answer',
     /'rd-reviewed-referral': function \(d\)[\s\S]{0,300}reviewOutcome = 'ALREADY REVIEWED';\s*s\.result\.reviewDetail = 'ON_FILE';[\s\S]{0,200}Actions\['rd-referral'\]/.test(app));
   ok('app.js: the way out sends PRIOR_REVIEW_DENIED and brings the ask back', /'rd-prior-review-wrong': function[\s\S]{0,400}kind: 'PRIOR_REVIEW_DENIED'/.test(app));
@@ -319,6 +324,112 @@ console.log('\n== 7. the driver page and the owner\'s words ==');
   ok('app.js: the referral note carries the friend\'s number only with a yes and a name',
     /friend_phone: answer !== 'NO' && who \? rdReferralPhone\(s\) : null/.test(app));
   ok('app.js: a known reviewer is a reviewer for the referral rules', /r\.reviewOutcome === 'ALREADY REVIEWED' \|\| rdKnownReviewed\(s\);/.test(app));
+}
+
+console.log('\n== 8. the friend orders: the driver\'s referral, pinned, counted, not paid (owner 11/14) ==');
+{
+  eq('door referrals are not paid (Bray decides a bonus later)', DOOR_REFERRALS_PAID, false);
+  /* Mia was named at the Higgins door in section 6 (lead at ~now). Mia orders after. */
+  const later = new Date(Date.now() + 60000).toISOString();
+  const mia = order('Mia Zzfriend', '555.010.0150', { created_at: later, updated_at: later });
+  /* An order at the same number from BEFORE the lead (an old customer) is not this referral. */
+  const before = new Date(Date.now() - 10 * 86400000).toISOString();
+  const old = order('Mia Zzfriend', '5550100150', { created_at: before, updated_at: before, planned_date: AGO(9), requested_date: AGO(9) });
+  /* A friend whose order already names a driver: the owner's word wins. */
+  const named = order('Mia Zzfriend', '(555) 010-0150', { created_at: later, updated_at: later, preferred_driver_id: 'drv_rr',
+    preferred_driver_note: 'Referred by the owner' });
+  const claimed = await claimDoorReferrals(db);
+  eq('one claim: the order placed after the lead', claimed.map((c) => c.order_id), [mia]);
+  const m = raw.prepare('SELECT * FROM orders WHERE id = ?').get(mia);
+  eq('  pinned to the driver who asked, with the door note', [m.preferred_driver_id, m.preferred_driver_note],
+    ['drv_rr', DOOR_REFERRAL_NOTE + ': Warrick asked Kathryn Zzhiggins at the door']);
+  eq('  the older order is untouched', raw.prepare('SELECT preferred_driver_id FROM orders WHERE id = ?').get(old).preferred_driver_id, null);
+  eq('  the owner-named order keeps its note', raw.prepare('SELECT preferred_driver_note FROM orders WHERE id = ?').get(named).preferred_driver_note,
+    'Referred by the owner');
+  const lead = raw.prepare(`SELECT status, body_text FROM communication_events WHERE type = 'REFERRAL_LEAD' AND order_id = ?`).get(orders.higgins);
+  eq('  the lead is closed as ORDERED (Lyle does not text a friend who already ordered)', [lead.status, JSON.parse(lead.body_text).ordered_order_id],
+    ['ORDERED', mia]);
+  eq('  and it is off Lyle\'s list', (await openLeads(db)).some((x) => x.phone_key === '5550100150'), false);
+  eq('a second look claims nothing', (await claimDoorReferrals(db)).length, 0);
+  ok('an audit row says why', !!raw.prepare(`SELECT 1 FROM audit_log WHERE action = 'DOOR_REFERRAL_CLAIMED' AND entity_id = ?`).get(mia));
+
+  /* Delivered: it counts for him, and no bonus is computed for it. An ordinary referral still is. */
+  raw.prepare(`UPDATE orders SET order_status = 'COMPLETED' WHERE id = ?`).run(mia);
+  const plain = order('Zoe Zzplain', '(555) 010-0160', { order_status: 'COMPLETED', preferred_driver_id: 'drv_rr', preferred_driver_note: 'Referred by Warrick' });
+  const refs = await deliveredReferrals(db, { driverId: 'drv_rr' });
+  eq('the bonus ledger leaves the door referral out, keeps the ordinary one', refs.map((r) => r.order_id).sort(), [plain]);
+
+  const counts = await driverReferralCounts(db, 'drv_rr');
+  eq('his numbers: friends named (with a name, one per stop), ordered, delivered', [counts.named, counts.ordered, counts.delivered], [1, 1, 1]);
+  eq('  the latest, first names only', counts.recent.map((x) => [x.friend, x.ordered]), [['Mia', true]]);
+  const get = async () => {
+    const r = await driverReferralsGet({ request: new Request('https://hsf.test/api/driver/referrals', { headers: { Authorization: 'Bearer ' + TOKEN } }),
+      env, params: {}, waitUntil: () => {} });
+    return { status: r.status, data: await r.json() };
+  };
+  const mine = await get();
+  eq('GET /api/driver/referrals: his own numbers', [mine.status, mine.data.named, mine.data.ordered, mine.data.delivered], [200, 1, 1, 1]);
+  ok('  nothing about money in it', !/cents|bonus|\$/.test(JSON.stringify(mine.data)), mine.data);
+  const anon = await driverReferralsGet({ request: new Request('https://hsf.test/api/driver/referrals'), env, params: {}, waitUntil: () => {} });
+  eq('  no phone token: 401', anon.status, 401);
+
+  /* The Operator's REFERRED BY read claims too, so the sticker shows as soon as the friend orders. */
+  const t = new Date(Date.now() + 120000).toISOString();
+  ins(raw, 'communication_events', { id: 'lead_rr_2', order_id: orders.marked, type: 'REFERRAL_LEAD', channel: 'NONE', status: 'OPEN',
+    actor_type: 'DRIVER', actor_id: 'drv_rr', occurred_at: ts, created_at: ts, idempotency_key: 'rl:' + orders.marked + ':5550100170',
+    body_text: JSON.stringify({ name: 'Ann Zzpal', phone: '555-010-0170', phone_key: '5550100170', via: 'DOOR', via_driver_id: 'drv_rr' }) });
+  const ann = order('Ann Zzpal', '555-010-0170', { created_at: t, updated_at: t });
+  const op = await operatorReferralsGet({ request: new Request('https://hsf.test/api/operator/referrals', { headers: { Authorization: 'Bearer test-admin' } }),
+    env, params: {}, waitUntil: () => {} });
+  const od = await op.json();
+  ok('the REFERRED BY read names him on the new order', (od.referrals || []).some((r) => r.order_id === ann && r.first_name === 'Warrick'), od.referrals);
+}
+
+console.log('\n== 9. the day-after review request uses the same check (owner 11/14) ==');
+{
+  /* Ashford (reviewed last season, MATCHED) delivered yesterday; Newcomb-2 never reviewed. */
+  const y = AGO(1);
+  ins(raw, 'routes', { id: 'rte_rr_y', route_date: y, driver_id: 'drv_rr', status: 'APPROVED', version: 1, created_at: ts, updated_at: ts });
+  let n0 = 0;
+  const del = (name, phone) => {
+    const id = order(name, phone, { order_status: 'COMPLETED', planned_date: y, requested_date: y });
+    ins(raw, 'route_stops', { id: 'stp_' + id, route_id: 'rte_rr_y', stop_sequence: ++n0, order_id: id, status: 'COMPLETE', created_at: ts, updated_at: ts });
+    ins(raw, 'completion_events', { event_id: 'cev_' + id, route_stop_id: 'stp_' + id, event_type: 'COMPLETE', event_payload_json: '{}',
+      client_created_at: y + 'T18:00:00.000Z', server_received_at: y + 'T18:00:00.000Z' });
+    return raw.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+  };
+  const ash = del('Dana Zzashford', '(555) 010-0121');
+  const nov = del('Nova Zznever', '(555) 010-0180');
+  const [a0] = await dayAfterStates(db, [ash], { today: TODAY });
+  eq('reviewed last season: the check-in still goes (it is not a review ask), and the review knows',
+    [a0.step, a0.review.prior_review && a0.review.prior_review.basis], ['FOLLOW_UP', 'MATCHED']);
+  /* Both checked in; both answered happily. */
+  for (const o of [ash, nov]) {
+    for (const [type, st] of [['FOLLOW_UP_SENT', 'SENT'], ['FOLLOW_UP_ALL_GOOD', 'RECORDED']]) {
+      ins(raw, 'communication_events', { id: 'cev_' + type + o.id, order_id: o.id, type, channel: 'SMS', status: st, actor_type: 'OPERATOR',
+        actor_id: 'lyle', occurred_at: TODAY + 'T15:00:00.000Z', created_at: ts });
+    }
+  }
+  const [a, n] = await dayAfterStates(db, [ash, nov], { today: TODAY });
+  ok('happy and reviewed before: no review request, on to the week-later share ask', a.step !== 'REVIEW_REQUEST' && a.text === null &&
+    (a.hold === 'SHARE_LATER' || a.step === 'REFERRAL_ASK'), { step: a.step, hold: a.hold });
+  eq('  and no thank-you is made due for an old review', a.thank_you ? a.thank_you.state : 'NONE', 'NONE');
+  eq('never reviewed and happy: the review request, as today', [n.step, n.review.prior_review], ['REVIEW_REQUEST', null]);
+  const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
+  ok('operator.js: Lyle\'s card says why there is no review request', /REVIEWED_BEFORE: 'Already reviewed us before, so no review request\.'/.test(op));
+  const mt = readFileSync(join(ROOT, 'functions/_lib/money-texts.mjs'), 'utf8');
+  ok('money-texts: the review-link text skips a HIGH prior review too', /p\.confidence === PRIOR_HIGH\) done\.add\(oid\)/.test(mt));
+}
+
+console.log('\n== 10. the Driver app: his referrals, and the said path\'s words ==');
+{
+  const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  const sh = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
+  ok('Help has "My referrals" with his numbers', /rdRow\('My referrals', 'goto-referrals'/.test(app) && /'goto-referrals': function \(\) \{ myRefsSheet\(\); \}/.test(app));
+  ok('Home says it only on a calm screen (night before, no route, route done)', (app.match(/rdMyRefsLine\(v\);/g) || []).length === 3);
+  ok('never in Practice', /if \(!sh \|\| !sh\.myReferrals \|\| practiceState\.active \|\| previewMode\(\)\) return null;/.test(app));
+  ok('the phone keeps the last numbers per driver (no signal)', /MY_REFERRALS_KEY = 'hsfMyReferrals_v1'/.test(sh) && /loadMyReferrals, myReferrals,/.test(sh));
+  ok('"They said they already left a review" asks with the same new words', /r\.reviewOutcome === 'ALREADY REVIEWED' && SOP\.MESSAGES\.referralAskReviewed/.test(app));
 }
 
 console.log('\n---------------------------------------------');

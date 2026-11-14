@@ -27,6 +27,7 @@ import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix, orderMatrixPoint } from './geo-adapter.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 import { applyReferralPins } from './referral-pins.mjs';
+import { claimDoorReferrals } from './door-referrals.mjs';
 import { readCrewIntent, applyCrewIntent, pinnedDriverIds } from './crew-intent.mjs';
 import { isCanDrive } from './availability-state.mjs';
 import { readBarnSettings, assumptionOverrides } from './barn-settings.mjs';
@@ -48,6 +49,9 @@ export async function loadInputs(db, date) {
   const barnP = qp(readBarnSettings(db));
   /* live-dispatch-1: the owner's planner_tuning switch (planner-tuning.mjs), read with the others. */
   const tuningP = qp(readPlannerTuning(db));
+  /* review-ref-1: a friend a driver named at the door who has now ordered goes with that driver, before the day is read
+     (door-referrals.mjs; the referral pins below then apply to it like any referred order). Never fails the plan. */
+  await claimDoorReferrals(db).catch(() => []);
 
   /* Unassigned orders, plus orders already on a route for this date (so a
      re-plan sees the whole day, not just the leftovers).
