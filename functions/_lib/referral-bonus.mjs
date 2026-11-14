@@ -17,6 +17,7 @@
  *
  * Integer cents everywhere. A tip is never part of this. Pure arithmetic is exported for the tests and the screens. */
 import { newId } from './db.mjs';
+import { DOOR_REFERRAL_NOTE, DOOR_REFERRALS_PAID } from './door-referrals.mjs';
 
 export const REFERRAL_BONUS_CENTS = Object.freeze({ JUNIOR: 3000, SOPHOMORE: 1000, FRESHMAN: 400, SENIOR: 10000 });
 /* The first delivery day the machinery pays referrals for (the day after the owner set the rule). */
@@ -56,6 +57,9 @@ export async function deliveredReferrals(db, { driverId = null } = {}) {
        LEFT JOIN driver_referral_bonuses b ON b.order_id = o.id
       WHERE o.preferred_driver_id IS NOT NULL AND o.order_status = 'COMPLETED' AND o.archived_at IS NULL
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
+        /* A FRIEND NAMED AT THE DOOR (review-ref-1, owner 11/14): counted and shown to the driver, not paid until Bray
+           says so (door-referrals.mjs DOOR_REFERRALS_PAID). */
+        ${DOOR_REFERRALS_PAID ? '' : `AND COALESCE(o.preferred_driver_note, '') NOT LIKE '${DOOR_REFERRAL_NOTE}%'`}
         ${driverId ? 'AND o.preferred_driver_id = ?' : ''}`
   ).bind(...(driverId ? [driverId] : [])).all().catch(() => ({ results: [] }));
   if (!orders.length) return [];

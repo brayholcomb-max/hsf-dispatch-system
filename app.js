@@ -5459,7 +5459,7 @@
           '<h1 class="rd-h1">Ask ' + esc(who) + ' for a referral</h1>',
           '<p class="rd-label" data-prior-review="' + esc((s.priorReview && s.priorReview.source) || (onFile ? 'ON_FILE' : 'ORDER')) + '">' +
             esc(SOP.MESSAGES.priorReviewLead) + '</p>',
-          '<div class="rd-say" data-say="referral-reviewed">“' + esc(SOP.MESSAGES.referralAskKnownReviewed) + '”</div>',
+          '<div class="rd-say" data-say="referral-reviewed">“' + esc(SOP.MESSAGES.referralAskReviewed) + '”</div>',
           rdReferralCaptureHtml(s),
           '<p class="rd-sub">Do not ask for another review. Your thank-you text after you pull away gives them our info to share.</p>',
           /* The way out of a wrong match: the ordinary review ask comes back, and HSF is told. */
@@ -5875,6 +5875,11 @@
     try { return navigator.onLine === false; } catch (e) { return false; }
   }
   /* TWO ROUTES COMING UP (practice-eta-1, owner 2026-10-21): Home leads with the nearest; the next one is a quiet line. */
+  /* review-ref-1: one quiet line, only on a calm Home (the night before, a route done), only once he has named someone. */
+  function rdMyRefsLine(v) {
+    var w = myRefsWords(myRefs());
+    if (w) v.lines.push('<p class="rd-sub" data-my-referrals="1">Your referrals: ' + esc(w) + '.</p>');
+  }
   function rdLaterLine(v) {
     var later = (routeShape().laterDates || []).filter(function (x) { return x && x !== heldRouteDate(); });
     if (!later.length) return;
@@ -5956,6 +5961,7 @@
       v.main = ready ? '' : rdMain(esc(prepareLabel()), 'goto-checkapp');
       if (ready) v.quiet = rdQuiet('See ' + (routeDayWord(d) === 'tomorrow' ? 'tomorrow’s' : esc(routeDayName(d)) + '’s') + ' stops', 'goto-checkapp');
       rdLaterLine(v);
+      rdMyRefsLine(v);
       v.night = true;
     } else if (!shift.startedAt && !truth.hasRoute && !shift.manualMode) {
       /* NO ROUTE IS NOT A PROBLEM, AND THERE IS NO DEAD BUTTON (driver-walkthrough-fixes-1). When HSF has answered
@@ -5970,6 +5976,7 @@
         v.lines.push('<p class="rd-sub" data-no-route="1">It’ll be here the night before.' +
           (truth.server === 'DRAFT' ? ' It is still being planned.' : '') + '</p>');
         v.quiet = rdQuiet('Practice a stop', 'goto-practice') + rdQuiet('Days I can work', 'goto-availability');
+        rdMyRefsLine(v);
         v.text = rdTextBtn('Check again', 'route-get');
       } else {
         v.title = 'No route on this phone yet';
@@ -6021,6 +6028,7 @@
       var closed = false;
       try { closed = !!dayClose().closed; } catch (e) { closed = false; }
       v.title = 'Route done. Nice work.';
+      rdMyRefsLine(v);
       if (closed) {
         v.lines.push('<p class="rd-sub">Your day is closed.</p>');
         /* THE NEXT ROUTE IS STILL ON THIS PHONE (driver-walkthrough-fixes-1: after FINISH DAY, Home forgot
@@ -6324,6 +6332,36 @@
   function rdLinkRow(label, href, attrs) {
     return '<a class="btn rd-row" href="' + esc(href) + '"' + (attrs || '') + '><span class="rd-row-txt">' + label + '</span></a>';
   }
+  /* MY REFERRALS (review-ref-1, owner Bray 2026-11-14: a friend a driver names at the door counts as his referral, shown
+     to him "so it's a clear way for the guys to level up"). The server's count of HIS friends named at the door, how many
+     ordered and were delivered; read every few minutes when he is not mid-delivery. Nothing about pay. */
+  var myRefsAskedAt = 0;
+  function myRefs() {
+    var sh = window.HSF && HSF.shared;
+    if (!sh || !sh.myReferrals || practiceState.active || previewMode()) return null;
+    if (sh.loadMyReferrals && Date.now() - myRefsAskedAt > 5 * 60000) { myRefsAskedAt = Date.now(); sh.loadMyReferrals(); }
+    return sh.myReferrals();
+  }
+  function myRefsWords(r) {
+    if (!r || !(r.named > 0)) return '';
+    return r.named + (r.named === 1 ? ' friend' : ' friends') + ' named at the door, ' + (r.ordered || 0) + ' ordered';
+  }
+  function myRefsSheet() {
+    var r = myRefs() || { named: 0, ordered: 0, delivered: 0, recent: [] };
+    var big = function (n, words) {
+      return '<div class="card" style="text-align:center"><p class="rd-h1" style="margin:0">' + esc(String(n || 0)) + '</p>' +
+        '<p class="rd-sub" style="margin:0">' + esc(words) + '</p></div>';
+    };
+    openSheet('My referrals',
+      '<div data-my-referrals-sheet="1">' +
+      big(r.named, 'friends named at the door') + big(r.ordered, 'of them ordered') + big(r.delivered, 'delivered') +
+      ((r.recent || []).length ? '<p class="rd-sec">Latest</p><div class="rd-list">' + r.recent.map(function (x) {
+        return '<p class="rd-sub">' + esc(x.friend || 'A friend') + (x.ordered ? ': ordered' : '') + '</p>';
+      }).join('') + '</div>' : '') +
+      '<p class="small muted" style="margin-top:8px">Every customer who has already reviewed us gets asked for a referral. ' +
+      'Get the friend’s name and number. When they order, the delivery is yours.</p></div>');
+  }
+
   Screens.help = function () {
     var s = midDeliveryStop() || nextPendingStop();
     var started = !!shift.startedAt;
@@ -6378,6 +6416,7 @@
           (a && (a.state === 'OFF') ? rdRow('Turn on alerts', 'alerts-on') : '') +
           (a && (a.state === 'NEEDS_HOME_SCREEN' || a.state === 'BLOCKED') ? rdRow('Turn on alerts', 'goto-setup', null, 'How to, on this phone') : '') +
           rdRow('Days I can work', 'goto-availability') +
+          rdRow('My referrals', 'goto-referrals', null, esc(myRefsWords(myRefs()) || 'Friends you name at the door count for you')) +
           rdRow('My truck', 'goto-mytruck') +
           rdRow('Texting with', 'texting-pick', null, esc(textingAppName())) +
           rdRow('This phone', 'goto-setup', null, 'Offline, location, privacy, version') +
@@ -14079,6 +14118,7 @@
         if (!e || e.name !== 'AbortError') showIt();
       });
     },
+    'goto-referrals': function () { myRefsSheet(); },
     'goto-paycodes': function () {
       payQrPreload();
       var s = lastUnpaidStop();

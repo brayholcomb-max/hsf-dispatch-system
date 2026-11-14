@@ -220,6 +220,7 @@
          knows already left a Google review (the route's prior_review, the order's ALREADY, or a reviewer on file) gets
          one page: "They already left us a review. Thank them for it and ask for a referral instead:", the owner's
          words, who they named and their number. "They say they never left a review" brings the ordinary ask back.
+         Help > My referrals: friends he named at the door, how many ordered and were delivered (owner 11/14).
    THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
    final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
    the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK

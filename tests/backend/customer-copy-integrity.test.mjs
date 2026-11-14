@@ -137,7 +137,7 @@ console.log('\n== the thank-you to a customer who already reviewed (driver-flow-
   ok('  nothing about who sent them, no driver, no discount, no "barn"', !/sent you|mention|discount|barn|\bdriver\b/i.test(t), t);
   ok('  the conversation topic, when said, is one line', /\n\nI enjoyed talking with you about baseball season\.\n\n/.test(t), t);
   ok('  no topic, no topic line', !/enjoyed talking/.test(M.reviewedThankYou({ title: '', name: NAME })));
-  ok('  the referral question is the owner\'s', M.referralAskReviewed === 'Do you know anyone who might want firewood?');
+  ok('  the referral question is the owner\'s', M.referralAskReviewed === 'Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?');
 }
 
 console.log('\n== the Driver\'s own guidance never gates the ask on mood ==');

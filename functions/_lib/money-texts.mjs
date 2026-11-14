@@ -41,6 +41,7 @@ import { REVIEW_LINK } from './review-request.mjs';
 import { payLaterFacts, awaitingWords, FOLLOW_UP_HOURS, zelleFirstLine } from './pay-later.mjs';
 /* today-truth-1: a review nobody linked yet still means the link is not texted (review-match.mjs likelyReviewFor). */
 import { likelyReviewFor, reviewsSince } from './review-match.mjs';
+import { priorReviewsFor, HIGH as PRIOR_HIGH } from './prior-review.mjs';
 export { payLaterFacts };
 export const REVIEW_LINK_URL = REVIEW_LINK;
 
@@ -371,6 +372,10 @@ async function reviewLinkFacts(db, today) {
     }
   }
   const done = new Set([...comms.map((c) => c.order_id), ...matches.map((m) => m.order_id), ...linkTexted]);
+  /* review-ref-1 (owner 11/14): a customer HSF is sure reviewed before is not texted the link (prior-review.mjs, HIGH). */
+  const prior = await priorReviewsFor(db, [...new Map(rows.map((r) => [r.order_id, { id: r.order_id, customer_name: r.customer_name,
+    phone: r.phone }])).values()], { asOf: today }).catch(() => new Map());
+  for (const [oid, p] of prior) if (p && p.confidence === PRIOR_HIGH) done.add(oid);
   /* The NEWEST answer per delivery decides: a driver who changed NEEDS_LINK to SCANNED owes no link. */
   const latest = new Map();
   for (const r of rows) latest.set(r.order_id, r);

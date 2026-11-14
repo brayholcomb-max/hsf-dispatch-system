@@ -600,16 +600,13 @@ HSF.MESSAGES = {
      not to ask for one, or they did not commit) records it too, with the same words. */
   referralAsk: 'Would you be willing to refer us to your friends? If so, we can send you our contact information.',
 
-  /* THE REFERRAL QUESTION FOR A CUSTOMER WHO ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): always asked at the
-     door when they say they already left a review, in the owner's words. */
-  referralAskReviewed: 'Do you know anyone who might want firewood?',
-
-  /* THE SAME, WHEN HSF ALREADY KNOWS THEY REVIEWED (review-ref-1, owner Bray 2026-11-13: "Since we have the connection to
-     the Google reviews, tell the guys 'just ask for a referral instead of a review'"). The driver does not ask for a
-     review at all: he thanks them for the one they left and asks for a referral. The lead line is what the page says
-     above the words. */
+  /* THE REFERRAL QUESTION FOR A CUSTOMER WHO ALREADY REVIEWED: always asked at the door, never a second review ask.
+     driver-flow-next-1 (owner 2026-10-25) asked it when they SAY they already left one ("Do you know anyone who might want
+     firewood?"); review-ref-1 (owner Bray 2026-11-13/14: "Since we have the connection to the Google reviews, tell the guys
+     'just ask for a referral instead of a review'") also asks it when HSF already KNOWS, and both use these words. The
+     lead line is what the page says above them when HSF knows. */
   priorReviewLead: 'They already left us a review. Thank them for it and ask for a referral instead:',
-  referralAskKnownReviewed: 'Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?',
+  referralAskReviewed: 'Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?',
 
   /* THE THANK-YOU FOR A CUSTOMER WHO ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): thanks for the delivery and
      for the review, and HSF's information to pass along. The sharing sentence is SHARE_ASK_TEXT's (Lyle's step-3 words,
@@ -923,8 +920,8 @@ HSF.REFERENCE = [
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
         /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how
            happy they seemed is review gating, which Google prohibits. */
-        'Three cases, and only three. ALREADY REVIEWED: do not ask; they have already ' +
-        'done it, and asking again is a nuisance. SOMETHING WENT WRONG AND IS NOT FIXED: do not ' +
+        'Three cases, and only three. ALREADY REVIEWED (the app says so, or they tell you): do not ask; ' +
+        'thank them for the review and ask for a referral instead (review-ref-1). SOMETHING WENT WRONG AND IS NOT FIXED: do not ' +
         'ask yet; tell the Operator so it is put right, and HSF asks after that. EVERYONE ELSE: ' +
         'ask, the same plain way, whatever you think they will say.',
         'Never ask for stars or a rating, and never ask a customer to mention you or anyone by name.',

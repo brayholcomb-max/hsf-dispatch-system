@@ -61,6 +61,7 @@ import { phoneKey } from './review-lineage.mjs';
 import { seasonOf } from './repeat-revenue.mjs';
 import { moneyHolds } from './money-texts.mjs';
 import { likelyReviewFor, reviewsSince } from './review-match.mjs';
+import { priorReviewsFor, HIGH as PRIOR_HIGH } from './prior-review.mjs';
 
 export { REVIEW_REQUEST_SENT, REVIEW_NOT_NOW, REVIEW_ALREADY_REVIEWED, THANK_YOU_SENT };
 
@@ -207,8 +208,8 @@ const COMM_TYPES = [FOLLOW_UP_SENT, FOLLOW_UP_SKIPPED, FOLLOW_UP_SNOOZED, ...OUT
 
 async function readFacts(db, orders, { today = null } = {}) {
   const ids = orders.map((o) => o.id);
-  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [], asks: [], reviews: [] };
-  const [attribution, evs, comms, recov, matches, asks, reviews] = await Promise.all([
+  if (!ids.length) return { attribution: new Map(), evs: [], comms: [], recov: [], matches: [], asks: [], reviews: [], prior: new Map() };
+  const [attribution, evs, comms, recov, matches, asks, reviews, prior] = await Promise.all([
     deliveredByMany(db, ids).catch(() => new Map()),
     chunked(ids, async (part) => (await db.prepare(
       `SELECT s.order_id, c.event_type, c.event_payload_json AS payload, c.client_created_at AS client_at,
@@ -239,9 +240,12 @@ async function readFacts(db, orders, { today = null } = {}) {
     seasonAsks(db),
     /* today-truth-1: the dated Google reviews since the oldest delivery this queue reads, linked or not, for
        likelyReviewFor (review-match.mjs). */
-    reviewsSince(db, today ? addDays(today, -(EXPIRED_COUNT_DAYS + 3)) : null).catch(() => [])
+    reviewsSince(db, today ? addDays(today, -(EXPIRED_COUNT_DAYS + 3)) : null).catch(() => []),
+    /* review-ref-1 (owner 11/14): the same "already reviewed" check the driver's door uses (prior-review.mjs, HIGH only):
+       a customer who reviewed HSF before, last month or last season, is not sent a review request. */
+    priorReviewsFor(db, orders, today ? { asOf: today } : {}).catch(() => new Map())
   ]);
-  return { attribution, evs, comms, recov, matches, asks, reviews };
+  return { attribution, evs, comms, recov, matches, asks, reviews, prior };
 }
 
 /* EVERY SHARE ASK ON RECORD, BY PHONE (referral-followup-1; followup-seq-2: the driver's door ask no longer counts),
@@ -318,6 +322,12 @@ function stateFor(order, f, { today, actor }) {
      as "reviewed" for the share ask, because nobody has confirmed it is theirs. */
   const likelyReview = match ? null
     : likelyReviewFor({ customerName: order.customer_name, deliveredDate, orderId: id }, f.reviews || []);
+  /* REVIEWED US BEFORE (review-ref-1, owner 11/14: the day-after review request uses the driver's door check). HSF is sure
+     (prior-review.mjs, HIGH) this customer already left a Google review, last month or last season. The check-in still
+     goes (it is not a review ask); the review request never does. Not "reviewed" for a thank-you or the share ask. */
+  const prior = (f.prior && f.prior.get(id)) || null;
+  const priorReview = prior && prior.confidence === PRIOR_HIGH
+    ? { basis: prior.basis, source: prior.source, review_date: prior.review_date || null } : null;
   const reviewedMark = !!lastOf(REVIEW_ALREADY_REVIEWED);
   const thanked = !!sentOf(THANK_YOU_SENT) || !!(match && Number(match.thanked) > 0);
 
@@ -405,6 +415,9 @@ function stateFor(order, f, { today, actor }) {
     else if (review.stage === STAGES.NOT_NOW) hold = 'NOT_NOW';
     else pending = STEPS.REVIEW_REQUEST;
   }
+  /* review-ref-1: they answered happily and reviewed us before: no review request, on to the week-later share ask. (While
+     their answer is awaited the card waits as for anyone; no review text is ever prepared before a happy answer.) */
+  else if (priorReview && (review.stage === STAGES.REQUEST_DUE || review.stage === STAGES.NOT_NOW)) afterReview('REVIEWED_BEFORE');
   else if (review.stage === STAGES.REQUEST_DUE) pending = STEPS.REVIEW_REQUEST;
   else if (review.stage === STAGES.NOT_NOW) hold = 'NOT_NOW';
   /* The request went, the driver already texted the link, or they declined at the door: on to step 3. */
@@ -459,7 +472,7 @@ function stateFor(order, f, { today, actor }) {
     snoozed_until: snoozed ? snooze.body_text : null,
     outcome: outcomeRow ? outcomeRow.type : null, outcome_at: outcomeRow ? outcomeRow.occurred_at : null,
     issue_open: issueOpen, had_issue: hadIssue,
-    review: { ...review }, review_state: review.stage,
+    review: { ...review, prior_review: priorReview }, review_state: review.stage,
     review_sent_at: (sentOf(REVIEW_REQUEST_SENT) || {}).occurred_at || null,
     thank_you: thank, thank_you_review_event_id: thank.review_event_id || null,
     thank_you_sent_at: (sentOf(THANK_YOU_SENT) || {}).occurred_at || null,

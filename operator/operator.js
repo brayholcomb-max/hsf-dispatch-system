@@ -6705,7 +6705,9 @@
     SKIPPED: 'The follow-up was skipped.',
     ASKED_TO_SHARE: 'Asked them to share.',
     PROBLEM: 'They reported a problem, so they are not asked to share.',
-    NO_REPLY: 'They did not respond. Nothing more is asked of them.'
+    NO_REPLY: 'They did not respond. Nothing more is asked of them.',
+    /* review-ref-1: HSF is sure they left a Google review before (prior-review.mjs): no review request. */
+    REVIEWED_BEFORE: 'Already reviewed us before, so no review request.'
   };
   /* THREE STEPS (followup-seq-2, Lyle 2026-10-21): check in; when they answer happily, ask for a review; one week later,
      ask them to share. */

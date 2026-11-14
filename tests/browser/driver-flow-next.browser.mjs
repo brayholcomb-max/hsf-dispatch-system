@@ -3,7 +3,7 @@
  * Owner, Sun 2026-10-25, drivers on the road (they got stuck on an Edit form between stops): "When these guys are doing
  * deliveries, when they go to the next one, all they have to do is put in the address and then start sending the
  * messages." And: a review-step answer "They said they already left a review", which is recorded as ALREADY REVIEWED,
- * always asks "Do you know anyone who might want firewood?", and gives a thank-you text with HSF's info to share.
+ * always asks "Thank you so much for the review you left us! Do you know anyone else who could use firewood this winter?", and gives a thank-you text with HSF's info to share.
  *
  * The real app on a real synced two-load route of HSF stops, at 390 px:
  *   A  DUMPED Juniors, Expected home UNKNOWN on every order, one order with no review status:
@@ -267,7 +267,7 @@ try {
   eq('They said they already left a review', await tap('[data-act="rd-review"][data-v="said"]'), 'OK'); await wait(700);
   let r = JSON.parse(String(await chrome.eval(`JSON.stringify((function(){ var s = HSFApp.getShift().stops.find(function (x) { return x.id === ${J(A.S1.id)}; }); return { o: s.result.reviewOutcome, d: s.result.reviewDetail, step: s.flow.step, ra: s.flow.referralAnswer || null }; })())`)));
   eq('  recorded ALREADY REVIEWED (the customer said so)', [r.o, r.d], ['ALREADY REVIEWED', 'CUSTOMER_SAID']);
-  ok('  the referral question, in the owner\'s words', /Do you know anyone who might want firewood\?/.test(await text()) && r.step === 'review', { r, t: (await text()).slice(0, 300) });
+  ok('  the referral question, in the owner\'s words', /Do you know anyone else who could use firewood this winter\?/.test(await text()) && r.step === 'review', { r, t: (await text()).slice(0, 300) });
   await chrome.screenshot('flownext-A-3-referral-ask-390');
   /* It cannot be skipped silently: Next does not move, and nothing else is offered but Yes / No. */
   await act('step-next', { id: A.S1.id }); await wait(500);
