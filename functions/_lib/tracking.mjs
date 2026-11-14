@@ -224,11 +224,16 @@ export async function recordSamples(db, session, samples, { now = Date.now(), ac
          newest ? numOrNull(newest.speed_mps) : null, newest ? newest.speed_basis || null : null,
          newest ? numOrNull(newest.heading) : null, at, session.id).run();
 
+  /* THE SPEED THE NEXT CADENCE IS CHOSEN FROM (live-track-1): the newest fix of this batch that has one. A vague fix
+     (worse than 50 m) carries no speed, and must not drop a moving truck to the parked cadence. */
+  const withSpeed = accepted.filter((r) => r.speed_mps !== null && r.speed_mps !== undefined)
+    .sort((a, b) => String(a.recorded_at).localeCompare(String(b.recorded_at)));
   return {
     accepted: accepted.length,
     quarantined,
     duplicates: duplicates.length,
-    current: newest || null
+    current: newest || null,
+    cadence_speed_mps: withSpeed.length ? withSpeed[withSpeed.length - 1].speed_mps : null
   };
 }
 

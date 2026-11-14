@@ -21,6 +21,7 @@
  *   node scripts/prod-read.mjs retention-dry-run 90  what the 90-day raw-location job would summarize and delete (counts only)
  *   node scripts/prod-read.mjs retention-setting     the retention period and holds as stored
  *   node scripts/prod-read.mjs location              which drivers share location Always + Precise from the iPhone app (never a position)
+ *   node scripts/prod-read.mjs drives FROM [TO]      per completed stop: real drive minutes / miles vs the plan and the fee
  */
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -42,7 +43,9 @@ const READ_PATHS = [
      statement that is not a SELECT (location-retention.mjs readOnly), so it cannot summarize, delete or write an audit row.
      Counts only. And the settings, read-only, to read back the retention period. */
   /^\/api\/operator\/location-retention\?days=\d{1,4}$/,
-  /^\/api\/operator\/settings$/
+  /^\/api\/operator\/settings$/,
+  /* live-track-1: the drive report (drive-report.mjs: SELECT only, pure arithmetic, no Google, no coordinate). */
+  /^\/api\/operator\/drive-report\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}(&format=csv)?$/
 ];
 
 function token() {
@@ -100,6 +103,8 @@ try {
   else if (cmd === 'retention-dry-run' && /^\d{1,4}$/.test(arg || '90')) console.log(JSON.stringify(await get(`/api/operator/location-retention?days=${arg || 90}`), null, 1));
   else if (cmd === 'retention-setting') { const r = await get('/api/operator/settings'); console.log(JSON.stringify({ location: r.settings && r.settings.location, location_holds: r.settings && r.settings.location_holds }, null, 1)); }
   else if (cmd === 'health') console.log(JSON.stringify(await get('/api/health')));
+  /* live-track-1: real drive minutes / miles per completed stop beside the plan and the fee (JSON). */
+  else if (cmd === 'drives' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '')) console.log(JSON.stringify(await get(`/api/operator/drive-report?from=${arg}&to=${/^\d{4}-\d{2}-\d{2}$/.test(flag || '') ? flag : arg}`), null, 1));
   /* ops-lane-1: is the Pages signing key set (true/false), and what the notification ledger says. */
   else if (cmd === 'push') console.log(JSON.stringify(await get('/api/operator/push-test')));
   else if (cmd === 'notify-rules') console.log(JSON.stringify(await get('/api/operator/notify-rules')));

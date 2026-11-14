@@ -251,7 +251,8 @@ export const onRequestPost = handler(async (context) => {
                                      Number(body.target.lat), Number(body.target.lng));
   }
   const next = cadenceFor({
-    speed_mps: result.current ? result.current.speed_mps : null,
+    speed_mps: result.cadence_speed_mps !== null && result.cadence_speed_mps !== undefined
+      ? result.cadence_speed_mps : (result.current ? result.current.speed_mps : null),
     metres_to_target: metresToTarget
   });
 
