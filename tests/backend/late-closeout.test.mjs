@@ -274,9 +274,14 @@ if (PAST) {
   ok('  naming the path it came from',
      /DRIVER_LATE_CLOSEOUT/.test(String(del.event_payload_json)), del.event_payload_json);
 
-  /* THE HALF THAT MATTERS MOST. */
-  ok('  NO COMPLETE was invented', !mine.some((e) => e.event_type === 'COMPLETE'),
-     mine.map((e) => e.event_type));
+  /* THE HALF THAT MATTERS MOST. No completion TIME is invented. driver-close-1: the answer now settles the stop (it
+     stayed PENDING for ever, so its day could never close), with a COMPLETE dated like the DELIVERED and labelled as
+     carrying no observed timing; every reader that measures minutes skips it (stop-settle.mjs). */
+  const done = mine.filter((e) => e.event_type === 'COMPLETE');
+  eq('  one COMPLETE settles the stop', done.length, 1);
+  ok('  late, dated to the day of the work, not timed',
+     done[0] && /^late-/.test(done[0].event_id) && String(done[0].client_created_at).slice(0, 10) === PAST &&
+     /NOT_OBSERVED/.test(String(done[0].event_payload_json)), done[0]);
 
   const der = await req('/api/operator/learning', { method: 'POST', body: { action: 'DERIVE', date: PAST } });
   ok('  the day still derives', der.status === 200, der.status);

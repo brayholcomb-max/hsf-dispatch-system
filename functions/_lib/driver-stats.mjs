@@ -57,6 +57,7 @@ import { PLAUSIBLE } from './learning.mjs';
 import { CUSTOM_COUNT_DEVIATION } from './custom-count-review.mjs';
 import { driverHourlyCents } from './back-office.mjs';
 import { JUNIOR_GOAL_MINUTES, juniorGoalFor, stopSplit } from './junior-goal.mjs';
+import { timedEventSql } from './stop-settle.mjs';
 
 /* ------------------------------------------------------------------ ASSUMPTIONS (stated, returned with every answer) */
 export const WOOD_CENTS_PER_JE = 8800;
@@ -186,6 +187,8 @@ async function readStopEvents(db, from, to) {
        JOIN routes r ON r.id = s.route_id
       WHERE r.route_date BETWEEN ? AND ? AND r.status = 'APPROVED'
         AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION' AND r.practice_session_id IS NULL
+        /* driver-close-1: a COMPLETE (or late DELIVERED) nobody timed is not a tap to measure (stop-settle.mjs). */
+        AND ${timedEventSql('ce.event_id')}
       ORDER BY at ASC`).bind(from, to).all();
   return results;
 }

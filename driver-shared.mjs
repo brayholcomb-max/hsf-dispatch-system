@@ -2219,6 +2219,14 @@ function dayCloseState(routeId) {
        week's. It is not this one. */
     return { closed: false, synced: false, record: null, other: rec.route_id };
   }
+  /* HSF REFUSED IT, SO IT IS NOT CLOSED (driver-close-1). The phone used to keep a refused close as "closed": the
+     driver read "Day closed" (Bowman, 11/14 4:51 PM) while the server still had the customer open and his day was never
+     closed. A refusal the server has not since accepted is a day that is NOT closed, with the customer it names. */
+  if (rec.refused && !rec.synced_at) {
+    return { closed: false, synced: false, refused: true, record: rec,
+      reason: rec.refused, says: rec.refused_says || 'HSF did not accept the close.',
+      open_stops: Array.isArray(rec.refused_open) ? rec.refused_open : [] };
+  }
   return { closed: true, synced: !!rec.synced_at, record: rec,
     pay_state: rec.pay_state || null,
     says: dayCloseSays(rec, !!rec.synced_at) };
@@ -2262,9 +2270,19 @@ async function closeDay({ routeId, returnKind, returnAt, returnLabel,
   }
 
   state.dayClose = stored;
-  const res = await flushDayClose();
+  /* THE STOPS GO UP BEFORE THE CLOSE (driver-close-1): a finish still in the outbox would otherwise reach HSF after
+     the close it is needed for, and the close would be refused over a stop the phone has already finished. */
+  await flushQueueBriefly();
+  const res = await flushDayClose({ force: true });
   const a = app();
   if (a) a.renderIfIdle();
+  /* A REFUSAL IS NOT A CLOSE (driver-close-1). This returned ok: true whatever the server said, and the driver was told
+     "Day closed on this phone" about a day HSF had refused. Offline is still a close (the barn has no signal); a
+     refusal is not, and the caller is told who is still open. */
+  if (res && res.refused) {
+    return { ok: false, refused: res.refused, says: res.says || 'HSF did not accept the close.',
+      open_stops: res.open_stops || [], record: readDayClose() || stored };
+  }
   return { ok: true, record: readDayClose() || stored, synced: !!(res && res.synced),
     says: dayCloseSays(readDayClose() || stored, !!(res && res.synced)) };
 }
@@ -2296,9 +2314,16 @@ export function dayCloseSays(rec, synced) {
 
 /* Sends it once. A close that is already synced does nothing; a close the
    server has already recorded (duplicate) counts as synced, because it is. */
-async function flushDayClose() {
+async function flushDayClose({ force = false } = {}) {
   const rec = readDayClose();
   if (!rec || rec.synced_at) return { ok: true, synced: !!(rec && rec.synced_at) };
+  /* A REFUSED CLOSE IS ASKED AGAIN, NOT HAMMERED (driver-close-1). It goes up again on its own (the office may have
+     finished the stop: "Driver says delivered"), at most every two minutes from the ordinary flush; FINISH DAY and an
+     answered customer ask at once. */
+  if (rec.refused && !force && Date.now() - (Date.parse(rec.refused_at || '') || 0) < 2 * 60000) {
+    return { ok: false, synced: false, refused: rec.refused, says: rec.refused_says || '',
+      open_stops: rec.refused_open || [], waiting: true };
+  }
   if (!sharedDataEnabled()) return { ok: false, synced: false };
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return { ok: false, synced: false, offline: true };
@@ -2343,7 +2368,9 @@ async function flushDayClose() {
      * reason the close is written locally in the first place. */
     const done = { ...rec, synced_at: new Date().toISOString(),
       pay_state: (res.data.pay && res.data.pay.state) || null,
-      pay_says: res.data.pay_says || null };
+      pay_says: res.data.pay_says || null,
+      /* An earlier refusal is over: HSF accepted this close (driver-close-1). */
+      refused: null, refused_says: null, refused_open: null, refused_at: null };
     writeDayClose(done); state.dayClose = done;
     return { ok: true, synced: true, duplicate: !!res.data.duplicate,
       pay_state: done.pay_state };
@@ -2354,12 +2381,80 @@ async function flushDayClose() {
      can say what is missing rather than spinning against a server that will
      never accept it. */
   if (res && !res.offline && res.error && res.error !== 'DEVICE_NOT_AUTHORIZED') {
-    const held = { ...rec, refused: res.error,
-                   refused_says: res.message || '' };
+    /* WHY, AND WHO (driver-close-1): the server's own reason (STOPS_UNRESOLVED, RETURN_NOT_CONFIRMED...) and the open
+       customers by name, so the app can ask "Did you deliver <name>?" instead of saying the day is closed. */
+    const d = res.details || {};
+    const held = { ...rec, refused: d.reason || res.error,
+                   refused_says: res.message || '',
+                   refused_open: Array.isArray(d.open_stops) ? d.open_stops : [],
+                   refused_at: new Date().toISOString() };
     writeDayClose(held); state.dayClose = held;
-    return { ok: false, synced: false, refused: held.refused, says: held.refused_says };
+    return { ok: false, synced: false, refused: held.refused, says: held.refused_says, open_stops: held.refused_open };
   }
   return { ok: false, synced: false };
+}
+
+/* THE OUTBOX, SENT BEFORE A CLOSE, BUT NEVER WAITED ON FOR LONG (driver-close-1). The barn's one bar can hold a request
+   open for minutes; FINISH DAY must still answer the driver. Six seconds, then the close is asked anyway (the outbox goes
+   on in the background and the next flush sends the close after it). */
+async function flushQueueBriefly(ms = 6000) {
+  if (!queue || !sharedDataEnabled()) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  let timer = null;
+  try {
+    await Promise.race([queue.flush().catch(() => null), new Promise((r) => { timer = setTimeout(r, ms); })]);
+  } catch { /* the close is asked either way */ } finally { if (timer) clearTimeout(timer); }
+}
+
+/* "DID YOU DELIVER <NAME>?" (driver-close-1, Bowman and Sawyer 11/14).
+
+   HSF refused the close because a stop the phone thinks is finished is still open on the server: the delivery, the
+   photo and the cash are there, the COMPLETE from FINISH STOP is not. The driver answers for that customer here.
+
+     DELIVERED      the missing COMPLETE goes through the ordinary outbox, id `late-COMPLETE-<stop>`, with what the
+                    phone knows about the stop (the caller's payload) and `late_confirm`. Its time is when he answered,
+                    and it is labelled as carrying no observed timing, so no speed figure is ever made from it
+                    (functions/_lib/stop-settle.mjs). A REVIEW_STATUS goes with it when the phone holds the answer.
+                    A COMPLETE already waiting in the outbox IS the finish: it is sent, never doubled.
+     NOT DELIVERED  nothing is finished. An EXCEPTION tells the office, in words, and the stop stays open for a person.
+
+   Then the outbox is sent and the close is asked again at once; it closes when HSF has the stop. */
+async function answerOpenStop({ routeStopId, delivered, completePayload = null, reviewStatus = null, name = '' } = {}) {
+  const id = String(routeStopId || '').trim();
+  if (!id) return { ok: false, reason: 'NO_STOP' };
+  if (!sharedDataEnabled() || !queue) return { ok: false, reason: 'UNPAIRED' };
+  const stop = { sharedStopId: id };
+  const at = new Date().toISOString();
+  if (delivered) {
+    let waiting = false;
+    try { waiting = queue.pending().some((e) => e.route_stop_id === id && e.event_type === 'COMPLETE'); } catch { waiting = false; }
+    if (!waiting) {
+      if (reviewStatus && reviewStatus.outcome) {
+        mirror('REVIEW_STATUS', stop, reviewStatus, { eventId: 'late-REVIEW_STATUS-' + id });
+      }
+      const r = mirror('COMPLETE', stop, { ...(completePayload || {}), late_confirm: true, source: 'DAY_CLOSE_REFUSED',
+        timing: 'NOT_OBSERVED', confirmed_at: at }, { eventId: 'late-COMPLETE-' + id });
+      if (!r || !r.durable) return { ok: false, reason: 'NOT_SAVED' };
+    }
+  } else {
+    const r = mirror('EXCEPTION', stop, { severity: 'WARN', type: 'DRIVER_SAYS_NOT_DELIVERED',
+      message: (name || 'This customer') + ' was NOT delivered, the driver says, when HSF refused his FINISH DAY ' +
+        'because the stop was still open. Settle the stop (the order sheet) so his day can close.' },
+      { eventId: 'late-EXCEPTION-' + id });
+    if (!r || !r.durable) return { ok: false, reason: 'NOT_SAVED' };
+  }
+  /* The answer is kept on the close, so the screen says what he said until HSF has it. */
+  const rec = readDayClose();
+  if (rec) {
+    const kept = writeDayClose({ ...rec, answers: { ...(rec.answers || {}), [id]: delivered ? 'DELIVERED' : 'NOT_DELIVERED' } });
+    if (kept) state.dayClose = kept;
+  }
+  await flushQueueBriefly();
+  const close = rec ? await flushDayClose({ force: true }) : null;
+  const a = app();
+  if (a) a.renderIfIdle();
+  return { ok: true, closed: !!(close && close.synced), refused: (close && close.refused) || null,
+    open_stops: (close && close.open_stops) || [], offline: !!(close && close.offline) };
 }
 
 /* ONE ORDERED FLUSH AT A TIME (OS1 review B1). Readiness first, then departures, then load
@@ -2988,13 +3083,14 @@ async function flush() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return { ok: false, offline: true };
   /* Route acceptances ride out on the same reconnection as everything else. */
   flushAcceptances().catch(() => { /* retried on the next flush */ });
-  /* AND SO DOES THE DAY CLOSE (5.0H.66). This is the ordinary reconnect path,
-     which is deliberately the only mechanism: a Background Sync that the
-     browser may or may not grant must never be what a closed day depends on. */
-  flushDayClose().catch(() => { /* the local close stands; retried next time */ });
   /* price-photo-1: and every stack photo still waiting. */
   pumpStackPhotos();
   const res = await queue.flush();
+  /* AND SO DOES THE DAY CLOSE (5.0H.66). This is the ordinary reconnect path,
+     which is deliberately the only mechanism: a Background Sync that the
+     browser may or may not grant must never be what a closed day depends on.
+     AFTER THE STOPS (driver-close-1): a COMPLETE in this batch is what a refused close was waiting for. */
+  flushDayClose().catch(() => { /* the local close stands; retried next time */ });
   if (res && res.unauthorized) markRevoked();
   if (res && res.dead) toast(res.dead + ' event(s) could not be accepted — see Settings');
   /* THE SERVER SAID THIS PHONE IS A DAY BEHIND (4.20.3, livefix-2). A tap for a stop that was finished on an
@@ -4309,7 +4405,7 @@ const api = {
   loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,
   departureQueueSize: () => (state.departureQueue || []).filter((q) => !q.refused).length,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
-  closeDay, flushDayClose, dayCloseState,
+  closeDay, flushDayClose, dayCloseState, answerOpenStop,
   startLocationSharing, stopLocationSharing,
   /* Read by the Driver's home screen and Settings so the phone can say, in
      plain words, whether it is sharing and what kind of sharing it is. */

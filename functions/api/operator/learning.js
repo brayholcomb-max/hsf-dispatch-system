@@ -23,6 +23,7 @@ import { GO_INFERRED_LOAD_NOTE } from '../../_lib/onboard-inventory.mjs';
 import { defaultAssumptions, serviceMinutesForItems } from '../../_lib/optimizer/adapter.mjs';
 import { judge, environmentOf, summarise, buildRecommendation,
          recordObservation, MIN_SAMPLE } from '../../_lib/learning.mjs';
+import { timedEventSql } from '../../_lib/stop-settle.mjs';
 
 const minutesBetween = (a, b) => {
   if (!a || !b) return null;
@@ -178,7 +179,9 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
       const { results: evs = [] } = await db.prepare(
         `SELECT event_id, event_type, client_created_at, server_received_at,
                 COALESCE(data_mode,'PRODUCTION') AS data_mode
-           FROM completion_events WHERE route_stop_id = ?`).bind(s.id).all();
+           FROM completion_events WHERE route_stop_id = ?
+            /* driver-close-1: a COMPLETE nobody timed (late- / office-) is not a measurement (stop-settle.mjs). */
+            AND ${timedEventSql('event_id')}`).bind(s.id).all();
       const at = (t) => {
         const row = evs.filter((e) => e.event_type === t)[0];
         return row ? (row.client_created_at || row.server_received_at) : null;

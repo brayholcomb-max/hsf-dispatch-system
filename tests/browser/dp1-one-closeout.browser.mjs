@@ -76,6 +76,14 @@ try {
     sh.stops.forEach(function (s) { s.status = 'COMPLETE'; s.result.payMethod = 'CASH'; s.result.amountCollected = s.amountDue; s.result.completedAt = Date.now(); });
     HSFApp.saveShift(); return sh.stops.length; })()`);
   eq('the phone holds the one stop, settled', stops, 1);
+  /* AND SETTLED ON HSF (driver-close-1). A stop finished only on this phone is exactly the day HSF refuses to close, and
+     the phone now says so ("Your day is NOT closed") instead of "Day closed"; this suite is about the return list, so the
+     delivery reaches HSF the way the phone sends it. */
+  const sid = await chrome.eval(`HSFApp.getShift().stops[0].sharedStopId`);
+  for (const type of ['PARKED', 'DELIVERED', 'PAYMENT', 'COMPLETE']) {
+    await api('/api/driver/events', { token, body: { route_stop_id: sid, event_type: type, event_id: 'dpclose-' + stamp + '-' + type,
+      payload: type === 'PAYMENT' ? { method: 'CASH' } : {}, client_created_at: new Date().toISOString() } });
+  }
   await chrome.eval(`(function(){ location.hash = '#/endroute'; HSFApp.render(); return 1; })()`); await wait(1500);
   eq('the driver says he is back at the barn', await tap('[data-act="confirm-return-barn"]'), 'OK');
   await wait(800);

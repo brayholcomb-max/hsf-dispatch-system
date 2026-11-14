@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.44.0';
+  var APP_BUILD = 'Driver build 4.45.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -812,6 +812,25 @@
      delivery, and that has not changed. What HAS changed is that it no longer
      pretends. A swallowed failure used to be indistinguishable from success,
      and the caller went on to tell the driver his work was safe. */
+  /* THE COMPLETE PAYLOAD, ONE SHAPE (driver-close-1): FINISH STOP sends it, and the refused close's DELIVERED sends the
+     same facts again when the first never reached HSF (with late_confirm added there, and no time made up). */
+  function completeEventPayload(s) {
+    return withExtraWork(s, {
+      pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
+      pieces: stopTotalPieces(s),
+      custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
+      wood_type: stopWood(s) || null,
+      /* wood-early-1: DOOR when he said the wood at the door before stacking. */
+      wood_said: s.flow && woodNorm(s.flow.woodDoor) ? 'DOOR' : null,
+      count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
+      issue: String(s.result.issue || '').trim() || 'NONE',
+      service_started_at: s.flow.serviceStartedAt || null,
+      completed_at: s.result.completedAt || null,
+      photo_sent: !!s.flow.photoSent
+      /* extra-work-hourly-1: the same minutes again (withExtraWork), so a completion that arrives alone still books them. */
+    });
+  }
+
   function sharedMirror(type, stop, payload, opts) {
     try {
       if (practiceState.active) return { skipped: 'PRACTICE', durable: false };
@@ -5249,9 +5268,46 @@
         !!f.payLinkSentAt, 'rd-pay-link-sent', { id: s.id }, { standout: true }) +
     '</div>';
   }
+  /* "IS THE EXTRA A TIP FOR YOU?" (driver-close-1, 11 PAYMENT_MISMATCH cards 11/6-11/14: Milo "Collected 120.00 vs due
+     109.00"). The driver types the whole handful of cash into the amount; the tip box was folded away, so 7 tips were
+     never his on the record and 4 were counted twice (in the amount AND the tip box). Asked once per amount, on Next,
+     for CASH only: cash over the amount is in his hand, while extra Venmo, Zelle or check money went to HSF and the
+     owner sorts it (tip-truth.mjs). YES moves exactly the difference into the tip and the amount becomes what is owed,
+     so the tip is never in both. */
+  function tipAskApplies(s) {
+    var r = s && s.result;
+    if (!r || r.payMethod !== 'CASH') return false;
+    var col = toCents(parseMoney(r.amountCollected)), due = stopDueCents(s);
+    return !!due && col > due;
+  }
+  function tipAskNow(s) {
+    return tipAskApplies(s) && s.flow.tipAskedFor !== toCents(parseMoney(s.result.amountCollected));
+  }
+  function rdTipAskPage(s) {
+    var r = s.result, first = rdFirst(s);
+    var col = toCents(parseMoney(r.amountCollected)), due = stopDueCents(s), extra = col - due;
+    var typed = String(r.tipAmount || '').trim() === '' ? 0 : toCents(parseMoney(r.tipAmount));
+    return {
+      html: rdPage('', [
+        stepLabelHtml(s),
+        '<div class="rd-box rd-tip-ask" data-tip-ask="' + esc(money(fromCents(extra))) + '">' +
+          '<p class="rd-sub">You have $' + esc(money(fromCents(col))) + '. ' + esc(first) + ' owes $' + esc(money(fromCents(due))) + '.</p>' +
+          '<h1 class="rd-h1">Is the extra $' + esc(money(fromCents(extra))) + ' a tip for you?</h1>' +
+          (typed && typed !== extra ? '<p class="rd-sub" data-tip-replaces="1">You also typed a $' + esc(money(fromCents(typed))) +
+            ' tip. Yes makes your tip $' + esc(money(fromCents(extra))) + '.</p>' : '') +
+          '<p class="rd-sub">Yes: you hand in $' + esc(money(fromCents(due))) + ' and keep $' + esc(money(fromCents(extra))) +
+            '. No: it all goes to HSF and the owner checks it.</p>' +
+        '</div>'
+      ]),
+      actionbar: rdStepBar(rdTextBtn('No', 'tip-extra-no', { id: s.id }), rdMain('Yes, it’s my tip', 'tip-extra-yes', { id: s.id }))
+    };
+  }
+
   function rdPaymentPage(s) {
     var r = s.result;
     var f0 = s.flow;
+    /* driver-close-1: the one tip question, when Next found more cash than is owed. */
+    if (f0.tipAsk && tipAskNow(s)) return rdTipAskPage(s);
     /* The customer said Venmo or Zelle on the order: that method is already picked, and its code is up. */
     var known = String(s.payMethodKnown || '').toUpperCase();
     if (!r.payMethod && !f0.payAutoSkip && (known === 'VENMO' || (known === 'ZELLE' && zelleRecipient()))) {
@@ -5348,10 +5404,13 @@
             field(r.payMethod === 'CASH' ? 'Or the cash you actually have' : 'Amount you actually saw',
               textInput('stop.' + s.id + '.result.amountCollected', r.amountCollected,
                 { inputmode: 'decimal', placeholder: 'Due: $' + money(due) })) +
-            '<details class="help"><summary>A tip?</summary><div class="help-body">' +
+            /* THE TIP BOX IS IN SIGHT (driver-close-1): folded under "A tip?" it was never found, and the tip went into
+               the amount instead. */
+            '<div data-tip-field="1">' +
               field('Your tip (yours, never HSF money)', textInput('stop.' + s.id + '.result.tipAmount', r.tipAmount,
-                { inputmode: 'decimal', placeholder: 'Optional' })) +
-            '</div></details>'
+                { inputmode: 'decimal', placeholder: 'Optional' }),
+                r.payMethod === 'CASH' ? 'Extra cash they gave you to keep.' : '') +
+            '</div>'
           : ''
       ]),
       actionbar: rdMain(esc(label), rdNextAct(s), { id: s.id }, !g.ok, g.why)
@@ -6045,7 +6104,17 @@
             esc(nw === 'tomorrow' ? 'tomorrow' : routeDayName(nextDay)) + '.</p>');
           v.main = rdMain('Prepare for ' + esc(nw), 'rd-next-route', { date: nextDay });
         }
-      } else v.main = rdMain('Finish the day', 'goto-endroute');
+      } else {
+        /* HSF refused the close (driver-close-1): said on Home too, so "route done" never reads as a closed day. */
+        var dcH = null;
+        try { dcH = dayClose(); } catch (e) { dcH = null; }
+        if (dcH && dcH.refused) {
+          var openH = refusedOpenStops(dcH);
+          v.lines.push('<p class="rd-sub" data-close-refused-home="1">Your day is NOT closed.' + (openH.length
+            ? ' HSF still has ' + (openH.length === 1 ? esc(openH[0].name) : openH.length + ' customers') + ' open.' : '') + '</p>');
+        }
+        v.main = rdMain('Finish the day', 'goto-endroute');
+      }
     } else {
       v.kicker = 'Today';
       v.title = 'No stops yet';
@@ -11685,6 +11754,77 @@
     return 'Hi, this is ' + who + '. I have ' + parts.join(' and ') + ' from today’s deliveries. When can I drop it off?';
   }
 
+  /* THE DAY HSF DID NOT CLOSE (driver-close-1, Bowman 11/14 4:51 PM: "I clicked finish day and it says my day is closed").
+     The server refused it because a customer is still open there: the phone finished the customer, the finish never
+     reached HSF. Each open customer is named with one question, "Did you deliver <name>?":
+       DELIVERED      sends the missing finish through the outbox (HSF.shared.answerOpenStop; no time is made up for it)
+       NOT DELIVERED  tells the office in words; the stop stays open for a person.
+     Then the close is asked again at once, and FINISH DAY asks again whenever he likes. */
+  function refusedOpenStops(dc) {
+    var answers = (dc.record && dc.record.answers) || {};
+    return (dc.open_stops || []).map(function (o) {
+      var id = String(o.route_stop_id || '');
+      var mine = shift.stops.filter(function (x) { return x.sharedStopId === id; })[0] || null;
+      return { id: id, name: (mine && mine.name) || o.customer_name || 'A customer', stop: mine,
+        answer: answers[id] || null };
+    }).filter(function (o) { return !!o.id; });
+  }
+  function finishRefusedPage(dc) {
+    var open = refusedOpenStops(dc);
+    var online = true;
+    try { online = navigator.onLine !== false; } catch (e) { online = true; }
+    var parts = ['<h1 class="rd-h1" data-day-closed="0" data-close-refused="' + esc(dc.reason || 'REFUSED') + '">Your day is NOT closed</h1>'];
+    if (open.length) {
+      parts.push('<p class="rd-sub" data-refused-why="1">HSF still has ' + (open.length === 1 ? esc(open[0].name)
+        : open.length + ' customers') + ' open, so it did not close your day.</p>');
+      open.forEach(function (o) {
+        var box = '<div class="rd-box rd-open-stop" data-open-stop="' + esc(o.id) + '" data-answer="' + esc(o.answer || '') + '">';
+        if (o.answer === 'DELIVERED') {
+          parts.push(box + '<p class="rd-strong">' + esc(o.name) + '</p><p class="rd-sub">You said delivered. ' +
+            (online ? 'It is going to HSF now.' : 'It goes to HSF as soon as you have signal.') + '</p></div>');
+        } else if (o.answer === 'NOT_DELIVERED') {
+          parts.push(box + '<p class="rd-strong">' + esc(o.name) + '</p><p class="rd-sub">You said not delivered. ' +
+            'Mr. Ashcroft settles it, and your day closes when he does.</p>' +
+            phoneAction('Call Mr. Ashcroft', settings.operatorPhone, 'btn--ghost rd-quiet') + '</div>');
+        } else {
+          parts.push(box + '<p class="rd-strong">Did you deliver ' + esc(o.name) + '?</p>' +
+            '<div class="rd-choices">' + rdChoice('Delivered', 'close-ans-delivered', false, { id: o.id }) +
+            rdChoice('Not delivered', 'close-ans-not', false, { id: o.id }) + '</div></div>');
+        }
+      });
+    } else {
+      parts.push('<p class="rd-sub" data-refused-why="1">' + esc(dc.says || 'HSF did not accept the close.') + '</p>');
+    }
+    var unanswered = open.filter(function (o) { return !o.answer; }).length;
+    return {
+      title: 'Finish the day', showBack: true, rd: true,
+      html: rdPage('rd--refused', parts),
+      actionbar: rdMain('Finish the day', 'finish-day', null, unanswered > 0,
+        unanswered ? 'Answer for ' + (unanswered === 1 ? 'the customer' : 'each customer') + ' first.' : '')
+    };
+  }
+  function answerRefusedStop(id, delivered) {
+    var dc = dayClose();
+    var o = refusedOpenStops(dc).filter(function (x) { return x.id === id; })[0];
+    if (!o || !(window.HSF && HSF.shared && HSF.shared.answerOpenStop)) return;
+    var s = o.stop;
+    var review = s && s.result && s.result.reviewOutcome
+      ? { outcome: s.result.reviewOutcome, detail: s.result.reviewDetail || '' } : null;
+    HSF.shared.answerOpenStop({ routeStopId: id, delivered: delivered, name: o.name,
+      completePayload: s ? completeEventPayload(s) : null, reviewStatus: review
+    }).then(function (res) {
+      if (!res || !res.ok) { toast('That did not save on this phone. Try again.'); render(); return; }
+      if (res.closed) {
+        var rec = dayClose().record;
+        if (rec && rec.closed_at) { shift.endedAt = rec.closed_at; saveShift(); }
+        toast('Day closed');
+      } else {
+        toast(delivered ? 'Sent. HSF closes your day when it has it.' : 'Mr. Ashcroft will settle it.');
+      }
+      render();
+    });
+  }
+
   Screens.endroute = function () {
     if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() &&
         HSF.shared.loadReadiness) {
@@ -11717,6 +11857,9 @@
         actionbar: rdMain('Done', 'goto-home')
       };
     }
+
+    /* HSF REFUSED THE CLOSE (driver-close-1): the day is NOT closed, and the customer HSF still has open is named. */
+    if (dc.refused) return finishRefusedPage(dc);
 
     var step = finishStepNow();
     var label = '<p class="rd-step" data-finish-step="' + step + '/4">Step ' + step + ' of 4</p>';
@@ -12823,6 +12966,14 @@
         closedAt: endAt,
         endNote: endNote
       }).then(function (res) {
+        if (res && !res.ok && res.refused) {
+          /* HSF REFUSED IT (driver-close-1): not closed, and the page names who is still open. The driver has said
+             his day ended, so location sharing still stops here, as it did. */
+          endLocationSharing('DAY_CLOSED');
+          toast('HSF did not close your day');
+          render();
+          return;
+        }
         if (!res || !res.ok) {
           /* THE DAY IS NOT CLOSED AND THE DRIVER IS TOLD SO. */
           openModal({
@@ -12842,6 +12993,9 @@
         render();
       });
     },
+
+    'close-ans-delivered': function (d) { answerRefusedStop(d.id, true); },
+    'close-ans-not': function (d) { answerRefusedStop(d.id, false); },
 
     'goto-endroute': function () {
       /* NAVIGATION. NOTHING ELSE. (5.0H.66)
@@ -14180,6 +14334,11 @@
         /* Saying the agenda to someone is the answer to "is the customer here?" (driver-redesign-1: that
            question is no longer its own page; "<name> isn't here" on the agenda page is the other answer). */
         if (s.flow.step === 'agenda' && s.flow.present === null) s.flow.present = true;
+        if (s.flow.step === 'payment' && tipAskNow(s)) {
+          /* More cash than is owed: one question first (driver-close-1), then on. */
+          s.flow.tipAsk = true;
+          return;
+        }
         if (s.flow.step === 'payment') {
           /* Electronic overpay into an HSF account: Operator must reconcile
              it - never pretend the driver already holds that money. */
@@ -14205,6 +14364,30 @@
         }
         s.flow.step = seq[i + 1];
       });
+    },
+
+    /* THE TIP ANSWER (driver-close-1). Yes: the difference is the tip and the amount is what is owed, whatever the tip
+       box held, so it is counted once. No: the amount stands and the owner sees it. Either way the same amount is not
+       asked about again, and the step goes on exactly as Next would have. */
+    'tip-extra-yes': function (d) {
+      withStop(d.id, function (s) {
+        if (!tipAskApplies(s)) { s.flow.tipAsk = false; return; }
+        var col = toCents(parseMoney(s.result.amountCollected)), due = stopDueCents(s);
+        s.result.amountCollected = money(fromCents(due));
+        s.result.tipAmount = money(fromCents(col - due));
+        s.flow.tipAskedFor = due;
+        s.flow.tipAnswer = 'YES';
+        s.flow.tipAsk = false;
+      });
+      Actions['step-next'](d);
+    },
+    'tip-extra-no': function (d) {
+      withStop(d.id, function (s) {
+        s.flow.tipAskedFor = toCents(parseMoney(s.result.amountCollected));
+        s.flow.tipAnswer = 'NO';
+        s.flow.tipAsk = false;
+      });
+      Actions['step-next'](d);
     },
 
     'step-back': function (d) {
@@ -14855,20 +15038,7 @@
       sharedMirror('REVIEW_STATUS', s, {
         outcome: s.result.reviewOutcome || 'NOT ASKED', detail: s.result.reviewDetail || ''
       });
-      sharedMirror('COMPLETE', s, withExtraWork(s, {
-        pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
-        pieces: stopTotalPieces(s),
-        custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
-        wood_type: stopWood(s) || null,
-        /* wood-early-1: DOOR when he said the wood at the door before stacking. */
-        wood_said: s.flow && woodNorm(s.flow.woodDoor) ? 'DOOR' : null,
-        count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
-        issue: String(s.result.issue || '').trim() || 'NONE',
-        service_started_at: s.flow.serviceStartedAt || null,
-        completed_at: s.result.completedAt || null,
-        photo_sent: !!s.flow.photoSent
-        /* extra-work-hourly-1: the same minutes again (withExtraWork), so a completion that arrives alone still books them. */
-      }));
+      sharedMirror('COMPLETE', s, completeEventPayload(s));
       if (String(s.result.issue || '').trim()) {
         sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE', message: String(s.result.issue).trim() });
       }

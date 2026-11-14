@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.181.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.182.0';
 
   var state = {
     screen: 'today',
@@ -8008,6 +8008,13 @@
   function deadEndActions(nx) {
     var t = String(nx.type || ''), ot = String(nx.obligation_type || '');
     if (t === 'STOP_LEFT_UNFINISHED') {
+      /* DRIVER SAYS DELIVERED (driver-close-1, owner 11/14): HSF holds the delivery, the payment and the after photo and
+         only the finish is missing, so the office may take the driver's word for it. Offered on nothing less. */
+      if (nx.office_complete_ok && nx.stop_id) {
+        return deadRow(deadBtn('DRIVER SAYS DELIVERED', 'office-complete', { id: nx.stop_id,
+          name: nx.customer_name || '', driver: nx.driver_name || '' }) +
+          (nx.order_id ? deadBtn('RECORD WHAT HAPPENED', 'order-edit', { id: nx.order_id }, true) : ''));
+      }
       /* The order's own sheet: it carries RECORD THE DELIVERY, the payment and the move/cancel
          controls, which is where "what happened at this door" is written down. */
       return deadRow(nx.order_id ? deadBtn('RECORD WHAT HAPPENED', 'order-edit', { id: nx.order_id }) : '');
@@ -10541,6 +10548,23 @@
         return api('/operator/door-outcome', { method: 'POST', body: { order_id: orderId, date: date,
           outcome: val('dx_outcome'), reason_code: val('dx_reason'), reason: val('dx_words') || undefined } })
           .then(function (r) { toast(r.says || 'Closed.'); loadOrders(); });
+      } });
+  }
+
+  /* DRIVER SAYS DELIVERED (driver-close-1): the stop is finished on the driver's word, recorded as the office's, with no
+     time (POST /api/operator/office-complete). One question, one button; the server refuses anything it cannot back. */
+  function openOfficeCompleteSheet(stopId, name, driver) {
+    var who = String(driver || '').trim().split(/\s+/)[0] || 'the driver';
+    var cust = String(name || '').trim() || 'this customer';
+    return openSheet({ title: 'Finish ' + cust + '?', subtitle: 'Only if ' + who + ' says he delivered',
+      okLabel: 'YES, ' + who.toUpperCase() + ' DELIVERED',
+      body: '<p class="sub" data-office-complete="1">HSF already has the delivery, the payment and the after photo. ' +
+          'This finishes the stop so ' + esc(who) + '’s day can close. It is recorded as the office’s, with your name, ' +
+          'and no time is made up for it.</p>' +
+        fieldHtml('oc_note', 'What he said (optional)', '', { help: true }),
+      onSave: function () {
+        return api('/operator/office-complete', { method: 'POST', body: { stop_id: stopId, note: val('oc_note') || undefined } })
+          .then(function (r) { toast(r.says || 'Finished.'); if (state.screen === 'today') renderToday({ quiet: true }); });
       } });
   }
 
@@ -16403,6 +16427,7 @@
     }
     if (act === 'la-new-order') { closeSheet(); state.newOrderToday = true; return openNewOrderSheet(); }
     if (act === 'door-outcome') return openDoorOutcomeSheet(id, t.getAttribute('data-date'));
+    if (act === 'office-complete') return openOfficeCompleteSheet(id, t.getAttribute('data-name'), t.getAttribute('data-driver'));
     if (act === 'office-contact') {
       return openSheet({ title: 'Office handles customer contact', subtitle: 'The driver will not be asked to text or call them',
         okLabel: 'SAVE',

@@ -1148,10 +1148,12 @@ export const onRequestGet = handler(async (context) => {
        in the same voice as a customer nobody can account for is how a list
        stops being read. An unanswered delivery is still HARD. */
     const tidy = u.outcome === 'PAYMENT_RECORDED_CLOSEOUT_OPEN';
-    const severity = tidy ? 'INFO'
+    /* ...EXCEPT THAT IT HOLDS A DAY OPEN (driver-close-1): a stop the office can finish on the driver's word is a card
+       with its button, in the list, not information behind "Recent changes". */
+    const severity = u.office_complete_ok ? 'WARN' : tidy ? 'INFO'
       : (u.state === 'DAY_ENDED' || u.state === 'LEFT_OPEN' ? 'HARD' : 'WARN');
     add(severity,
-      'STOP_LEFT_UNFINISHED', words.headline, words.detail, {
+      'STOP_LEFT_UNFINISHED', words.headline, u.office_complete_ok ? dayWords(words.detail) : words.detail, {
         order_id: u.order_id, driver_id: u.driver_id, stop_id: u.stop_id,
         /* The day the stop is on: the viewed day's are never cut off TODAY (see THE DAY'S OWN UNFINISHED CUSTOMERS). */
         route_date: u.route_date || null,
@@ -1165,7 +1167,13 @@ export const onRequestGet = handler(async (context) => {
         payment_event_recorded: u.payment_event_recorded,
         moved_on_reason: u.moved_on_reason,
         driver_said_so: !!u.driver_said_so,
-        unrecorded_cents: u.unrecorded_cents
+        unrecorded_cents: u.unrecorded_cents,
+        /* driver-close-1: the office's DRIVER SAYS DELIVERED (POST /api/operator/office-complete). */
+        office_complete_ok: !!u.office_complete_ok,
+        photo_recorded: !!u.photo_recorded,
+        close_refused_at: u.close_refused_at || null,
+        customer_name: u.customer_name || null,
+        driver_name: u.driver_name || null
       });
   }
 

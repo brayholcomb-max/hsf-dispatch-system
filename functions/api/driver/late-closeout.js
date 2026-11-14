@@ -32,6 +32,8 @@ import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
 import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
+import { lateCloseoutSettleStatements, LATE_NOT_DELIVERED } from '../../_lib/stop-settle.mjs';
+import { convergeLedger } from '../../_lib/money-truth.mjs';
 
 const DELIVERED = new Set(['YES', 'NO', 'UNKNOWN']);
 const METHODS = new Set(['CASH', 'CHECK', 'VENMO', 'ZELLE', 'UNPAID', 'UNKNOWN']);
@@ -126,17 +128,28 @@ export const onRequestPost = handler(async (context) => {
   /* ONLY THIS DRIVER'S OWN WORK. A late closeout is a first-hand account, so
      the phone making it has to be the phone that was assigned the day. */
   const stop = await db.prepare(
-    `SELECT s.id, s.order_id, s.status, r.driver_id, r.route_date, r.status AS route_status
-       FROM route_stops s JOIN routes r ON r.id = s.route_id
+    `SELECT s.id, s.order_id, s.status, s.door_outcome, r.driver_id, r.route_date, r.status AS route_status,
+            o.customer_name,
+            (SELECT lc.delivered FROM late_closeouts lc WHERE lc.route_stop_id = s.id) AS answered
+       FROM route_stops s JOIN routes r ON r.id = s.route_id JOIN orders o ON o.id = s.order_id
       WHERE s.id = ?`
   ).bind(stopId).first();
   if (!stop) return notFound('That stop does not exist.');
   if (stop.driver_id !== who.driverId) {
     return forbidden('That was not your stop.');
   }
-  if (stop.status === 'COMPLETE') {
+  /* A STOP HIS OWN EARLIER ANSWER SETTLED (driver-close-1) can still be corrected in its details (how they paid, how
+     much), never turned the other way: a delivery recorded is corrected by the office, not undone from a phone. */
+  const settledByAnswer = !!stop.answered &&
+    ((stop.status === 'COMPLETE' && stop.answered === 'YES') ||
+     (stop.status === 'CANCELED' && stop.door_outcome === LATE_NOT_DELIVERED && stop.answered === 'NO'));
+  if (stop.status === 'COMPLETE' && !settledByAnswer) {
     return ok({ recorded: false, already_complete: true,
       says: 'That stop is already finished. Nothing was changed.' });
+  }
+  if (settledByAnswer && String(body.delivered || '').toUpperCase().trim() !== stop.answered) {
+    return ok({ recorded: false, already_settled: true,
+      says: 'You already answered for that stop, and it is settled. Tell the office if that was wrong.' });
   }
   const today = businessToday();
   if (String(stop.route_date) >= today) {
@@ -178,8 +191,10 @@ export const onRequestPost = handler(async (context) => {
    * say so. It is marked as a late confirmation in its payload so nothing
    * downstream can mistake it for a contemporaneous measurement.
    *
-   * It does NOT write a service duration, a completion time, a load time, a
-   * capacity observation or a review outcome. Those were never observed and a
+   * It does NOT write a service duration, a load time, a capacity observation
+   * or a review outcome. (driver-close-1: a YES now also writes the stop's
+   * COMPLETE, dated like the DELIVERED and labelled with no observed timing, so
+   * the stop settles and the day can close; stop-settle.mjs.) Those were never observed and a
    * driver cannot supply them from memory. `learning.mjs` derives from PAIRS of
    * contemporaneous events; a lone DELIVERED with no PARKED-to-COMPLETE pair
    * produces nothing, which is the correct outcome and is proved by test. */
@@ -222,9 +237,21 @@ export const onRequestPost = handler(async (context) => {
   /* A DELIVERY THE DRIVER CONFIRMS IS A DELIVERY (5.0H.120.6): an order still "waiting on" a long-distance fee nobody asked
      for is settled in this same batch. Money is not touched. */
   if (delivered === 'YES') for (const st of deliveredFeeSettleStatements(db, stop.order_id, { ts })) fx.push(st);
+  /* AND THE STOP IS SETTLED BY THE ANSWER (driver-close-1, 1c). Before this, the events above were written and the stop
+     stayed PENDING for ever, so the day it belongs to could never close (Bowman's and Barrett's 11/7). YES finishes it
+     with a late COMPLETE that carries no observed time; NO closes it at $0 and leaves the order open for the office;
+     UNKNOWN moves nothing (stop-settle.mjs). */
+  if (!settledByAnswer) {
+    for (const st of lateCloseoutSettleStatements(db, { stop, delivered, note: body.note, ts,
+      confirmedBy: who.driverId, customerName: stop.customer_name })) fx.push(st);
+  }
   fx.push(auditFor(db, who, stopId, delivered, method, amount, ts));
   if (fx.length) await db.batch(fx);
   if (delivered === 'YES') await releaseSettledFeeObligations(db, [stop.order_id]);
+  /* The delivery's revenue line, from the COMPLETE just written (money-truth): best-effort, TODAY converges it too. */
+  if (delivered === 'YES' && !settledByAnswer) {
+    try { await convergeLedger(db, { actor: 'SYSTEM:late-closeout' }); } catch (e) { /* TODAY books it */ }
+  }
 
   return ok({
     recorded: true, late_closeout_id: id,

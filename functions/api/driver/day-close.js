@@ -101,8 +101,39 @@ export const onRequestPost = handler(async (context) => {
 
   const refusal = closeRefusal({ route, driverId: who.driverId, stops, body });
   if (refusal) {
+    /* WHICH CUSTOMER, BY NAME (driver-close-1). "One stop is still open" was all the phone ever heard, and the phone
+       then said the day was closed anyway (Bowman, 11/14 4:51 PM: "it says my day is closed"). The open stops go back
+       with the refusal so the phone can ask "Did you deliver <name>?" and send the missing finish. */
+    let openStops = null;
+    if (refusal.reason === 'STOPS_UNRESOLVED') {
+      try {
+        const { results = [] } = await db.prepare(
+          `SELECT s.id AS route_stop_id, s.stop_sequence, o.customer_name,
+                  (SELECT GROUP_CONCAT(DISTINCT e.event_type) FROM completion_events e
+                    WHERE e.route_stop_id = s.id AND e.event_type IN ('DELIVERED', 'PAYMENT', 'PHOTO')) AS recorded
+             FROM route_stops s JOIN orders o ON o.id = s.order_id
+            WHERE s.route_id = ? AND s.status NOT IN ('COMPLETE', 'CANCELED')
+            ORDER BY s.stop_sequence`).bind(routeId).all();
+        openStops = results.map((r) => ({ route_stop_id: r.route_stop_id, customer_name: r.customer_name || null,
+          stop_sequence: r.stop_sequence, recorded: String(r.recorded || '').split(',').filter(Boolean) }));
+      } catch (e) { openStops = null; }
+      /* And the office can see the driver tried (unfinished-stops.mjs shows the stop with its button at once). One row
+         per quarter hour: the phone re-asks on its own while the stop is open, and that is not news each time. */
+      try {
+        const ts = nowIso();
+        await db.prepare(
+          `INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+           SELECT ?, 'DRIVER', ?, 'DAY_CLOSE_REFUSED', 'route', ?, NULL, ?, ?
+            WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE action = 'DAY_CLOSE_REFUSED' AND entity_type = 'route'
+                                AND entity_id = ? AND created_at > ?)`
+        ).bind(newId('aud'), who.driverId, routeId,
+          JSON.stringify({ reason: refusal.reason, open: refusal.open ?? null,
+            open_stops: (openStops || []).map((x) => x.route_stop_id) }), ts,
+          routeId, new Date(Date.parse(ts) - 15 * 60000).toISOString()).run();
+      } catch (e) { /* the refusal stands either way */ }
+    }
     return badRequest(refusal.says, { recorded: false, reason: refusal.reason,
-      open: refusal.open ?? null });
+      open: refusal.open ?? null, ...(openStops ? { open_stops: openStops } : {}) });
   }
 
   /* THE PHONE'S CLOCK IS THE CLOSE TIME. The server's clock is when it heard.

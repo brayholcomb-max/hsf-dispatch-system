@@ -1320,3 +1320,11 @@ html:has(.paycode) { overflow: hidden; }
 .loc-sheet-card h2 { margin: 0 0 10px; font-size: 24px; }
 .loc-sheet-card p { font-size: 17px; line-height: 1.4; }
 .loc-sheet-card .btn--big { display: block; width: 100%; text-align: center; margin: 14px 0 8px; }
+
+/* driver-close-1: the day HSF did not close (one box per open customer) and the one tip question. rem, so the phone's
+   text size setting reaches them. */
+.rd-open-stop { margin-top: 0.75rem; border-left: 0.375rem solid var(--warn); }
+.rd-open-stop .rd-choices { margin-top: 0.625rem; }
+.rd-open-stop .rd-strong { margin: 0 0 0.25rem; }
+.rd-tip-ask { border-left: 0.375rem solid var(--warn); }
+.rd-tip-ask .rd-h1 { margin: 0.5rem 0; }

@@ -37,6 +37,7 @@ import { getActiveStandards } from '../../_lib/standards.mjs';
 import { defaultAssumptions, serviceMinutesForItems, juniorEquivalent }
   from '../../_lib/optimizer/adapter.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
+import { timedEventSql } from '../../_lib/stop-settle.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -77,6 +78,8 @@ async function compare(db, date) {
       `SELECT route_stop_id, event_type, client_created_at, server_received_at
          FROM completion_events
         WHERE route_stop_id IN (${q})
+          /* driver-close-1: a COMPLETE nobody timed (late- / office-) is not a measurement (stop-settle.mjs). */
+          AND ${timedEventSql('event_id')}
         ORDER BY COALESCE(client_created_at, server_received_at) ASC`
     ).bind(...stopIds).all();
     for (const e of evs) {

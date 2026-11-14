@@ -140,6 +140,24 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     if (!byStop.has(e.route_stop_id)) byStop.set(e.route_stop_id, []);
     byStop.get(e.route_stop_id).push(e);
   }
+  /* THE AFTER PHOTO THAT REACHED HSF ON ITS OWN (price-photo-1), and THE DRIVER WHO TRIED TO FINISH HIS DAY
+     (driver-close-1): read once each, for the office's "Driver says delivered" (stop-settle.mjs officeCompleteCheck
+     is the same rule, asked per stop when the button is pressed). */
+  const photoStops = new Set();
+  try {
+    const { results: ph = [] } = await db.prepare(
+      `SELECT DISTINCT route_stop_id FROM photo_assets WHERE route_stop_id IN (${placeholders})`).bind(...ids).all();
+    for (const p of ph) photoStops.add(p.route_stop_id);
+  } catch (e) { /* no photo table on a very old database: the PHOTO event alone decides */ }
+  const refusedAt = new Map();
+  try {
+    const routeIds = [...new Set(stops.map((s) => s.route_id))];
+    const { results: rf = [] } = await db.prepare(
+      `SELECT entity_id, MAX(created_at) AS at FROM audit_log
+        WHERE action = 'DAY_CLOSE_REFUSED' AND entity_type = 'route'
+          AND entity_id IN (${routeIds.map(() => '?').join(',')}) GROUP BY entity_id`).bind(...routeIds).all();
+    for (const r of rf) refusedAt.set(r.entity_id, r.at);
+  } catch (e) { /* the card still shows once the stop is no longer WORKING */ }
 
   /* THE LAST MOMENT ANY WORK HAPPENED ANYWHERE ON EACH DRIVER'S DAY. This is
      what tells LEFT_OPEN from STALLED: a driver who parked at customer one and
@@ -215,6 +233,7 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     else state = 'WORKING';
 
     const owed = Math.max(0, Number(s.due_cents || 0) - Number(s.paid_cents || 0));
+    const photoRecorded = mine.some((e) => e.event_type === 'PHOTO') || photoStops.has(s.stop_id);
 
     out.push({
       stop_id: s.stop_id, route_id: s.route_id, order_id: s.order_id,
@@ -245,7 +264,14 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
       due_cents: Number(s.due_cents || 0),
       paid_cents: Number(s.paid_cents || 0),
       unrecorded_cents: owed,
-      payment_recorded: Number(s.paid_cents || 0) > 0
+      payment_recorded: Number(s.paid_cents || 0) > 0,
+      /* "DRIVER SAYS DELIVERED" (driver-close-1): HSF holds the delivery, the payment and the after photo, and only the
+         finish is missing. The office may take the driver's word for that last step; for anything less it may not. */
+      photo_recorded: photoRecorded,
+      office_complete_ok: outcome.state === 'PAYMENT_RECORDED_CLOSEOUT_OPEN' &&
+        mine.some((e) => e.event_type === 'DELIVERED') && photoRecorded,
+      /* He tapped FINISH DAY and HSF refused it because of an open stop: shown at once, not after 150 minutes. */
+      close_refused_at: refusedAt.get(s.route_id) || null
     });
   }
   return out;
@@ -257,6 +283,19 @@ export function saysAbout(u) {
   const money = '$' + (u.unrecorded_cents / 100).toFixed(2);
   const hours = u.minutes_since_arrival === null ? null
     : Math.round(u.minutes_since_arrival / 60 * 10) / 10;
+  /* EVERYTHING BUT THE FINISH (driver-close-1, Bowman's and Sawyer's open stops on 11/14). Said first, whatever the day: the
+     delivery, the payment and the photo are on HSF, so the one question is whether the driver says he delivered. */
+  if (u.office_complete_ok) {
+    return {
+      headline: u.customer_name + ': delivered and paid, not finished on the phone',
+      detail: u.driver_name + ' recorded the delivery, the payment and the after photo' +
+        (u.route_date ? ' on ' + u.route_date : '') + ', but the stop was never finished, so ' +
+        (u.close_refused_at ? 'HSF refused his FINISH DAY. ' : 'his day cannot close. ') +
+        'The money is recorded.',
+      action: 'If ' + u.driver_name + ' says he delivered, tap DRIVER SAYS DELIVERED. HSF records it as the office\u2019s, ' +
+        'with no time.'
+    };
+  }
 
   if (u.state === 'DAY_ENDED') {
     return {
@@ -344,4 +383,4 @@ export function saysAbout(u) {
 
 /* Only the ones a person should be told about. WORKING is an ordinary delivery
    and says nothing. */
-export const needsAPerson = (u) => u.state !== 'WORKING';
+export const needsAPerson = (u) => u.state !== 'WORKING' || !!u.close_refused_at;
