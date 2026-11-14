@@ -7289,6 +7289,7 @@
         '<p class="trip-head">' + esc(r.headline) + '</p>' +
         '<p class="trip-says">' + esc(r.says) + '</p>' + warn + '</section>';
     }
+    var pick = tripPicked(r);
     var rows = (r.packages || []).map(function (p) {
       return '<div class="lrow trip-pkg" data-pkg="' + esc(p.package) + '">' +
         '<span class="lrow-l lrow-l--ink">' + esc(p.label) +
@@ -7300,15 +7301,28 @@
         '<p class="trip-head" id="tripHead">' + esc(r.headline) + '</p>' +
         '<p class="trip-drive" id="tripDrive">Drive from the barn: ' + esc(r.drive_display || '') + '</p>' +
         '<p class="trip-says">' + esc(r.says) + '</p>' +
-        (r.outside_area ? '<p class="trip-warn" id="tripOutside">' + esc(r.outside_words) + '</p>' : '') + warn +
+        warn +
       '</section>' +
       '<h2 class="lgroup">' + (r.state === 'FREE' ? 'Totals (delivery included)' : 'Totals with the trip charge') + '</h2>' +
       '<div class="card lrows" id="tripTotals">' + rows + '</div>' +
-      (r.copy_text
+      (pick && pick.copy_text
         ? '<h2 class="lgroup">Text for the customer</h2>' +
-          '<div class="card trip-textcard"><p class="trip-text" id="tripText">' + esc(r.copy_text) + '</p></div>' +
+          /* WHICH PACKAGE THEY WANT (owner 11/14): Junior unless Lyle taps another; a Senior is quoted its own charge. */
+          (r.state === 'FREE' ? '' : '<div class="trip-picks" role="group" aria-label="Which package" id="tripPicks">' +
+            (r.packages || []).map(function (p) {
+              var on = p.package === pick.package;
+              return '<button type="button" class="trip-pick' + (on ? ' trip-pick--on' : '') + '" data-act="trip-pkg" data-pkg="' +
+                esc(p.package) + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(p.label) + '</button>';
+            }).join('') + '</div>') +
+          '<div class="card trip-textcard"><p class="trip-text" id="tripText">' + esc(pick.copy_text) + '</p></div>' +
           '<div class="pg-actions"><button type="button" class="btn-quiet2" id="tripCopy" data-act="trip-copy">Copy text</button></div>'
         : '');
+  }
+  /* The package the text is for: the one Lyle tapped, else the Junior (the answer's first). */
+  function tripPicked(r) {
+    var list = (r && r.packages) || [];
+    for (var i = 0; i < list.length; i++) if (list[i].package === state.tripPkg) return list[i];
+    return list[0] || null;
   }
   function renderTrip() {
     var a = state.tripAddress || '';
@@ -7354,16 +7368,24 @@
       if (state.screen === 'trip') renderTrip();
     });
   }
-  function tripAction(act) {
+  function tripAction(act, t) {
     if (act === 'trip-open') { openTrip('today'); return true; }
     if (act === 'trip-clear') {
-      state.tripAddress = ''; state.tripAnswer = null; state.tripError = null; state.tripSeq = (state.tripSeq || 0) + 1; state.tripBusy = false;
+      state.tripAddress = ''; state.tripAnswer = null; state.tripPkg = null; state.tripError = null; state.tripSeq = (state.tripSeq || 0) + 1; state.tripBusy = false;
       renderTrip();
       var a = el('tripAddr'); if (a) a.focus();
       return true;
     }
+    if (act === 'trip-pkg') {
+      state.tripPkg = t && t.getAttribute('data-pkg');
+      var y = window.scrollY;
+      renderTrip();
+      window.scrollTo(0, y);
+      return true;
+    }
     if (act === 'trip-copy') {
-      var txt = state.tripAnswer && state.tripAnswer.copy_text;
+      var picked = tripPicked(state.tripAnswer);
+      var txt = picked && picked.copy_text;
       if (!txt) return true;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(
@@ -14846,7 +14868,7 @@
     /* operator-redesign-1: opening a path, a page of Other things, the texting app, a sent text, Help and its sheets only
        looks. I SENT IT and SKIP (run-sent, run-skip) record something and keep the guard. */
     /* trip-charge-1: opening Trip charge, copying its text or starting over only looks. */
-    'trip-open': 1, 'trip-copy': 1, 'trip-clear': 1, 'help-trip': 1,
+    'trip-open': 1, 'trip-copy': 1, 'trip-clear': 1, 'trip-pkg': 1, 'help-trip': 1,
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
     /* reorder-easy-1: KEEP GOING and Customer messages' ONE AT A TIME only open the next page. */

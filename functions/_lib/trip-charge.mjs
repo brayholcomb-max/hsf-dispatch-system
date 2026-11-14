@@ -117,13 +117,12 @@ export function tripChargeAnswer({ address, road, policy, std, woodType = null }
         'find it either.']
     }[kind];
     return { ...base, state: kind, known: false, headline: words[0], says: words[1], minutes: null, miles: null,
-      drive_words: null, fee_cents: null, outside_area: false, packages: [], copy_text: null,
+      drive_words: null, fee_cents: null, packages: [], copy_text: null,
       reason };
   }
 
   const one = recommendDeliveryFee({ minutes: road.minutes, miles: road.miles, trips: 1, policy });
   const free = !!one.free;
-  const outside = !!one.custom_quote_allowed;
   const packages = TRIP_PACKAGES.map((p) => {
     const trips = tripsForLines([{ package: p.key, quantity: 1 }], std, policy.trip_capacity_je);
     const rec = trips === 1 ? one : recommendDeliveryFee({ minutes: road.minutes, miles: road.miles, trips, policy });
@@ -134,7 +133,9 @@ export function tripChargeAnswer({ address, road, policy, std, woodType = null }
     return { package: p.key, label: p.label, trips, price_cents: price, fee_cents: fee,
       total_cents: price === null || fee === null ? null : price + fee,
       price_display: price === null ? null : money(price), fee_display: fee === null ? null : money(fee),
-      total_display: price === null || fee === null ? null : money(price + fee) };
+      total_display: price === null || fee === null ? null : money(price + fee),
+      /* THE TEXT FOR THIS PACKAGE (owner 11/14): a Senior caller is quoted the Senior's own charge. */
+      copy_text: tripChargeText({ free: !!rec.free, feeCents: rec.fee_cents, minutes: one.minutes, freeMinutes: policy.free_minutes }) };
   });
 
   const drive = driveWords(one.minutes);
@@ -153,11 +154,6 @@ export function tripChargeAnswer({ address, road, policy, std, woodType = null }
     known: true,
     headline: free ? 'Free delivery' : 'Trip charge: ' + money(one.fee_cents),
     says,
-    outside_area: outside,
-    outside_words: outside
-      ? 'This is past ' + policy.custom_quote_minutes + ' minutes, outside our normal area. The charge is the usual ' +
-        'rule; Bray may want to quote it by hand or say no.'
-      : null,
     minutes: one.minutes,
     miles: one.miles,
     drive_words: drive,
@@ -165,7 +161,8 @@ export function tripChargeAnswer({ address, road, policy, std, woodType = null }
     fee_cents: free ? 0 : one.fee_cents,
     fee_display: free ? '$0' : money(one.fee_cents),
     packages,
-    copy_text: tripChargeText({ free, feeCents: one.fee_cents, minutes: one.minutes, freeMinutes: policy.free_minutes }),
+    /* The Junior's text (the default pick on the screen); each package carries its own. */
+    copy_text: packages[0].copy_text,
     basis: road.basis || 'REAL_ROAD_DATA',
     policy_version: policy.policy_version
   };

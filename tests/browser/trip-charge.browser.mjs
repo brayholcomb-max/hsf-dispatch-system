@@ -127,6 +127,18 @@ try {
   await stubClipboard();
   await click('#tripCopy');
   ok('COPY TEXT copies it, word for word', await waitFor(`window.__copied === ${JSON.stringify(far.copy_text)}`, 5000));
+  const senior = far.packages.find((p) => p.package === 'SENIOR');
+  ok('the package picker starts on Junior', await js(`(document.querySelector('.trip-pick--on')||{}).getAttribute && document.querySelector('.trip-pick--on').getAttribute('data-pkg') === 'JUNIOR'`));
+  await click('.trip-pick[data-pkg="SENIOR"]');
+  ok('tap Senior: the text quotes the Senior\'s $50', await waitFor(`(document.getElementById('tripText')||{}).textContent === ${JSON.stringify(senior.copy_text)}`, 5000));
+  ok('  ($50 in it)', /a \$50 long-distance delivery fee/.test(senior.copy_text), senior.copy_text);
+  eq('  Senior is lit', await js(`document.querySelector('.trip-pick--on').getAttribute('data-pkg')`), 'SENIOR');
+  await stubClipboard();
+  await click('#tripCopy');
+  ok('  COPY TEXT copies the Senior text', await waitFor(`window.__copied === ${JSON.stringify(senior.copy_text)}`, 5000));
+  shots.push(await chrome.screenshot('trip-charge-2c-senior-picked-390'));
+  await click('.trip-pick[data-pkg="JUNIOR"]');
+  ok('  back to Junior', await waitFor(`(document.getElementById('tripText')||{}).textContent === ${JSON.stringify(far.copy_text)}`, 5000));
   ok('  and says so', await waitFor(`/Copied/.test((document.getElementById('toast')||document.body).textContent||'')`, 5000));
   ok('nothing sideways at 390', !(await js(SIDEWAYS)));
   ok('  every total on one line (never "$1,34" / "9")', await js(ONE_LINE));
@@ -148,6 +160,7 @@ try {
   }
   ok('  the card is the free colour', await js(`!!document.querySelector('.trip-res--free')`));
   eq('  the free text', await text('#tripText'), near.copy_text);
+  ok('  free: no package picker (every package is the same text)', !(await js(`!!document.getElementById('tripPicks')`)));
   shots.push(await chrome.screenshot('trip-charge-3-free-390'));
 
   console.log('\n== 4. the map off: said, never $0 ==');

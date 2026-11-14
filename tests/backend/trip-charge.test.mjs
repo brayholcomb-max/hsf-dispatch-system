@@ -7,7 +7,8 @@
  *   1  the fee is the policy's, never a second copy: the owner's examples (45 free, 50 $20, 60 $30, 70 $50, 90 $90)
  *      and a Senior's three deliveries, read through GET /api/operator/trip-charge
  *   2  the totals are the 11/9 list (rev 9) on secondary wood: $345 / $145 / $49 / $1,299 plus the charge
- *   3  the copy text is the fee text HSF already sends (feeQuoteSentence), word for word; free says so; no "barn"
+ *   3  the copy text is the fee text HSF already sends (feeQuoteSentence), word for word, for the package picked (a
+ *      Senior quotes its own charge); free says so; no "barn"; past 90 minutes is quoted like any other (owner 11/14)
  *   4  never $0 for an address nobody measured: map off, the map cannot find it, the month's budget, too busy
  *   5  the real road path: Google is asked once per address, the second ask (spelled differently) is the cache, and the
  *      usage meter says screen trip-charge; nothing about the customer is written
@@ -100,8 +101,16 @@ console.log('\n== 3. the copy text ==');
   }
   eq('tripChargeText is the one source', tripChargeText({ free: false, feeCents: 3000, minutes: 60 }), feeQuoteSentence({ feeCents: 3000, minutes: 60 }));
   const far = await call('100 Oakmont Trl, Cumming, GA 30040', { headers: road(100) });
-  eq('past 90: outside the normal area, said', [far.data.outside_area, far.data.fee_cents], [true, 11000]);
-  ok('  in plain words', /outside our normal area/.test(far.data.outside_words), far.data.outside_words);
+  eq('past 90 (owner 11/14 "if they can pay, we let them pay"): quoted normally, $2 x 55 = $110', [far.data.state, far.data.fee_cents], ['CHARGE', 11000]);
+  ok('  no "quote by hand" / "outside our normal area" wording anywhere', !/by hand|outside our normal area|custom quote/i.test(JSON.stringify(far.data)), far.data);
+  ok('  and a copy text like any other', FEE_SENTENCE_RE.test(far.data.copy_text), far.data.copy_text);
+  const pk = (await call('100 Oakmont Trl, Cumming, GA 30040', { headers: road(52) })).data.packages;
+  eq('each package carries its own text: Junior / Sophomore / Freshman $20, Senior $50', pk.map((p) => p.copy_text),
+    [2000, 2000, 2000, 5000].map((f) => feeQuoteSentence({ feeCents: f, minutes: 52 })));
+  ok('  the Senior text says $50', /a \$50 long-distance delivery fee/.test(pk[3].copy_text), pk[3].copy_text);
+  eq('  the top-level text is the Junior\'s (the default pick)', c.data.copy_text, pk[0].copy_text);
+  const fp = (await call('100 Oakmont Trl, Cumming, GA 30040', { headers: road(30) })).data.packages;
+  ok('  free: every package\'s text is the free text', fp.every((p) => p.copy_text === f.data.copy_text));
 }
 
 console.log('\n== 4. never $0 for an address nobody measured ==');
@@ -194,6 +203,8 @@ console.log('\n== 8. the Operator ==');
   ok('TODAY has a Trip charge button (one tap)', /id="todayTripBtn"[^>]*data-act="trip-open"|data-act="trip-open"[^>]*id="todayTripBtn"/.test(op));
   ok('Help has a Trip charge row (one tap)', /row\('help-trip', 'Trip charge'/.test(op));
   ok('#trip opens it', /'trip'/.test(op) && /state\.screen === 'trip'\) return renderTrip\(\)/.test(op));
+  ok('a package picker for the text (Junior unless tapped)', /data-act="trip-pkg"/.test(op) && /function tripPicked/.test(op));
+  ok('no "quote by hand" wording on the screen', !/quote it by hand|outside our normal area/.test(op.slice(op.indexOf('function openTrip'), op.indexOf('function tripAction'))));
   ok('it asks /operator/trip-charge', /\/operator\/trip-charge\?address=/.test(op));
   const tripCss = (css.match(/\/\* TRIP CHARGE[\s\S]*?\/\* END TRIP CHARGE \*\//) || [''])[0];
   ok('its CSS is there', tripCss.length > 100);
