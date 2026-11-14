@@ -48,8 +48,13 @@ import { gearNotConfirmed, GEAR_CHECK_MINUTE } from './gear-check.mjs';
 
 export const KINDS = Object.freeze({
   ROUTE_READY: 'DRIVER_ROUTE_READY', ROUTE_CHANGED: 'DRIVER_ROUTE_CHANGED',
-  DAY_BEFORE: 'DRIVER_DAY_BEFORE', NIGHT_BEFORE: 'DRIVER_NIGHT_BEFORE'
+  DAY_BEFORE: 'DRIVER_DAY_BEFORE', NIGHT_BEFORE: 'DRIVER_NIGHT_BEFORE',
+  /* live-track-1 (owner 2026-11-14: three drivers drove without tapping GO). His barn time + 10 minutes, GO not tapped. */
+  GO_REMINDER: 'DRIVER_GO_REMINDER'
 });
+/* The GO reminder: from his barn time + 10 min until + 2 h (after that, Lyle's ROUTE_NOT_STARTED / NO_SHOW alerts own it). */
+export const GO_REMINDER_AFTER_MIN = 10;
+export const GO_REMINDER_UNTIL_MIN = 120;
 const ROUTE_KINDS = [KINDS.ROUTE_READY, KINDS.ROUTE_CHANGED];
 export const TEST_KIND = 'DRIVER_TEST';
 
@@ -126,6 +131,11 @@ export function driverWords(kind, { routeDate, barnBy = null, today }) {
         body: (barn ? 'Be at the barn by ' + barn + '. ' : '') + 'Tap to see your stops.', url: '#/stops' };
     /* Owner 2026-10-21: "Tomorrow: be at the barn by H:MM. Open the app and tap Prepare for tomorrow." Only while he
        has not prepared (the raise and the send both check), once per route day. */
+    /* live-track-1: once, if GO was not tapped by his barn time + 10 min. */
+    case KINDS.GO_REMINDER:
+      return { title: 'Tap GO in HSF when you leave the barn',
+        body: (barn ? 'You were due at the barn by ' + barn + '. ' : '') + 'GO starts your route and your location.',
+        url: '#/home' };
     case KINDS.NIGHT_BEFORE:
       return { title: barn ? Day + ': be at the barn by ' + barn : Day + ' you’re driving',
         body: 'Open the app and tap Prepare for ' + day + '.', url: '#/checkapp' };
@@ -293,7 +303,30 @@ export async function raiseScheduledDriverAlerts(db, { now = Date.now() } = {}) 
       }
     }
   }
+  /* THE GO REMINDER (live-track-1): today's route, his barn time + 10 min has passed (and not + 2 h), and nothing says
+     he has left: no departure, no load that left the barn, no open location session. Once per route day. */
+  for (const r of await approvedRoutes(db, [today])) {
+    const barnBy = barnByOfSchedule(r.planned_schedule_json);
+    if (barnBy === null || min < barnBy + GO_REMINDER_AFTER_MIN || min >= barnBy + GO_REMINDER_UNTIL_MIN) continue;
+    if (await hasLeft(db, r)) continue;
+    if (await queue(db, { driver_id: r.driver_id, kind: KINDS.GO_REMINDER, subject_key: today, route_id: r.route_id,
+      route_date: today, route_version: r.version, barn_by_min: barnBy,
+      expires_at: businessInstant(today, hhmm(barnBy + GO_REMINDER_UNTIL_MIN)) }, nowIso)) {
+      raised.push({ driver_id: r.driver_id, kind: KINDS.GO_REMINDER });
+    }
+  }
   return { raised };
+}
+
+const hhmm = (min) => String(Math.floor(Math.min(min, 1439) / 60)).padStart(2, '0') + ':' + String(Math.min(min, 1439) % 60).padStart(2, '0');
+/* Has he left the barn on this route, by anything the server holds? */
+export async function hasLeft(db, route) {
+  const r = await db.prepare(
+    `SELECT (SELECT COUNT(*) FROM route_departures WHERE route_id = ? AND departed_at IS NOT NULL)
+          + (SELECT COUNT(*) FROM route_load_events WHERE route_id = ? AND event = 'LEFT_BARN')
+          + (SELECT COUNT(*) FROM driver_tracking_sessions WHERE driver_id = ? AND delivery_date = ? AND is_practice = 0) AS n`)
+    .bind(route.route_id, route.route_id, route.driver_id, route.route_date).first().catch(() => null);
+  return !!(r && Number(r.n) > 0);
 }
 
 /* ------------------------------------------------------------------ sending */
@@ -343,6 +376,10 @@ async function stillTrue(db, row, { today, nowMs, gearOpen }) {
     const r = await db.prepare(`SELECT 1 AS x FROM routes WHERE id = ? AND driver_id = ? AND status = 'APPROVED'`)
       .bind(row.route_id, row.driver_id).first().catch(() => null);
     if (!r) return 'the route is no longer his, or no longer approved';
+  }
+  if (row.kind === KINDS.GO_REMINDER &&
+      await hasLeft(db, { route_id: row.route_id, driver_id: row.driver_id, route_date: row.route_date })) {
+    return 'he has left the barn';
   }
   if (row.kind === KINDS.NIGHT_BEFORE) {
     const open = await gearOpen();

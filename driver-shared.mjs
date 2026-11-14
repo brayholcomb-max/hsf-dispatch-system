@@ -1864,6 +1864,50 @@ async function stopLocationSharing(reason = 'DRIVER_STOPPED') {
   return res;
 }
 
+/* GO WAS TAPPED BUT SHARING NEVER STARTED (Bowman, 11/14: GO in the iPhone app, never asked, no fixes). The start is
+   one request at GO; if it found no signal, nothing tried again. Now, on every return to the app: his departure for
+   today is recorded, nothing is sharing, and he did not turn it off himself -> start it (the server refuses a closed day). */
+async function startIfLeftButNotSharing() {
+  if (!sharedDataEnabled() || !token() || isPracticeMode()) return null;
+  const st = location.state();
+  if (st.sharing) return null;
+  const shape = routeShapeForSharing();
+  const today = businessDayOf(Date.now());
+  const r = state.readiness;
+  if (!shape.routeId || shape.date !== today || !r || !r.departed || (r.delivery_date && r.delivery_date !== today)) return null;
+  if (st.turned_off && st.turned_off.route_id === shape.routeId) return null;
+  return startLocationSharing({ routeId: shape.routeId, date: today, startedBy: 'DEPARTED' }).catch(() => null);
+}
+
+/* LEFT THE BARN WITHOUT GO (live-track-1). Only on the route's own day, only from an hour before his barn time, only
+   before any departure, only while nothing is sharing. location.checkBarn keeps the fix on the phone. */
+let barnCheckBusy = false;
+async function checkBarnGeofence() {
+  if (barnCheckBusy || !sharedDataEnabled() || !token() || isPracticeMode()) return null;
+  const a = app();
+  const shape = a && a.routeShape ? a.routeShape() : null;
+  if (!shape || !shape.barn || !Number.isFinite(Number(shape.barn.lat))) return null;
+  const date = shape.routeDate || shape.route_date || null;
+  const routeId = shape.route_id || shape.routeId || null;
+  if (!routeId || !date || date !== businessDayOf(Date.now())) return null;
+  const st = location.state();
+  if (st.sharing) return null;
+  const r = state.readiness;
+  if (r && r.departed && (!r.delivery_date || r.delivery_date === date)) return null;
+  const barnMin = Number(shape.starts_at_barn_min);
+  if (Number.isFinite(barnMin) && typeof HSFBusinessDate !== 'undefined' && HSFBusinessDate.clock) {
+    const hm = String(HSFBusinessDate.clock(Date.now()) || '').split(':');
+    const nowMin = Number(hm[0]) * 60 + Number(hm[1]);
+    if (Number.isFinite(nowMin) && nowMin < barnMin - 60) return null;
+  }
+  barnCheckBusy = true;
+  try {
+    const res = await location.checkBarn({ routeId, date, barn: shape.barn, departed: false });
+    if (res && res.started) { const b = app(); if (b) b.render(); }
+    return res;
+  } finally { barnCheckBusy = false; }
+}
+
 function routeShapeForSharing() {
   try {
     const a = app();
@@ -4236,6 +4280,8 @@ const api = {
   /* Read by the Driver's home screen and Settings so the phone can say, in
      plain words, whether it is sharing and what kind of sharing it is. */
   locationState: () => location.state(),
+  /* live-track-1: the explainer's ALLOW LOCATION button (the phone's own prompt; nothing is sent). */
+  requestLocationPermission: () => location.requestPermission().then((r) => { const a = app(); if (a) a.render(); return r; }),
   locationTarget: (t) => location.setTarget(t),
   flushLocation: () => location.flush(),
   loadsState: () => state.loads,
@@ -4345,6 +4391,21 @@ if (typeof window !== 'undefined') {
   };
   window.addEventListener('load', () => setTimeout(maybeSync, 1200));
   document.addEventListener('visibilitychange', maybeSync);
+  /* LOCATION THAT LOOKS AFTER ITSELF (live-track-1, owner 2026-11-14). On opening and every time the app comes back:
+     carry on a route that is sharing (the page may have been reloaded while away), on the iPhone app make sure the
+     location engine is running and tell HSF what was found, and while the app is open on route day before GO, notice
+     the phone leaving the barn and start sharing for his route. Never in Practice, never unpaired. */
+  const locationAlive = () => {
+    if (!sharedDataEnabled() || !token() || isPracticeMode()) return;
+    if (document.visibilityState !== 'visible') return;
+    location.foreground({ onHealth: (r) => locationRequest(r).catch(() => null) })
+      .then(() => startIfLeftButNotSharing())
+      .then(() => checkBarnGeofence()).catch(() => null);
+    location.checkPermission().catch(() => null);
+  };
+  window.addEventListener('load', () => setTimeout(locationAlive, 2000));
+  document.addEventListener('visibilitychange', locationAlive);
+  setInterval(() => { if (document.visibilityState === 'visible') checkBarnGeofence(); }, 60000);
   /* BACK FROM SETTINGS (release-c location): a driver told to set Always comes back to HSF, and that is when
      the change is read and told to HSF. Sent only when it changed. */
   document.addEventListener('visibilitychange', () => {

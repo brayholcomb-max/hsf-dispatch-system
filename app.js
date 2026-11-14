@@ -2882,15 +2882,79 @@
      On an iPhone in the browser, where sharing stops the moment he switches to Maps, it also says how to keep it on:
      the HSF Driver app from the App Store (live since 2026-11-10, unlisted link). */
   var DRIVER_APP_STORE_URL = 'https://apps.apple.com/us/app/high-school-firewood-driver/id6820266248';
+  /* EFFORTLESS AND HARD TO MISS (live-track-1, owner 2026-11-14: Bowman tapped GO and was never asked; three drivers drove
+     without GO). Three things above every screen, never in Practice, only on a paired phone:
+       1. LOCATION OFF: a red banner that stays until it is fixed, with OPEN SETTINGS (the iPhone app) or the steps (web).
+       2. NEVER ASKED / NOT ALWAYS: one full screen that says why and asks, with ALLOW LOCATION (the phone's own prompt),
+          at pairing, on opening the app and the night before; "Not now" hides it until the app is opened again.
+       3. iPHONE IN THE BROWSER on route day before GO: one full screen, "Get the HSF Driver app" (App Store link); "Use
+          the browser today" hides it for that day. */
+  var locAskLater = false;
+  var GETAPP_LATER_KEY = 'hsfGetAppLater_v1';
+  function locIphoneWeb(st) {
+    return !!st && st.provider === 'WEB_FOREGROUND' && /iPhone|iPad|iPod/.test(String((navigator && navigator.userAgent) || ''));
+  }
+  function locationGuardHtml(st) {
+    if (!st || !rdPaired()) return '';
+    var need = st.need;
+    var native = st.provider === 'NATIVE_BACKGROUND';
+    if (need === 'DENIED') {
+      return '<div class="loc-off" role="alert" data-loc-off="1"><strong>Location is OFF for HSF.</strong> HSF can\u2019t see ' +
+        'your truck, and your customers can\u2019t get arrival times.' +
+        (native
+          ? ' <a class="btn btn--sm loc-off-btn" href="app-settings:" data-loc-settings="1">OPEN SETTINGS</a>' +
+            '<span class="loc-off-steps">Settings &gt; HSF Driver &gt; Location &gt; <strong>Always</strong>, and Precise Location on.</span>'
+          : '<span class="loc-off-steps">iPhone: Settings &gt; Privacy &amp; Security &gt; Location Services &gt; Safari Websites ' +
+            '&gt; <strong>While Using the App</strong>. Then open HSF again.</span>') +
+      '</div>';
+    }
+    var today = bizToday();
+    var shape = routeShape();
+    var routeToday = shape && (shape.routeDate || shape.route_date) === today;
+    if (locIphoneWeb(st) && routeToday && !st.sharing) {
+      var later = null;
+      try { later = localStorage.getItem(GETAPP_LATER_KEY); } catch (e) { later = null; }
+      if (later !== today) {
+        return '<div class="loc-sheet" role="dialog" aria-modal="true" data-loc-getapp-sheet="1">' +
+          '<div class="loc-sheet-card"><h2>Get the HSF Driver app</h2>' +
+          '<p>In the browser, HSF loses your truck the moment you switch to Maps. The HSF Driver app keeps your route ' +
+          'and arrival times working all day.</p>' +
+          '<a class="btn btn--primary btn--big" href="' + esc(DRIVER_APP_STORE_URL) + '" target="_blank" rel="noopener" ' +
+          'data-loc-getapp="1">GET THE APP</a>' +
+          '<p class="small muted">Free. Open it, pick your name, and you\u2019re set.</p>' +
+          btn('Use the browser today', 'getapp-later', 'btn--ghost btn--sm') +
+        '</div></div>';
+      }
+    }
+    if ((need === 'ASK' || need === 'UPGRADE') && !locAskLater) {
+      var upgrade = need === 'UPGRADE';
+      return '<div class="loc-sheet" role="dialog" aria-modal="true" data-loc-ask-sheet="' + (upgrade ? 'ALWAYS' : 'ASK') + '">' +
+        '<div class="loc-sheet-card"><h2>' + (upgrade ? 'Set location to Always' : 'Turn on location for HSF') + '</h2>' +
+        '<p>HSF shares your truck\u2019s location only while you deliver, from GO to FINISH DAY. It keeps customer ' +
+        'arrival times right and lets Mr. Ashcroft help if you\u2019re running late.</p>' +
+        (upgrade
+          ? (native
+              ? '<p><strong>Settings &gt; HSF Driver &gt; Location &gt; Always</strong>, and Precise Location on.</p>' +
+                '<a class="btn btn--primary btn--big" href="app-settings:" data-loc-settings="1">OPEN SETTINGS</a>'
+              : '')
+          : (native ? '<p>When your iPhone asks, tap <strong>Allow While Using App</strong>. Later it asks again: tap ' +
+                      '<strong>Change to Always Allow</strong>.</p>'
+                    : '<p>When your phone asks, tap <strong>Allow</strong>.</p>') +
+            btn('ALLOW LOCATION', 'loc-ask', 'btn--primary btn--big')) +
+        btn('Not now', 'loc-later', 'btn--ghost btn--sm') +
+      '</div></div>';
+    }
+    return '';
+  }
   function locationLiveLineHtml() {
     if (practiceState.active) return '';
     var st = null;
     try { st = window.HSF && HSF.shared && HSF.shared.locationState ? HSF.shared.locationState() : null; }
     catch (e) { st = null; }
-    if (!st || !st.sharing) return '';
-    var iphoneWeb = st.provider === 'WEB_FOREGROUND' &&
-      /iPhone|iPad|iPod/.test(String((navigator && navigator.userAgent) || ''));
-    return '<p class="loc-live small" data-loc-live="' + esc(st.provider || '') + '">' +
+    var guard = locationGuardHtml(st);
+    if (!st || !st.sharing) return guard;
+    var iphoneWeb = locIphoneWeb(st);
+    return guard + '<p class="loc-live small" data-loc-live="' + esc(st.provider || '') + '">' +
       '<span class="loc-live-dot" aria-hidden="true"></span>Sharing your location with HSF while you deliver' +
       (iphoneWeb ? ' · <a href="' + esc(DRIVER_APP_STORE_URL) + '" target="_blank" rel="noopener" data-loc-getapp="1">' +
         'Get the HSF Driver app so it keeps working in Maps</a>' : '') +
@@ -12557,6 +12621,17 @@
        It lives in Settings rather than on the route screen (5.0H.51, Part 19):
        sharing starts and stops with the work, so turning it off is a privacy
        decision, not one of the day's next actions. */
+    /* live-track-1: the explainer's button. The phone's own prompt; the answer is told to HSF as it changes. */
+    'loc-ask': function () {
+      if (!(window.HSF && HSF.shared && HSF.shared.requestLocationPermission)) return;
+      toast('Your phone will ask now');
+      HSF.shared.requestLocationPermission().then(function () { render(); }, function () { render(); });
+    },
+    'loc-later': function () { locAskLater = true; render(); },
+    'getapp-later': function () {
+      try { localStorage.setItem(GETAPP_LATER_KEY, bizToday()); } catch (e) { /* shown again next render */ }
+      render();
+    },
     'loc-stop': function () {
       endLocationSharing('DRIVER_STOPPED');
       toast('Location sharing off');

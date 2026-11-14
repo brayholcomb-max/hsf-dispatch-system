@@ -1307,3 +1307,16 @@ html:has(.paycode) { overflow: hidden; }
 .loc-live { margin: 0 0 10px; color: var(--ok); display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .loc-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
 .loc-live a { color: inherit; text-decoration: underline; }
+
+/* live-track-1: location off (every screen until fixed), and the one-screen asks (never asked / Always / get the app). */
+.loc-off { background: #b42318; color: #fff; padding: 12px 14px; border-radius: 10px; margin: 0 0 12px; font-size: 16px; }
+.loc-off a, .loc-off a:visited { color: #fff; }
+.loc-off-btn { display: inline-block; margin: 8px 8px 4px 0; background: #fff; color: #b42318 !important; border-color: #fff; font-weight: 700; }
+.loc-off-steps { display: block; margin-top: 6px; font-size: 14px; }
+.loc-sheet { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center;
+  justify-content: center; padding: 16px; overflow-y: auto; }
+.loc-sheet-card { background: var(--bg, #fff); color: var(--ink, #111); border-radius: 16px; padding: 22px 18px; max-width: 460px;
+  width: 100%; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3); }
+.loc-sheet-card h2 { margin: 0 0 10px; font-size: 24px; }
+.loc-sheet-card p { font-size: 17px; line-height: 1.4; }
+.loc-sheet-card .btn--big { display: block; width: 100%; text-align: center; margin: 14px 0 8px; }

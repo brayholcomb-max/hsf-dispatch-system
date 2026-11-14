@@ -84,6 +84,44 @@ export async function recordLocationPermission(db, { driverId, deviceId = null, 
   return { recorded: true, changed: true, state };
 }
 
+/* THE iPHONE APP'S ENGINE, AS IT SAID WHEN IT CAME BACK TO THE SCREEN (live-track-1). The same one-row-per-change shape
+   as the permission, under its own entity. Only these fields and words; never a position. */
+export const HEALTH_ENTITY = 'device_location_health';
+export const HEALTH_ACTION = 'LOCATION_HEALTH';
+export function normalizeHealth(body) {
+  const b = body && typeof body === 'object' ? body : {};
+  const iso = (v) => (v && Number.isFinite(Date.parse(String(v))) ? new Date(Date.parse(String(v))).toISOString() : null);
+  return {
+    verdict: pick(b.verdict, ['OK', 'REARM', 'STOP']),
+    why: pick(b.why, ['NOT_RUNNING', 'NOT_UPDATING', 'SESSION_CLOSED'], null),
+    native_active: b.native_active === true, native_updating: b.native_updating === true,
+    session_open: b.session_open === true,
+    last_sent_at: iso(b.last_sent_at),
+    queued: Number.isFinite(Number(b.queued)) && b.queued !== null ? Math.max(0, Math.min(100000, Math.round(Number(b.queued)))) : null,
+    permission: pick(b.permission, PERMISSIONS)
+  };
+}
+export async function recordLocationHealth(db, { driverId, deviceId = null, report, now = nowIso() } = {}) {
+  if (!driverId) return { recorded: false };
+  const state = normalizeHealth(report);
+  const entityId = deviceId || ('driver:' + driverId);
+  const prev = await db.prepare(
+    `SELECT after_json FROM audit_log WHERE entity_type = ? AND entity_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+    .bind(HEALTH_ENTITY, entityId).first().catch(() => null);
+  let before = null;
+  try { before = prev ? JSON.parse(prev.after_json) : null; } catch { before = null; }
+  /* "Changed" ignores the clock fields: the same engine state is not news because a minute passed. */
+  const same = before && ['verdict', 'why', 'native_active', 'native_updating', 'session_open', 'permission']
+    .every((k) => before[k] === state[k]);
+  if (same) return { recorded: false, state };
+  await db.prepare(
+    `INSERT INTO audit_log (id, actor_type, actor_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     VALUES (?, 'DRIVER', ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(newId('aud'), driverId, HEALTH_ACTION, HEALTH_ENTITY, entityId, before ? JSON.stringify(before) : null,
+    JSON.stringify(state), now).run();
+  return { recorded: true, state };
+}
+
 /* The newest answer from every active phone of these drivers: Map(driver_id -> [{device_id, state, at}]). */
 export async function latestReports(db, driverIds) {
   const ids = [...new Set((driverIds || []).filter(Boolean))];
@@ -144,6 +182,9 @@ export const PROBLEMS = {
   LOCATION_BLOCKED: { rank: 1, push: 'has location blocked' },
   /* live-track-1 (owner 2026-11-13, "I need to know immediately"): he tapped GO and no position has come in since. */
   NO_FIX: { rank: 1, push: 'started his route and HSF has no location' },
+  /* live-track-1 (Warrick, 11/14: on Always, dark 35 min). The iPhone app was sending, and stopped while he was DRIVING (not
+     at a stop, where build 4 rightly sends nothing while the truck is still). */
+  STALE: { rank: 1, push: 'stopped sending location while driving' },
   NOT_ANSWERED: { rank: 2, push: 'has not allowed location' },
   NOT_ALWAYS: { rank: 3, push: 'has location on While Using, not Always' },
   APPROXIMATE: { rank: 4, push: 'has Precise Location off' }
@@ -152,6 +193,11 @@ export const PROBLEMS = {
 function wordsFor(problem, { first, web, at, accuracy_m, goAt = null, noFixMin = null }) {
   const path = web ? WEB_PATH : NATIVE_PATH;
   switch (problem) {
+    case 'STALE':
+      return { headline: first + '\u2019s iPhone app stopped sending his location',
+        detail: 'Nothing from his phone for ' + (noFixMin || STALE_MINUTES) + ' min while he is driving between stops. ' +
+          'The app may have been closed, or the phone is off or out of signal.',
+        tell: 'Text ' + first + ' (button below): opening the HSF Driver app for a moment starts it again.' };
     case 'NO_FIX':
       return { headline: first + ' started his route and HSF has no location from his phone',
         detail: 'He tapped GO' + (goAt ? ' at ' + goAt : '') + (noFixMin ? ' (' + noFixMin + ' min ago)' : '') +
@@ -207,7 +253,16 @@ export const NO_FIX_MINUTES = 5;
 /* THE ONES THAT CANNOT WAIT (live-track-1): during his route today, HSF cannot see the truck at all. These buzz as their
    own push kind (DRIVER_LOCATION_DENIED), so a phone already buzzed for "not on Always" still buzzes when it gets worse,
    and the TODAY card is red with one-tap TEXT HIM. */
-export const SEVERE_PROBLEMS = ['SHARING_OFF', 'LOCATION_OFF', 'LOCATION_BLOCKED', 'NO_FIX'];
+export const SEVERE_PROBLEMS = ['SHARING_OFF', 'LOCATION_OFF', 'LOCATION_BLOCKED', 'NO_FIX', 'STALE'];
+/* WENT DARK WHILE DRIVING (live-track-1): the iPhone app, between stops, nothing for this long. */
+export const STALE_MINUTES = 15;
+/* For STALE: the app's own words would be wrong ("location is off"), so the text asks him to open the app. NEW WORDING:
+   the owner's OK is needed before it is first sent; the card only drafts it. */
+export function locationStaleText(firstName) {
+  const f = String(firstName || '').trim();
+  return 'Hey ' + (f || 'there') + ', this is Harry, Bray\u2019s AI assistant. HSF stopped getting your location. ' +
+    'Please open the HSF Driver app for a moment so it starts again.';
+}
 /* The text the owner wrote for it (2026-11-13). Drivers only; Harry is the AI assistant's name on driver texts. */
 export function locationOffText(firstName) {
   const f = String(firstName || '').trim();
@@ -216,7 +271,8 @@ export function locationOffText(firstName) {
 }
 
 export function judgeLocation({ driverName = '', report = null, samples = [], session = null, departed = false,
-                                dayClosed = false, goAt = null, lastFixAt = null, now = null } = {}) {
+                                dayClosed = false, goAt = null, lastFixAt = null, now = null,
+                                drivingSince = null, nativeSession = false } = {}) {
   if (dayClosed) return null;
   const first = firstOf(driverName);
   const st = report ? normalizeReport(report.state || report) : null;
@@ -247,6 +303,16 @@ export function judgeLocation({ driverName = '', report = null, samples = [], se
     if (!Number.isFinite(lastMs) || lastMs < goMs - 120000) {
       found.push('NO_FIX');
       noFixMin = Math.round((nowMs - goMs) / 60000);
+    }
+  }
+  /* WENT DARK WHILE DRIVING (live-track-1). The iPhone app's session is open, he is between stops (his own last tap was
+     leaving one, or leaving the barn), and the newest fix is older than STALE_MINUTES and older than that tap. */
+  if (nativeSession && departed && found.indexOf('NO_FIX') === -1 && Number.isFinite(nowMs)) {
+    const lastMs = Date.parse(lastFixAt || ''), drivMs = Date.parse(drivingSince || '');
+    if (Number.isFinite(lastMs) && Number.isFinite(drivMs) && nowMs - lastMs >= STALE_MINUTES * 60000 &&
+        nowMs - drivMs >= STALE_MINUTES * 60000) {
+      found.push('STALE');
+      noFixMin = Math.round((nowMs - Math.max(lastMs, drivMs)) / 60000);
     }
   }
   /* The phone's own word on precision wins; otherwise the fixes it sent today. */
@@ -317,7 +383,7 @@ export async function locationProblems(db, { days = null, now = Date.now() } = {
     if (Number(r.closed)) continue;
     const isToday = r.route_date === today;
     const sessions = isToday ? await q(
-      `SELECT id, device_id, started_at, ended_at, ended_by FROM driver_tracking_sessions
+      `SELECT id, device_id, started_at, ended_at, ended_by, provider FROM driver_tracking_sessions
         WHERE driver_id = ? AND delivery_date = ? AND is_practice = 0
         ORDER BY started_at DESC LIMIT 1`, r.driver_id, r.route_date) : [];
     const session = sessions[0] || null;
@@ -332,15 +398,28 @@ export async function locationProblems(db, { days = null, now = Date.now() } = {
     const lastFix = goAt ? (await q(
       `SELECT MAX(recorded_at) AS at FROM driver_locations WHERE driver_id = ? AND delivery_date = ? AND quality = 'GOOD'`,
       r.driver_id, r.route_date))[0] : null;
+    /* DRIVING SINCE: his newest own tap, when it says he is on the road (left a stop, or started driving to one); a tap
+       saying he is AT a stop (arrived, parking, delivering) means no position is expected while the truck is still. */
+    let drivingSince = null;
+    if (session && !session.ended_at && String(session.provider || '') === 'NATIVE_BACKGROUND') {
+      const last = (await q(
+        `SELECT e.event_type AS t, COALESCE(e.client_created_at, e.server_received_at) AS at
+           FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
+          WHERE s.route_id = ? ORDER BY at DESC LIMIT 1`, r.route_id))[0];
+      if (!last) drivingSince = goAt;
+      else if (['STARTED_DRIVING', 'COMPLETE'].indexOf(String(last.t)) !== -1) drivingSince = last.at;
+    }
     const verdict = judgeLocation({ driverName: r.driver_name, report, samples, session,
-      departed, dayClosed: false, goAt, lastFixAt: lastFix ? lastFix.at : null, now });
+      departed, dayClosed: false, goAt, lastFixAt: lastFix ? lastFix.at : null, now,
+      drivingSince, nativeSession: !!drivingSince });
     if (!verdict) continue;
     /* SEVERE: his route is going today and HSF cannot see the truck at all (live-track-1). */
     const severe = isToday && departed && SEVERE_PROBLEMS.indexOf(verdict.problem) !== -1;
     const first = firstOf(r.driver_name);
     out.push({ route_id: r.route_id, route_date: r.route_date, driver_id: r.driver_id,
       driver_name: r.driver_name, driver_phone: r.driver_phone || null, is_today: isToday, ...verdict,
-      severe, driver_first: first, go_at: goAt, driver_text: severe ? locationOffText(first) : null });
+      severe, driver_first: first, go_at: goAt,
+      driver_text: severe ? (verdict.problem === 'STALE' ? locationStaleText(first) : locationOffText(first)) : null });
   }
   return out;
 }
