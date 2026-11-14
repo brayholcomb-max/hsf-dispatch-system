@@ -97,8 +97,8 @@ console.log('\n== the header: HSF or a back button, and Help (operator-redesign-
   ok('  and none of Alerts, MORE, LOCK or the signed-in name is on the screen',
     !(await js(vis('#alertsBtn'))) && !(await js(vis('#moreBtn'))) && !(await js(vis('#lockBtn'))) && !(await js(vis('#barIdentity'))));
   await js(`document.getElementById('menuBtn').click()`);
-  ok('Help is a page of rows: Texting with, Quo, Reorder texts a day, Add an order by hand, Call Bray, How the app works, Driver stats',
-    await waitFor(`(document.querySelector('#main .pg-title')||{}).textContent === 'Help' && document.querySelectorAll('#helpRows .lrow').length === 7`, 8000));
+  ok('Help is a page of rows: Texting with, Quo, Reorder texts a day, Trip charge (trip-charge-1), Add an order by hand, Call Bray, How the app works, Driver stats',
+    await waitFor(`(document.querySelector('#main .pg-title')||{}).textContent === 'Help' && document.querySelectorAll('#helpRows .lrow').length === 8`, 8000));
   ok('  with the old menu\u2019s controls: notifications, settings and data, and who is signed in',
     await js(`!!document.querySelector('[data-act="help-more"]') && /Signed in as (Bray|Lyle|Admin)/.test((document.getElementById('helpWho')||{}).textContent||'')`));
   ok('  and a Back button', await js(vis('#backBtn')));
