@@ -281,7 +281,7 @@ console.log('\n== 6. the Operator screen ==');
   const block = (css.match(/\/\* LOCATION SHARING \(location-status-1[\s\S]*?\/\* END LOCATION SHARING \*\//) || [''])[0];
   ok('  its CSS exists', block.length > 0);
   ok('  in rem, never a px font', block.length > 0 && !/font(-size)?\s*:[^;]*\d+px/i.test(block));
-  ok('Operator 5.0H.177.0', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(op));
+  ok('Operator 5.0H.178.0', /OPERATOR_BUILD = 'Operator 5\.0H\.178\.0'/.test(op));
   ok('prod-read allows the read', /\\\/api\\\/operator\\\/location-status\$/.test(readFileSync(join(ROOT, 'scripts/prod-read.mjs'), 'utf8')));
 }
 

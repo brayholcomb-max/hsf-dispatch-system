@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.177.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.178.0';
 
   var state = {
     screen: 'today',
@@ -4993,6 +4993,9 @@
           '<span class="trk-who"><strong class="trk-name">' + esc(d.driver_name) + '</strong>' +
             '<span class="trk-where">' + esc(nowWhereWords(d)) + '</span></span>' +
           '<span class="trk-go" aria-hidden="true">\u203a</span></button>' +
+        /* THE NUMBERS AT A GLANCE (live-track-1): speed now, average moving, miles today; and the next stop's window
+           when he is late or early for it. */
+        nowLiveHtml(d) + nowVerdictHtml(d.next) +
         /* STATUS ONLY WHEN WRONG: a phone gone quiet, location off. */
         nowSeenHtml(d.seen) +
         nowLocationCheckHtml(d.location_check, d, false) +
@@ -5015,13 +5018,16 @@
       (act.says ? '<p class="trk-act"><strong>' + esc(act.says) + '</strong>' +
         (since ? ' <span class="sub">since ' + esc(since) + '</span>' : '') + '</p>' : '') +
       (d.motion && d.motion.says ? '<p class="trk-motion">' + esc(d.motion.says) + '</p>' : '') +
+      nowLiveHtml(d) +
       (d.next ? '<p class="sub trk-next">Next: stop ' + d.next.stop_number +
         (d.next.customer_name ? ' · ' + esc(d.next.customer_name) : '') +
         (d.next.eta ? ' · <strong>about ' + esc(d.next.eta) + '</strong>' + (d.next.eta_basis === 'ESTIMATE' ? ' (estimated)' : '') : '') +
         /* THE TIME THE CUSTOMER WAS TOLD, not the stale plan time (walkthrough 2026-10-22): his on-my-way text when he sent
            one; the plan's time only before that, said as the plan's. */
         (d.next.told ? ' · <span data-told-eta="' + esc(d.next.told) + '">told the customer ' + esc(d.next.told) + '</span>'
-          : (d.next.planned ? ' · planned ' + esc(d.next.planned) : '')) + '</p>' : '') +
+          : (d.next.planned ? ' · planned ' + esc(d.next.planned) : '')) +
+        (d.next.window_says ? ' · <span data-window="1">window ' + esc(d.next.window_says) + '</span>' : '') + '</p>' : '') +
+      nowVerdictHtml(d.next) +
       /* The one told barn time (finding 7), while he has not left the barn. */
       (d.told_barn_at && (act.code === 'NOT_STARTED' || act.code === 'AT_BARN_LOADING')
         ? '<p class="sub trk-told" data-told-barn="' + esc(d.told_barn_at) + '">Told to be at the barn ' + esc(d.told_barn_at) + '</p>' : '') +
@@ -5037,6 +5043,34 @@
         ? '<a class="btn btn--primary btn--big trk-call" data-call="driver" href="tel:' + esc(String(d.driver_phone).replace(/[^0-9+]/g, '')) +
           '">CALL ' + esc(String(d.driver_name || 'THEM').split(' ')[0].toUpperCase()) + '</a>' : '') +
     '</section>';
+  }
+
+  /* LIVE NUMBERS (live-track-1, owner 2026-11-13: "how fast they're moving and everything"): "34 mph now · avg 31 mph
+     moving · 42.3 mi today" from where-trucks' live block. Nothing when the phone has sent nothing today. */
+  function nowLiveHtml(d) {
+    var l = d && d.live;
+    if (!l || !l.says) return '';
+    return '<p class="sub trk-live" data-live-mph="' + esc(l.mph_now === null || l.mph_now === undefined ? '' : String(l.mph_now)) +
+      '" data-live-miles="' + esc(l.miles_today === null || l.miles_today === undefined ? '' : String(l.miles_today)) + '">' +
+      esc(l.says) + '</p>';
+  }
+  /* ON TIME FOR THE TOLD WINDOW? Late and early are said out loud; on time is one quiet line. Only from a road ETA, or
+     the plain fact that the window has ended: never a guess (live-track.mjs windowVerdict). */
+  function nowVerdictHtml(next) {
+    var v = next && next.verdict;
+    if (!v || !v.says) return '';
+    var cls = v.code === 'LATE' ? 'pill--bad' : (v.code === 'EARLY' ? 'pill--warn' : 'pill--quiet');
+    return '<p class="trk-verdict"><span class="pill ' + cls + '" data-verdict="' + esc(v.code) + '">' + esc(v.says) + '</span></p>';
+  }
+  /* TIME AT EACH STOP TODAY (live-track-1), from the GPS: arrived, left, minutes; the one he is at now counts up. */
+  function nowStopTimesHtml(d) {
+    var list = (d && d.stop_times) || [];
+    if (!list.length) return '';
+    return '<h3>Time at each stop</h3><ul class="trk-idle trk-stoptimes" id="nowStopTimes">' + list.map(function (t) {
+      return '<li data-stop-n="' + esc(String(t.n)) + '"' + (t.here_now ? ' data-here="1"' : '') + '>' +
+        (t.here_now ? '<strong>' + esc(t.says) + '</strong>' : esc(t.says)) +
+        (t.evidence === 'BRACKETED' ? ' <span class="sub">(phone quiet in the middle)</span>' : '') + '</li>';
+    }).join('') + '</ul>';
   }
 
   /* HIS DAY: the trail and today so far (one tap from his card). History, so the long list of
@@ -5064,6 +5098,7 @@
               (says.top_mph ? ' · top ' + says.top_mph + ' mph' : '') +
               (says.avg_mph ? ' · average ' + says.avg_mph + ' mph moving' : '') + '</p>' +
             (says.dark ? '<p class="sub">No position for ' + esc(says.dark) + ' (app closed or no signal).</p>' : '') +
+            nowStopTimesHtml(d) +
             (idle ? '<h3>Stopped 20 min or more</h3><ul class="trk-idle">' + idle + '</ul>' : '')
           : '<p class="sub">No positions from his phone yet today.</p>') +
         (trail.length

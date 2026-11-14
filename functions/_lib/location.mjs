@@ -139,19 +139,25 @@ export function haversineMetres(lat1, lng1, lat2, lng2) {
    CADENCE — Life360-like usefulness without Life360's battery bill
    ---------------------------------------------------------------------------
    Harlan needs to know where a truck is, not to watch it move continuously. A
-   fix every forty-five seconds while driving puts the dot within about half a
-   mile of the truck at all times, which is the whole operational requirement,
-   and costs a fraction of a per-second stream on a teenager's phone.
+   fix every forty-five seconds while driving put the dot within about half a
+   mile of the truck at all times. live-track-1 (owner 2026-11-13, "full live
+   tracking ... how fast they're moving and everything") moved driving and
+   closing-in to every 20 s, the floor both the web page and the iPhone app
+   already enforce: about a fifth of a mile at 40 mph, speed readings three
+   times as often, and a stop's arrival known to within 20 s. Parked stays
+   rare, which is where a phone spends most of its day. The iPhone app (build 4)
+   takes the cadence from the server's answer, so this reaches it without a new
+   build.
 
    The phone applies this; the server states it so the two cannot drift apart
    and so the policy is testable without a phone. */
 export const CADENCE = {
   /* Driving: often enough that the dot is never badly wrong. */
-  MOVING:      { every_seconds: 45,  or_metres: 250 },
+  MOVING:      { every_seconds: 20,  or_metres: 200 },
   /* Parked at a customer, or sitting at the barn: rarely. */
   STATIONARY:  { every_seconds: 180, or_metres: 150 },
   /* Closing on the next customer or the reload, where the ETA matters most. */
-  NEAR_TARGET: { every_seconds: 30,  or_metres: 120 },
+  NEAR_TARGET: { every_seconds: 20,  or_metres: 100 },
   /* Nothing is ever sampled faster than this, whatever the state says. */
   FLOOR_SECONDS: 20,
   /* Under this distance from the next target, NEAR_TARGET applies. */

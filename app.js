@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.41.0';
+  var APP_BUILD = 'Driver build 4.42.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -2873,6 +2873,26 @@
         body = '<p class="small mb0">This phone cannot get HSF alerts. An iPhone needs iOS 16.4 or newer.</p>';
     }
     return '<div class="card" data-alerts-settings="' + esc(a.state) + '"><h3 class="h3">Alerts</h3>' + body + '</div>';
+  }
+
+  /* SHARING YOUR LOCATION WITH HSF WHILE YOU DELIVER (live-track-1, owner 2026-11-13). One small line at the top of
+     every screen while sharing is on for a real route, so a driver always knows: never in Practice, never when off.
+     On an iPhone in the browser, where sharing stops the moment he switches to Maps, it also says how to keep it on:
+     the HSF Driver app from the App Store (live since 2026-11-10, unlisted link). */
+  var DRIVER_APP_STORE_URL = 'https://apps.apple.com/us/app/high-school-firewood-driver/id6820266248';
+  function locationLiveLineHtml() {
+    if (practiceState.active) return '';
+    var st = null;
+    try { st = window.HSF && HSF.shared && HSF.shared.locationState ? HSF.shared.locationState() : null; }
+    catch (e) { st = null; }
+    if (!st || !st.sharing) return '';
+    var iphoneWeb = st.provider === 'WEB_FOREGROUND' &&
+      /iPhone|iPad|iPod/.test(String((navigator && navigator.userAgent) || ''));
+    return '<p class="loc-live small" data-loc-live="' + esc(st.provider || '') + '">' +
+      '<span class="loc-live-dot" aria-hidden="true"></span>Sharing your location with HSF while you deliver' +
+      (iphoneWeb ? ' · <a href="' + esc(DRIVER_APP_STORE_URL) + '" target="_blank" rel="noopener" data-loc-getapp="1">' +
+        'Get the HSF Driver app so it keeps working in Maps</a>' : '') +
+      '</p>';
   }
 
   /* The one place a driver can turn sharing off by hand, and the plain
@@ -11783,7 +11803,7 @@
     lastScreenKey = key;
 
     var main = el('main');
-    main.innerHTML = view.html || '';
+    main.innerHTML = locationLiveLineHtml() + (view.html || '');
 
     var bar = el('actionbar');
     bar.classList.toggle('rd-bar', !!view.rd);

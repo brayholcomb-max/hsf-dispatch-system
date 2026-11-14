@@ -220,7 +220,8 @@ export function createLocationSharing({
   let lastSentPoint = null;
   let lastFix = null;
   let target = null;             /* where the driver is heading, for the cadence */
-  let cadence = { mode: 'MOVING', every_seconds: 45, or_metres: 250 };
+  /* Until the server answers, the server's own driving cadence (location.mjs CADENCE.MOVING, live-track-1). */
+  let cadence = { mode: 'MOVING', every_seconds: 20, or_metres: 200 };
   let lastError = null;
   let permission = 'UNKNOWN';
   let errorCode = null;
@@ -325,9 +326,9 @@ export function createLocationSharing({
   function worthSending(fix) {
     const sinceMs = now() - lastSentAt;
     if (sinceMs < 20000) return false;                       /* the hard floor */
-    if (sinceMs >= (cadence.every_seconds || 45) * 1000) return true;
+    if (sinceMs >= (cadence.every_seconds || 20) * 1000) return true;
     const moved = metresBetween(lastSentPoint, fix);
-    return moved >= (cadence.or_metres || 250);
+    return moved >= (cadence.or_metres || 200);
   }
 
   function accept(fix) {
