@@ -4475,8 +4475,8 @@ a.btn-text { display: inline-flex; align-items: center; }
 .trip-textcard { padding: 1rem 1.25rem; }
 .trip-text { margin: 0; font-size: 1.125rem; line-height: 1.45; color: var(--ds-ink); user-select: text; -webkit-user-select: text;
   overflow-wrap: anywhere; }
-.trip-picks { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 0.75rem; }
-.trip-pick { flex: 1 1 auto; min-height: 3rem; padding: 0.5rem 0.875rem; border: 0.125rem solid #d1d5db; border-radius: 99rem;
+.trip-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin: 0 0 0.75rem; }
+.trip-pick { min-width: 0; overflow-wrap: anywhere; min-height: 3rem; padding: 0.5rem 0.875rem; border: 0.125rem solid #d1d5db; border-radius: 99rem;
   background: #fff; color: var(--ds-ink); font-family: var(--ds-head); font-weight: 700; font-size: 1.0625rem; cursor: pointer; }
 .trip-pick--on { background: var(--ds-ink); border-color: var(--ds-ink); color: #fff; }
 /* END TRIP CHARGE */

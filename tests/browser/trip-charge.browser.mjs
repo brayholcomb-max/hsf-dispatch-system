@@ -136,7 +136,9 @@ try {
   await stubClipboard();
   await click('#tripCopy');
   ok('  COPY TEXT copies the Senior text', await waitFor(`window.__copied === ${JSON.stringify(senior.copy_text)}`, 5000));
+  await js(`(function(){ var e=document.getElementById('tripPicks'); if (e) e.scrollIntoView({ block: 'start' }); window.scrollBy(0, -80); return 1; })()`); await wait(3500);
   shots.push(await chrome.screenshot('trip-charge-2c-senior-picked-390'));
+  await js(`window.scrollTo(0, 0)`);
   await click('.trip-pick[data-pkg="JUNIOR"]');
   ok('  back to Junior', await waitFor(`(document.getElementById('tripText')||{}).textContent === ${JSON.stringify(far.copy_text)}`, 5000));
   ok('  and says so', await waitFor(`/Copied/.test((document.getElementById('toast')||document.body).textContent||'')`, 5000));
