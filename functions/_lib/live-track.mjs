@@ -7,7 +7,8 @@
  * told window). Nothing new is collected and nothing is written: where-trucks.mjs loads the rows, this file turns them
  * into the four things the NOW screen shows for each truck:
  *
- *   live line     current speed (or how long stopped), average moving speed, miles today, how old the position is
+ *   live line     current speed (or how long stopped), average moving speed, miles today, how old the position is,
+ *                 and how accurate it is (+/- m); speed and miles read only fixes at 50 m or better
  *   stop times    for each stop the truck has been at today: arrived, left, minutes there (GPS, not taps), and
  *                 "here N min so far" for the stop he is at now
  *   next window   the window the customer was TOLD for the next stop, and whether the truck is on time for it:
@@ -90,7 +91,7 @@ export function windowVerdict({ window: win = null, etaMin = null, nowMin = null
  *   motion   motionNow's answer
  *   seen     seenNow's answer
  */
-export function liveNumbers({ summary = null, motion = null, seen = null } = {}) {
+export function liveNumbers({ summary = null, motion = null, seen = null, accuracy_m = null } = {}) {
   const s = summary || {};
   const miles = num(s.distance_m) === null ? null : Math.round((Number(s.distance_m) / 1609.344) * 10) / 10;
   const avg = mph(s.avg_moving_speed_mps);
@@ -102,6 +103,9 @@ export function liveNumbers({ summary = null, motion = null, seen = null } = {})
   else if (live && stopped && motion.says) parts.push(motion.says);
   if (avg) parts.push('avg ' + avg + ' mph moving');
   if (miles !== null && s.samples) parts.push(miles + ' mi today');
+  /* HOW SURE THE DOT IS (live-track-1, owner 2026-11-13 night): the newest fix's own accuracy, "\u00b18 m". */
+  const acc = num(accuracy_m);
+  if (live && acc !== null) parts.push('\u00b1' + Math.round(acc) + ' m');
   return {
     mph_now: live && moving ? motion.mph : (live && stopped ? 0 : null),
     stopped_seconds_now: live && stopped ? (num(motion.seconds) || 0) : null,
@@ -111,6 +115,7 @@ export function liveNumbers({ summary = null, motion = null, seen = null } = {})
     moving_min: num(s.moving_seconds) === null ? null : Math.round(s.moving_seconds / 60),
     stopped_min: num(s.stopped_seconds) === null ? null : Math.round(s.stopped_seconds / 60),
     age_seconds: seen && num(seen.age_seconds) !== null ? seen.age_seconds : null,
+    accuracy_m: acc === null ? null : Math.round(acc),
     says: parts.join(' · ') || null
   };
 }

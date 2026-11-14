@@ -13,7 +13,7 @@
  * one answer at any moment. */
 
 import { newId, nowIso } from './db.mjs';
-import { classifySample, sessionShouldEnd, freshness } from './location.mjs';
+import { classifySample, sessionShouldEnd, freshness, accurateForMath } from './location.mjs';
 import { speedFor } from './location-activity.mjs';
 import { businessToday } from './business-date.mjs';
 
@@ -136,6 +136,8 @@ export async function recordSamples(db, session, samples, { now = Date.now(), ac
     String(a.recorded_at || a.at || '').localeCompare(String(b.recorded_at || b.at || '')));
 
   let previous = await lastGoodSample(db, session.id);
+  /* Speed is worked out only between fixes at 50 m or better (live-track-1): the reference for it is the last such. */
+  let previousForSpeed = previous && accurateForMath(previous) ? previous : null;
   const accepted = [], quarantined = [], duplicates = [];
   const writes = [];
   const at = nowIso();
@@ -145,7 +147,7 @@ export async function recordSamples(db, session, samples, { now = Date.now(), ac
     const recordedAt = String(s.recorded_at || s.at || '');
     /* SPEED, ALWAYS, WHEN IT CAN BE KNOWN (driver-location-1). The phone's own figure when it
        gave one; otherwise distance over time from the last good fix. Never invented. */
-    const speed = speedFor({ ...s, recorded_at: recordedAt }, previous);
+    const speed = speedFor({ ...s, recorded_at: recordedAt }, previousForSpeed);
     /* WHAT THE DRIVER WAS DOING, from his own events, as known when this arrived. */
     let act = null;
     if (activityFor) { try { act = activityFor(recordedAt); } catch { act = null; } }
@@ -176,6 +178,7 @@ export async function recordSamples(db, session, samples, { now = Date.now(), ac
     if (verdict.quality === 'GOOD') {
       previous = { lat: row.lat, lng: row.lng, recorded_at: row.recorded_at,
                    accuracy_m: row.accuracy_m };
+      if (accurateForMath(previous)) previousForSpeed = previous;
       accepted.push(row);
     } else {
       quarantined.push({ recorded_at: row.recorded_at, reason: verdict.reason });

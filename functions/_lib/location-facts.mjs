@@ -26,7 +26,7 @@
  * so it is later than the real arrival by up to one sampling interval (45 s driving, 3 min parked), and a departure
  * is the last fix inside, so it is earlier than the real one by about the same. A stop whose fixes went quiet in the
  * middle is marked BRACKETED: the phone was in the same place on both sides of the silence. */
-import { haversineMetres } from './location.mjs';
+import { haversineMetres, accurateForMath } from './location.mjs';
 import { MOVING_MPS, JITTER_M, DARK_GAP_SECONDS, summarizeDay } from './location-activity.mjs';
 
 export const FACTS_VERSION = 1;
@@ -142,9 +142,11 @@ export function stripCoordinates(idleGapsJson) {
  * answer, the numbers the app already shows.
  */
 export function computeDayFacts({ samples = [], counts = {}, stops = [], route = null, barn = null, sessions = 0 } = {}) {
-  const good = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)))
+  const dated = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)))
     .sort((a, b) => ms(a) - ms(b));
-  const summary = summarizeDay(good);
+  /* Visits, legs and speed read only fixes at 50 m or better (live-track-1); the summary counts every fix. */
+  const good = dated.filter(accurateForMath);
+  const summary = summarizeDay(dated);
   const segs = segmentsOf(good);
 
   /* THE BARN: the home base when it has coordinates; otherwise the first fix of the day (the session opens when the

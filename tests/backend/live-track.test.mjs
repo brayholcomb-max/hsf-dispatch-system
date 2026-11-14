@@ -3,9 +3,10 @@
  * Owner (Bray), 2026-11-13: "We need full live tracking ... I want to see how fast they're moving and everything. It
  * should be really important that we're getting all the numbers from that." What this suite holds:
  *
- *   CADENCE     driving and closing in are sampled every 20 s (was 45 s); parked stays rare; nothing is faster than the
- *               20 s floor the web page and the iPhone app (build 4) both enforce; the web page starts at the server's
- *               driving cadence before the server has answered
+ *   CADENCE     driving and closing in: every 10 s or 25 m (owner 11/13 night, "finest in the industry"); parked every
+ *               60 s; a 10 s floor on the web page (the iPhone app, build 4, keeps its own 20 s floor); highest accuracy
+ *   ACCURACY    a fix worse than 50 m draws the dot but never counts toward speed, miles, moving or stopped time; GPS
+ *               speed when the phone gives one, else from consecutive fixes; the live line shows the dot's +/- m
  *   NUMBERS     NOW gets, per truck: speed now (or stopped how long), average moving speed, miles today, the age
  *   STOP TIMES  each stop the truck has been at today: arrived, left, minutes (GPS); the one he is at now counts up;
  *               a stop never visited or with no geocode is not listed
@@ -22,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 import { freshDb, ins } from './_memory-db.mjs';
 import { windowWords, windowVerdict, liveNumbers, stopTimes, minClock, REFRESH_SECONDS, EARLY_SAY_MINUTES }
   from '../../functions/_lib/live-track.mjs';
-import { CADENCE, cadenceFor, haversineMetres } from '../../functions/_lib/location.mjs';
+import { CADENCE, cadenceFor, haversineMetres, MATH_ACCURACY_M, accurateForMath } from '../../functions/_lib/location.mjs';
+import { speedFor, summarizeDay, mph } from '../../functions/_lib/location-activity.mjs';
 import { whereTrucks } from '../../functions/_lib/where-trucks.mjs';
 import { businessMinutes } from '../../functions/_lib/business-date.mjs';
 
@@ -34,19 +36,54 @@ const eq = (l, a, b) => ok(l + '  got=' + JSON.stringify(a), JSON.stringify(a) =
 /* ==================================================================================================================
    1. THE RULES
    ================================================================================================================== */
-console.log('\n== cadence: every 20 s while driving ==');
+console.log('\n== cadence: every 10 s or 25 m while driving, every 60 s parked ==');
 {
-  eq('driving: every 20 s', CADENCE.MOVING.every_seconds, 20);
-  eq('closing in on a stop: every 20 s', CADENCE.NEAR_TARGET.every_seconds, 20);
-  ok('parked stays rare (battery)', CADENCE.STATIONARY.every_seconds >= 120, CADENCE.STATIONARY);
-  ok('nothing faster than the 20 s floor', CADENCE.MOVING.every_seconds >= CADENCE.FLOOR_SECONDS &&
+  eq('driving: every 10 s or 25 m, whichever first', [CADENCE.MOVING.every_seconds, CADENCE.MOVING.or_metres], [10, 25]);
+  eq('closing in on a stop: the same', [CADENCE.NEAR_TARGET.every_seconds, CADENCE.NEAR_TARGET.or_metres], [10, 25]);
+  eq('parked or at a stop: every 60 s', CADENCE.STATIONARY.every_seconds, 60);
+  eq('the floor is 10 s', CADENCE.FLOOR_SECONDS, 10);
+  ok('nothing faster than the floor', CADENCE.MOVING.every_seconds >= CADENCE.FLOOR_SECONDS &&
      CADENCE.NEAR_TARGET.every_seconds >= CADENCE.FLOOR_SECONDS);
-  eq('a truck at 30 mph is sampled at the driving cadence', cadenceFor({ speed_mps: 13 }).every_seconds, 20);
+  eq('a truck at 30 mph is sampled at the driving cadence', cadenceFor({ speed_mps: 13 }).every_seconds, 10);
   eq('a parked truck is not', cadenceFor({ speed_mps: 0 }).mode, 'STATIONARY');
   const web = readFileSync(join(ROOT, 'driver-location.mjs'), 'utf8');
   ok('the web page starts at the server\'s driving cadence before the server answers',
-     /let cadence = \{ mode: 'MOVING', every_seconds: 20, or_metres: 200 \}/.test(web));
-  ok('  and keeps the 20 s floor', /if \(sinceMs < 20000\) return false;/.test(web));
+     /let cadence = \{ mode: 'MOVING', every_seconds: 10, or_metres: 25 \}/.test(web));
+  ok('  and keeps the 10 s floor', /if \(sinceMs < 10000\) return false;/.test(web));
+  ok('  highest accuracy, never a cached fix older than 5 s', /enableHighAccuracy: true, maximumAge: 5000/.test(web));
+  const loc = readFileSync(join(ROOT, 'functions/_lib/location.mjs'), 'utf8');
+  ok('  the iPhone app\'s own 20 s floor is said, not hidden', /20 s floor/.test(loc));
+}
+
+console.log('\n== a fix worse than 50 m draws the dot but never counts ==');
+{
+  eq('the line is 50 m', MATH_ACCURACY_M, 50);
+  ok('8 m counts, 50 m counts, no accuracy counts', accurateForMath({ accuracy_m: 8 }) && accurateForMath({ accuracy_m: 50 }) &&
+     accurateForMath({ accuracy_m: null }));
+  ok('65 m does not', !accurateForMath({ accuracy_m: 65 }));
+  const a = { recorded_at: '2026-12-05T17:00:00.000Z', lat: 34.2, lng: -84.1, accuracy_m: 8 };
+  const b = { recorded_at: '2026-12-05T17:00:10.000Z', lat: 34.2012, lng: -84.1, accuracy_m: 8 };
+  eq('GPS speed when the phone gives one', speedFor({ ...b, speed_mps: 13.4 }, a).basis, 'DEVICE');
+  const c = speedFor(b, a);
+  eq('  otherwise from consecutive fixes', c.basis, 'COMPUTED');
+  ok('  133 m in 10 s is about 30 mph', Math.abs(mph(c.speed_mps) - 30) <= 1, c);
+  eq('a 120 m fix has no speed, even its own', speedFor({ ...b, accuracy_m: 120, speed_mps: 13.4 }, a).basis, 'NONE');
+  eq('  and no speed is worked out from it', speedFor(b, { ...a, accuracy_m: 120 }).basis, 'NONE');
+  /* A drive of 10 fixes, 10 s apart, ~30 mph; one vague fix 400 m off the road in the middle. */
+  const drive = [];
+  for (let i = 0; i < 10; i++) drive.push({ recorded_at: new Date(Date.parse(a.recorded_at) + i * 10000).toISOString(),
+    lat: 34.2 + i * 0.0012, lng: -84.1, accuracy_m: 8, speed_mps: 13.4 });
+  const clean = summarizeDay(drive);
+  const vague = summarizeDay([...drive, { recorded_at: new Date(Date.parse(a.recorded_at) + 45000).toISOString(),
+    lat: 34.2054, lng: -84.0955, accuracy_m: 140, speed_mps: 40 }]);
+  eq('the vague fix adds no miles', vague.distance_m, clean.distance_m);
+  eq('  no top speed', vague.max_speed_mps, clean.max_speed_mps);
+  eq('  no moving time', vague.moving_seconds, clean.moving_seconds);
+  eq('  but it is a fix of the day', [vague.samples, vague.vague_samples], [11, 1]);
+  const n = liveNumbers({ summary: clean, motion: { state: 'MOVING', mph: 30 }, seen: { live: true, age_seconds: 4 }, accuracy_m: 7.6 });
+  eq('the live line says how accurate the dot is', n.accuracy_m, 8);
+  ok('  "\u00b18 m"', / \u00b7 \u00b18 m$/.test(n.says), n);
+  ok('  never on a phone that is not live', !/\u00b1/.test(liveNumbers({ summary: clean, motion: null, seen: { live: false }, accuracy_m: 8 }).says || ''));
 }
 
 console.log('\n== the told window in words ==');
@@ -186,7 +223,8 @@ console.log('\n== one truck, mid-route: the numbers Lyle sees ==');
   ok('average moving speed about 30 mph', l.avg_moving_mph >= 28 && l.avg_moving_mph <= 31, l);
   ok('miles today is the barn-to-S1 drive plus the part of the S1-S2 drive so far', l.miles_today > 2.5 && l.miles_today < 8, l);
   ok('the position is seconds old', l.age_seconds !== null && l.age_seconds < 60, l);
-  ok('one line for the row', /mph now · avg \d+ mph moving · [\d.]+ mi today$/.test(l.says || ''), l);
+  ok('one line for the row', /mph now · avg \d+ mph moving · [\d.]+ mi today · ±8 m$/.test(l.says || ''), l);
+  eq('  the dot\u2019s accuracy', l.accuracy_m, 8);
 
   const st = d.stop_times || [];
   eq('time at each stop: one stop visited so far', st.length, 1);

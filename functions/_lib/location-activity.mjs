@@ -21,7 +21,7 @@
  * A WEB PHONE ONLY REPORTS WHILE THE APP IS OPEN. Every answer here is written so that silence
  * reads as silence: "App closed since 10:42", never a dot that looks current. */
 
-import { haversineMetres, humanAge, FRESH_SECONDS, AGING_SECONDS } from './location.mjs';
+import { haversineMetres, humanAge, FRESH_SECONDS, AGING_SECONDS, accurateForMath } from './location.mjs';
 import { businessClock } from './business-date.mjs';
 
 export const MPS_TO_MPH = 2.236936;
@@ -75,9 +75,11 @@ function num(v) {
    the speed, provided the two are close enough in time to mean anything. Jitter inside the
    phone's own accuracy is not movement. */
 export function speedFor(sample, previous) {
+  /* A FIX WORSE THAN 50 m SAYS NOTHING ABOUT SPEED (live-track-1): neither its own figure nor distance from it. */
+  if (!accurateForMath(sample)) return { speed_mps: null, basis: 'NONE' };
   const dev = num(sample && sample.speed_mps);
   if (dev !== null && dev >= 0) return { speed_mps: round2(dev), basis: 'DEVICE' };
-  if (previous) {
+  if (previous && accurateForMath(previous)) {
     const dt = (Date.parse(sample.recorded_at) - Date.parse(previous.recorded_at)) / 1000;
     if (Number.isFinite(dt) && dt >= 5 && dt <= DARK_GAP_SECONDS) {
       const d = haversineMetres(Number(previous.lat), Number(previous.lng),
@@ -246,7 +248,7 @@ export function describeActivity(state) {
    MOTION — moving at what speed, or stopped for how long
    --------------------------------------------------------------------------- */
 export function motionNow(samples, { now = Date.now(), live = true } = {}) {
-  const good = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)));
+  const good = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)) && accurateForMath(s));
   if (!good.length) return { state: 'UNKNOWN', says: null, mph: null };
   const last = good[good.length - 1];
   const prev = good.length > 1 ? good[good.length - 2] : null;
@@ -340,10 +342,13 @@ export function seenNow({ session = null, lastSampleAt = null, now = Date.now(),
    --------------------------------------------------------------------------- */
 export function summarizeDay(samples, { idleMinutes = IDLE_GAP_MINUTES,
                                         darkSeconds = DARK_GAP_SECONDS } = {}) {
-  const good = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)))
+  const all = (samples || []).filter((s) => Number.isFinite(Date.parse(s.recorded_at)))
     .sort((a, b) => Date.parse(a.recorded_at) - Date.parse(b.recorded_at));
-  const out = { samples: good.length, first_sample_at: good.length ? good[0].recorded_at : null,
-    last_sample_at: good.length ? good[good.length - 1].recorded_at : null,
+  /* THE MATH READS ONLY FIXES AT 50 m OR BETTER (live-track-1): a vague fix is counted as a fix and drawn as the dot,
+     but never adds miles, speed, moving or stopped time. */
+  const good = all.filter(accurateForMath);
+  const out = { samples: all.length, first_sample_at: all.length ? all[0].recorded_at : null,
+    last_sample_at: all.length ? all[all.length - 1].recorded_at : null, vague_samples: all.length - good.length,
     moving_seconds: 0, stopped_seconds: 0, dark_seconds: 0, distance_m: 0,
     max_speed_mps: null, avg_moving_speed_mps: null, idle_gaps: [], dark_gaps: [] };
   if (good.length < 2) return finish(out);

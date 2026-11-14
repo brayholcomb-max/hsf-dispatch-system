@@ -403,7 +403,7 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
         verdict
       } : null,
       /* THE NUMBERS AT A GLANCE (live-track-1): speed now, average moving speed, miles today, age of the position. */
-      live: liveNumbers({ summary, motion, seen }),
+      live: liveNumbers({ summary, motion, seen, accuracy_m: last ? last.accuracy_m : null }),
       /* TIME AT EACH STOP TODAY, from the GPS (location-facts.mjs rules): arrived, left, minutes; the one he is at now
          counts up. A stop with no geocode or never visited is not listed. */
       stop_times: stopTimes({ samples, stops: ordered, barn, seen, now }),
