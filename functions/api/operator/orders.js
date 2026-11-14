@@ -36,6 +36,8 @@ import { getActiveStandards, getStandardsByRev, priceStop } from '../../_lib/sta
 import { woodContext } from '../../_lib/wood-type.mjs';
 import { effectiveDate, timingState, promiseStartMinutes, sortForActive }
   from '../../_lib/order-chronology.mjs';
+import { priorReviewsFor, priorReviewWords } from '../../_lib/prior-review.mjs';
+import { businessToday } from '../../_lib/business-date.mjs';
 
 export const onRequestPost = handler(async (context) => {
   const { denied, actor } = await requireOperator(context);
@@ -497,6 +499,10 @@ export const onRequestGet = handler(async (context) => {
   /* EACH ORDER SAYS ITS WOOD (wood-type-1): { wood_type, label, source } — source ORDER when someone set
      this order, DAY / DEFAULT / FALLBACK when it follows its day. Priced in that wood. */
   const wood = await woodContext(db);
+  /* ALREADY REVIEWED (review-ref-1): "Already reviewed (Google, Oct 12)" on the card when HSF is sure. One read for the
+     page (prior-review.mjs); a failure is "nothing known". LOW answers travel too, for the record, and are never shown. */
+  const today = businessToday();
+  const priorOf = await priorReviewsFor(db, results, { asOf: today }).catch(() => new Map());
   const out = [];
   for (const o of results) {
     const std = o.standards_rev ? await getStandardsByRev(db, o.standards_rev) : active;
@@ -522,6 +528,10 @@ export const onRequestGet = handler(async (context) => {
         ? priced.amount_due_display : total.customer_amount_display,
       fee_state: total.fee_state,
       fee_line: total.fee_line,
+      prior_review: (() => {
+        const p = priorOf.get(o.id);
+        return p && p.confidence ? { ...p, words: priorReviewWords(p, today) } : null;
+      })(),
       wood: woodNow,
       needs_review: !!o.review_count,
       /* The ACTIVE tab reads this, never its own idea of a status word. */

@@ -164,11 +164,24 @@ export function refreshStopLive(localStops, remote) {
     /* price-photo-1: an agreed price set, changed or cleared after the route was sent (the count is priced by it). */
     const ap = agreedPriceSeed(rs);
     if (JSON.stringify(ap) !== JSON.stringify(ls.agreedPrice || null)) { ls.agreedPrice = ap; out.changed += 1; }
+    /* review-ref-1: a review that reached HSF after the route was sent (the feed checks every 15 minutes). */
+    const pr = priorReviewSeed(rs);
+    if (JSON.stringify(pr) !== JSON.stringify(ls.priorReview || null)) { ls.priorReview = pr; out.changed += 1; }
     /* live-dispatch-1: "Office handles customer contact" set or cleared after the route was sent. */
     const oc = rs.office_contact ? String(rs.office_contact) : null;
     if (oc !== (ls.officeContact || null)) { ls.officeContact = oc; out.changed += 1; }
   }
   return out;
+}
+
+/* ALREADY REVIEWED (review-ref-1, owner 2026-11-13): { source, basis, reviewDate } when HSF is sure this customer already
+   left a Google review (functions/_lib/prior-review.mjs sends only a HIGH answer), else null. The review page then asks
+   for a referral instead of a review. Null from an older server: today's page. */
+export function priorReviewSeed(remoteStop) {
+  const p = remoteStop && remoteStop.prior_review;
+  if (!p || typeof p !== 'object' || p.reviewed !== true) return null;
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(p.review_date || '')) ? String(p.review_date) : null;
+  return { source: String(p.source || ''), basis: String(p.basis || ''), reviewDate: day };
 }
 
 /* THE AGREED PRICE ON THE PHONE (price-photo-1): { cents, pieces } or null. Cents must be a whole, non-negative
@@ -362,6 +375,8 @@ export function stopSeedFromSnapshot(remoteStop) {
     expectedHome: unknownToBlank(s.expected_home),
     reviewStatus: unknownToBlank(s.review_status),
     reviewOnFile: '',
+    /* review-ref-1: they already left HSF a Google review (HIGH only), read live. */
+    priorReview: priorReviewSeed(remoteStop),
     placement: s.placement_access || '',
     windowPart: unknownToBlank(s.time_window),
     timeCommit: s.time_commitment || '',

@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.178.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.180.0';
 
   var state = {
     screen: 'today',
@@ -1257,6 +1257,13 @@
      sticker wherever the order appears. The sticker is the whole point: a referral that is easy to miss is
      one that gets forgotten. */
   var referrals = {}, referralsAt = 0, referralsBusy = false, paintSeq = 0;
+  /* ALREADY REVIEWED (review-ref-1, owner 2026-11-13): "Already reviewed (Google, Oct 12)" when the server is sure
+     (prior-review.mjs, HIGH only). The driver asks this customer for a referral instead of a review. */
+  function priorReviewLine(o, cls) {
+    var p = o && o.prior_review;
+    if (!p || p.confidence !== 'HIGH' || !p.words) return '';
+    return '<p class="' + (cls || 'sub') + '" data-prior-review="' + esc(p.basis || '') + '">' + esc(p.words) + '</p>';
+  }
   function refBadge(orderId) {
     var r = orderId ? referrals[orderId] : null;
     return r ? '<span class="ref-sticker">Referred by ' + esc(String(r.first_name || r.driver_name || '')) + '</span>' : '';
@@ -1480,6 +1487,7 @@
           (o.customer_amount_display ? ' · $' + esc(o.customer_amount_display)
             : (o.amount_due_display ? ' · $' + esc(o.amount_due_display) : '')) + '</p>' +
         (o.fee_line ? '<p class="sub" data-fee-line>' + esc(o.fee_line) + '</p>' : '') +
+        priorReviewLine(o, 'sub') +
         (timing ? '<p class="sub">Requested: ' + esc(timing) + '</p>' : '') +
         '<p class="sub">' + esc(o.address || '—') + '</p>' +
         '<details class="det"><summary>DETAILS</summary><dl>' +
@@ -5868,7 +5876,7 @@
     var took = function (d) {
       state.leadRows = (d.leads || []).map(function (l) {
         return { key: l.id, lead_id: l.id, order_id: l.referred_by_order_id, customer_name: l.name, phone: l.phone,
-          referred_by: l.referred_by, suggested_text: l.draft, added_at: l.added_at };
+          referred_by: l.referred_by, heard_by: l.heard_by || null, suggested_text: l.draft, added_at: l.added_at };
       });
       runForget('lead', state.leadRows.map(function (x) { return x.lead_id; }), 'lead_id');
       if (state.screen === 'today') applyTodayPage();
@@ -6226,7 +6234,9 @@
       var leadPhone = !!phoneWords(it.phone);
       canText = leadPhone && !!draft;
       html = '<h1 class="pg-title run-name">' + esc(name) + '</h1>' +
-        '<p class="run-line" id="leadFrom">' + esc(it.referred_by ? 'Referred by ' + it.referred_by : 'Referred by a customer') + '</p>' +
+        '<p class="run-line" id="leadFrom">' + esc((it.referred_by ? 'Referred by ' + it.referred_by : 'Referred by a customer') +
+          /* review-ref-1: a friend named at the door, and the driver who asked. */
+          (it.heard_by ? '. ' + it.heard_by + ' asked at the door.' : '')) + '</p>' +
         ccFactsHtml({ phone: it.phone, loaded: true });
       second = (draft ? '<button type="button" class="btn-quiet2" data-act="run-copy">Copy text</button>' : '') +
         '<button type="button" class="btn-quiet2" data-act="run-skip">Skip</button>';
@@ -8780,6 +8790,7 @@
           ? (o.recovery_pricing_treatment === 'COMPLIMENTARY' ? 'No charge' : esc(money))
           : esc(money)) + '</span></div>' +
       (referrals[o.id] ? '<p class="rowcard-meta">' + refBadge(o.id) + '</p>' : '') +
+      priorReviewLine(o, 'rowcard-meta') +
       (o.is_service_recovery_fulfilment
         ? '<p class="rowcard-meta"><strong>MAKE-GOOD</strong> · ' +
             esc(o.recovery_what || '') + '</p>'

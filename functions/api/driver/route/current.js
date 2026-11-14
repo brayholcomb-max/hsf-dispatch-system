@@ -42,6 +42,7 @@ import { navPointFor } from '../../../_lib/address-truth.mjs';
 import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
 import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.mjs';
 import { toldFor } from '../../../_lib/time-windows.mjs';
+import { priorReviewsFor, priorReviewForDriver } from '../../../_lib/prior-review.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -183,7 +184,7 @@ export const onRequestGet = handler(async (context) => {
             s.planned_arrival_min, s.planned_departure_min, s.standards_rev, s.wood_type,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason, o.custom_pieces AS agreed_custom_pieces,
-            o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference,
+            o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference, o.phone AS live_phone,
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
             o.geocode_lat, o.geocode_lng,
             o.notes AS live_notes, o.placement_access AS live_placement, o.updated_at AS live_updated_at,
@@ -417,6 +418,12 @@ export const onRequestGet = handler(async (context) => {
          can see a driver on track to arrive before it and offer "Ask to come early". A told window is a soft promise;
          the customer's own hard window still travels as promise_open_min / promise_close_min. One read for the route. */
       const toldOf = await toldFor(db, stops.map((s) => s.order_id), route.route_date).catch(() => new Map());
+      /* ALREADY REVIEWED, READ LIVE (review-ref-1, owner 2026-11-13: "just ask for a referral instead of a review"). Only for
+         the stops whose details are sent (the current one, the done ones, or the full view), and only a HIGH answer
+         reaches the phone (prior-review.mjs): a review that arrives after the route was sent counts on the next sync. */
+      const showsDetail = (s, i) => view === 'full' || s.status !== 'PENDING' || i === stops.findIndex((x) => x.status === 'PENDING');
+      const priorOf = await priorReviewsFor(db, stops.filter(showsDetail).map((s) => ({ id: s.order_id,
+        customer_name: s.live_customer_name, phone: s.live_phone })), { asOf: route.route_date }).catch(() => new Map());
       const earlyOf = new Map();
       {
         const { results: asks = [] } = await db.prepare(
@@ -674,6 +681,8 @@ export const onRequestGet = handler(async (context) => {
           /* { id, description, rate_cents, estimate_minutes, minutes, minutes_source, charge_cents } or null. `minutes` is
              what HSF already has (a phone that downloads again keeps the time); amount_due_display never includes it. */
           extra_work: extraWorkForDriver(xwRow),
+          /* { reviewed, source, basis, review_date } when HSF is sure they already left a Google review, else null. */
+          prior_review: priorReviewForDriver(priorOf.get(s.order_id)),
           snapshot: snap
         };
       });

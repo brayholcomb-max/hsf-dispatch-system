@@ -34,6 +34,7 @@ import { businessDate } from '../../_lib/business-date.mjs';
 import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../../_lib/delivered-fee-settle.mjs';
 import { recordExtraWorkStatements, liveExtraWork, parseMinutes } from '../../_lib/extra-work.mjs';
 import { readDoorOutcome, closeAtDoorStatements } from '../../_lib/door-outcome.mjs';
+import { doorLeadStatement } from '../../_lib/referral-followup.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -713,6 +714,12 @@ export const onRequestPost = handler(async (context) => {
           }
         }
       }
+    }
+
+    /* A FRIEND NAMED AT THE DOOR, WITH A NUMBER (review-ref-1): the lead on Lyle's list, in this event's batch. */
+    if (type === 'NOTE') {
+      const lead = doorLeadStatement(db, { orderId: stop.order_id, payload: p, driverId: who.driverId, ts: received });
+      if (lead) fx.push(lead);
     }
 
     fx.push(auditStatement(db, {
