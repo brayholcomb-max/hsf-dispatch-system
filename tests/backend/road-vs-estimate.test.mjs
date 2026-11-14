@@ -69,9 +69,11 @@ const orders = [1, 2, 3, 4, 5, 6].map((n) => J(n));
 /* A day short enough that one driver cannot cover both ends of the county, so
    the question the planner must answer is WHICH customers go together — not
    how many drivers to use. Each finish time is a stated commitment, not a
-   guess, so it genuinely binds. */
+   guess, so it genuinely binds. day-recovery-1 (owner 11/8) measures a stated end at the LAST DELIVERY by default;
+   this day's premise is a driver who must be BACK AT THE BARN by 14:45, so it says so (end_measure), and the end
+   still binds the way this comparison needs. */
 const shift = (n) => ({ driver_id: 'drv_' + n, requested_start: '08:00',
-                        estimated_end: '14:45', end_is_hard: 1 });
+                        estimated_end: '14:45', end_is_hard: 1, end_measure: 'BACK_AT_BARN' });
 const common = {
   /* 5.0H.81E: 3.2 so each truck carries one end of the county's three Juniors
      with the 5% count, as 3.0 did before the count took room. */
