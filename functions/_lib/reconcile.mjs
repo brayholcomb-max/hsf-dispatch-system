@@ -25,7 +25,7 @@
 
 import { nowIso, newId } from './db.mjs';
 import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from './delivered-fee-settle.mjs';
-import { convergeLateCloseouts } from './stop-settle.mjs';
+import { convergeLateCloseouts, readLateCloseoutsToSettle } from './stop-settle.mjs';
 
 export const RECON = {
   COMPLETE_EVENT_STOP_OPEN: 'COMPLETE_EVENT_STOP_OPEN',
@@ -139,14 +139,6 @@ export async function convergeCompletedDeliveries(db, { actor = 'SYSTEM:reconcil
   const ts = nowIso();
   const changed = [];
 
-  /* A STOP THE DRIVER ALREADY ANSWERED FOR LATE (driver-close-1, 1c): settled from his answer before the questions
-     below are asked, so a YES is a COMPLETE stop whose order this same pass completes. */
-  try {
-    for (const s of await convergeLateCloseouts(db, { ts })) {
-      changed.push({ kind: 'LATE_CLOSEOUT_SETTLED', stop_id: s.stop_id, delivered: s.delivered });
-    }
-  } catch (e) { /* asked again on the next load */ }
-
   /* Both questions are asked at once (OCP1); the orders are asked again only if a stop was
      actually closed, because that is the only way the first loop can change the second answer. */
   const ordersRead = () => db.prepare(
@@ -154,13 +146,23 @@ export async function convergeCompletedDeliveries(db, { actor = 'SYSTEM:reconcil
       WHERE ${PROD_STOP} AND ${PROD_ORDER} AND UPPER(s.status) = 'COMPLETE'
         AND o.order_status IN ${OPEN_ORDER}`
   ).all();
+  /* A STOP THE DRIVER ALREADY ANSWERED FOR LATE (driver-close-1, 1c): read with the two questions below (one round
+     trip), settled from his answer first, so a YES is a COMPLETE stop whose order this same pass completes. */
+  const lateRows = readLateCloseoutsToSettle(db);
   const ordersFirst = ordersRead();
   ordersFirst.catch(() => {});
-  const { results: stops = [] } = await db.prepare(
+  const stopsOpenP = db.prepare(
     `SELECT s.id FROM route_stops s
       WHERE ${PROD_STOP} AND UPPER(s.status) NOT IN ('COMPLETE','CANCELED')
         AND EXISTS (SELECT 1 FROM completion_events e WHERE e.route_stop_id = s.id AND e.event_type = 'COMPLETE')`
   ).all();
+  stopsOpenP.catch(() => {});
+  try {
+    for (const s of await convergeLateCloseouts(db, { ts, rows: lateRows })) {
+      changed.push({ kind: 'LATE_CLOSEOUT_SETTLED', stop_id: s.stop_id, delivered: s.delivered });
+    }
+  } catch (e) { /* asked again on the next load */ }
+  const { results: stops = [] } = await stopsOpenP;
   for (const s of stops) {
     const res = await db.prepare(
       `UPDATE route_stops SET status = 'COMPLETE', updated_at = ?

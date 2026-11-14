@@ -127,6 +127,19 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
 
   const ids = stops.map((s) => s.stop_id);
   const placeholders = ids.map(() => '?').join(',');
+  /* THE AFTER PHOTO THAT REACHED HSF ON ITS OWN (price-photo-1), and THE DRIVER WHO TRIED TO FINISH HIS DAY
+     (driver-close-1): read for the office's "Driver says delivered" (stop-settle.mjs officeCompleteCheck is the same
+     rule, asked per stop when the button is pressed). Started WITH the events read, so TODAY waits one round trip for
+     all three (today-round-trips holds the budget). */
+  const routeIds = [...new Set(stops.map((s) => s.route_id))];
+  const photosP = db.prepare(
+    `SELECT DISTINCT route_stop_id FROM photo_assets WHERE route_stop_id IN (${placeholders})`).bind(...ids).all()
+    .catch(() => ({ results: [] }));
+  const refusedP = db.prepare(
+    `SELECT entity_id, MAX(created_at) AS at FROM audit_log
+      WHERE action = 'DAY_CLOSE_REFUSED' AND entity_type = 'route'
+        AND entity_id IN (${routeIds.map(() => '?').join(',')}) GROUP BY entity_id`).bind(...routeIds).all()
+    .catch(() => ({ results: [] }));
   const { results: events = [] } = await db.prepare(
     `SELECT route_stop_id, event_type, event_payload_json,
             client_created_at, server_received_at
@@ -140,24 +153,8 @@ export async function unfinishedStops(db, { date, now = Date.now(), lookBackDays
     if (!byStop.has(e.route_stop_id)) byStop.set(e.route_stop_id, []);
     byStop.get(e.route_stop_id).push(e);
   }
-  /* THE AFTER PHOTO THAT REACHED HSF ON ITS OWN (price-photo-1), and THE DRIVER WHO TRIED TO FINISH HIS DAY
-     (driver-close-1): read once each, for the office's "Driver says delivered" (stop-settle.mjs officeCompleteCheck
-     is the same rule, asked per stop when the button is pressed). */
-  const photoStops = new Set();
-  try {
-    const { results: ph = [] } = await db.prepare(
-      `SELECT DISTINCT route_stop_id FROM photo_assets WHERE route_stop_id IN (${placeholders})`).bind(...ids).all();
-    for (const p of ph) photoStops.add(p.route_stop_id);
-  } catch (e) { /* no photo table on a very old database: the PHOTO event alone decides */ }
-  const refusedAt = new Map();
-  try {
-    const routeIds = [...new Set(stops.map((s) => s.route_id))];
-    const { results: rf = [] } = await db.prepare(
-      `SELECT entity_id, MAX(created_at) AS at FROM audit_log
-        WHERE action = 'DAY_CLOSE_REFUSED' AND entity_type = 'route'
-          AND entity_id IN (${routeIds.map(() => '?').join(',')}) GROUP BY entity_id`).bind(...routeIds).all();
-    for (const r of rf) refusedAt.set(r.entity_id, r.at);
-  } catch (e) { /* the card still shows once the stop is no longer WORKING */ }
+  const photoStops = new Set(((await photosP).results || []).map((p) => p.route_stop_id));
+  const refusedAt = new Map(((await refusedP).results || []).map((r) => [r.entity_id, r.at]));
 
   /* THE LAST MOMENT ANY WORK HAPPENED ANYWHERE ON EACH DRIVER'S DAY. This is
      what tells LEFT_OPEN from STALLED: a driver who parked at customer one and

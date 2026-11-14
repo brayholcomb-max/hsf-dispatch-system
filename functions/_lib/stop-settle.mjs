@@ -144,15 +144,21 @@ export function lateCloseoutSettleStatements(db, { stop, delivered, note = null,
 /* THE ANSWERS GIVEN BEFORE THIS RELEASE (Bowman's and Barrett's 11/7 stops, answered 11/8 and 11/10). Their stops are
    still PENDING because late closeout never set the status; each one is settled now from the answer already given.
    Called by the reconcile convergence that TODAY and FINISH DAY already run. Returns the stops it settled. */
-export async function convergeLateCloseouts(db, { ts, limit = 100 } = {}) {
-  const { results: rows = [] } = await db.prepare(
+export function readLateCloseoutsToSettle(db, { limit = 100 } = {}) {
+  return db.prepare(
     `SELECT lc.route_stop_id, lc.delivered, lc.note, lc.driver_id, s.id, s.order_id, r.route_date, o.customer_name
        FROM late_closeouts lc
        JOIN route_stops s ON s.id = lc.route_stop_id
        JOIN routes r ON r.id = s.route_id
        JOIN orders o ON o.id = s.order_id
       WHERE s.status = 'PENDING' AND lc.delivered IN ('YES', 'NO')
-      LIMIT ?`).bind(limit).all().catch(() => ({ results: [] }));
+      LIMIT ?`).bind(limit).all().then((r) => (r && r.results) || []).catch(() => []);
+}
+
+export async function convergeLateCloseouts(db, { ts, limit = 100, rows = null } = {}) {
+  /* `rows`: the read above, started by the caller beside its own reads, so TODAY waits no extra round trip for it
+     (today-round-trips holds the budget). */
+  rows = rows ? await rows : await readLateCloseoutsToSettle(db, { limit });
   const settled = [];
   for (const row of rows) {
     const st = lateCloseoutSettleStatements(db, { stop: row, delivered: row.delivered, note: row.note, ts,
