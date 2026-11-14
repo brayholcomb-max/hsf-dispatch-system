@@ -199,7 +199,7 @@ console.log('\n== 8. the Operator ==');
 {
   const op = readFileSync(join(ROOT, 'operator', 'operator.js'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator', 'operator.css'), 'utf8');
-  ok('Operator 5.0H.178.0', /OPERATOR_BUILD = 'Operator 5\.0H\.178\.0'/.test(op));
+  ok('Operator 5.0H.181.0', /OPERATOR_BUILD = 'Operator 5\.0H\.181\.0'/.test(op));
   ok('TODAY has a Trip charge button (one tap)', /id="todayTripBtn"[^>]*data-act="trip-open"|data-act="trip-open"[^>]*id="todayTripBtn"/.test(op));
   ok('Help has a Trip charge row (one tap)', /row\('help-trip', 'Trip charge'/.test(op));
   ok('#trip opens it', /'trip'/.test(op) && /state\.screen === 'trip'\) return renderTrip\(\)/.test(op));

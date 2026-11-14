@@ -299,10 +299,10 @@ console.log('\n== 5. the words and the wiring ==');
   ok('the not-home ask leads with Zelle and Venmo', /Since you weren\\'t home, Zelle or Venmo is easiest\./.test(sop));
   ok('Still owed shows the phone and the ready reminder; TODAY counts a pay-later debt', /data-owed-phone="1"/.test(op) && /function owedPayLaterWaiting/.test(op) &&
     /count: owDue \+ owLater\.length/.test(op));
-  ok('Operator 5.0H.180.0', /OPERATOR_BUILD = 'Operator 5\.0H\.180\.0'/.test(op));
-  ok('Driver 4.43.0 / hsf-driver-v120', /APP_BUILD = 'Driver build 4\.43\.0'/.test(app) &&
-    /Driver build 4\.43\.0 \/ hsf-driver-v120/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
-    /HSF_CACHE = 'hsf-driver-v120'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Operator 5.0H.181.0', /OPERATOR_BUILD = 'Operator 5\.0H\.181\.0'/.test(op));
+  ok('Driver 4.44.0 / hsf-driver-v121', /APP_BUILD = 'Driver build 4\.44\.0'/.test(app) &&
+    /Driver build 4\.44\.0 \/ hsf-driver-v121/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
+    /HSF_CACHE = 'hsf-driver-v121'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
 }
 
 /* ---------------------------------------------------------------- 6. the ledger bug under it */

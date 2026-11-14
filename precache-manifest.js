@@ -221,6 +221,12 @@
          one page: "They already left us a review. Thank them for it and ask for a referral instead:", the owner's
          words, who they named and their number. "They say they never left a review" brings the ordinary ask back.
          Help > My referrals: friends he named at the door, how many ordered and were delivered (owner 11/14).
+   v121: 4.44.0 - weekend-1 (2026-11-14): ONE release of the finished branches. live-track-1 (v119: the sharing line,
+         10 s / 25 m driving cadence, red LOCATION OFF banner, one full-screen location ask, GET THE APP on an iPhone in
+         Safari, sharing starts by itself after GO or after leaving the barn), review-ref-1 (v120: a referral instead of
+         a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
+         an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
+         way by itself, an unfinished one offers "Get today's route" on Home and in Help).
    THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
    final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
    the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK
@@ -234,7 +240,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v120';
+self.HSF_CACHE = 'hsf-driver-v121';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
