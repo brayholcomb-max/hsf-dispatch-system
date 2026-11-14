@@ -41,7 +41,7 @@ import { activityAt } from '../../_lib/location-activity.mjs';
 import { CADENCE, cadenceFor, freshness, PROVIDER_WORDS, haversineMetres }
   from '../../_lib/location.mjs';
 import { businessToday } from '../../_lib/business-date.mjs';
-import { recordLocationPermission } from '../../_lib/location-permission.mjs';
+import { recordLocationPermission, recordLocationHealth } from '../../_lib/location-permission.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 
 const today = () => businessToday();
@@ -124,6 +124,14 @@ export const onRequestPost = handler(async (context) => {
     return ok({ recorded: !!res.recorded, state: res.state || null });
   }
 
+  /* ---- HEALTH: what the iPhone app's location engine says when the app comes back to the screen (live-track-1) ----
+     Stored only when it changed, like PERMISSION. Never a position. REARM means the app found its engine stopped
+     during an open session and started it again. */
+  if (action === 'HEALTH') {
+    const res = await recordLocationHealth(db, { driverId: who.driverId, deviceId: who.deviceId || null, report: body });
+    return ok({ recorded: !!res.recorded, state: res.state || null });
+  }
+
   /* ---- STOP: the driver, or the app, closing the day ---- */
   if (action === 'STOP') {
     /* DAY_CLOSED is FINISH DAY. It used to arrive here and be filed as DRIVER_STOPPED, which
@@ -177,7 +185,9 @@ export const onRequestPost = handler(async (context) => {
 
     const provider = PROVIDERS.includes(String(body.provider || '').toUpperCase())
       ? String(body.provider).toUpperCase() : 'WEB_FOREGROUND';
-    const startedBy = ['DEPARTED', 'LOAD_LEFT_BARN', 'DRIVER_STARTED']
+    /* AUTO_LEFT_BARN (live-track-1): the phone saw itself leave the barn with no GO tapped. It opens sharing only; the
+       departure (pay, the day) is still his own GO. */
+    const startedBy = ['DEPARTED', 'LOAD_LEFT_BARN', 'DRIVER_STARTED', 'AUTO_LEFT_BARN']
       .includes(String(body.started_by || '').toUpperCase())
       ? String(body.started_by).toUpperCase() : 'DRIVER_STARTED';
 

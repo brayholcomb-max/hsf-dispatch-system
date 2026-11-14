@@ -309,7 +309,7 @@ export const onRequestGet = handler(async (context) => {
   /* WHERE THE BARN IS (driver-fixes-2, owner 2026-10-20: after the last stop the phone opens the map to the barn).
      The home-base load point the Operator already holds; only sent to this paired driver with his route. */
   const barnRow = await db.prepare(
-    `SELECT label, street, city, state, zip FROM load_points WHERE is_home_base = 1 AND active = 1 LIMIT 1`
+    `SELECT label, street, city, state, zip, latitude, longitude FROM load_points WHERE is_home_base = 1 AND active = 1 LIMIT 1`
   ).first().catch(() => null);
   const barnAddress = barnRow ? [barnRow.street, barnRow.city, [barnRow.state, barnRow.zip].filter(Boolean).join(' ')]
     .filter((x) => x && String(x).trim()).join(', ') : '';
@@ -351,7 +351,10 @@ export const onRequestGet = handler(async (context) => {
         address: r.address || null,
         at_home_base: false
       })),
-      barn: barnAddress ? { name: (barnRow && barnRow.label) || 'The barn', address: barnAddress } : null,
+      barn: barnAddress ? { name: (barnRow && barnRow.label) || 'The barn', address: barnAddress,
+        /* live-track-1: the barn's point, so the phone can tell it has left the barn when GO was not tapped. */
+        ...(typeof barnRow.latitude === 'number' && typeof barnRow.longitude === 'number'
+          ? { lat: barnRow.latitude, lng: barnRow.longitude } : {}) } : null,
       later_dates: laterDates,
       owner_contact: { name: 'Bray', phone: brayPhone ? String(brayPhone) : null },
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),

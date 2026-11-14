@@ -138,7 +138,10 @@ export const DRIVER_NOTIFY_KINDS = [
   { category: 'DRIVER_DAY_BEFORE', audience: 'DRIVER', urgent: false,
     label: 'Driver: the morning before his route day (9 AM), "Tomorrow you\u2019re driving" with his barn time' },
   { category: 'DRIVER_NIGHT_BEFORE', audience: 'DRIVER', urgent: false,
-    label: 'Driver: 7 PM the night before, if he has not done Prepare for tomorrow (wheelbarrow, strap, blower or broom, barn time)' }
+    label: 'Driver: 7 PM the night before, if he has not done Prepare for tomorrow (wheelbarrow, strap, blower or broom, barn time)' },
+  /* live-track-1 (owner 2026-11-14): urgent, because a 6 AM barn time is inside the 9 PM - 7 AM quiet window. */
+  { category: 'DRIVER_GO_REMINDER', audience: 'DRIVER', urgent: true,
+    label: 'Driver: his barn time + 10 minutes and GO not tapped, "Tap GO in HSF when you leave the barn"' }
 ];
 const DRIVER_KIND = new Map(DRIVER_NOTIFY_KINDS.map((k) => [k.category, k]));
 export const isDriverKind = (c) => DRIVER_KIND.has(String(c || ''));

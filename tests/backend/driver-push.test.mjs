@@ -128,7 +128,9 @@ console.log('\n== 1. a driver phone subscribes: its own table, its own driver ==
 
 /* =================================================================== 2 */
 console.log('\n== 2. ROUTE_READY / ROUTE_CHANGED: only his, only when it changed, once ==');
-await writeRules(db, { quiet: { on: true, start: '21:00', end: '07:00' } }, { actor: 'TEST' });
+/* live-track-1's GO reminder (barn time + 10 min, no GO) is its own suite (location-effortless); it is off here so the
+   fixture days' routes, which never record a departure, do not buzz in the counts below. */
+await writeRules(db, { quiet: { on: true, start: '21:00', end: '07:00' }, kinds: { DRIVER_GO_REMINDER: { on: false } } }, { actor: 'TEST' });
 const silasSat = route('silas', SAT, { barn: '7:00 AM' });
 const bowmanSat = route('bowman', SAT, { barn: '8:10 AM' });
 {
@@ -209,7 +211,7 @@ console.log('\n== 4. DAY_BEFORE: 9 AM the day before, once ==');
     VALUES ('dnt_old', 'drv_cole', 'DRIVER_ROUTE_READY', 'old', ?, 'SENT', ?, ?, ?, ?)`)
     .run(SUN, new Date(at(FRI, '10:00')).toISOString(), new Date(at(FRI, '10:00')).toISOString(), iso(), iso());
   const early = await DN.raiseScheduledDriverAlerts(db, { now: at(SAT, '08:59') });
-  eq('8:59 AM: nothing', early.raised.length, 0);
+  eq('8:59 AM: nothing (the GO reminder aside: off here, raised but never sent)', early.raised.filter((r) => r.kind !== 'DRIVER_GO_REMINDER').length, 0);
   const nine = await DN.driverAlertsTick(db, ENV, { now: at(SAT, '09:00'), fetchImpl: pushFetch });
   ok('9:00 AM: raised and sent', nine.raised >= 1 && nine.sent >= 1, nine);
   const hitsNine = take();
@@ -358,14 +360,18 @@ console.log('\n== 8. the test alert, the rules, the heartbeat, the approval hook
   await driver('jay', 'ZZ Jay Fixture');
   eq('  a driver with alerts off is told to turn them on', (await call(TEST.onRequestPost, ctx('jay', '/api/driver/push-test', { method: 'POST', body: {} }))).status, 400);
 
-  eq('the four driver kinds, and only those', DRIVER_NOTIFY_KINDS.map((k) => k.category),
-    ['DRIVER_ROUTE_READY', 'DRIVER_ROUTE_CHANGED', 'DRIVER_DAY_BEFORE', 'DRIVER_NIGHT_BEFORE']);
-  ok('  there is no morning-of "leave for the barn" kind (the owner dropped it)', !DRIVER_NOTIFY_KINDS.some((k) => /LEAVE|MORNING_OF/.test(k.category)));
+  eq('the five driver kinds, and only those', DRIVER_NOTIFY_KINDS.map((k) => k.category),
+    ['DRIVER_ROUTE_READY', 'DRIVER_ROUTE_CHANGED', 'DRIVER_DAY_BEFORE', 'DRIVER_NIGHT_BEFORE', 'DRIVER_GO_REMINDER']);
+  /* The owner dropped a morning-of "leave for the barn" alert (10/17); on 11/14, after three drivers drove without GO, he
+     asked for one only when GO was not tapped by his barn time + 10 min (live-track-1). Still no plain morning alarm. */
+  ok('  there is no morning-of "leave for the barn" kind; the only morning one is the missed-GO reminder',
+     !DRIVER_NOTIFY_KINDS.some((k) => /LEAVE|MORNING_OF/.test(k.category)));
   ok('  none reaches Lyle or Bray, whatever the rules say', DRIVER_NOTIFY_KINDS.every((k) => ['OWNER', 'OPERATOR', 'BRAY', 'BOTH']
     .every((to) => recipientsFor(normalizeRules({ kinds: { [k.category]: { on: true, to } } }), k.category, 'OPERATOR').length === 0)));
   ok('  none is in the Operator catalogue', !NOTIFY_KINDS.some((k) => isDriverKind(k.category)));
   const R = defaultRules();
-  ok('  on by default, and held by quiet hours by default', DRIVER_NOTIFY_KINDS.every((k) => R.kinds[k.category].on && !R.kinds[k.category].through_quiet));
+  ok('  on by default, and held by quiet hours by default (the GO reminder goes through: a 6 AM barn time)',
+     DRIVER_NOTIFY_KINDS.every((k) => R.kinds[k.category].on && R.kinds[k.category].through_quiet === (k.category === 'DRIVER_GO_REMINDER')));
   const saved = await readRules(db);
   ok('  a save of an Operator kind leaves the driver kinds alone', saved.kinds.DRIVER_NIGHT_BEFORE.on === true);
 
@@ -373,7 +379,7 @@ console.log('\n== 8. the test alert, the rules, the heartbeat, the approval hook
   const rg = await call(rulesGet, { request: new Request('https://x/api/operator/notify-rules', { headers: { Authorization: 'Bearer t' } }),
     env: { HSF_DB: db, HSF_OPERATOR_TOKEN: 't' }, params: {} });
   ok('the rules screen lists the driver kinds separately, each going to "the driver whose route it is"', rg.status === 200 &&
-    (rg.data.driver_kinds || []).length === 4 && rg.data.driver_kinds.every((k) => k.goes_to === 'DRIVER' && k.says) &&
+    (rg.data.driver_kinds || []).length === 5 && rg.data.driver_kinds.every((k) => k.goes_to === 'DRIVER' && k.says) &&
     rg.data.kinds.every((k) => k.goes_to.every((x) => x === 'OPERATOR' || x === 'BRAY')), rg.data && rg.data.driver_kinds);
 
   const { onRequestGet: devicesGet } = await import('../../functions/api/operator/driver-devices.js');

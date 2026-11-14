@@ -58,7 +58,7 @@ console.log('\n== GO with no position ==');
   eq('  a position from the barn a minute before GO counts', J(nat('ALWAYS'), { goAt: minAgo(30), lastFixAt: minAgo(31) }), null);
   eq('  a position from hours before does not', (J(nat('ALWAYS'), { goAt: minAgo(30), lastFixAt: minAgo(200) }) || {}).problem, 'NO_FIX');
   eq('no GO time known (the status screen, NOW): never NO_FIX', J(nat('ALWAYS'), { goAt: null }), null);
-  eq('severe: off, blocked, sharing off, no fix', SEVERE_PROBLEMS, ['SHARING_OFF', 'LOCATION_OFF', 'LOCATION_BLOCKED', 'NO_FIX']);
+  eq('severe: off, blocked, sharing off, no fix, went dark while driving', SEVERE_PROBLEMS, ['SHARING_OFF', 'LOCATION_OFF', 'LOCATION_BLOCKED', 'NO_FIX', 'STALE']);
   eq('the owner’s words', locationOffText('Conrad'),
     'Hey Conrad, this is Harry, Bray’s AI assistant. Your location is off in the HSF app. Please open Settings > HSF Driver > Location > Always.');
 }

@@ -316,8 +316,8 @@ console.log('\n== the driver is told, every screen, while it shares ==');
   ok('  drawn above every screen', /main\.innerHTML = locationLiveLineHtml\(\) \+ \(view\.html \|\| ''\);/.test(app));
   const fn = (app.match(/function locationLiveLineHtml\(\) \{[\s\S]*?\n  \}/) || [''])[0];
   ok('  never in Practice', /if \(practiceState\.active\) return '';/.test(fn));
-  ok('  only while sharing', /if \(!st \|\| !st\.sharing\) return '';/.test(fn));
-  ok('  an iPhone in the browser is pointed at the HSF Driver app', /WEB_FOREGROUND/.test(fn) && /iPhone/.test(fn) &&
+  ok('  only while sharing (the location guard aside)', /if \(!st \|\| !st\.sharing\) return guard;/.test(fn));
+  ok('  an iPhone in the browser is pointed at the HSF Driver app', /locIphoneWeb\(st\)/.test(fn) && /function locIphoneWeb[\s\S]{0,200}WEB_FOREGROUND[\s\S]{0,120}iPhone/.test(app) &&
      /apps\.apple\.com\/us\/app\/high-school-firewood-driver\/id6820266248/.test(app));
   ok('Driver 4.42.0', /var APP_BUILD = 'Driver build 4\.42\.0'/.test(app));
   ok('hsf-driver-v119', /self\.HSF_CACHE = 'hsf-driver-v119'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&

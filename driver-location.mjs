@@ -197,6 +197,57 @@ export async function readPermission({ win, provider, errorCode = null } = {}) {
   return out;
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+   EFFORTLESS AND HARD TO MISS (live-track-1, owner 2026-11-14 after Saturday morning's field data: Bowman tapped GO and was
+   never asked; Warrick on Always went dark 35 min; three drivers drove without tapping GO. "The app needs to be performing
+   well so it's easy for them to do this.")
+   ------------------------------------------------------------------------------------------------------------------ */
+
+/* What to show the driver about permission, from the newest readPermission() answer. One word each:
+     OK         Always (iPhone app) or allowed (web): nothing to show
+     UPGRADE    iPhone app on While Using: works while the route was started on screen; ask for Always
+     ASK        never asked (iPhone NOT_DETERMINED, web PROMPT) or unknown on the iPhone app: the one-screen explainer
+     DENIED     off, blocked, or Location Services off: the red banner with Open Settings, on every screen */
+export function permissionNeed(report) {
+  const r = report || {};
+  const p = String(r.permission || 'UNKNOWN').toUpperCase();
+  if (p === 'DENIED' || p === 'RESTRICTED' || r.services === 'OFF' || r.error === 'PERMISSION_DENIED') return 'DENIED';
+  if (p === 'ALWAYS' || p === 'GRANTED') return 'OK';
+  if (p === 'WHEN_IN_USE') return 'UPGRADE';
+  if (p === 'NOT_DETERMINED' || p === 'PROMPT') return 'ASK';
+  return r.provider === PROVIDERS.NATIVE ? 'ASK' : 'OK';
+}
+
+/* THE iPHONE APP STOPPED SENDING? (Warrick, 11/14.) Read when the app comes back to the screen, from the app's own status()
+   and the server's answer about the session. Build 4 sends nothing while the truck is still (iOS's 25 m filter), so a
+   quiet stretch alone is not a fault; the engine not running while the day's session is open is.
+     REARM     the session is open but the engine is not running (or not updating): start it again (idempotent)
+     STOP      the engine runs but the session is closed: stop it (never track past FINISH DAY)
+     OK        nothing to do */
+export function nativeHealth({ status = null, serverTracking = false } = {}) {
+  const st = status || {};
+  const running = !!st.active && st.updating !== false;
+  if (serverTracking && !running) return { verdict: 'REARM', why: st.active ? 'NOT_UPDATING' : 'NOT_RUNNING' };
+  if (!serverTracking && st.active) return { verdict: 'STOP', why: 'SESSION_CLOSED' };
+  return { verdict: 'OK', why: null };
+}
+
+/* LEFT THE BARN WITHOUT TAPPING GO (Conrad, Barrett, Milo, 11/14). Decided on the phone from fixes it never sends: a fix
+   inside the barn's radius this route day, then a fix outside it, both believable. Never before he has been seen at the
+   barn, so a driver opening the app at home is never started. */
+export const BARN_LEAVE_RADIUS_M = 400;
+export function barnGeofence({ seenAtBarn = false, fix = null, barn = null } = {}) {
+  if (!fix || !barn || !Number.isFinite(Number(barn.lat)) || !Number.isFinite(Number(barn.lng))) return { at_barn: null, left: false };
+  const acc = Number(fix.accuracy_m);
+  if (Number.isFinite(acc) && acc > 100) return { at_barn: null, left: false };    // too vague to judge either way
+  const R = 6371000, rad = (d) => (d * Math.PI) / 180;
+  const dLat = rad(Number(fix.lat) - Number(barn.lat)), dLng = rad(Number(fix.lng) - Number(barn.lng));
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(Number(barn.lat))) * Math.cos(rad(Number(fix.lat))) * Math.sin(dLng / 2) ** 2;
+  const d = 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  const atBarn = d <= BARN_LEAVE_RADIUS_M;
+  return { at_barn: atBarn, left: !!seenAtBarn && !atBarn, metres: Math.round(d) };
+}
+
 /**
  * The controller.
  *
@@ -277,6 +328,9 @@ export function createLocationSharing({
       /* A web build must never be described as background tracking, and the
          Operator is told the same thing by the server. */
       background_capable: provider === PROVIDERS.NATIVE,
+      /* What the phone last said it is allowed to do, and what the driver must be shown about it (live-track-1). */
+      report: lastReport,
+      need: needNow(),
       /* The route he turned sharing off for himself, until it starts again or the day ends. */
       turned_off: running ? null : turnedOff()
     };
@@ -285,8 +339,22 @@ export function createLocationSharing({
   function changed() { try { onChange(state()); } catch { /* never break the app */ } }
 
   /* Read what the phone is allowed to do, and hand it over only when it changed (release-c location). */
+  let lastReport = null;
+  /* SAFARI SAYS "prompt" EVEN AFTER ALLOW. A position the browser actually gave is the proof; kept a week. */
+  const WEB_OK_KEY = 'hsfWebLocationOk_v1';
+  function webProven() {
+    const at = Date.parse(store.read(WEB_OK_KEY, null) || '');
+    return Number.isFinite(at) && now() - at < 7 * 86400000;
+  }
+  function markWebOk() { store.write(WEB_OK_KEY, new Date(now()).toISOString()); }
+  function needNow() {
+    if (!lastReport) return null;
+    const n = permissionNeed(lastReport);
+    return n === 'ASK' && lastReport.provider !== PROVIDERS.NATIVE && webProven() ? 'OK' : n;
+  }
   async function checkPermission({ force = false, send = true } = {}) {
     const report = await readPermission({ win, provider: detectProvider(win), errorCode });
+    lastReport = report;
     const key = JSON.stringify(report);
     /* send:false is the readiness check, which carries the answer in its own request. */
     if (!send) { lastReportKey = key; watchWebPermission(); return report; }
@@ -421,6 +489,7 @@ export function createLocationSharing({
         const was = errorCode;
         permission = 'GRANTED';
         errorCode = null;
+        markWebOk();
         if (was) checkPermission();
         const f = fixFrom(position);
         if (f) accept(f);
@@ -460,6 +529,106 @@ export function createLocationSharing({
     state,
     checkPermission,
     provider: () => provider,
+
+    /* ASK FOR LOCATION NOW, NOT ONLY AT GO (live-track-1). Called from the one-screen explainer's button (at pairing,
+       on opening the app, the night before). Shows the phone's own prompt and sends nothing anywhere:
+         web     one getCurrentPosition, the fix thrown away
+         iPhone  build 4 can only prompt from start(). So, ONLY while iOS has never been asked (NOT_DETERMINED) and no
+                 route is sharing, start() then stop() at once: start() asks iOS and, permission not being granted yet,
+                 starts no updates; stop() leaves nothing running. The answer is read back from status() for a minute
+                 and told to HSF as usual. Always comes as iOS's own upgrade prompt at GO (build 4 asks once). */
+    async requestPermission() {
+      const prov = detectProvider(win);
+      if (prov === PROVIDERS.NATIVE) {
+        let st = null;
+        try { st = await win.HSFLocationNative.status(); } catch { st = null; }
+        const p = String((st && st.permission) || '').toUpperCase();
+        if (p !== 'NOT_DETERMINED' || running || (st && st.active)) { await checkPermission({ force: true }); return { ok: true, asked: false, permission: p || 'UNKNOWN' }; }
+        try {
+          await win.HSFLocationNative.start({ cadence, onPosition: () => {}, onError: () => {}, onPermission: () => {} });
+        } catch { /* the prompt may still be up */ }
+        try { await win.HSFLocationNative.stop(); } catch { /* nothing running */ }
+        /* Read the answer back as the driver gives it. */
+        for (let i = 0; i < 40; i++) {
+          await new Promise((r) => (win.setTimeout ? win.setTimeout(r, 1500) : setTimeout(r, 1500)));
+          let now = null;
+          try { now = await win.HSFLocationNative.status(); } catch { now = null; }
+          const q = String((now && now.permission) || '').toUpperCase();
+          if (q && q !== 'NOT_DETERMINED') break;
+        }
+        const rep = await checkPermission({ force: true });
+        changed();
+        return { ok: true, asked: true, permission: rep.permission };
+      }
+      if (win && win.navigator && win.navigator.geolocation) {
+        await new Promise((resolve) => {
+          try {
+            win.navigator.geolocation.getCurrentPosition(() => { errorCode = null; markWebOk(); resolve(); },
+              (err) => { errorCode = err && err.code ? err.code : null; resolve(); },
+              { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+          } catch { resolve(); }
+        });
+        const rep = await checkPermission({ force: true });
+        changed();
+        return { ok: true, asked: true, permission: rep.permission };
+      }
+      return { ok: false, why: 'this phone cannot share location' };
+    },
+
+    /* BACK ON THE SCREEN (live-track-1): carry on a route that is sharing (the page may have been reloaded while the app
+       was away), and on the iPhone app make sure the engine is really running; tell HSF what was found. Never starts
+       anything for a day the server has closed. */
+    async foreground({ onHealth = null } = {}) {
+      if (!post) return { ok: false };
+      if (!running) {
+        const r = await this.resume().catch(() => null);
+        if (r && r.resumed) { changed(); }
+      }
+      const prov = detectProvider(win);
+      if (prov !== PROVIDERS.NATIVE) return { ok: true, provider: prov, running };
+      let st = null;
+      try { st = await win.HSFLocationNative.status(); } catch { st = null; }
+      const h = nativeHealth({ status: st, serverTracking: running });
+      if (h.verdict === 'REARM') {
+        /* start() is idempotent in build 4: it refreshes the token and the session and starts updates again. */
+        try { win.HSFLocationNative.start({ cadence, onPosition: (position) => { const f = fixFrom(position); if (f) accept(f); },
+          onError: (err) => { lastError = String((err && err.message) || err); changed(); },
+          onPermission: () => { checkPermission(); } }); } catch { /* reported below */ }
+      } else if (h.verdict === 'STOP') {
+        try { win.HSFLocationNative.stop(); } catch { /* already stopped */ }
+      }
+      const report = { action: 'HEALTH', verdict: h.verdict, why: h.why,
+        native_active: !!(st && st.active), native_updating: !!(st && st.updating),
+        last_sent_at: (st && st.lastSentAt) || null, queued: st && Number.isFinite(Number(st.queued)) ? Number(st.queued) : null,
+        last_error: st && st.lastError ? String(st.lastError).slice(0, 200) : null,
+        permission: st && st.permission ? String(st.permission) : null, session_open: running };
+      if (typeof onHealth === 'function') { try { await onHealth(report); } catch { /* the route goes on */ } }
+      else { try { await post('/api/driver/location', report); } catch { /* next time */ } }
+      return { ok: true, provider: prov, health: h };
+    },
+
+    /* THE BARN GEOFENCE, WHILE THE APP IS OPEN (live-track-1). `fixNow` is one fresh fix (never sent); `remember` keeps
+       "seen at the barn today" on the phone. When he has left the barn and no route is sharing, sharing starts for his
+       route (started_by AUTO_LEFT_BARN). It records no departure: GO is still his, and still asked for. */
+    async checkBarn({ routeId, date, barn, departed = false } = {}) {
+      if (running || departed || !routeId || !barn) return { started: false };
+      const fix = await new Promise((resolve) => {
+        try {
+          if (!win || !win.navigator || !win.navigator.geolocation) return resolve(null);
+          win.navigator.geolocation.getCurrentPosition(
+            (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: p.coords.accuracy }),
+            () => resolve(null), { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 });
+        } catch { resolve(null); }
+      });
+      const key = 'hsfSeenAtBarn_v1';
+      const seen = store.read(key, null);
+      const seenToday = !!(seen && seen.date === date && seen.route_id === routeId);
+      const g = barnGeofence({ seenAtBarn: seenToday, fix, barn });
+      if (g.at_barn === true && !seenToday) store.write(key, { date, route_id: routeId, at: new Date(now()).toISOString() });
+      if (!g.left) return { started: false, at_barn: g.at_barn };
+      const res = await this.start({ routeId, date, startedBy: 'AUTO_LEFT_BARN' });
+      return { started: !!(res && res.ok), auto: true };
+    },
     setTarget(t) {
       target = t && Number.isFinite(Number(t.lat))
         ? { lat: Number(t.lat), lng: Number(t.lng) } : null;
