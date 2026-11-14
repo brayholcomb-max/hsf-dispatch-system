@@ -120,7 +120,9 @@ function leadRow(r) {
   try { b = JSON.parse(r.body_text || '{}') || {}; } catch { b = {}; }
   return { id: r.id, order_id: r.order_id, name: b.name || '', phone: b.phone || '', phone_key: b.phone_key || phoneKey(b.phone),
     status: r.status, added_by: r.actor_id || null, added_at: r.occurred_at,
-    texted_at: b.texted_at || null, texted_by: b.texted_by || null, text: b.text || null };
+    texted_at: b.texted_at || null, texted_by: b.texted_by || null, text: b.text || null,
+    /* review-ref-1: a lead the driver heard at the door says so, and which driver. */
+    via: b.via || null, via_driver_id: b.via_driver_id || null };
 }
 
 /* "They gave us names": record each as a lead on the referring order. Returns { added, already, refused }. */
@@ -150,10 +152,31 @@ export async function addLeads(db, { orderId, leads = [], actorId = null }) {
   return { added, already, refused };
 }
 
+/* A FRIEND NAMED AT THE DOOR (review-ref-1, 2026-11-13). The driver's REFERRAL_ASK note can carry the friend's name and
+   number (`who`, `friend_phone`). A yes with a name and a 10-digit number is the same lead Lyle would type ("They gave us
+   names"): a REFERRAL_LEAD on the referring customer's order, OPEN, with the same idempotency key, so Lyle typing it
+   again, or the phone replaying the note, adds nothing. The body also says which driver heard it (`via_driver_id`), so
+   the lead stays tied to the customer who sent it AND the driver who asked. Returns a prepared statement for the
+   event's own batch, or null when the note is not a lead. Nothing is texted. */
+export function doorLeadStatement(db, { orderId, payload, driverId = null, ts = nowIso() }) {
+  const p = payload || {};
+  if (!orderId || String(p.kind || '').toUpperCase() !== 'REFERRAL_ASK' || String(p.answer || '').toUpperCase() !== 'YES') return null;
+  const name = String(p.who || '').trim().slice(0, 80);
+  const phone = String(p.friend_phone || '').trim().slice(0, 40);
+  const key = phoneKey(phone);
+  if (!name || !key) return null;
+  return db.prepare(
+    `INSERT OR IGNORE INTO communication_events (id, order_id, type, channel, body_text, actor_type, actor_id, status, occurred_at, created_at, idempotency_key)
+     VALUES (?, ?, ?, 'NONE', ?, 'DRIVER', ?, ?, ?, ?, ?)`).bind(newId('lead'), orderId, REFERRAL_LEAD,
+    JSON.stringify({ name, phone, phone_key: key, via: 'DOOR', via_driver_id: driverId || null }), driverId, LEAD_OPEN, ts, ts,
+    'rl:' + orderId + ':' + key);
+}
+
 /* THE OPEN LEADS, each with who referred them and the first text drafted for whoever is looking. */
 export async function openLeads(db, { actor = null } = {}) {
   const { results = [] } = await db.prepare(
-    `SELECT c.id, c.order_id, c.body_text, c.status, c.actor_id, c.occurred_at, o.customer_name, o.title
+    `SELECT c.id, c.order_id, c.body_text, c.status, c.actor_id, c.occurred_at, o.customer_name, o.title,
+            (SELECT d.display_name FROM drivers d WHERE d.id = CASE WHEN json_valid(c.body_text) THEN json_extract(c.body_text, '$.via_driver_id') END) AS via_driver_name
        FROM communication_events c JOIN orders o ON o.id = c.order_id
       WHERE c.type = ? AND c.status = ? AND o.archived_at IS NULL
         AND COALESCE(o.data_mode, 'PRODUCTION') = 'PRODUCTION' AND o.practice_session_id IS NULL
@@ -161,7 +184,9 @@ export async function openLeads(db, { actor = null } = {}) {
   return results.map((r) => {
     const l = leadRow(r);
     const referrer = String(r.customer_name || '').trim();
+    const heard = String(r.via_driver_name || '').trim().replace(/^zz\s+/i, '').split(/\s+/)[0] || null;
     return { ...l, referred_by: referrer || null, referred_by_order_id: r.order_id,
+      heard_by: l.via === 'DOOR' ? heard : null,
       draft: leadText({ leadName: l.name, referrerName: referrer, actor }) };
   });
 }

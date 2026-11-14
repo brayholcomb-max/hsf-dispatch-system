@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.42.0';
+  var APP_BUILD = 'Driver build 4.43.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -5308,8 +5308,7 @@
           '<h1 class="rd-h1">Did ' + esc(first) + ' say yes to referring friends?</h1>',
           '<p class="rd-label">You asked something like</p>',
           '<div class="rd-say" data-say="referral">“' + esc(SOP.MESSAGES.referralAsk) + '”</div>',
-          field('Did they name anyone? (optional)', textInput('stop.' + s.id + '.flow.referralWho', s.flow.referralWho,
-            { placeholder: 'Names they mentioned' })),
+          rdReferralCaptureHtml(s),
           '<p class="rd-sub" data-referral-any="1">If yes, your thank-you text after you pull away carries our info to share.</p>',
           rdQuiet('I didn’t ask for a referral', 'rd-referral-asked', { id: s.id, v: 'off' })
         ]),
@@ -5326,8 +5325,7 @@
           /* THEY ALREADY REVIEWED (driver-flow-next-1, owner 2026-10-25): the owner's question, always asked. */
           '<div class="rd-say" data-say="referral">“' + esc(r.reviewOutcome === 'ALREADY REVIEWED' && SOP.MESSAGES.referralAskReviewed
             ? SOP.MESSAGES.referralAskReviewed : SOP.MESSAGES.referralAsk) + '”</div>',
-          field('Did they name anyone? (optional)', textInput('stop.' + s.id + '.flow.referralWho', s.flow.referralWho,
-            { placeholder: 'Names they mentioned' })),
+          rdReferralCaptureHtml(s),
           '<p class="rd-sub">' + (r.reviewOutcome === 'ALREADY REVIEWED'
             ? 'Either way, your thank-you text after you pull away gives them our info to share.'
             : 'If yes, you text them our contact information after you pull away.') + '</p>'
@@ -5337,7 +5335,9 @@
       };
     }
     var onFile = String(s.reviewOnFile || '').trim();
-    var already = s.reviewStatus === 'ALREADY' || !!onFile;
+    /* review-ref-1: HSF knows (the order, a mark, a matched review, or their name on a Google review), unless the
+       customer told the driver they never left one. */
+    var already = rdKnownReviewed(s);
     var ask = s.flow.present === false ? SOP.MESSAGES.reviewRequestVideo : SOP.MESSAGES.reviewRequest;
     /* AFTER "I ASKED", WHAT HAPPENED (driver-parity-1, the old rule): a customer who wants the link texted gets it
        in the thank-you text on the last page; skipping this question used to drop that link. */
@@ -5380,17 +5380,27 @@
           rdMain('Next', 'step-next', { id: s.id }, !why, 'Type why you didn’t ask.'))
       };
     }
+    /* THEY ALREADY LEFT US A REVIEW: A REFERRAL INSTEAD (review-ref-1, owner Bray 2026-11-13: "just ask for a referral
+       instead of a review ... they say yes, but don't realize they already left one"). One screen: thank them for the
+       review and ask for a referral, in the owner's words, with who they named. Yes or No records both answers (the
+       review as ALREADY REVIEWED / ON_FILE, the referral the usual REFERRAL_ASK note) and moves on. Google allows one
+       review per person, so asking again only confuses them. */
     if (already) {
       var who = onFile ? (firstNameOf(onFile) || onFile) : first;
       return {
         html: rdPage('', [
           stepLabelHtml(s),
-          '<h1 class="rd-h1">Thank ' + esc(who) + ' for the review</h1>',
-          '<div class="rd-say">' + esc(who) + ' already left HSF a review. Say thank you. Do not ask again.</div>',
-          '<p class="rd-sub">Someone else here who has not reviewed? Ask them, the same way as anyone.</p>'
+          '<h1 class="rd-h1">Ask ' + esc(who) + ' for a referral</h1>',
+          '<p class="rd-label" data-prior-review="' + esc((s.priorReview && s.priorReview.source) || (onFile ? 'ON_FILE' : 'ORDER')) + '">' +
+            esc(SOP.MESSAGES.priorReviewLead) + '</p>',
+          '<div class="rd-say" data-say="referral-reviewed">“' + esc(SOP.MESSAGES.referralAskKnownReviewed) + '”</div>',
+          rdReferralCaptureHtml(s),
+          '<p class="rd-sub">Do not ask for another review. Your thank-you text after you pull away gives them our info to share.</p>',
+          /* The way out of a wrong match: the ordinary review ask comes back, and HSF is told. */
+          rdQuiet('They say they never left a review', 'rd-prior-review-wrong', { id: s.id })
         ]),
-        actionbar: rdStepBar(rdTextBtn('I asked someone else', 'rd-review', { id: s.id, v: 'asked' }),
-          rdMain('I thanked them', 'rd-review', { id: s.id, v: 'already' }))
+        actionbar: rdStepBar(rdTextBtn('No one', 'rd-reviewed-referral', { id: s.id, v: 'no' }),
+          rdMain('They named someone', 'rd-reviewed-referral', { id: s.id, v: 'yes' }))
       };
     }
     return {
@@ -5444,6 +5454,25 @@
   function rdReferralAskedNow(s) {
     var f = s.flow;
     return !!f.referralAsked && !f.referralAnswer && f.present !== false && !laterTripFollows(s);
+  }
+  /* WHO THEY NAMED (review-ref-1): the friend's name, and the number when they give it. A name with a 10-digit number
+     becomes a referral lead on Lyle's list, tied to this customer and to the driver who asked (referral-followup.mjs). */
+  function rdReferralCaptureHtml(s) {
+    return field('Did they name anyone? (optional)', textInput('stop.' + s.id + '.flow.referralWho', s.flow.referralWho,
+        { placeholder: 'Names they mentioned' })) +
+      field('Their phone number (optional)', textInput('stop.' + s.id + '.flow.referralPhone', s.flow.referralPhone,
+        { placeholder: 'If they gave one', inputmode: 'tel', type: 'tel' }));
+  }
+  function rdReferralPhone(s) {
+    var d = String((s && s.flow && s.flow.referralPhone) || '').replace(/\D/g, '');
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    return d.length === 10 ? d : null;
+  }
+  /* HSF ALREADY KNOWS THEY REVIEWED (review-ref-1): the order says ALREADY, a reviewer is on file, or the server sent
+     prior_review (a HIGH answer only). The customer saying they never did wins, for this stop. */
+  function rdKnownReviewed(s) {
+    if (!s || (s.flow && s.flow.priorReviewWrong)) return false;
+    return s.reviewStatus === 'ALREADY' || !!String(s.reviewOnFile || '').trim() || !!s.priorReview;
   }
   function rdReferralOfferable(s) {
     var f = s.flow;
@@ -8095,8 +8124,7 @@
      on file)? Owner round 2, 2026-10-22: only then is there a referral ask and a referral text. */
   function rdCustomerReviewed(s) {
     var r = s.result || {};
-    return r.reviewDetail === 'SCANNED' || r.reviewOutcome === 'ALREADY REVIEWED' ||
-      s.reviewStatus === 'ALREADY' || !!String(s.reviewOnFile || '').trim();
+    return r.reviewDetail === 'SCANNED' || r.reviewOutcome === 'ALREADY REVIEWED' || rdKnownReviewed(s);
   }
 
   function stepSequence(s) {
@@ -13761,10 +13789,36 @@
         f.referralAnsweredAt = Date.now();
         var who = String(f.referralWho || '').trim();
         sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: answer === 'NO' ? 'NO' : 'YES', sent: answer === 'SENT',
-          asked: f.present !== false, who: who || null, at: new Date(f.referralAnsweredAt).toISOString() },
+          asked: f.present !== false, who: who || null, friend_phone: answer !== 'NO' && who ? rdReferralPhone(s) : null,
+          prior_review: rdKnownReviewed(s) ? 'ON_FILE' : null, at: new Date(f.referralAnsweredAt).toISOString() },
           { eventId: milestoneEventId(s, answer === 'SENT' ? 'REFERRAL_SENT' : 'REFERRAL') });
         /* referral-any-1: a referral answered before the review stays on the review step for the review answer. */
         if (atDoor && f.step === 'review' && stepGate(s).ok) rdAdvance(s);
+      });
+    },
+    /* THEY ALREADY REVIEWED, A REFERRAL INSTEAD (review-ref-1): one tap answers both. The review is recorded as ALREADY
+       REVIEWED with detail ON_FILE (HSF knew; the customer was thanked, not asked), then the referral answer goes the
+       usual way (rd-referral: the REFERRAL_ASK note, and on to the next page). */
+    'rd-reviewed-referral': function (d) {
+      var s = getStop(d.id);
+      if (!s || !rdKnownReviewed(s)) return;
+      s.result.reviewOutcome = 'ALREADY REVIEWED';
+      s.result.reviewDetail = 'ON_FILE';
+      s.result.reviewAgreed = false;
+      saveShift();
+      Actions['rd-referral']({ id: s.id, v: d.v === 'yes' ? 'yes' : 'no' });
+    },
+    /* "They say they never left a review" (review-ref-1): the match was wrong for this customer. The ordinary review ask
+       comes back for this stop, and HSF is told (a NOTE the office can see), so the name match can be corrected. */
+    'rd-prior-review-wrong': function (d) {
+      withStop(d.id, function (s) {
+        if (s.flow.priorReviewWrong) return;
+        s.flow.priorReviewWrong = true;
+        if (s.result.reviewDetail === 'ON_FILE') { s.result.reviewOutcome = ''; s.result.reviewDetail = ''; }
+        sharedMirror('NOTE', s, { kind: 'PRIOR_REVIEW_DENIED', source: (s.priorReview && s.priorReview.source) || null,
+          basis: (s.priorReview && s.priorReview.basis) || (s.reviewStatus === 'ALREADY' ? 'ORDER' : null),
+          review_date: (s.priorReview && s.priorReview.reviewDate) || null, at: new Date().toISOString() },
+          { eventId: milestoneEventId(s, 'PRIOR_REVIEW_DENIED') });
       });
     },
     /* "I asked for a referral" (referral-any-1): on opens what they said; "I didn't ask for a referral" takes it back. */
@@ -13788,7 +13842,7 @@
           f.referralAnsweredAt = Date.now();
           var who = String(f.referralWho || '').trim();
           sharedMirror('NOTE', s, { kind: 'REFERRAL_ASK', answer: 'YES', sent: false, asked: true, who: who || null,
-            via: 'THANK_YOU_PAGE', at: new Date(f.referralAnsweredAt).toISOString() },
+            friend_phone: who ? rdReferralPhone(s) : null, via: 'THANK_YOU_PAGE', at: new Date(f.referralAnsweredAt).toISOString() },
             { eventId: milestoneEventId(s, 'REFERRAL') });
         }
         f.referralInclude = !wasOn;

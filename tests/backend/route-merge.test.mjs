@@ -220,9 +220,9 @@ console.log('\n== 6. driver-shared.mjs: Practice never syncs; plans are worked o
 console.log('\n== 7. labels ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('Driver 4.42.0', /var APP_BUILD = 'Driver build 4\.42\.0'/.test(app));
-  ok('hsf-driver-v119', /self\.HSF_CACHE = 'hsf-driver-v119'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
-  ok('worker marker 4.42.0 / v119', /Driver build 4\.42\.0 \/ hsf-driver-v119/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.43.0', /var APP_BUILD = 'Driver build 4\.43\.0'/.test(app));
+  ok('hsf-driver-v120', /self\.HSF_CACHE = 'hsf-driver-v120'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('worker marker 4.43.0 / v120', /Driver build 4\.43\.0 \/ hsf-driver-v120/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures + '   NOT RUN 0');
