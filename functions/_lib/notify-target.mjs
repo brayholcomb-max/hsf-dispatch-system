@@ -160,6 +160,10 @@ export const WORDS = {
   DRIVER_LOCATION_OFF: (ev, f) => ({
     title: f.driverFirst + ' ' + (LOCATION_PUSH[ev.level] || 'is not sharing location properly'),
     body: 'HSF may not see his truck ' + dayWords(ev.delivery_date, f.today) + '. Tap to see what to tell him.' }),
+  /* live-track-1: during his route, HSF cannot see the truck. Opens his red card on TODAY, whose first action is TEXT him. */
+  DRIVER_LOCATION_DENIED: (ev, f) => ({
+    title: f.driverFirst + ' ' + (LOCATION_PUSH[ev.level] || 'has location off'),
+    body: 'His route is going and HSF cannot see his truck. Tap to text him.' }),
   /* release-c gear: from 7 PM the night before (gear-check.mjs). Opens his card on TODAY, whose one action is TEXT him. */
   DRIVER_GEAR_NOT_CONFIRMED: (ev, f) => ({
     /* A lock screen holds 48 characters of title: the three are named in the body. */
@@ -426,6 +430,8 @@ function rawTarget(ev, f) {
       return dayOr('outreach', { driver_id: f.driver_id });
     case 'ROUTE_NOT_STARTED':
     case 'DRIVER_LOCATION_NOT_ALWAYS':
+      /* live-track-1: location off / no position on his route opens his red card on TODAY, whose first action is TEXT him. */
+      if (ev.push_category === 'DRIVER_LOCATION_DENIED') return { screen: 'today', ...base };
       /* His card on NOW, for that day: what is wrong, what to tell him, and CALL. */
       return f.driver_id && date
         ? { screen: 'now', date, driver_id: f.driver_id, ...base }

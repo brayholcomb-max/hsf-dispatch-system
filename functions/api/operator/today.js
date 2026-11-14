@@ -845,10 +845,13 @@ export const onRequestGet = handler(async (context) => {
      not know, raises nothing here. The route in progress is HARD; tomorrow's is a warning the night before,
      while there is time to fix it. One action: call him. The words to tell him are on the card. */
   for (const p of (await locationP.catch(() => [])) || []) {
-    add(p.is_today ? 'HARD' : 'WARN', 'DRIVER_LOCATION_NOT_ALWAYS', p.headline, p.detail,
+    add(p.severe ? 'CRITICAL' : (p.is_today ? 'HARD' : 'WARN'), 'DRIVER_LOCATION_NOT_ALWAYS', p.headline, p.detail,
       { driver_id: p.driver_id, route_id: p.route_id, route_date: p.route_date, for_date: p.route_date,
         driver_phone: p.driver_phone, location_problem: p.problem, location_problems: p.problems,
-        location_phone: p.phone, recommended_action: p.tell });
+        location_phone: p.phone, recommended_action: p.tell,
+        /* live-track-1: his route is going and HSF cannot see the truck. Red, first, and one tap to TEXT him the owner's
+           words (HSF sends nothing; the card clears by itself when a position arrives or the phone says Always). */
+        location_severe: !!p.severe, driver_first: p.driver_first || null, driver_text: p.driver_text || null });
   }
 
   /* WHEELBARROW AND STRAP NOT CONFIRMED (release-c gear, owner 2026-10-17: Bowman reached the barn with no

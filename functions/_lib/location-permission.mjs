@@ -142,14 +142,21 @@ export const PROBLEMS = {
   SHARING_OFF: { rank: 0, push: 'turned off location sharing' },
   LOCATION_OFF: { rank: 1, push: 'has location off' },
   LOCATION_BLOCKED: { rank: 1, push: 'has location blocked' },
+  /* live-track-1 (owner 2026-11-13, "I need to know immediately"): he tapped GO and no position has come in since. */
+  NO_FIX: { rank: 1, push: 'started his route and HSF has no location' },
   NOT_ANSWERED: { rank: 2, push: 'has not allowed location' },
   NOT_ALWAYS: { rank: 3, push: 'has location on While Using, not Always' },
   APPROXIMATE: { rank: 4, push: 'has Precise Location off' }
 };
 
-function wordsFor(problem, { first, web, at, accuracy_m }) {
+function wordsFor(problem, { first, web, at, accuracy_m, goAt = null, noFixMin = null }) {
   const path = web ? WEB_PATH : NATIVE_PATH;
   switch (problem) {
+    case 'NO_FIX':
+      return { headline: first + ' started his route and HSF has no location from his phone',
+        detail: 'He tapped GO' + (goAt ? ' at ' + goAt : '') + (noFixMin ? ' (' + noFixMin + ' min ago)' : '') +
+          ' and not one position has arrived since. Location may be off, or he is not in the HSF Driver app.',
+        tell: 'Text ' + first + ' (button below) or call him: ' + NATIVE_PATH + '.' };
     case 'SHARING_OFF':
       return { headline: first + ' turned off location sharing',
         detail: 'He turned it off in the HSF app' + (at ? ' at ' + at : '') + ' with his route still going. ' +
@@ -194,8 +201,22 @@ function wordsFor(problem, { first, web, at, accuracy_m }) {
  *   samples    today's newest fixes on this route, oldest first (precision when the phone did not say)
  *   session    his newest tracking session for this route (sharing turned off by him)
  *   departed   he has left the barn on it (a phone that has not been asked yet is not a problem before) */
+/* GO WITH NO POSITION (live-track-1). After this long with not one fix since GO, HSF says so out loud, whatever the
+   phone last reported: a phone that denied and never told HSF looks exactly like this. */
+export const NO_FIX_MINUTES = 5;
+/* THE ONES THAT CANNOT WAIT (live-track-1): during his route today, HSF cannot see the truck at all. These buzz as their
+   own push kind (DRIVER_LOCATION_DENIED), so a phone already buzzed for "not on Always" still buzzes when it gets worse,
+   and the TODAY card is red with one-tap TEXT HIM. */
+export const SEVERE_PROBLEMS = ['SHARING_OFF', 'LOCATION_OFF', 'LOCATION_BLOCKED', 'NO_FIX'];
+/* The text the owner wrote for it (2026-11-13). Drivers only; Harry is the AI assistant's name on driver texts. */
+export function locationOffText(firstName) {
+  const f = String(firstName || '').trim();
+  return 'Hey ' + (f || 'there') + ', this is Harry, Bray\u2019s AI assistant. Your location is off in the HSF app. ' +
+    'Please open Settings > HSF Driver > Location > Always.';
+}
+
 export function judgeLocation({ driverName = '', report = null, samples = [], session = null, departed = false,
-                                dayClosed = false } = {}) {
+                                dayClosed = false, goAt = null, lastFixAt = null, now = null } = {}) {
   if (dayClosed) return null;
   const first = firstOf(driverName);
   const st = report ? normalizeReport(report.state || report) : null;
@@ -217,6 +238,17 @@ export function judgeLocation({ driverName = '', report = null, samples = [], se
       found.push('NOT_ALWAYS');
     }
   }
+  /* GO, AND NOTHING SINCE (live-track-1). Only when the caller knows when GO was (TODAY's own check does). A fix up to
+     two minutes before GO counts: the phone often has one from the barn as it opens the session. */
+  let noFixMin = null;
+  const goMs = Date.parse(goAt || ''), nowMs = now === null ? NaN : Number(now);
+  if (departed && Number.isFinite(goMs) && Number.isFinite(nowMs) && nowMs - goMs >= NO_FIX_MINUTES * 60000) {
+    const lastMs = Date.parse(lastFixAt || '');
+    if (!Number.isFinite(lastMs) || lastMs < goMs - 120000) {
+      found.push('NO_FIX');
+      noFixMin = Math.round((nowMs - goMs) / 60000);
+    }
+  }
   /* The phone's own word on precision wins; otherwise the fixes it sent today. */
   const fromFixes = precisionFromSamples(samples);
   const precision = st && st.precision !== 'UNKNOWN' ? st.precision : fromFixes.precision;
@@ -227,7 +259,8 @@ export function judgeLocation({ driverName = '', report = null, samples = [], se
   found.sort((a, b) => PROBLEMS[a].rank - PROBLEMS[b].rank);
   const problem = found[0];
   const at = session && session.ended_at ? businessClock(session.ended_at) : null;
-  const w = wordsFor(problem, { first, web, at, accuracy_m: fromFixes.accuracy_m });
+  const w = wordsFor(problem, { first, web, at, accuracy_m: fromFixes.accuracy_m,
+    goAt: Number.isFinite(goMs) ? businessClock(goMs) : null, noFixMin });
   const also = found.slice(1).map((k) => PROBLEMS[k].push);
   return {
     problem, problems: found,
@@ -271,6 +304,7 @@ export async function locationProblems(db, { days = null, now = Date.now() } = {
   const routes = await q(
     `SELECT r.id AS route_id, r.route_date, r.driver_id, d.display_name AS driver_name, d.phone AS driver_phone,
             EXISTS (SELECT 1 FROM route_departures dep WHERE dep.route_id = r.id AND dep.departed_at IS NOT NULL) AS departed,
+            (SELECT MIN(dep.departed_at) FROM route_departures dep WHERE dep.route_id = r.id) AS departed_at,
             EXISTS (SELECT 1 FROM route_day_close c WHERE c.route_id = r.id) AS closed
        FROM routes r JOIN drivers d ON d.id = r.driver_id
       WHERE r.route_date IN (${marks}) AND r.status = 'APPROVED' AND r.practice_session_id IS NULL
@@ -292,11 +326,21 @@ export async function locationProblems(db, { days = null, now = Date.now() } = {
         WHERE driver_id = ? AND delivery_date = ? AND quality = 'GOOD'
         ORDER BY recorded_at DESC LIMIT 3`, r.driver_id, r.route_date)).reverse() : [];
     const report = reportFor(reports.get(r.driver_id) || [], session);
+    /* GO: the departure, else the moment sharing opened (the load left the barn). Only today's route is asked. */
+    const departed = !!Number(r.departed) || !!session;
+    const goAt = isToday ? (r.departed_at || (session && session.started_at) || null) : null;
+    const lastFix = goAt ? (await q(
+      `SELECT MAX(recorded_at) AS at FROM driver_locations WHERE driver_id = ? AND delivery_date = ? AND quality = 'GOOD'`,
+      r.driver_id, r.route_date))[0] : null;
     const verdict = judgeLocation({ driverName: r.driver_name, report, samples, session,
-      departed: !!Number(r.departed) || !!session, dayClosed: false });
+      departed, dayClosed: false, goAt, lastFixAt: lastFix ? lastFix.at : null, now });
     if (!verdict) continue;
+    /* SEVERE: his route is going today and HSF cannot see the truck at all (live-track-1). */
+    const severe = isToday && departed && SEVERE_PROBLEMS.indexOf(verdict.problem) !== -1;
+    const first = firstOf(r.driver_name);
     out.push({ route_id: r.route_id, route_date: r.route_date, driver_id: r.driver_id,
-      driver_name: r.driver_name, driver_phone: r.driver_phone || null, is_today: isToday, ...verdict });
+      driver_name: r.driver_name, driver_phone: r.driver_phone || null, is_today: isToday, ...verdict,
+      severe, driver_first: first, go_at: goAt, driver_text: severe ? locationOffText(first) : null });
   }
   return out;
 }

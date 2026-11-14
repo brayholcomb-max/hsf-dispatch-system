@@ -99,6 +99,12 @@ export const NOTIFY_KINDS = [
      per day (notification_sends keys it on the route), cleared by itself when the phone is back on Always. */
   { category: 'DRIVER_LOCATION_OFF', owner: 'OPERATOR', urgent: false, default_to: 'BOTH',
     label: 'A driver\u2019s phone is not sharing location properly (not on Always, location off, or sharing turned off)' },
+  /* live-track-1 (owner 2026-11-13: "I need to know immediately if any of these guys don't allow location permission,
+     that's really, really important, ASAP"). During his route today HSF cannot see the truck at all: location off or
+     blocked, sharing turned off, or GO with no position for 5 minutes. Urgent: it buzzes even in quiet hours. Once per
+     route (notification_sends), apart from the milder kind above, so getting worse always buzzes. */
+  { category: 'DRIVER_LOCATION_DENIED', owner: 'OPERATOR', urgent: true, default_to: 'BOTH',
+    label: 'A driver on his route has location OFF, or tapped GO and HSF has no position from his phone' },
   /* release-c gear (owner 2026-10-17, after Bowman reached the barn with no wheelbarrow): from 7 PM the evening
      before, Lyle and Bray both hear about a driver on tomorrow's route who has not confirmed his wheelbarrow and
      strap. Once per driver per day (notification_sends keys it on the route), cleared by itself when his phone

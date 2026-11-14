@@ -347,13 +347,17 @@ async function deriveDesired(db, { today, now }) {
      (notification_sends), to Lyle and Bray (notify-rules.mjs). When the phone reports Always and precise
      again the state is no longer derived and the row resolves by itself. */
   for (const p of locProblems) {
-    put({ source: 'ROUTE_LOCATION', event_type: 'DRIVER_LOCATION_NOT_ALWAYS', severity: 'ACTION_REQUIRED',
+    /* SEVERE (live-track-1, owner 2026-11-13 "I need to know immediately"): his route is going and HSF cannot see the
+       truck at all (location off or blocked, sharing turned off, or GO with no position for 5 min). It is its own push
+       kind, so a route already buzzed for "not on Always" buzzes again when it gets this bad; urgent, so quiet hours
+       never hold it. The level is the problem, so a change of problem is a new row. */
+    put({ source: 'ROUTE_LOCATION', event_type: 'DRIVER_LOCATION_NOT_ALWAYS', severity: p.severe ? 'URGENT' : 'ACTION_REQUIRED',
       action_required: 1, subject_type: 'route', subject_id: p.route_id, delivery_date: p.route_date,
       owner: ownerFor('DRIVER_LOCATION_NOT_ALWAYS'), open_screen: 'now', level: p.problem,
       summary: p.headline + ' (' + shortDay(p.route_date) + ')', state_key: 'LOCPERM:' + p.route_id,
       /* NEWS WHEN HSF FIRST SEES IT MATTER (no occurred_at: the moment of this sync). A phone that has said
          While Using since last month becomes news the day he is put on a route, not never. */
-      push_category: 'DRIVER_LOCATION_OFF' });
+      push_category: p.severe ? 'DRIVER_LOCATION_DENIED' : 'DRIVER_LOCATION_OFF' });
   }
   /* WHEELBARROW AND STRAP NOT CONFIRMED (release-c gear, owner 2026-10-17). One state per route, so one per driver
      per day; the push goes once per route (notification_sends) to Lyle and Bray (notify-rules.mjs). When his

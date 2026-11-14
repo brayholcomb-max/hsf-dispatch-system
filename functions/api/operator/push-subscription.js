@@ -33,6 +33,8 @@ const CATEGORIES = [
   'LONG_DISTANCE_QUOTE_NEEDED', 'LONG_DISTANCE_NO_ANSWER', 'LONG_DISTANCE_UNMEASURED',
   /* release-c location */
   'DRIVER_LOCATION_OFF',
+  /* live-track-1: location off / no position during his route (urgent) */
+  'DRIVER_LOCATION_DENIED',
   /* release-c gear */
   'DRIVER_GEAR_NOT_CONFIRMED',
   /* new-order-push-1: the one alert Lyle's phone gets */

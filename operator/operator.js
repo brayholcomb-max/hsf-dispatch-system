@@ -7870,6 +7870,17 @@
         ? '<p class="sub exc-phone">Their number: <strong>' + esc(nx.driver_phone) + '</strong></p>' : '') +
         deadRow(d1 ? deadBtn('OPEN THE DAY', 'go-routes', { date: d1 }) : '');
     }
+    if (t === 'DRIVER_LOCATION_NOT_ALWAYS' && nx.location_severe && nx.driver_text) {
+      /* live-track-1 (owner 2026-11-13): his route is going and HSF cannot see the truck. Red card; first, TEXT him the
+         owner's words (his number, then the prepared text; HSF sends nothing), then CALL. No number: the text is copied. */
+      var locFirst = String(nx.driver_first || locFirstUpper(nx.title)).toUpperCase();
+      return deadRow((nx.driver_phone
+          ? deadBtn('TEXT ' + esc(locFirst), 'loc-text', { route: nx.route_id }) +
+            deadBtn('CALL ' + esc(locFirst), 'call-driver', { phone: nx.driver_phone })
+          : deadBtn('COPY THE TEXT', 'loc-text', { route: nx.route_id }))) +
+        '<p class="sub exc-why" data-loc-text="1">\u201c' + esc(nx.driver_text) + '\u201d</p>' +
+        locPhoneDetailsHtml(nx.location_phone);
+    }
     if (t === 'DRIVER_LOCATION_NOT_ALWAYS') {
       /* release-c location: ONE action, a call to him; the words to tell him are the card's last line, and
          what his phone actually reported is one tap further. No phone on file: his card on NOW. */
@@ -14746,7 +14757,7 @@
     'ophoto-view': 1,
     /* Reading what this phone is doing with its own screen needs no network, and
        neither does copying a message that is already on the screen. */
-    'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'route-change-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
+    'copy-display': 1, 'distance-copy': 1, 'gear-text': 1, 'loc-text': 1, 'route-change-text': 1, 'nopkg-copy': 1, 'nopkg-sms': 1, 'nopkg-outside': 1, 'nopkg-follow': 1, 'fee-copy': 1, 'day-packet': 1, 'dp-copy': 1, 'fee-sms': 1, 'fee-chip': 1, 'fee-orders': 1, 'fee-econ-window': 1, ack: 1, 'pair-driver': 1, 'lock-now': 1,
     /* SAT-CREW: opening the crew control is only looking. */
     'crew-toggle': 1,
     /* customer-messaging-1: opening a row, copying its words, or going to its day is only looking. */
@@ -14968,6 +14979,17 @@
       if (!gx || !gx.gear_text) { toast('That text is not ready. Pull to refresh.'); return; }
       if (!phoneWords(gx.driver_phone)) { copyText(gx.gear_text, 'No usable number for him. Copied instead.'); return; }
       textInGoogleVoice(gx.gear_text, gx.driver_phone, gx.driver_first || null);
+      return;
+    }
+    /* live-track-1: text a driver whose location is off on his route, in the owner's words. Nothing is recorded: the card
+       clears when a position arrives or his phone reports location on. */
+    if (act === 'loc-text') {
+      var lr = t.getAttribute('data-route');
+      var lx = ((state.todayData && state.todayData.needs_you) || []).filter(function (n) {
+        return n.type === 'DRIVER_LOCATION_NOT_ALWAYS' && n.route_id === lr && n.driver_text; })[0];
+      if (!lx) { toast('That text is not ready. Pull to refresh.'); return; }
+      if (!phoneWords(lx.driver_phone)) { copyText(lx.driver_text, 'No usable number for him. Copied instead.'); return; }
+      textInGoogleVoice(lx.driver_text, lx.driver_phone, lx.driver_first || null);
       return;
     }
     /* route-change-notice-1: text a driver whose route changed. Nothing is recorded: the card clears when his phone
