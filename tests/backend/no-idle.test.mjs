@@ -400,7 +400,7 @@ console.log('\n== 6. a pin the planner cannot keep says why ==');
 console.log('\n== 7. the release markers ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('Operator 5.0H.177.0', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(op));
+  ok('Operator 5.0H.178.0', /OPERATOR_BUILD = 'Operator 5\.0H\.178\.0'/.test(op));
   ok('Driver 4.41.0 / hsf-driver-v118', /var APP_BUILD = 'Driver build 4\.41\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
     /self\.HSF_CACHE = 'hsf-driver-v118'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
     /Driver build 4\.41\.0 \/ hsf-driver-v118/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));

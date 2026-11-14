@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.177.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.178.0';
 
   var state = {
     screen: 'today',
@@ -925,7 +925,7 @@
       }
     } else
     if (/^day:\d{4}-\d{2}-\d{2}$/.test(h)) { adoptRouteDate(h.slice(4)); state.screen = 'routes'; took = true; }
-    else if (['today', 'orders', 'money', 'activity', 'schedule', 'driverstats'].indexOf(h) !== -1) { state.screen = h; took = true; }
+    else if (['today', 'orders', 'money', 'activity', 'schedule', 'driverstats', 'trip'].indexOf(h) !== -1) { state.screen = h; took = true; }
     /* REORDER OPPORTUNITIES: the evening reminder opens the reorder rows of the customer-message
        queue (owner bug 2026-10-06), and #messages opens the whole queue. #reorders stays an ALIAS
        (customer-messaging-2): 5.0H.106.1 gave it its own screen, and every notification and link
@@ -1153,6 +1153,8 @@
     /* A tab is a top level: HSF, not a back button (component "App bar"). */
     if (s === 'now' || s === 'schedule' || s === 'orders' || s === 'money') return null;
     if (s === 'help') return 'help-back';
+    /* Trip charge goes back where it was opened from: TODAY or Help (trip-charge-1). */
+    if (s === 'trip') return state.tripFrom === 'help' ? 'help' : 'today';
     if ((s === 'routes' || s === 'saturday') && state.dayView === 'review') return 'day';
     if (s && String(s).indexOf('more:') === 0) return 'more';
     if (s === 'paid') return 'money';
@@ -1313,7 +1315,7 @@
        A tab bar with nothing lit reads as "you are lost". */
     /* Help lights the tab it was opened from: it is a page over that tab, not a place of its own (O9). */
     var litOf = function (sc) {
-      return (sc === 'routes' || sc === 'saturday' || sc === 'activity' || sc === 'messages')
+      return (sc === 'routes' || sc === 'saturday' || sc === 'activity' || sc === 'messages' || sc === 'trip')
         ? 'today' : ((sc === 'paid' || sc === 'driverstats') ? 'money'
           : (sc === 'owed' ? (state.owedFrom === 'money' ? 'money' : 'today') : sc));
     };
@@ -1345,6 +1347,7 @@
     if (state.screen === 'messages') return renderMessages();
     if (state.screen === 'owed') return renderOwed();
     if (state.screen === 'help') return renderHelp();
+    if (state.screen === 'trip') return renderTrip();
     if (state.screen && state.screen.indexOf('more:') === 0) {
       var out = renderMoreSub(state.screen.slice(5));
       measureChrome();
@@ -7157,6 +7160,7 @@
         row('help-texting', 'Texting with', app.name, ' id="helpTexting"') +
         row('help-quo', 'Quo', quoOn() ? 'Sends from ' + quoFrom() : 'Quo not connected yet', ' id="helpQuo"') +
         row('help-batch', 'Reorder texts a day', batch === null ? '' : String(batch), ' id="helpBatch"') +
+        row('help-trip', 'Trip charge', 'Check an address', ' id="helpTrip"') +
         row('help-add-order', 'Add an order by hand', '') +
         row('help-call', 'Call ' + callWho, '', ' id="helpCall"') +
         row('help-learn', 'How the app works', '') +
@@ -7227,6 +7231,7 @@
       return true;
     }
     if (act === 'help-add-order') { openNewOrderSheet(); return true; }
+    if (act === 'help-trip') { openTrip('help'); return true; }
     if (act === 'help-learn') { state.screen = 'more:learn'; render(); window.scrollTo(0, 0); return true; }
     if (act === 'help-driver-stats') { state.screen = 'driverstats'; render(); return true; }
     if (act === 'help-alerts') { el('alertsBtn').click(); return true; }
@@ -7257,6 +7262,111 @@
           });
         }
       });
+      return true;
+    }
+    return false;
+  }
+
+  /* TRIP CHARGE (trip-charge-1, owner Bray 2026-11-13: "the operator can enter an address and see what the trip charge is ...
+     when he's talking to somebody on the phone ... really easy for him to navigate"). One screen, one task: an address
+     box, CHECK, then the answer in plain words: the drive from the barn, Free delivery or Trip charge: $X, the four
+     packages with it included, and COPY TEXT (the fee text HSF already sends). A map that cannot answer says so and
+     shows no figure at all: never $0 for an address nobody measured. The server does the arithmetic
+     (/api/operator/trip-charge, the same road and fee rule as an order); this only draws it. */
+  function openTrip(from) {
+    if (overlayOpen()) closeSheet();
+    state.tripFrom = from === 'help' ? 'help' : 'today';
+    state.screen = 'trip';
+    render();
+    window.scrollTo(0, 0);
+    setTimeout(function () { var a = el('tripAddr'); if (a && !state.tripAnswer) a.focus(); }, 60);
+  }
+  function tripResultHtml(r) {
+    if (!r) return '';
+    var warn = (r.warnings || []).map(function (w) { return '<p class="trip-warn">' + esc(w) + '</p>'; }).join('');
+    if (!r.known) {
+      return '<section class="card trip-res trip-res--unknown" id="tripRes" data-state="' + esc(r.state) + '" role="status">' +
+        '<p class="trip-head">' + esc(r.headline) + '</p>' +
+        '<p class="trip-says">' + esc(r.says) + '</p>' + warn + '</section>';
+    }
+    var rows = (r.packages || []).map(function (p) {
+      return '<div class="lrow trip-pkg" data-pkg="' + esc(p.package) + '">' +
+        '<span class="lrow-l lrow-l--ink">' + esc(p.label) +
+          (p.fee_cents ? '<span class="trip-pkg-sub">' + esc(p.price_display) + ' + ' + esc(p.fee_display) + ' trip' +
+            (p.trips > 1 ? ' (' + p.trips + ' deliveries)' : '') + '</span>' : '') + '</span>' +
+        '<span class="lrow-v trip-pkg-total">' + esc(p.total_display || '') + '</span></div>';
+    }).join('');
+    return '<section class="card trip-res trip-res--' + (r.state === 'FREE' ? 'free' : 'charge') + '" id="tripRes" data-state="' + esc(r.state) + '" role="status">' +
+        '<p class="trip-head" id="tripHead">' + esc(r.headline) + '</p>' +
+        '<p class="trip-drive" id="tripDrive">Drive from the barn: ' + esc(r.drive_display || '') + '</p>' +
+        '<p class="trip-says">' + esc(r.says) + '</p>' +
+        (r.outside_area ? '<p class="trip-warn" id="tripOutside">' + esc(r.outside_words) + '</p>' : '') + warn +
+      '</section>' +
+      '<h2 class="lgroup">' + (r.state === 'FREE' ? 'Totals (delivery included)' : 'Totals with the trip charge') + '</h2>' +
+      '<div class="card lrows" id="tripTotals">' + rows + '</div>' +
+      (r.copy_text
+        ? '<h2 class="lgroup">Text for the customer</h2>' +
+          '<div class="card trip-textcard"><p class="trip-text" id="tripText">' + esc(r.copy_text) + '</p></div>' +
+          '<div class="pg-actions"><button type="button" class="btn-quiet2" id="tripCopy" data-act="trip-copy">Copy text</button></div>'
+        : '');
+  }
+  function renderTrip() {
+    var a = state.tripAddress || '';
+    el('main').innerHTML =
+      '<h1 class="pg-title">Trip charge</h1>' +
+      '<p class="pg-sub">Type the customer’s address.</p>' +
+      '<form class="card trip-form" id="tripForm" autocomplete="off" novalidate>' +
+        '<label class="field trip-field"><span>Address</span>' +
+          '<input id="tripAddr" type="text" inputmode="text" autocomplete="street-address" enterkeyhint="go" maxlength="200" ' +
+            'placeholder="Street, town, ZIP" value="' + esc(a) + '"></label>' +
+        '<button type="submit" class="btn-main" id="tripCheck">Check</button>' +
+        (state.tripAnswer ? '<button type="button" class="pg-quiet trip-clear" data-act="trip-clear">New address</button>' : '') +
+      '</form>' +
+      '<div id="tripResult" aria-live="polite">' + (state.tripBusy ? '<p class="empty">Checking the drive…</p>'
+        : (state.tripError ? '<p class="err" id="tripErr">' + esc(state.tripError) + '</p>' : tripResultHtml(state.tripAnswer))) + '</div>';
+    var f = el('tripForm');
+    if (f) f.addEventListener('submit', function (e) { e.preventDefault(); checkTrip(); });
+  }
+  function checkTrip() {
+    var input = el('tripAddr');
+    var addr = String((input && input.value) || '').replace(/\s+/g, ' ').trim();
+    state.tripAddress = addr;
+    if (!addr) { state.tripError = 'Type an address first.'; state.tripAnswer = null; renderTrip(); return; }
+    if (state.online === false) { state.tripError = 'No connection. The trip charge needs the map: try again when you have signal.'; renderTrip(); return; }
+    if (input) input.blur();
+    var seq = (state.tripSeq || 0) + 1;
+    state.tripSeq = seq; state.tripBusy = true; state.tripError = null; state.tripAnswer = null;
+    renderTrip();
+    api('/operator/trip-charge?address=' + encodeURIComponent(addr)).then(function (r) {
+      if (seq !== state.tripSeq) return;
+      state.tripBusy = false; state.tripAnswer = r;
+      if (state.screen === 'trip') renderTrip();
+    }).catch(function (e) {
+      if (seq !== state.tripSeq) return;
+      state.tripBusy = false;
+      state.tripError = e && e.status && e.status < 500 ? e.message
+        : 'Could not reach HSF, so the trip charge is not known. Do not tell them delivery is free: try again, or call back.';
+      if (state.screen === 'trip') renderTrip();
+    });
+  }
+  function tripAction(act) {
+    if (act === 'trip-open') { openTrip('today'); return true; }
+    if (act === 'trip-clear') {
+      state.tripAddress = ''; state.tripAnswer = null; state.tripError = null; state.tripSeq = (state.tripSeq || 0) + 1; state.tripBusy = false;
+      renderTrip();
+      var a = el('tripAddr'); if (a) a.focus();
+      return true;
+    }
+    if (act === 'trip-copy') {
+      var txt = state.tripAnswer && state.tripAnswer.copy_text;
+      if (!txt) return true;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).then(
+          function () { state.tripCopied = txt; toast('Copied. Paste it into the text.'); },
+          function () { toast('Could not copy. Press and hold the text to copy it.'); });
+      } else {
+        toast('Copying is not available here. Press and hold the text to copy it.');
+      }
       return true;
     }
     return false;
@@ -7299,6 +7409,12 @@
         /* ADD TO A DRIVER NOW (live-dispatch-1): on a day already out, the way to put a same-day order on a phone. */
         '<div id="liveAddBody"></div>' +
         '<div id="todayBlocks" class="paths"><p class="empty">Loading…</p></div>' +
+        /* TRIP CHARGE, ONE TAP (trip-charge-1, owner 2026-11-13): Lyle on the phone with somebody asking what the drive
+           costs. A tool, not a task: drawn the same every day, below the paths. */
+        '<button type="button" class="path path--row trip-today" id="todayTripBtn" data-act="trip-open">' +
+          '<span class="path-main"><span class="path-title">Trip charge</span>' +
+          '<span class="path-hint">Type an address, see the charge</span></span>' +
+          '<span class="path-go" aria-hidden="true">›</span></button>' +
         /* VIEW ALL (notify-deeplink-1): the other owner's cards, one tap, and back. */
         '<div id="viewAllBody"></div>' +
         '<div class="pg-foot"><button type="button" class="pg-quiet" id="todaySentLink" data-act="today-sent">Texts already sent</button></div>' +
@@ -14724,6 +14840,8 @@
     'wait-more': 1, 'wait-filter': 1, 'wait-follow': 1, 'wait-answer': 1, 'wait-copy': 1, 'wait-gv': 1, 'newday-open': 1, 'newday-copy': 1, 'newday-gv': 1,
     /* operator-redesign-1: opening a path, a page of Other things, the texting app, a sent text, Help and its sheets only
        looks. I SENT IT and SKIP (run-sent, run-skip) record something and keep the guard. */
+    /* trip-charge-1: opening Trip charge, copying its text or starting over only looks. */
+    'trip-open': 1, 'trip-copy': 1, 'trip-clear': 1, 'help-trip': 1,
     'path-open': 1, 'today-sent': 1, 'today-more': 1, 'more-prev': 1, 'more-next': 1, 'run-home': 1, 'run-edit': 1, 'run-text': 1,
     'run-handled': 1, 'run-skip-older': 1, 'sent-row': 1, 'dont-text': 1,
     /* reorder-easy-1: KEEP GOING and Customer messages' ONE AT A TIME only open the next page. */
@@ -14865,6 +14983,8 @@
     /* THE CUSTOMER CARD (follow-up-card-1). */
     if (act.indexOf('cc-') === 0 && ccAction(act, t)) return;
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
+    /* TRIP CHARGE (trip-charge-1). */
+    if (act.indexOf('trip-') === 0 && tripAction(act, t)) return;
     if (act.indexOf('rvf-') === 0 && reviewFeedAction(act, t)) return;
     if (act.indexOf('dstats-') === 0 && driverStatsAction(act, t)) return;
     if (act.indexOf('scard-') === 0 && scorecardAction(act, t)) return;

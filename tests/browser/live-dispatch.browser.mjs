@@ -226,7 +226,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.177.0', /OPERATOR_BUILD = 'Operator 5\.0H\.177\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.178.0', /OPERATOR_BUILD = 'Operator 5\.0H\.178\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY has the place for "Add to a driver now"', await waitFor(`!!document.getElementById('liveAddBody')`, 20000));
   /* The fixture day is not today, so the flow is opened for it the way TODAY's button opens it for today. */
   await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'live-add'); b.setAttribute('data-date', ${J(DAY)});
