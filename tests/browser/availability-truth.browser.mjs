@@ -133,9 +133,11 @@ try {
   await waitFor(`(function(){var h=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]');return !!h&&h.getAttribute('data-answer')==='YES';})()`, 15000);
 
   /* Limited hours: optional, behind a fold */
-  const fold = await js(`(function(){var d=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]');var det=d&&d.closest('details');return {has:!!det,open:det&&det.open,summary:det&&det.querySelector('summary').textContent.trim(),labels:[].slice.call(d.querySelectorAll('.fld span')).map(function(s){return s.textContent.trim();}),check:!!d.querySelector('input[type=checkbox]')};})()`);
+  const fold = await js(`(function(){var d=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]');var det=d&&d.closest('details');return {has:!!det,open:det&&det.open,summary:det&&det.querySelector('summary').textContent.trim(),labels:[].slice.call(d.querySelectorAll('.fld span')).map(function(s){return s.textContent.trim();}),checks:[].slice.call(d.querySelectorAll('input[type=checkbox]')).map(function(c){return (c.hasAttribute('data-barn-end')?'BARN_END':'OTHER')+(c.checked?':on':':off');})};})()`);
   ok('Limited hours is a fold, closed while there are no hours', fold.has && fold.open === false && /^Limited hours/.test(fold.summary), fold);
-  ok('  with "Available from" and "Must leave by" and no checkbox to explain', JSON.stringify(fold.labels) === JSON.stringify(['Available from', 'Must leave by']) && !fold.check, fold);
+  /* day-recovery-1 (owner 11/8) adds exactly one tick: "He has to be back at the barn by then", off by default (his end is
+     his last delivery). Nothing else to tick or explain. */
+  ok('  with "Available from" and "Must leave by" and only the back-at-the-barn tick, off', JSON.stringify(fold.labels) === JSON.stringify(['Available from', 'Must leave by']) && JSON.stringify(fold.checks) === JSON.stringify(['BARN_END:off']), fold);
   await js(`(function(){var d=document.querySelector('#opSheet [data-hours-for=${JSON.stringify(who)}]').closest('details');d.open=true;
     var f=document.querySelector('#opSheet [data-from-input=${JSON.stringify(who)}]');f.value='10:00';f.dispatchEvent(new Event('input',{bubbles:true}));
     var u=document.querySelector('#opSheet [data-until-input=${JSON.stringify(who)}]');u.value='14:00';u.dispatchEvent(new Event('input',{bubbles:true}));return 1;})()`);

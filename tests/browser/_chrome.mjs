@@ -185,6 +185,14 @@ export class Chrome {
     await c.send('Runtime.enable');
     /* Only so a renderer crash arrives as an event (Inspector.targetCrashed) for the diagnosis below. */
     await c.send('Inspector.enable').catch(() => {});
+    /* A SET-UP PHONE HAS ANSWERED THE LOCATION QUESTION (weekend-1 gate 11/14). live-track-1 asks a driver whose phone
+       has never answered (permission PROMPT) with one full screen on every open, which is right for a real phone and
+       covered every Driver screen in suites written before it, whose drivers had long since allowed it. So every test
+       browser starts with location allowed, the way a driver's phone is; HSF_TEST_LOCATION_PROMPT=1 keeps Chrome's
+       default (never asked) for a suite that tests the ask itself. */
+    if (process.env.HSF_TEST_LOCATION_PROMPT !== '1') {
+      await c.send('Browser.grantPermissions', { permissions: ['geolocation'] }).catch(() => {});
+    }
     /* A SLOW SERVER, ON PURPOSE (gate a17baa5e). HSF_TEST_LATENCY_MS adds that much latency to every request this browser
        makes, the way a loaded gate machine answers. Off unless set; a suite that passes with it set does not depend on
        how fast the server is. */

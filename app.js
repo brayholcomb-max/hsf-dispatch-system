@@ -2946,13 +2946,16 @@
     }
     return '';
   }
-  function locationLiveLineHtml() {
+  function locationLiveLineHtml(opts) {
     if (practiceState.active) return '';
     var st = null;
     try { st = window.HSF && HSF.shared && HSF.shared.locationState ? HSF.shared.locationState() : null; }
     catch (e) { st = null; }
     var guard = locationGuardHtml(st);
-    if (!st || !st.sharing) return guard;
+    /* A PAGE WITH NO ROOM FOR IT (weekend-1 gate 11/14): the arrival-time page before a time is in must show the map
+       button and the one-tap minutes without scrolling (driver-flow-next-1); the green line pushed the minutes under the
+       footer at 390 x 844. That page leaves out only the reassurance line. LOCATION OFF and the ask always show. */
+    if (!st || !st.sharing || (opts && opts.noLiveLine)) return guard;
     var iphoneWeb = locIphoneWeb(st);
     return guard + '<p class="loc-live small" data-loc-live="' + esc(st.provider || '') + '">' +
       '<span class="loc-live-dot" aria-hidden="true"></span>Sharing your location with HSF while you deliver' +
@@ -4307,6 +4310,7 @@
           '<span class="rd-check-row" data-told="' + esc(fmtTime12(told)) + '">' + esc(first) + ' will be told <b>' +
           esc(fmtTime12(told)) + '</b>.</span></div>' : ''
       ]),
+      noLiveLine: !told,
       actionbar: bar
     };
   }
@@ -8900,6 +8904,7 @@
         /* live-dispatch-1: the Junior goal, "Customer canceled or refused" and the one quiet skip, UNDER the page, so the
            page's own words and buttons stay where a driver expects them (the first screen is unchanged). */
         (s.status === 'PENDING' ? '<div class="rd-extras" data-rd-extras="1">' + rdGoalHtml(s) + rdSkipHtml(s) + rdDoorCancelHtml(s) + '</div>' : ''),
+      noLiveLine: !!body.noLiveLine,
       actionbar: body.actionbar || ''
     };
   };
@@ -11973,7 +11978,7 @@
     lastScreenKey = key;
 
     var main = el('main');
-    main.innerHTML = locationLiveLineHtml() + (view.html || '');
+    main.innerHTML = locationLiveLineHtml({ noLiveLine: !!view.noLiveLine }) + (view.html || '');
 
     var bar = el('actionbar');
     bar.classList.toggle('rd-bar', !!view.rd);

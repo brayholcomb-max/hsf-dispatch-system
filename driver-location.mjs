@@ -277,6 +277,7 @@ export function createLocationSharing({
   let permission = 'UNKNOWN';
   let errorCode = null;
   let lastReportKey = null;
+  let sendingReportKey = null;
   let watchingPermission = false;
 
   const store = {
@@ -358,10 +359,15 @@ export function createLocationSharing({
     const key = JSON.stringify(report);
     /* send:false is the readiness check, which carries the answer in its own request. */
     if (!send) { lastReportKey = key; watchWebPermission(); return report; }
-    if ((force || key !== lastReportKey) && typeof onPermissionReport === 'function') {
+    /* ONE REPORT PER CHANGE (weekend-1 gate 11/14): coming back to the app runs this from two visibility listeners at
+       once (live-track-1's locationAlive and release-c's back-from-Settings check); both read the same new answer
+       before either had HSF's reply, so HSF was told twice. The same answer already on its way is not sent again. */
+    if ((force || (key !== lastReportKey && key !== sendingReportKey)) && typeof onPermissionReport === 'function') {
+      sendingReportKey = key;
       /* Remembered as told only once HSF has it: no signal now means it is sent on the next look. */
       try { const res = await onPermissionReport(report); if (res && res.ok) lastReportKey = key; }
       catch { /* the route goes on */ }
+      finally { if (sendingReportKey === key) sendingReportKey = null; }
     }
     watchWebPermission();
     return report;

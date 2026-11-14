@@ -189,7 +189,9 @@ try {
     /* The number reaches the phone, which is the point. It must not reach a
        log, a screenshot caption or the repository. */
     const appJs = await fetch(API + '/app.js').then((r) => r.text());
-    const numbers = appJs.match(/\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}/g) || [];
+    /* A digit run glued to letters or digits is an id, not a phone number: live-track-1's App Store link ends
+       ".../id6820266248" (weekend-1 gate 11/14), and that is the app's id, not a customer's number. */
+    const numbers = appJs.match(/(?<![A-Za-z0-9])\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?![0-9])/g) || [];
     /* HSF's OWN number is in the app on purpose — it is the number on the
        CALL OPERATOR button, it is the business's published contact, and a
        driver in trouble needs it without a network. What must never be in the

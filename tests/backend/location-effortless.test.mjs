@@ -263,8 +263,8 @@ console.log('\n== the screens ==');
      /data-loc-ask-sheet=/.test(app) && /btn\('ALLOW LOCATION', 'loc-ask'/.test(app) && /btn\('Not now', 'loc-later'/.test(app));
   ok('an iPhone in the browser on route day before GO: one full screen, GET THE APP',
      /data-loc-getapp-sheet="1"/.test(app) && /GET THE APP/.test(app) && /'getapp-later'/.test(app));
-  ok('all of it above every screen, never in Practice', /main\.innerHTML = locationLiveLineHtml\(\) \+ \(view\.html \|\| ''\);/.test(app) &&
-     /function locationLiveLineHtml\(\) \{\n    if \(practiceState\.active\) return '';/.test(app));
+  ok('all of it above every screen, never in Practice', /main\.innerHTML = locationLiveLineHtml\(\{ noLiveLine: !!view\.noLiveLine \}\) \+ \(view\.html \|\| ''\);/.test(app) &&
+     /function locationLiveLineHtml\(opts\) \{\n    if \(practiceState\.active\) return '';/.test(app));
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('on opening and on every return: foreground check, start-if-GO-but-not-sharing, barn geofence',
      /location\.foreground\(/.test(shared) && /startIfLeftButNotSharing\(\)/.test(shared) && /checkBarnGeofence\(\)/.test(shared));

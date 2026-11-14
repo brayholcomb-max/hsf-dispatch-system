@@ -313,10 +313,14 @@ console.log('\n== the driver is told, every screen, while it shares ==');
 {
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('"Sharing your location with HSF while you deliver"', /Sharing your location with HSF while you deliver/.test(app));
-  ok('  drawn above every screen', /main\.innerHTML = locationLiveLineHtml\(\) \+ \(view\.html \|\| ''\);/.test(app));
-  const fn = (app.match(/function locationLiveLineHtml\(\) \{[\s\S]*?\n  \}/) || [''])[0];
+  ok('  drawn above every screen', /main\.innerHTML = locationLiveLineHtml\(\{ noLiveLine: !!view\.noLiveLine \}\) \+ \(view\.html \|\| ''\);/.test(app));
+  const fn = (app.match(/function locationLiveLineHtml\(opts\) \{[\s\S]*?\n  \}/) || [''])[0];
   ok('  never in Practice', /if \(practiceState\.active\) return '';/.test(fn));
-  ok('  only while sharing (the location guard aside)', /if \(!st \|\| !st\.sharing\) return guard;/.test(fn));
+  ok('  only while sharing (the location guard aside)', /if \(!st \|\| !st\.sharing \|\| \(opts && opts\.noLiveLine\)\) return guard;/.test(fn));
+  /* weekend-1 gate 11/14: the arrival-time page before a time is in leaves out only the green line (the map button and
+     the minutes must fit without scrolling); the guard (LOCATION OFF, the ask) is still drawn there. */
+  ok('  left out only on the arrival-time page before a time is in, and the guard still drawn', /noLiveLine: !told,/.test(app) &&
+     /noLiveLine: !!body\.noLiveLine,/.test(app) && (app.match(/noLiveLine/g) || []).length === 6);
   ok('  an iPhone in the browser is pointed at the HSF Driver app', /locIphoneWeb\(st\)/.test(fn) && /function locIphoneWeb[\s\S]{0,200}WEB_FOREGROUND[\s\S]{0,120}iPhone/.test(app) &&
      /apps\.apple\.com\/us\/app\/high-school-firewood-driver\/id6820266248/.test(app));
   ok('Driver 4.44.0 (live-track-1 was 4.42.0)', /var APP_BUILD = 'Driver build 4\.44\.0'/.test(app));

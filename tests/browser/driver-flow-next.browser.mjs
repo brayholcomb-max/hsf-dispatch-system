@@ -77,7 +77,9 @@ async function day(label, date, service, { reviewUnknown = [], reapprove = false
   const orders = [];
   for (let i = 0; i < 3; i++) {
     const o = await api('/api/operator/orders', { body: { source_type: 'MANUAL', source_key: 'flownext-' + label + stamp + i,
-      customer_name: FIRSTS[i] + ' Zzflow' + label.toLowerCase() + 'abc'[i] + tailWord, phone: '(555) 01' + (70 + i) + '-' + tail,
+      /* One household per scenario (weekend-1 gate 11/14): review-ref-1 knows a reviewer by phone, so A's "already
+         reviewed" at the door made B's stop on the same phone a known reviewer. The label's digit keeps them apart. */
+      customer_name: FIRSTS[i] + ' Zzflow' + label.toLowerCase() + 'abc'[i] + tailWord, phone: '(555) 0' + (1 + label.charCodeAt(0) % 8) + (70 + i) + '-' + tail,
       address: (40 + i) + ' Invented Flownext Rd ' + label + tail + ', Cumming', service, requested_date: date,
       ...(reviewUnknown.includes(i) ? { review_status: 'UNKNOWN' } : {}),
       source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
