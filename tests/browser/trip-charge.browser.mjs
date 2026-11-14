@@ -63,6 +63,8 @@ const text = (sel) => js(`((document.querySelector(${JSON.stringify(sel)})||{}).
 const vis = (sel) => `(function(){ var e=document.querySelector(${JSON.stringify(sel)}); if(!e) return false; var r=e.getBoundingClientRect(); return r.width>0&&r.height>0; })()`;
 const SIDEWAYS = `(function(){ var vw = document.documentElement.clientWidth; return document.documentElement.scrollWidth > vw + 1; })()`;
 const TOTALS = `[].map.call(document.querySelectorAll('#tripTotals .trip-pkg'), function (r) { return [r.getAttribute('data-pkg'), (r.querySelector('.trip-pkg-total')||{}).textContent]; })`;
+const ONE_LINE = `[].every.call(document.querySelectorAll('.trip-pkg-total'), function (e) { var r = e.getBoundingClientRect();
+  return r.width > 0 && r.height < parseFloat(getComputedStyle(e).fontSize) * 1.9; })`;
 const shots = [];
 
 /* THE ROAD, BY HAND: the phone's own request to /trip-charge gets the test road header (HSF_TEST_CONTROLS only), or
@@ -127,6 +129,7 @@ try {
   ok('COPY TEXT copies it, word for word', await waitFor(`window.__copied === ${JSON.stringify(far.copy_text)}`, 5000));
   ok('  and says so', await waitFor(`/Copied/.test((document.getElementById('toast')||document.body).textContent||'')`, 5000));
   ok('nothing sideways at 390', !(await js(SIDEWAYS)));
+  ok('  every total on one line (never "$1,34" / "9")', await js(ONE_LINE));
   shots.push(await chrome.screenshot('trip-charge-2-fee-390'));
   await js(`window.scrollTo(0, document.documentElement.scrollHeight)`); await wait(300);
   shots.push(await chrome.screenshot('trip-charge-2b-fee-totals-390'));
@@ -166,6 +169,7 @@ try {
     var a=h.getBoundingClientRect(), b=c.getBoundingClientRect(); return a.right <= b.right + 1 && a.left >= b.left - 1; })()`));
   ok('  every total is inside the screen', await js(`[].every.call(document.querySelectorAll('.trip-pkg-total'), function (e) {
     var r=e.getBoundingClientRect(); return r.right <= document.documentElement.clientWidth + 1 && r.width > 0; })`));
+  ok('  every total still on one line', await js(ONE_LINE));
   ok('  CHECK is at least 44 px tall', await js(`document.getElementById('tripCheck').getBoundingClientRect().height >= 44`));
   shots.push(await chrome.screenshot('trip-charge-5-large-text-320'));
   await js(`document.documentElement.style.fontSize = ''`);

@@ -7326,6 +7326,11 @@
         : (state.tripError ? '<p class="err" id="tripErr">' + esc(state.tripError) + '</p>' : tripResultHtml(state.tripAnswer))) + '</div>';
     var f = el('tripForm');
     if (f) f.addEventListener('submit', function (e) { e.preventDefault(); checkTrip(); });
+    /* The keyboard's Go / Enter checks too, the same one call (no second submit after it). */
+    var box = el('tripAddr');
+    if (box) box.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.keyCode === 13) { e.preventDefault(); checkTrip(); }
+    });
   }
   function checkTrip() {
     var input = el('tripAddr');

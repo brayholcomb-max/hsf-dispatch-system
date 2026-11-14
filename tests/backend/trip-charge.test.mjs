@@ -82,7 +82,7 @@ console.log('\n== 2. the totals: the 11/9 list on secondary wood, plus the charg
   eq('52 min: $20 on each one-trip package, $50 on the Senior', c.data.packages.map((p) => p.total_cents),
     [36500, 16500, 6900, 129900 + 5000]);
   eq('  the line pieces add up', c.data.packages.every((p) => p.price_cents + p.fee_cents === p.total_cents), true);
-  eq('  the says line', c.data.says, '52 minutes from the barn, 7 minutes past the free 45. A Senior is 3 deliveries, so its trip charge is higher.');
+  eq('  the says line', c.data.says, '7 minutes past the free 45. A Senior is 3 deliveries, so its trip charge is higher.');
   eq('minutesSaid: 80 = 1 hour 20 minutes, 60 = 1 hour', [minutesSaid(80), minutesSaid(60), minutesSaid(61)], ['1 hour 20 minutes', '1 hour', '1 hour 1 minute']);
 }
 

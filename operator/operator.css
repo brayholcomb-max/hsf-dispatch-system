@@ -4469,7 +4469,9 @@ a.btn-text { display: inline-flex; align-items: center; }
   font-size: 1.0625rem; font-weight: 600; color: var(--ds-ink); overflow-wrap: anywhere; }
 .trip-pkg .lrow-l { display: flex; flex-direction: column; gap: 0.125rem; }
 .trip-pkg-sub { color: var(--ds-muted); font-weight: 400; font-size: 1rem; }
-.trip-pkg-total { font-family: var(--ds-head); font-weight: 800; font-size: 1.5rem; color: var(--ds-ink); }
+.trip-pkg-total { flex: 0 0 auto; white-space: nowrap; overflow-wrap: normal; font-family: var(--ds-head); font-weight: 800;
+  font-size: 1.5rem; color: var(--ds-ink); }
+.trip-pkg .lrow-l { flex: 1 1 auto; }
 .trip-textcard { padding: 1rem 1.25rem; }
 .trip-text { margin: 0; font-size: 1.125rem; line-height: 1.45; color: var(--ds-ink); user-select: text; -webkit-user-select: text;
   overflow-wrap: anywhere; }

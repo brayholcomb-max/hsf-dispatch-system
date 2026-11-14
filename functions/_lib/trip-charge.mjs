@@ -139,10 +139,10 @@ export function tripChargeAnswer({ address, road, policy, std, woodType = null }
 
   const drive = driveWords(one.minutes);
   const said = minutesSaid(one.minutes);
+  /* The drive itself is its own line on the screen (drive_display); this says what it means. */
   const says = free
-    ? said + ' from the barn, inside the ' + policy.free_minutes + ' free minutes.'
-    : said + ' from the barn, ' + (one.minutes - policy.free_minutes) + ' minutes past the free ' +
-      policy.free_minutes + '.' +
+    ? 'Inside the ' + policy.free_minutes + ' free minutes.'
+    : (one.minutes - policy.free_minutes) + ' minutes past the free ' + policy.free_minutes + '.' +
       (packages.some((p) => p.trips > 1 && p.fee_cents !== one.fee_cents)
         ? ' A Senior is ' + packages.find((p) => p.package === 'SENIOR').trips +
           ' deliveries, so its trip charge is higher.' : '');
