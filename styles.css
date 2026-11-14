@@ -1302,3 +1302,8 @@ html:has(.paycode) { overflow: hidden; }
 .rd-office { border-left: 6px solid var(--ink); }
 .rd-office .rd-strong { margin-top: 0; }
 .rd-extras { margin-top: 18px; }
+
+/* live-track-1: "Sharing your location with HSF while you deliver", at the top of every screen while a route shares. */
+.loc-live { margin: 0 0 10px; color: var(--ok); display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.loc-live-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--ok); flex: none; }
+.loc-live a { color: inherit; text-decoration: underline; }

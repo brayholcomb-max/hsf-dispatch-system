@@ -220,7 +220,8 @@ export function createLocationSharing({
   let lastSentPoint = null;
   let lastFix = null;
   let target = null;             /* where the driver is heading, for the cadence */
-  let cadence = { mode: 'MOVING', every_seconds: 45, or_metres: 250 };
+  /* Until the server answers, the server's own driving cadence (location.mjs CADENCE.MOVING, live-track-1). */
+  let cadence = { mode: 'MOVING', every_seconds: 10, or_metres: 25 };
   let lastError = null;
   let permission = 'UNKNOWN';
   let errorCode = null;
@@ -324,10 +325,10 @@ export function createLocationSharing({
      minutes of nothing rather than forty minutes of radio. */
   function worthSending(fix) {
     const sinceMs = now() - lastSentAt;
-    if (sinceMs < 20000) return false;                       /* the hard floor */
-    if (sinceMs >= (cadence.every_seconds || 45) * 1000) return true;
+    if (sinceMs < 10000) return false;                       /* the hard floor (CADENCE.FLOOR_SECONDS) */
+    if (sinceMs >= (cadence.every_seconds || 10) * 1000) return true;
     const moved = metresBetween(lastSentPoint, fix);
-    return moved >= (cadence.or_metres || 250);
+    return moved >= (cadence.or_metres || 25);
   }
 
   function accept(fix) {
@@ -435,7 +436,8 @@ export function createLocationSharing({
           : String((err && err.message) || err);
         changed();
       },
-      { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 }
+      /* Highest accuracy, and never a cached fix older than 5 s (live-track-1: a fix every 10 s must be a new one). */
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 30000 }
     );
     /* The browser only fires watchPosition when the position CHANGES, and a
        truck stopped at a customer's house changes nothing for forty minutes. A

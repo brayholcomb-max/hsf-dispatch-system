@@ -26,10 +26,10 @@ import { basemapFor } from './route-map.js';
 import { homeBasePoint } from '../../_lib/home-base.mjs';
 import { committedPlan } from '../../_lib/committed-plan.mjs';
 import { dayPlanLines } from '../../_lib/day-cycle.mjs';
+import { REFRESH_SECONDS } from '../../_lib/live-track.mjs';
 
-/* How often the screen asks again while it is open. Matches the driving cadence (45 s) closely
-   enough that a moving truck visibly moves, and costs nothing when nobody is looking. */
-const REFRESH_SECONDS = 30;
+/* How often the screen asks again while it is open: live-track.mjs REFRESH_SECONDS (20 s since live-track-1, the
+   driving cadence), so a moving truck visibly moves, and it costs nothing when nobody is looking. */
 
 export const onRequestGet = handler(async (context) => {
   const { denied, db } = await requireOperator(context);
@@ -45,7 +45,7 @@ export const onRequestGet = handler(async (context) => {
     ? async ({ driverId, date: d, route, from, target }) => {
         const e = await liveEta(context.env, db, { driverId, date: d,
           routeId: route && route.id, routeVersion: route && route.version, from, target });
-        return e ? { arrives: etaClock(e.eta_iso), basis: e.basis } : null;
+        return e ? { arrives: etaClock(e.eta_iso), basis: e.basis, eta_iso: e.eta_iso } : null;
       }
     : null;
 

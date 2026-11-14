@@ -139,26 +139,51 @@ export function haversineMetres(lat1, lng1, lat2, lng2) {
    CADENCE — Life360-like usefulness without Life360's battery bill
    ---------------------------------------------------------------------------
    Harlan needs to know where a truck is, not to watch it move continuously. A
-   fix every forty-five seconds while driving puts the dot within about half a
-   mile of the truck at all times, which is the whole operational requirement,
-   and costs a fraction of a per-second stream on a teenager's phone.
+   fix every forty-five seconds while driving put the dot within about half a
+   mile of the truck at all times. live-track-1 (owner 2026-11-13, "full live
+   tracking ... how fast they're moving and everything") moved driving and
+   closing-in to every 20 s, the floor both the web page and the iPhone app
+   already enforce: about a fifth of a mile at 40 mph, speed readings three
+   times as often, and a stop's arrival known to within 20 s. Parked stays
+   rare, which is where a phone spends most of its day. The iPhone app (build 4)
+   takes the cadence from the server's answer, so this reaches it without a new
+   build.
+
+   BEST IN CLASS (owner 2026-11-13 night: "really, really accurate, like the
+   finest in the industry and even better"): driving, a fix every 10 s or every
+   25 m, whichever comes first, at the highest accuracy; parked or at a stop,
+   every 60 s. The web page applies 10 s. The iPhone app (build 4) applies the
+   same server cadence but keeps its own built-in 20 s floor (HSFLocationCore
+   floorSeconds) and iOS's 25 m distance filter, so on the iPhone it is every 20 s
+   driving and nothing while parked, until a new build lowers that floor.
 
    The phone applies this; the server states it so the two cannot drift apart
    and so the policy is testable without a phone. */
 export const CADENCE = {
   /* Driving: often enough that the dot is never badly wrong. */
-  MOVING:      { every_seconds: 45,  or_metres: 250 },
+  MOVING:      { every_seconds: 10,  or_metres: 25 },
   /* Parked at a customer, or sitting at the barn: rarely. */
-  STATIONARY:  { every_seconds: 180, or_metres: 150 },
+  STATIONARY:  { every_seconds: 60,  or_metres: 50 },
   /* Closing on the next customer or the reload, where the ETA matters most. */
-  NEAR_TARGET: { every_seconds: 30,  or_metres: 120 },
+  NEAR_TARGET: { every_seconds: 10,  or_metres: 25 },
   /* Nothing is ever sampled faster than this, whatever the state says. */
-  FLOOR_SECONDS: 20,
+  FLOOR_SECONDS: 10,
   /* Under this distance from the next target, NEAR_TARGET applies. */
   NEAR_TARGET_METRES: 400,
   /* At or above this speed the driver is moving. 2 m/s is a brisk walk. */
   MOVING_MPS: 2
 };
+
+/* A FIX THIS VAGUE STILL DRAWS THE DOT, BUT NEVER COUNTS (live-track-1, owner 2026-11-13 night). Speed, miles, moving
+   and stopped time, the long stops and the stop visits read only fixes at or better than this; the dot on the map is
+   the newest believable fix whatever its accuracy (under MAX_USABLE_ACCURACY_M), with its +/- shown. */
+export const MATH_ACCURACY_M = 50;
+export function accurateForMath(sample) {
+  const a = sample && sample.accuracy_m;
+  if (a === null || a === undefined || a === '') return true;   // no accuracy reported: nothing to hold against it
+  const n = Number(a);
+  return !Number.isFinite(n) || n <= MATH_ACCURACY_M;
+}
 
 export function cadenceFor({ speed_mps = null, metres_to_target = null } = {}) {
   if (metres_to_target !== null && Number.isFinite(metres_to_target) &&

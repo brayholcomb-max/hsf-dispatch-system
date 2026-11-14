@@ -212,6 +212,10 @@
          the custom amount had no primary/secondary switch that started on secondary). The calculator and Practice price
          from HSF's ACTIVE revision (sent with every route check; never the oldest route on the phone), the wood switch
          starts on Secondary and the total shows at once; no wood anywhere is secondary on the phone and the server.
+   v119: 4.42.0 - live-track-1 (owner Bray 2026-11-13: "full live tracking ... how fast they're moving"). While a route
+         shares, every screen says "Sharing your location with HSF while you deliver"; on an iPhone in the browser it
+         links the HSF Driver app (App Store, unlisted), the only way it keeps working in Maps. Driving fixes every
+         20 s (was 45 s), from the server's cadence.
    THE AGREED PRICE WINS: Sarah Lallingham had agreed $202 for 140 pieces and the phone asked for the count's $253.72; a
    final custom count is now priced by pricing.js agreedCountedCents over the agreed price HSF sends live (agreed_price):
    the agreed price for up to its pieces, plus what extra pieces add, said under the total with both figures. THE STACK
@@ -225,7 +229,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v118';
+self.HSF_CACHE = 'hsf-driver-v119';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

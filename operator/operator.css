@@ -3124,6 +3124,10 @@ html.sheet-lock, html.sheet-lock body { overflow: hidden; }
 .trk-act { margin: 0.5rem 0 0.25rem; overflow-wrap: anywhere; }
 .trk-motion { margin: 0 0 0.25rem; font-weight: 600; }
 .trk-next, .trk-pos, .trk-count { overflow-wrap: anywhere; margin: 0.125rem 0; }
+/* live-track-1: the numbers at a glance and the next window's verdict. rem, never px (large text). */
+.trk-live { margin: 0.125rem 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.trk-verdict { margin: 0.25rem 0; }
+.trk--row > .trk-verdict { margin: 0 1.25rem 0.75rem; }
 .trk-pos .linkbtn--tap { padding-top: 0; padding-bottom: 0; }
 .trk--stale .trk-motion { color: var(--muted, #5a6270); font-weight: 400; }
 .trk-day summary { cursor: pointer; min-height: 2.75rem; display: flex; align-items: center; overflow-wrap: anywhere; }

@@ -17,6 +17,10 @@ import { businessToday } from './business-date.mjs';
 import { customerSalutation } from './customer-name.mjs';
 import { latestReports, reportFor, judgeLocation } from './location-permission.mjs';
 import { trucksByDriver } from './trucks.mjs';
+import { toldFor } from './time-windows.mjs';
+import { homeBasePoint } from './home-base.mjs';
+import { liveNumbers, stopTimes, windowVerdict, windowWords, etaMinutesOf } from './live-track.mjs';
+import { businessMinutes } from './business-date.mjs';
 
 /* THE CUSTOMER, AS LYLE'S NOW SCREEN NAMES THEM (ops-lane-1): the last name, or — when HSF has
    only one word for them (owner rule 2026-10-03) — that word. Never an invented surname, never
@@ -259,6 +263,9 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
   /* THE TRUCK ON THE MAP TAG (map-visual-1): "Gunnar · F-150". The truck he is bringing that day, by its model (or
      make); nothing when it is not known. One read for everyone; a failed read only drops the word. */
   const trucks = await trucksByDriver(db, { date }).catch(() => new Map());
+  /* THE BARN, so a stop list does not count the barn as a customer (live-track-1). One read; null when not on file. */
+  const barn = await homeBasePoint(db).then((h) => (h && typeof h.latitude === 'number'
+    ? { lat: h.latitude, lng: h.longitude } : null)).catch(() => null);
   for (const row of routeRows) {
     const driverId = row.driver_id;
     const model = await loadActivityModel(db, driverId, date);
@@ -322,6 +329,19 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
       try { pay = e && e.p ? JSON.parse(e.p) : null; } catch { pay = null; }
       toldEta = pay && pay.told_eta ? twelveHourOf(pay.told_eta) : null;
     }
+    /* THE WINDOW THE CUSTOMER WAS TOLD for the next stop, and whether he is on time for it (live-track-1): the live road
+       ETA when there is one; without one, only that the window has already ended. Never a guess. */
+    let toldWindow = null;
+    if (next && next.order_id) {
+      const tw = await toldFor(db, [next.order_id], date).catch(() => new Map());
+      const w = tw.get(String(next.order_id));
+      toldWindow = w && Number.isFinite(w.start_min) && Number.isFinite(w.end_min) ? { start_min: w.start_min, end_min: w.end_min } : null;
+    }
+    const verdict = next && date === today && seen.state !== 'FINISHED'
+      ? windowVerdict({ window: toldWindow, etaMin: eta && eta.eta_iso ? etaMinutesOf(eta.eta_iso) : null,
+          nowMin: businessMinutes(now), atStop: activity.code === 'AT_STOP' })
+      : null;
+
     /* The one told barn time, frozen with his route (told-barn-time.mjs), for a driver who has not left yet. */
     const toldBarn = model.route ? toldClockOfSchedule(model.route.planned_schedule_json) : null;
 
@@ -377,8 +397,16 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
         planned: minutesClock(next.planned_arrival_min),
         told: toldEta,
         eta: eta && eta.arrives ? eta.arrives : null,
-        eta_basis: eta ? eta.basis : null
+        eta_basis: eta ? eta.basis : null,
+        window: toldWindow,
+        window_says: windowWords(toldWindow),
+        verdict
       } : null,
+      /* THE NUMBERS AT A GLANCE (live-track-1): speed now, average moving speed, miles today, age of the position. */
+      live: liveNumbers({ summary, motion, seen, accuracy_m: last ? last.accuracy_m : null }),
+      /* TIME AT EACH STOP TODAY, from the GPS (location-facts.mjs rules): arrived, left, minutes; the one he is at now
+         counts up. A stop with no geocode or never visited is not listed. */
+      stop_times: stopTimes({ samples, stops: ordered, barn, seen, now }),
       trail: thinTrail(samples),
       summary: {
         status: summary.status, samples: summary.samples, stored: summary.stored,
