@@ -18,6 +18,7 @@
  *   node scripts/prod-read.mjs raw <entity>          export rows of one entity as JSON (stdout)
  *   node scripts/prod-read.mjs raw COUNTS            row count of every exported table
  *   node scripts/prod-read.mjs health                /api/health
+ *   node scripts/prod-read.mjs revenue-365 [--detail]  past 365 / best 365 revenue and the check against the sheet (rev365-1)
  *   node scripts/prod-read.mjs retention-dry-run 90  what the 90-day raw-location job would summarize and delete (counts only)
  *   node scripts/prod-read.mjs retention-setting     the retention period and holds as stored
  *   node scripts/prod-read.mjs location              which drivers share location Always + Precise from the iPhone app (never a position)
@@ -45,6 +46,9 @@ const READ_PATHS = [
   /^\/api\/operator\/location-retention\?days=\d{1,4}$/,
   /^\/api\/operator\/settings$/,
   /* live-track-1: the drive report (drive-report.mjs: SELECT only, pure arithmetic, no Google, no coordinate). */
+  /* rev365-1: the 365-day revenue figures and the check against the sheet (revenue-365.js GET: SELECT only, no audit, no
+     write; tests/backend/revenue-365 "GET reads only: every table count unchanged"). Customer names only with detail. */
+  /^\/api\/operator\/revenue-365(\?detail=1)?$/,
   /^\/api\/operator\/drive-report\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}(&format=csv)?$/
 ];
 
@@ -102,6 +106,7 @@ try {
   else if (cmd === 'raw' && /^[A-Za-z_]+$/.test(arg || '')) console.log(JSON.stringify(await get(`/api/operator/export?entity=${arg}&format=json`), null, 1));
   else if (cmd === 'retention-dry-run' && /^\d{1,4}$/.test(arg || '90')) console.log(JSON.stringify(await get(`/api/operator/location-retention?days=${arg || 90}`), null, 1));
   else if (cmd === 'retention-setting') { const r = await get('/api/operator/settings'); console.log(JSON.stringify({ location: r.settings && r.settings.location, location_holds: r.settings && r.settings.location_holds }, null, 1)); }
+  else if (cmd === 'revenue-365') console.log(JSON.stringify(await get('/api/operator/revenue-365' + (arg === '--detail' ? '?detail=1' : '')), null, 1));
   else if (cmd === 'health') console.log(JSON.stringify(await get('/api/health')));
   /* live-track-1: real drive minutes / miles per completed stop beside the plan and the fee (JSON). */
   else if (cmd === 'drives' && /^\d{4}-\d{2}-\d{2}$/.test(arg || '')) console.log(JSON.stringify(await get(`/api/operator/drive-report?from=${arg}&to=${/^\d{4}-\d{2}-\d{2}$/.test(flag || '') ? flag : arg}`), null, 1));
