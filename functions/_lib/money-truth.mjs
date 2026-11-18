@@ -585,7 +585,8 @@ export function trackerDate(raw, fallbackYear) {
 /* Digits stay: "Unit 2" and "Unit 3" are different people, and stripping them
    made distinct names identical, so a tie silently picked a row. */
 const tokens = (t) => String(t || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter((w) => w.length > 1);
-function nameScore(a, b) {
+/* Exported for rev365-1's app-vs-sheet reconciliation (revenue-365.mjs): the same idea of "the same person". */
+export function nameScore(a, b) {
   const A = tokens(a), B = tokens(b);
   if (!A.length || !B.length) return 0;
   const hits = A.filter((w) => B.includes(w));

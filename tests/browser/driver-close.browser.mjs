@@ -1,4 +1,4 @@
-/* driver-close-1 ON THE REAL APPS (Operator 5.0H.182.0 / Driver 4.45.0 / hsf-driver-v122), Sat 2026-11-14.
+/* driver-close-1 ON THE REAL APPS (Operator 5.0H.183.0 / Driver 4.45.0 / hsf-driver-v122), Sat 2026-11-14.
  *
  *   DRIVER (390 px)  THE TIP: the tip box is in sight on the payment page. Cash $11 over what is owed, Next asks once
  *                    "Is the extra $11.00 a tip for you?"; YES leaves the amount at what is owed and $11 in the tip, and
@@ -227,7 +227,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.182.0', /OPERATOR_BUILD = 'Operator 5\.0H\.182\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.183.0', /OPERATOR_BUILD = 'Operator 5\.0H\.183\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   const btnSel = '[data-act="office-complete"][data-id="' + S_SHORT + '"]';
   /* TODAY for that day; the card may sit in the list, under "Show them", or on More (state-dependent). */
   /* Where it is drawn depends on what else TODAY holds (state-dependent): in the list, or a page of "Other things". It

@@ -267,7 +267,8 @@ console.log('\n== 6. the phone, the migration, the policy ==');
   ok('0125 is additive: five ADD COLUMNs on photo_assets and one partial unique index, nothing else',
     (mig.match(/ALTER TABLE photo_assets ADD COLUMN/g) || []).length === 5 && /CREATE UNIQUE INDEX IF NOT EXISTS idx_photo_stop_client/.test(mig) &&
       !/\b(DROP|DELETE|UPDATE)\b/i.test(mig));
-  ok('  and it is the last migration (0122-0124 are other branches\')', files[files.length - 1] === '0125_stack_photos.sql', files.slice(-3));
+  ok('  and only later releases follow it (0122-0124 are other branches\'; rev365-1 adds 0127)', files.includes('0125_stack_photos.sql') &&
+    files.filter((f) => f > '0125_stack_photos.sql').every((f) => /^01(2[6-9]|[3-9]\d)_/.test(f)), files.slice(-3));
   const pol = readFileSync(join(ROOT, 'privacy.html'), 'utf8');
   ok('the driver privacy policy says the stack photo is saved to HSF, and only by the button', /Take stack photo/.test(pol) && /camera opens only when you tap the button/.test(pol));
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');

@@ -4512,3 +4512,22 @@ a.btn-text { display: inline-flex; align-items: center; }
 .rcv-preview-texts ul { padding-left: 1.2rem; display: grid; gap: 0.5rem; }
 .avl-barn { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0 0 0.625rem; font-size: 0.95rem; }
 .avl-barn input { margin-top: 0.2rem; width: 1.25rem; height: 1.25rem; flex: none; }
+
+/* rev365-1: REVENUE, 365 DAYS on MONEY. Two figures side by side (the summary's own figure boxes), the
+   dates under each, one freshness line, and a quiet row to the check. rem only (large text). */
+.r365-h { margin: 0 0 0.625rem; }
+/* Side by side when both fit, one above the other when the text is large (the minimum is in rem, so it grows with it). */
+.r365-figs { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); }
+.r365-num { font-size: 1.25rem; overflow-wrap: normal; }
+.r365-sub { font-size: 0.8125rem; color: var(--muted); overflow-wrap: anywhere; }
+.r365-fresh { margin: 0 0 0.25rem; font-size: 0.875rem; overflow-wrap: anywhere; }
+.r365-rows { padding: 0; }
+.r365-line { margin: 0 0 0.75rem; font-weight: 600; overflow-wrap: anywhere; }
+.r365-h3 { margin: 1rem 0 0.375rem; font-size: 1rem; }
+.r365-list { margin: 0.25rem 0 0.75rem; padding-left: 1.125rem; display: grid; gap: 0.5rem; }
+.r365-find, .r365-month { overflow-wrap: anywhere; }
+.r365-eff { font-weight: 700; color: var(--bad); }
+
+.r365-check .kv { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; padding: 0.25rem 0; }
+.r365-check .kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+/* end rev365-1 */

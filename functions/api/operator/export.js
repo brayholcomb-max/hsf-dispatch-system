@@ -222,6 +222,8 @@ const ENTITIES = {
   defer_decisions: 'SELECT * FROM defer_decisions ORDER BY created_at DESC',
   operator_settings: 'SELECT * FROM operator_settings ORDER BY key',
   revenue_entries: 'SELECT * FROM revenue_entries ORDER BY created_at DESC',
+  /* 0127 (rev365-1): the owner's Revenue Track rows, every version, kept as history for the 365-day figure. */
+  revenue_history_rows: 'SELECT * FROM revenue_history_rows ORDER BY source_key, version',
   driver_readiness: 'SELECT * FROM driver_readiness ORDER BY delivery_date DESC',
   readiness_events: 'SELECT * FROM readiness_events ORDER BY created_at DESC',
   route_stop_amendments: 'SELECT * FROM route_stop_amendments ORDER BY created_at DESC',

@@ -252,7 +252,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.182.0', /OPERATOR_BUILD = 'Operator 5\.0H\.182\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.183.0', /OPERATOR_BUILD = 'Operator 5\.0H\.183\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY has a Still owed path', await waitFor(`/\\bowed\\b/.test((document.getElementById('todayBlocks') || {}).getAttribute ? document.getElementById('todayBlocks').getAttribute('data-paths') || '' : '')`, 30000));
   await shot('pay-later-06-today-390');
   await click('[data-path="owed"]');

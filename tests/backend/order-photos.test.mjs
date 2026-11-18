@@ -320,7 +320,7 @@ console.log('\n== 8. the daily plan packet, export, migration, binding, labels =
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   ok('the export registers order_photos', /order_photos: 'SELECT \* FROM order_photos/.test(exp));
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
-  eq('0114 follows quo-send-1\'s 0113; route-change-notice-1\'s 0115, extra-work-hourly-1\'s 0116, split-order-1\'s 0117, on-time-1\'s 0118, maps-cost-1\'s 0119, no-idle-1\'s 0120, live-dispatch-1\'s 0121, day-recovery-1\'s 0124 and price-photo-1\'s 0125 come after it', files.slice(-11), ['0113_quo_messaging.sql', '0114_order_photos.sql', '0115_route_change_stops.sql', '0116_order_extra_work.sql', '0117_order_split_parts.sql', '0118_driver_time_reports.sql', '0119_maps_cost.sql', '0120_order_time_windows.sql', '0121_live_dispatch.sql', '0124_day_recovery.sql', '0125_stack_photos.sql']);
+  eq('0114 follows quo-send-1\'s 0113; route-change-notice-1\'s 0115, extra-work-hourly-1\'s 0116, split-order-1\'s 0117, on-time-1\'s 0118, maps-cost-1\'s 0119, no-idle-1\'s 0120, live-dispatch-1\'s 0121, day-recovery-1\'s 0124, price-photo-1\'s 0125 and rev365-1\'s 0127 come after it', files.slice(-12), ['0113_quo_messaging.sql', '0114_order_photos.sql', '0115_route_change_stops.sql', '0116_order_extra_work.sql', '0117_order_split_parts.sql', '0118_driver_time_reports.sql', '0119_maps_cost.sql', '0120_order_time_windows.sql', '0121_live_dispatch.sql', '0124_day_recovery.sql', '0125_stack_photos.sql', '0127_revenue_history.sql']);
   const mig = readFileSync(join(ROOT, 'migrations/0114_order_photos.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('  additive only (no DROP, no UPDATE, no ALTER)', !/\bDROP\s|\bUPDATE\s|\bALTER\s/i.test(mig));
   const toml = readFileSync(join(ROOT, 'wrangler.toml'), 'utf8').replace(/#.*$/gm, '');
@@ -335,7 +335,7 @@ console.log('\n== 8. the daily plan packet, export, migration, binding, labels =
   ok('the service worker keeps the photo cache across app updates', /k === CACHE \|\| k === ORDER_PHOTO_CACHE/.test(sw) && /ORDER_PHOTO_CACHE = 'hsf-order-photos'/.test(sw));
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('driver-shared: a customer off the route takes his photos with him; unpair deletes them all', /takes his photos with him/.test(shared) && /caches\.delete\(PHOTO_CACHE\)/.test(shared));
-  ok('Operator 5.0H.182.0 (rc-1103 follows), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.182\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
+  ok('Operator 5.0H.183.0 (rc-1103 follows), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.183\.0'/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')));
   ok('Driver 4.45.0 / hsf-driver-v122 (wood-160-1 follows)', /Driver build 4\.45\.0 \/ hsf-driver-v122/.test(sw) && /HSF_CACHE = 'hsf-driver-v122'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
     /APP_BUILD = 'Driver build 4\.45\.0'/.test(app));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');

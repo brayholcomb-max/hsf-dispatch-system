@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.182.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.183.0';
 
   var state = {
     screen: 'today',
@@ -15383,6 +15383,8 @@
     if (act === 'cash-different') return cashHandoverDifferent(t.getAttribute('data-driver'), t.getAttribute('data-date'), t.getAttribute('data-first') || 'him');
     if (/^co-/.test(act) && coAct(act, t)) return;
     /* CLOSE THE BOOKS and the crew text (books-rhythm-1). */
+    /* REVENUE, 365 DAYS (rev365-1): the check against the sheet. */
+    if (act === 'r365-check') return r365CheckSheet();
     if (act === 'books-open') return booksOpen(t.getAttribute('data-from') || null, t.getAttribute('data-to') || null);
     if (/^bk-/.test(act) && bkAct(act, t)) return;
     if (act === 'today-later') return openLaterSheet();
@@ -18126,12 +18128,119 @@
     });
   }
 
+  /* ---------- REVENUE, 365 DAYS (rev365-1, owner 2026-11-17) ----------
+     "What's the max revenue we've done in the past 365": two figures and one line saying how fresh they
+     are, from /operator/revenue-365 (the rules live in functions/_lib/revenue-365.mjs, never here). A
+     figure HSF cannot know says "not known" and why, never $0. The only control is a quiet row that
+     opens the check against the owner's sheet: MONEY keeps its one primary action, and this card is a
+     number to read, not a job. */
+  var R365_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function r365Day(iso, noYear) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+    return m ? R365_MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]) + (noYear ? '' : ', ' + m[1]) : '';
+  }
+  function r365Range(a, b) { return a && b ? r365Day(a, a.slice(0, 4) === b.slice(0, 4)) + ' – ' + r365Day(b) : ''; }
+  /* Dollars from whole cents, with the sign and thousands, by string (never a float on the way). */
+  function r365Usd(c) {
+    if (c === null || c === undefined) return 'not known';
+    var n = Math.round(Number(c)), neg = n < 0, a = Math.abs(n);
+    var whole = String(Math.floor(a / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + '$' + whole + '.' + String(a % 100).padStart(2, '0');
+  }
+  var R365_WHY = { HISTORY_NOT_IMPORTED: 'the sheet’s older seasons are not imported yet', NO_REVENUE_ROWS: 'no revenue recorded yet' };
+  function loadRev365() {
+    return api('/operator/revenue-365').then(function (d) { state.rev365 = d || null; paintRev365(false); })
+      .catch(function () { state.rev365 = null; paintRev365(true); });
+  }
+  function r365CheckHint(s) {
+    if (!s || s.status === 'UNKNOWN' || !s.status) return 'not checked yet';
+    if (s.status === 'MATCH') return s.date_rows ? 'money matches' : 'matches';
+    return s.money_rows + (s.money_rows === 1 ? ' row differs' : ' rows differ');
+  }
+  function paintRev365(failed) {
+    var box = el('rev365Card'); if (!box) return;
+    var d = state.rev365, head = '<h2 class="r365-h">Revenue, 365 days</h2>';
+    if (!d) { box.innerHTML = head + '<p class="empty">' + (failed ? 'That did not load, so revenue is not known right now.' : 'Loading…') + '</p>'; return; }
+    var fig = function (label, f, sub) {
+      var known = !!f && f.cents !== null && f.cents !== undefined;
+      return '<div class="ms-fig r365-fig"><span class="ms-label">' + label + '</span><strong class="ms-num r365-num">' +
+        /* A long figure breaks only after a thousands comma (never mid-digit) at 320 px with large text. */
+        (known ? esc(f.display || r365Usd(f.cents)).replace(/,/g, ',<wbr>') : 'not known') + '</strong><span class="r365-sub">' +
+        esc(known ? sub : (R365_WHY[f && f.unknown] || 'not known')) + '</span></div>';
+    };
+    var p = d.past_365 || null, b = d.best_365 || null, s = (d.check && d.check.summary) || null;
+    box.innerHTML = head +
+      '<div class="ms-figs r365-figs">' +
+        fig('Past 365 days', p, p ? r365Range(p.start, p.end) : '') +
+        fig('Best 365 days', b, b ? (d.is_best_now ? 'right now: ' : '') + r365Range(b.start, b.end) : '') +
+      '</div>' +
+      '<p class="sub r365-fresh">' + esc(d.freshness || '') + '</p>' +
+      '<div class="lrows r365-rows"><button type="button" class="lrow lrow--tap" data-act="r365-check" id="r365Check">' +
+        '<span class="lrow-l lrow-l--ink">Check against the sheet</span><span class="sub bk-hint" id="r365CheckHint">' +
+        esc(r365CheckHint(s)) + '</span><span class="lrow-go" aria-hidden="true">›</span></button></div>';
+  }
+  /* THE CHECK: HSF Money against the sheet, month by month, and the rows behind every difference. Read only. */
+  function r365CheckSheet() {
+    openSheet({ title: 'Revenue: HSF Money and the sheet', okLabel: null, cancelLabel: 'Done', staticActions: true,
+      body: '<p class="empty">Checking…</p>' });
+    return api('/operator/revenue-365?detail=1').then(function (d) {
+      var b = el('sheetBody'); if (!b) return;
+      b.innerHTML = r365CheckHtml(d);
+    }).catch(function (err) {
+      var b = el('sheetBody'); if (b) b.innerHTML = '<p class="err">That did not load: ' + esc(err && err.message ? err.message : 'unknown') + '. Nothing was checked.</p>';
+    });
+  }
+  function r365Month(k) { var m = /^(\d{4})-(\d{2})$/.exec(k || ''); return m ? R365_MONTHS[Number(m[2]) - 1] + ' ' + m[1] : k; }
+  function r365Row(f) {
+    var sheetRef = f.sheet ? ' · sheet ' + esc(f.sheet.source_key.replace(/^RT2:(\d{4}):r/, '$1 tab, row ')) : '';
+    return '<li class="r365-find"><strong>' + esc(f.name || 'No name') + '</strong> · ' + esc(r365Day(f.date)) +
+      (f.effect_cents ? ' · <span class="r365-eff">' + esc((f.effect_cents > 0 ? '+' : '') + r365Usd(f.effect_cents)) + '</span>' : '') +
+      '<br><span class="sub">' + esc(f.words || '') + sheetRef + '</span></li>';
+  }
+  function r365CheckHtml(d) {
+    var c = d.check || {}, s = c.summary || {}, h = [];
+    var p = d.past_365 || {}, b = d.best_365 || {};
+    h.push('<p class="r365-line">' + esc(c.words || '') + '</p>');
+    if (s.sheet_past_365_cents !== null && s.sheet_past_365_cents !== undefined) {
+      h.push('<div class="kv"><dt>Past 365 days</dt><dd>HSF ' + esc(r365Usd(p.cents)) + ' · the sheet alone ' + esc(r365Usd(s.sheet_past_365_cents)) + '</dd></div>');
+      h.push('<div class="kv"><dt>Best 365 days</dt><dd>HSF ' + esc(r365Usd(b.cents)) + ' · the sheet alone ' + esc(r365Usd(s.sheet_best_365_cents)) + '</dd></div>');
+    }
+    h.push('<p class="sub">Before ' + esc(r365Day(d.cutover)) + ' the figures use the sheet; from then on, HSF Money. ' +
+      'HSF counts money that arrived, up to the price. Tips never count, and money paid over the price waits until someone says what it was.</p>');
+    var money = (c.findings || []).filter(function (f) { return f.effect_cents; });
+    var dates = (c.findings || []).filter(function (f) { return !f.effect_cents; });
+    if (money.length) h.push('<h3 class="r365-h3">Different money</h3><ul class="r365-list">' + money.map(r365Row).join('') + '</ul>');
+    if (dates.length) h.push('<details class="det"><summary>Different date only (' + dates.length + ')</summary><ul class="r365-list">' + dates.map(r365Row).join('') + '</ul></details>');
+    if ((c.months || []).length) {
+      h.push('<details class="det"><summary>Month by month</summary><ul class="r365-list">' + c.months.map(function (m) {
+        return '<li class="r365-month"><strong>' + esc(r365Month(m.month)) + '</strong> HSF ' + esc(r365Usd(m.app_cents)) + ' · sheet ' + esc(r365Usd(m.sheet_cents)) +
+          (m.agrees ? ' ✓' : ' · <span class="r365-eff">' + esc((m.difference_cents > 0 ? '+' : '') + r365Usd(m.difference_cents)) + '</span>') + '</li>';
+      }).join('') + '</ul></details>');
+    }
+    var src = d.sources || {}, app = src.app || {}, sh = src.sheet_history || {};
+    var outside = (app.before_cutover || []).concat(app.bad_date || []);
+    if (outside.length) h.push('<p class="note-inline">' + outside.length + ' HSF Money ' + (outside.length === 1 ? 'entry is' : 'entries are') +
+      ' dated before ' + esc(r365Day(d.cutover)) + ' or without a real date, so ' + (outside.length === 1 ? 'it is' : 'they are') + ' not in the figures: ' +
+      esc(outside.map(function (r) { return (r.name || 'no name') + ' ' + (r.date || ''); }).join(', ')) + '.</p>');
+    if ((sh.blank_paid || []).length) h.push('<p class="sub">' + sh.blank_paid.length + ' sheet ' + (sh.blank_paid.length === 1 ? 'row has' : 'rows have') +
+      ' a Due and a blank Paid, so ' + (sh.blank_paid.length === 1 ? 'it adds' : 'they add') + ' nothing: ' +
+      esc(sh.blank_paid.map(function (r) { return (r.name || 'no name') + ' (' + r.source_key.replace(/^RT2:(\d{4}):r/, '$1 tab, row ') + ')'; }).join(', ')) + '.</p>');
+    var lk = c.linkage || null;
+    if (lk && lk.checked) h.push('<p class="sub">Second copy (the September phone-link import): ' + lk.agree + ' of ' + lk.checked + ' rows agree' +
+      (lk.differ.length ? '; ' + esc(lk.differ.map(function (x) { return (x.name || x.source_key) + ' was ' + r365Usd(x.linkage_paid_cents) + ', now ' + r365Usd(x.sheet_paid_cents); }).join('; ')) : '') + '.</p>');
+    h.push('<p class="sub">' + esc(d.freshness || '') + '</p>');
+    return '<div class="r365-check">' + h.join('') + '</div>';
+  }
+  /* end rev365-1 */
+
   function renderMoney() {
     el('main').innerHTML =
       /* ONE CLEAR SUMMARY, THEN THE DETAILS BEHIND A TAP (owner-review-train-3, owner 2026-10-08: "the money screen for Thursday
          is completely off, too much going on"): the day, what was collected, what is still owed, the cash to bank, and the one
          thing to do. Everything that was on this screen is still here, in Details. */
       '<section class="card" id="moneySummary"><p class="empty">Loading…</p></section>' +
+      /* REVENUE, 365 DAYS (rev365-1): the past 365 days and the best 365 days ever, read-only. */
+      '<section class="card r365" id="rev365Card" aria-live="polite"><h2 class="r365-h">Revenue, 365 days</h2><p class="empty">Loading\u2026</p></section>' +
       /* NEEDS ATTENTION (5.0H.82). Bray's money work, as one line of counts and
          one REVIEW. Everything HSF could settle from evidence is already settled. */
       '<div id="truthBody"></div>' +
@@ -18177,6 +18286,7 @@
     state.moneyTotals = null; state.moneyOpen = null; state.moneyOwedDisplay = null;
     state.moneyStates = null;
     loadRevenue();
+    loadRev365();
     api('/operator/books?summary=1').then(function (r) {
       var h = el('moneyBooksHint'), sm = r && r.summary;
       if (h && sm) h.textContent = sm.days ? sm.title.replace(/^Books to close: /, '') : 'nothing open';
