@@ -37,6 +37,22 @@ import { onRequestGet as booksGet, onRequestPost as booksPost } from '../../func
 import { onRequestPost as closeoutPost } from '../../functions/api/operator/day-closeout.js';
 import { onRequestGet as crewGet } from '../../functions/api/operator/crew-week.js';
 
+/* THE FIXTURE'S OWN CLOCK (rev365-1, 2026-11-17). This week is Sat 10/17 - Wed 10/21 2026 and the suite's NOW is
+   Thu 10/22 2026 14:00Z, but the product asks the REAL clock what today is (obligations.mjs: daysNeedingReview with
+   businessToday(), a 30-day lookback). On 2026-11-17 Sat 10/17 aged out of that window and "the four days are open"
+   failed on every branch, production included. So the suite runs on its own clock: the same instant it was written for,
+   still advancing (so created_at order stays real). Test-only; no product behaviour changes. Every suite whose fixture
+   names fixed October dates against a real-clock lookback needs the same fix. */
+{
+  const RealDate = Date, start = RealDate.now(), FROZEN = RealDate.parse('2026-10-22T14:00:00.000Z');
+  const clock = () => FROZEN + (RealDate.now() - start);
+  class FixtureDate extends RealDate {
+    constructor(...a) { if (a.length) super(...a); else super(clock()); }
+    static now() { return clock(); }
+  }
+  globalThis.Date = FixtureDate;
+}
+
 let passes = 0, failures = 0;
 const ok = (what, cond, got) => {
   if (cond) { passes += 1; console.log('PASS ' + what); }
