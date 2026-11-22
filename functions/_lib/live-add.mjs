@@ -463,7 +463,9 @@ export async function liveAddPreview(db, env, { date, driverId, orderId, positio
   const entry = (s) => ({ order_id: s.order_id, stop_id: s.id, customer_name: s.customer_name, lat: s.lat, lng: s.lng,
     address: s.address,
     load_index: Number(s.load_index) || 1, je: Number(s.load_je) || round2(jeOf(world, s, s.order_id)),
-    service: serviceOf(world, s, s.order_id), was_arrive: Number(s.planned_arrival_min),
+    service: serviceOf(world, s, s.order_id),
+    /* No planned time is no time (Number(null) is 0, which read as "was 12:00 AM"; move-stop-1). */
+    was_arrive: s.planned_arrival_min === null || s.planned_arrival_min === undefined ? NaN : Number(s.planned_arrival_min),
     promise: promiseOf(s, world.told.get(s.order_id)) });
   const lockedEntries = locked.map((s) => ({ ...entry(s), locked: true,
     arrived_min: world.anchor.stop_id === s.id && world.anchor.kind === 'AT_CUSTOMER' && world.anchor.at_ms
