@@ -253,7 +253,7 @@ export async function readDriverDay(db, env, { date, driverId, extraOrderIds = [
             o.geocode_lat AS lat, o.geocode_lng AS lng, o.address, o.wood_type AS order_wood,
             o.planned_date, o.requested_date,
             (SELECT COUNT(*) FROM completion_events e WHERE e.route_stop_id = s.id
-               AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE', 'ETA_SENT', 'STARTED_DRIVING')) AS started_n,
+               AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE', 'ETA_SENT', 'STARTED_DRIVING', 'UNDO')) AS started_n,
             (SELECT COUNT(*) FROM completion_events e WHERE e.route_stop_id = s.id
                AND e.event_type IN ('ETA_SENT', 'STARTED_DRIVING')) AS driving_n
        FROM route_stops s JOIN orders o ON o.id = s.order_id

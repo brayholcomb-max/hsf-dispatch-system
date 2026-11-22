@@ -78,7 +78,12 @@ const EVENTS = ['LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN', 'RETURNED_TO_BARN
                 'LOAD_COUNTED',
                 /* wood-at-barn-1 (owner 2026-10-24 9:40 PM): which wood is on the truck, MEXICAN or NORMAL,
                    said by the driver once per load at the barn. Every stop on the load gets it. */
-                'WOOD_LOADED'];
+                'WOOD_LOADED',
+                /* driver-undo-1 (owner 2026-11-22: "people don't have the ability to go back"): LOAD READY tapped too
+                   soon, taken back before GO so he can fix the count. Recorded beside the LOAD_CONFIRMED it takes back,
+                   never instead of it (the first confirmation stays; the recount is a new LOAD_COUNTED, latest wins).
+                   Refused once the load has LEFT_BARN. */
+                'LOAD_REOPENED'];
 
 /* Every column the POST reads from a route, in one place, because the day guard can swap the
    route the phone named for the one the write actually belongs to (driver-day-guard-1). */
@@ -450,6 +455,17 @@ export const onRequestPost = handler(async (context) => {
     if (seen) {
       return ok({ recorded: false, already_recorded: true, at: seen.created_at,
         note: 'Already recorded. Nothing was written a second time.' });
+    }
+  }
+
+  /* NOT AFTER GO (driver-undo-1). A load that left the barn stays confirmed: the truck is on the road. */
+  if (event === 'LOAD_REOPENED') {
+    const left = await db.prepare(
+      `SELECT 1 AS x FROM route_load_events WHERE route_id = ? AND load_index = ? AND event = 'LEFT_BARN' LIMIT 1`
+    ).bind(routeId, loadIndex).first();
+    if (left) {
+      return badRequest('Load ' + loadIndex + ' already left the barn, so it stays ready. Nothing was changed.',
+        { recorded: false, reason: 'ALREADY_LEFT' });
     }
   }
 

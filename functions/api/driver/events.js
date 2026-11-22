@@ -35,6 +35,7 @@ import { deliveredFeeSettleStatements, releaseSettledFeeObligations } from '../.
 import { recordExtraWorkStatements, liveExtraWork, parseMinutes } from '../../_lib/extra-work.mjs';
 import { readDoorOutcome, closeAtDoorStatements } from '../../_lib/door-outcome.mjs';
 import { doorLeadStatement } from '../../_lib/referral-followup.mjs';
+import { readUndo, undoTooLate } from '../../_lib/step-undo.mjs';
 /* Open a problem at most once per stop per type. A replayed event, or three
    payment corrections in a row, must not stack three identical alerts. */
 /* ONE OPEN EXCEPTION PER STOP AND TYPE, AS A STATEMENT (5.0H.20, Part 1B).
@@ -77,7 +78,11 @@ const EVENT_TYPES = new Set([
   /* live-dispatch-1: "Customer canceled / refused at the door" closes the stop with $0 and a reason
      (door-outcome.mjs); START UNLOAD and STACKED are coaching taps the speed report splits the stop with (no side
      effects: they change no status and move no money). */
-  'DOOR_CANCELED', 'UNLOAD_STARTED', 'STACKED'
+  'DOOR_CANCELED', 'UNLOAD_STARTED', 'STACKED',
+  /* driver-undo-1 (owner 2026-11-22, Ansel at the Sutherlands'): the driver took back a one-way tap ("I sent it",
+     "I'm parked", "Start unloading"). Recorded beside the tap it names, never instead of it; no side effects; refused
+     once the wood is delivered (_lib/step-undo.mjs). */
+  'UNDO'
 ]);
 
 export const onRequestPost = handler(async (context) => {
@@ -256,6 +261,22 @@ export const onRequestPost = handler(async (context) => {
           route_date: stop.route_date, quarantine_id: q.id,
           message: 'That stop was finished on ' + stop.route_date + ', and this is ' + writeDayIs +
             '. Nothing was recorded. Open your route again to get today\u2019s stops.' });
+        continue;
+      }
+    }
+
+    /* A TAKE-BACK, ONLY BEFORE THE DELIVERY (driver-undo-1). A tap that cannot be undone, or a stop whose wood is
+       already delivered, is a terminal refusal in words: nothing is written and the phone stops sending it. */
+    if (type === 'UNDO') {
+      const u = readUndo(ev.payload);
+      if (u.error) {
+        results.push({ event_id: eventId, ok: false, code: u.error, retry: false, message: u.message });
+        continue;
+      }
+      if (await undoTooLate(db, stopId, stop.status)) {
+        results.push({ event_id: eventId, ok: false, code: 'UNDO_TOO_LATE', retry: false,
+          message: 'The wood for ' + (stop.customer_name || 'this customer') + ' is already recorded as delivered, so ' +
+            'that step stands. Nothing was changed. Call the office if something is wrong.' });
         continue;
       }
     }

@@ -2170,7 +2170,7 @@ function loadEventKey(routeId, loadIndex, event) {
 
 async function recordLoad({ routeId, loadIndex, event, note, je = null,
   counted = null, countStartedAt = null, countCompletedAt = null,
-  leftBehind = null, cause = null, woodType = null, woodSeq = null }) {
+  leftBehind = null, cause = null, woodType = null, woodSeq = null, seq = null }) {
   if (!routeId) return { ok: false, error: 'NO_ROUTE' };
   /* A truck on the road is a truck on the road, whichever button got it there. */
   if (event === 'LEFT_BARN') {
@@ -2187,7 +2187,9 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
     (counted === null || counted === undefined ? '' : ':n' + counted) +
     /* WHICH WOOD (wood-at-barn-1): each answer is its own fact, so a change of mind is never swallowed as a replay of
        the first one; a replay of the same answer is the same key. */
-    (event === 'WOOD_LOADED' ? ':' + (woodType || '') + ':' + (woodSeq || 1) : '');
+    (event === 'WOOD_LOADED' ? ':' + (woodType || '') + ':' + (woodSeq || 1) : '') +
+    /* driver-undo-1: LOAD READY taken back and said again is a new fact, so the take-back count is in the key. */
+    ((event === 'LOAD_REOPENED' || event === 'LOAD_CONFIRMED') && seq ? ':r' + seq : '');
   const already = state.loadEventQueue.some((q) => q.writeKey === writeKey);
   if (!already) {
     /* clientAt: the phone's time of the tap (OS1, migration 0079). The server keeps it only when

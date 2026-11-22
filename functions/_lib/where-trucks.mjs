@@ -21,6 +21,7 @@ import { toldFor } from './time-windows.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { liveNumbers, stopTimes, windowVerdict, windowWords, etaMinutesOf } from './live-track.mjs';
 import { businessMinutes } from './business-date.mjs';
+import { notUndoneSql } from './step-undo.mjs';
 
 /* THE CUSTOMER, AS LYLE'S NOW SCREEN NAMES THEM (ops-lane-1): the last name, or — when HSF has
    only one word for them (owner rule 2026-10-03) — that word. Never an invented surname, never
@@ -323,8 +324,10 @@ export async function whereTrucks(db, date, { now = Date.now(), liveEtaFor = nul
     let toldEta = null;
     if (next && next.stop_id) {
       const e = await db.prepare(
-        `SELECT event_payload_json AS p FROM completion_events WHERE route_stop_id = ? AND event_type = 'ETA_SENT'
-          ORDER BY COALESCE(client_created_at, server_received_at) DESC LIMIT 1`).bind(next.stop_id).first().catch(() => null);
+        /* driver-undo-1: an arrival text the driver took back ("I didn't send it") is not what they were told. */
+        `SELECT e.event_payload_json AS p FROM completion_events e WHERE e.route_stop_id = ? AND e.event_type = 'ETA_SENT'
+            AND ${notUndoneSql('e')}
+          ORDER BY COALESCE(e.client_created_at, e.server_received_at) DESC LIMIT 1`).bind(next.stop_id).first().catch(() => null);
       let pay = null;
       try { pay = e && e.p ? JSON.parse(e.p) : null; } catch { pay = null; }
       toldEta = pay && pay.told_eta ? twelveHourOf(pay.told_eta) : null;

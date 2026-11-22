@@ -318,7 +318,9 @@ console.log('\n== 7. the driver ==');
   ok('app.js: Waze ll=lat,lng&navigate=yes', /'https:\/\/waze\.com\/ul\?ll=' \+ navLL\(pt\) \+ '&navigate=yes'/.test(app));
   /* driver-flow-next-1: the arrival-time page passes the button's style as a second argument (his map app is the one big
      button until a time is in). */
-  ok('app.js: both stop pages navigate by stopDest', (app.match(/navButtonsHtml\(stopDest\(s, addr\)[,)]/g) || []).length === 2);
+  /* driver-undo-1: and the customer card under every open stop page (the third). */
+  ok('app.js: both stop pages and the customer card navigate by stopDest', (app.match(/navButtonsHtml\(stopDest\(s, addr\)[,)]/g) || []).length === 3 &&
+    !/navButtonsHtml\((?!stopDest)[a-zA-Z]/.test(app.slice(app.indexOf('function rdContactCardHtml'), app.indexOf('function rememberTap'))));
   ok('app.js: the verified address is shown big on the stop', /data-verified-addr="1"/.test(app));
 }
 

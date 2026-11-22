@@ -1193,7 +1193,7 @@
 
   /* A load timing, reported the same guarded way every other event is: never in
      practice, never in preview, and never allowed to break a delivery. */
-  function sharedLoadEvent(loadIndex, event, note, je, count, miss, wood) {
+  function sharedLoadEvent(loadIndex, event, note, je, count, miss, wood, seq) {
     try {
       if (practiceState.active) return;
       if (previewMode()) return;
@@ -1214,7 +1214,9 @@
           cause: miss ? miss.cause : null,
           /* WOOD_LOADED / LOAD_CONFIRMED (wood-at-barn-1): which wood is on the truck, and which answer this is. */
           woodType: wood ? wood.wood : null,
-          woodSeq: wood && wood.seq ? wood.seq : null });
+          woodSeq: wood && wood.seq ? wood.seq : null,
+          /* driver-undo-1: LOAD READY taken back (LOAD_REOPENED) and said again: each is its own fact. */
+          seq: seq ? seq : null });
       }
     } catch (e) { /* never let reporting break a load */ }
   }
@@ -4170,6 +4172,95 @@
           ? '<b data-owes-line="1">' + esc(r[1]) + '</b>' : esc(r[1])) + '</span>';
       }).join('') + '</div>';
   }
+  /* THE CUSTOMER, ALWAYS IN REACH (driver-undo-1, owner Bray 2026-11-22 12:25 PM: Ansel at the Sutherlands', nobody
+     answering: "Needs their number so he can contact them, and all that information so he can give them a call").
+     Every page of an open stop starts with who it is, the number in full and Call / Text, and ends with the whole card:
+     the address and his map, the placement, the note (gate codes, where to stack), the time they were promised. All of
+     it is the stop as saved on this phone, so it works with no signal; tel: and sms: open the phone's own apps. On a stop the
+     office is texting for, the card says so (the number is still there: a driver at the door may need it). */
+  function phoneShown(p) {
+    var d = String(p || '').replace(/[^0-9]/g, '');
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    return d.length === 10 ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : String(p || '').trim();
+  }
+  /* One line and the row the Show customer chip was already on, so a page grows by one short line, not a box: the
+     name and the number in full (itself a Call link), then Call and Text on the left of Show customer. */
+  function rdContactStripHtml(s, showChip) {
+    var show = showChip ? '<button type="button" class="btn rd-chip rd-contact-show" data-show-customer="' + esc(s.id) + '">Show customer</button>' : '';
+    if (!s || s.status !== 'PENDING') return show ? '<div class="rd-showbar">' + show + '</div>' : '';
+    var shown = phoneShown(s.phone);
+    var digits = telDigits(s.phone);
+    return '<div class="rd-contact" data-contact-strip="' + esc(s.id) + '">' +
+      '<p class="rd-contact-line"><span class="rd-contact-name">' + esc(rdFirst(s)) + '</span> \u00b7 ' +
+        (digits ? (practiceState.active ? '<span class="rd-contact-phone" data-contact-phone="1">' + esc(shown) + '</span>'
+          : '<a class="rd-contact-phone" data-contact-phone="1" href="tel:' + esc(digits) + '">' + esc(shown) + '</a>') : '<span class="rd-contact-phone" data-contact-phone="0">no number on this stop, call the office</span>') +
+      '</p>' +
+      '<div class="rd-contact-row">' + (digits ? phoneAction('Call', s.phone, 'rd-chip rd-contact-btn') +
+        smsAction('Text', s.phone, 'rd-chip rd-contact-btn') : '') + show + '</div>' +
+    '</div>';
+  }
+  function rdContactCardHtml(s) {
+    if (!s || s.status !== 'PENDING') return '';
+    var addr = String(s.address || '').trim();
+    var pl = stopPlacementNow(s), n = stopNotesNow(s);
+    var rows = [
+      ['Phone', telDigits(s.phone) ? phoneShown(s.phone) : 'No number on this stop'],
+      ['Address', addr || 'No address on this stop'],
+      pl.text ? ['Where it goes', pl.text + (pl.updated ? ' (updated by HSF)' : '')] : null,
+      n.text ? ['Note', n.text + (n.updated ? ' (updated by HSF)' : '')] : null,
+      promiseWords(s) ? ['Promised', promiseWords(s)] : null,
+      s.officeContact ? ['Texting', 'The office is texting this customer'] : null
+    ].filter(Boolean);
+    return '<div class="rd-box rd-contact-card" data-contact-card="' + esc(s.id) + '">' +
+      '<span class="rd-note-label">' + esc(s.name || 'Customer') + '</span>' +
+      rows.map(function (r) { return '<span class="rd-check-row"><b>' + esc(r[0]) + ':</b> ' + esc(r[1]) + '</span>'; }).join('') +
+      '<div class="rd-two" style="margin-top:10px">' +
+        (telDigits(s.phone) ? phoneAction('Call ' + esc(rdFirst(s)), s.phone, 'btn--ghost rd-quiet') +
+          smsAction('Text ' + esc(rdFirst(s)), s.phone, 'btn--ghost rd-quiet') : '') +
+      '</div>' +
+      (addr ? navButtonsHtml(stopDest(s, addr), 'btn--ghost rd-quiet') : '') +
+    '</div>';
+  }
+
+  /* TAKING BACK A ONE-WAY TAP (driver-undo-1, owner 2026-11-22: "people don't have the ability to go back and therefore
+     make mistakes"). "I sent it. Start driving", "I'm parked" and "Start unloading" each have a way back until the wood is
+     delivered. The tap stays on record; the take-back is one more event (UNDO) naming it, so HSF sees both. */
+  function rememberTap(s, type, res) {
+    if (!s || !s.flow) return;
+    if (!s.flow.tapIds || typeof s.flow.tapIds !== 'object') s.flow.tapIds = {};
+    s.flow.tapIds[type] = res && res.event_id ? res.event_id : null;
+  }
+  /* Past this, nothing on the stop is taken back from the phone: the wood is delivered (or the stop closed). */
+  function undoLocked(s) {
+    return !s || !s.flow || s.status !== 'PENDING' || !!s.flow.deliveredRecordedAt || !!s.flow.stackedAt;
+  }
+  function recordUndo(s, type, why) {
+    var ids = s.flow.tapIds || {};
+    sharedMirror('UNDO', s, { undoes: type, undoes_event_id: ids[type] || null, reason: why || null,
+      at: new Date().toISOString() });
+    if (s.flow.tapIds) delete s.flow.tapIds[type];
+    if (!Array.isArray(s.flow.undone)) s.flow.undone = [];
+    s.flow.undone.push({ type: type, at: Date.now() });
+  }
+  /* The way back on the page he lands on after the tap. */
+  function rdUndoEtaHtml(s) {
+    var f = s.flow;
+    if (!f.etaTextSent || f.parked || s.officeContact || undoLocked(s)) return '';
+    /* "I already sent it" with the text never opened here: ask once, plainly, with the way back as the button. */
+    if (!f.etaTextOpenedAt && !f.etaSkipped) {
+      return rdBanner('eta-check', 'Did ' + rdFirst(s) + ' get your arrival text?',
+        'You tapped that it was sent without opening it here. If it did not go, send it now.',
+        rdQuiet('Send the arrival text', 'rd-undo-eta', { id: s.id }));
+    }
+    return '<div data-undo="ETA_SENT">' + rdTextBtn('I didn\u2019t send the text. Go back', 'rd-undo-eta', { id: s.id }) + '</div>';
+  }
+  function rdUndoParkedHtml(s) {
+    var f = s.flow;
+    if (!f.parked || f.unloadStartedAt || undoLocked(s)) return '';
+    if (f.step !== 'navigate' && f.step !== 'wood' && f.step !== 'door') return '';
+    return '<div data-undo="PARKED">' + rdTextBtn('Not parked yet? Undo \u201cI\u2019m parked\u201d', 'rd-undo-parked', { id: s.id }) + '</div>';
+  }
+
   function rdArrivePage(s) {
     var f = s.flow;
     var woodUnknown = !f.enoughWood && !enoughWoodKnown(s);
@@ -4187,6 +4278,9 @@
         stopAddrHtml(s, addr),
         f.etaTextSent && s.plannedEta ? '<p class="rd-sub" data-eta-sent="1">' + esc(rdFirst(s)) + ' was told about <b>' +
           esc(fmtTime12(s.plannedEta)) + '</b>.</p>' : '',
+        /* driver-undo-1: the arrival text marked sent by mistake, and "I'm parked" tapped too soon, each have a way back. */
+        rdUndoEtaHtml(s),
+        rdUndoParkedHtml(s),
         /* PARK FIRST, IN THE OLD APP'S WORDS (6de094f4 renderStepParked: "Drive until you are about 2–3 houses away." /
            "Pull over and park safely, out of the road."), and there, the old customer-card check (SOP 6, "Before each
            customer": package, amount due, stacking or dumping, placement, special notes) as one short box. */
@@ -4710,7 +4804,8 @@
       '<p class="rd-goal-line"><strong>Goal: ' + goal.minutes + ' min for ' + (goal.juniors === 1 ? 'a Junior' : goal.juniors + ' Juniors') +
       '</strong></p><p class="rd-goal-clock" data-goal-clock="' + esc(String(f.serviceStartedAt)) + '" data-goal-min="' + goal.minutes + '">' +
       esc(w.words) + '</p>' +
-      (f.unloadStartedAt && !f.stackedAt ? '<p class="rd-sub" data-unloading-since="1">Unloading since ' + esc(hhmmOf(f.unloadStartedAt)) + '</p>' : '') +
+      (f.unloadStartedAt && !f.stackedAt ? '<p class="rd-sub" data-unloading-since="1">Unloading since ' + esc(hhmmOf(f.unloadStartedAt)) + '</p>' +
+        (undoLocked(s) ? '' : '<div data-undo="UNLOAD_STARTED">' + rdTextBtn('Not unloading yet? Undo', 'rd-undo-unload', { id: s.id }) + '</div>') : '') +
       unloadBtn + '</div>';
   }
   var goalClockInterval = null;
@@ -7793,6 +7888,9 @@
           ? btn('Truck is full', 'truck-full-open', 'btn--ghost', { id: n }) : '') +
         nextNote +
         (loadConfirmed(n) ? extraWoodHtml(n) : '') +
+        /* driver-undo-1: LOAD READY can be taken back until GO. */
+        (loadConfirmed(n) && !st.leftBarnAt
+          ? '<div data-undo="LOAD_CONFIRMED">' + rdTextBtn('Not ready yet? Fix the count', 'load-reopen', { id: n }) + '</div>' : '') +
         /* GO is the one way on from a loaded truck at the barn (driver-walkthrough-fixes-1); after it, the route. */
         (loadConfirmed(n) && st.leftBarnAt
           ? btn('Back to the route', 'goto-stops', 'btn--ghost')
@@ -9045,14 +9143,17 @@
       rd: true,
       back: idx > 0 && s.status === 'PENDING' ? { act: 'step-back', id: s.id } : null,
       /* SHOW CUSTOMER on every page of a stop (owner 2026-10-20): photos and codes, one tap away. */
-      html: (s.flow.step === 'payment' ? '' : '<div class="rd-showbar"><button type="button" class="btn rd-chip" data-show-customer="' + esc(s.id) +
-          '">Show customer</button></div>') +
+      /* driver-undo-1: the customer's number, Call and Text share the Show customer row (none on payment, as before). */
+      html: rdContactStripHtml(s, s.flow.step !== 'payment') +
         (oldPage ? stepLabelHtml(s) : '') +
         doorReadyHtml(s) + gapAskHtml(s) +
         driftHtml + reopenedHtml + changedFromNote(s) + correctionPendingNote(s) + body.html +
         /* live-dispatch-1: the Junior goal, "Customer canceled or refused" and the one quiet skip, UNDER the page, so the
            page's own words and buttons stay where a driver expects them (the first screen is unchanged). */
-        (s.status === 'PENDING' ? '<div class="rd-extras" data-rd-extras="1">' + rdGoalHtml(s) + rdSkipHtml(s) + rdDoorCancelHtml(s) + '</div>' : ''),
+        (s.status === 'PENDING' ? '<div class="rd-extras" data-rd-extras="1">' +
+          (s.flow.step !== 'navigate' ? rdUndoParkedHtml(s) : '') + rdGoalHtml(s) + rdSkipHtml(s) + rdDoorCancelHtml(s) +
+          /* driver-undo-1: the whole customer card, under every page of an open stop. */
+          rdContactCardHtml(s) + '</div>' : ''),
       noLiveLine: !!body.noLiveLine,
       actionbar: body.actionbar || ''
     };
@@ -13296,8 +13397,23 @@
           startedAt: st.countStartedAt || null, completedAt: st.countCompletedAt });
       }
       /* wood-at-barn-1: LOAD READY carries the wood he said, so HSF has it even if the answer itself never landed. */
-      sharedLoadEvent(n, 'LOAD_CONFIRMED', '', undefined, undefined, undefined, loadWoodOf(n) ? { wood: loadWoodOf(n) } : null);
+      sharedLoadEvent(n, 'LOAD_CONFIRMED', '', undefined, undefined, undefined, loadWoodOf(n) ? { wood: loadWoodOf(n) } : null,
+        Number(st.reopenSeq) || 0);
       toast(bevC ? 'Load ' + n + ' ready' : 'Load ' + n + ' confirmed');
+      render();
+    },
+    /* LOAD READY TAPPED TOO SOON (driver-undo-1): before GO, he can take it back and fix the count. The first LOAD READY
+       stays on record; LOAD_REOPENED says it was taken back, and the next LOAD READY is a new one. */
+    'load-reopen': function (d) {
+      var n = Math.max(1, parseInt(d && d.id, 10) || activeLoad());
+      var st = loadState(n);
+      if (!st.confirmedAt || st.leftBarnAt) { render(); return; }
+      st.reopenSeq = (Number(st.reopenSeq) || 0) + 1;
+      st.confirmedAt = null;
+      st.countCompletedAt = null;
+      saveShift();
+      sharedLoadEvent(n, 'LOAD_REOPENED', 'Driver: not ready yet', undefined, undefined, undefined, null, st.reopenSeq);
+      toast('Load ' + n + ' is open again. Fix it, then tap ready.');
       render();
     },
     'load-left-barn': function (d) {
@@ -13818,8 +13934,8 @@
         /* The button that says the ETA text was sent records it (DP1). */
         if (d.sent && !s.flow.etaTextSent && s.flow.mapsArrival) {
           s.flow.etaTextSent = true;
-          sharedMirror('ETA_SENT', s, {
-            told_eta: addMinutes(s.flow.mapsArrival, 5), maps_arrival: s.flow.mapsArrival });
+          rememberTap(s, 'ETA_SENT', sharedMirror('ETA_SENT', s, {
+            told_eta: addMinutes(s.flow.mapsArrival, 5), maps_arrival: s.flow.mapsArrival }));
         }
         if (!stepGate(s).ok) { toast(stepGate(s).why || 'Send the ETA text first'); return; }
         if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
@@ -13837,7 +13953,7 @@
          * it and a failure here never breaks a delivery. */
         if (!s.flow.startedDriving) {
           s.flow.startedDrivingSaidAt = Date.now();
-          sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
+          rememberTap(s, 'STARTED_DRIVING', sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() }));
         }
         s.flow.startedDriving = true;
         /* driver-parity-1: the drive page (Google Maps / Waze, "I'm parked") is the second half of this step. */
@@ -13849,7 +13965,7 @@
       withStop(d.id, function (s) {
         s.flow.parked = true;
         noteDriveGap(s);
-        sharedMirror('PARKED', s, { at: nowHHMM() });
+        rememberTap(s, 'PARKED', sharedMirror('PARKED', s, { at: nowHHMM() }));
         /* Service clock starts here: parked, phone out, reviewing the order. */
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
         s.flow.step = 'card';
@@ -13888,12 +14004,12 @@
         if (!s.flow.startedDriving) {
           s.flow.startedDriving = true;
           s.flow.startedDrivingSaidAt = Date.now();
-          sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() });
+          rememberTap(s, 'STARTED_DRIVING', sharedMirror('STARTED_DRIVING', s, { at: nowHHMM() }));
         }
         if (!s.flow.parked) {
           s.flow.parked = true;
           noteDriveGap(s);
-          sharedMirror('PARKED', s, { at: nowHHMM() });
+          rememberTap(s, 'PARKED', sharedMirror('PARKED', s, { at: nowHHMM() }));
         }
         if (!s.flow.serviceStartedAt) s.flow.serviceStartedAt = Date.now();
         s.flow.cardReviewed = true;
@@ -13956,8 +14072,53 @@
       withStop(d.id, function (s) {
         if (s.flow.unloadStartedAt) return;
         s.flow.unloadStartedAt = Date.now();
-        sharedMirror('UNLOAD_STARTED', s, { at: nowHHMM() }, { eventId: milestoneEventId(s, 'UNLOAD_STARTED') });
+        /* driver-undo-1: after a take-back, a new tap is a new fact, so its id carries the count of take-backs. */
+        var un = Number(s.flow.unloadUndos) || 0;
+        rememberTap(s, 'UNLOAD_STARTED', sharedMirror('UNLOAD_STARTED', s, { at: nowHHMM() },
+          { eventId: milestoneEventId(s, un ? 'UNLOAD_STARTED_R' + un : 'UNLOAD_STARTED') }));
       });
+    },
+
+    /* ---- driver-undo-1: the ways back ---- */
+    /* "I sent it" when it did not go: back to the arrival-time text, with a fresh time, so he can send it. */
+    'rd-undo-eta': function (d) {
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (!f.etaTextSent) return;
+        if (f.parked || undoLocked(s)) { toast('You are past that step'); return; }
+        f.etaTextSent = false;
+        f.etaSkipped = false;
+        f.etaTextOpenedAt = null;
+        f.mapsArrival = '';
+        f.prearrivalText = null;
+        if (f.skipped && f.skipped.navigate) delete f.skipped.navigate;
+        f.step = 'navigate';
+        recordUndo(s, 'ETA_SENT', d.why || 'NOT_SENT');
+      });
+      toast('Back to the text. Send it, then tap I sent it.');
+    },
+    /* "I'm parked" too soon: back to the drive page. The stop clock starts again on the next "I'm parked". */
+    'rd-undo-parked': function (d) {
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (!f.parked) return;
+        if (f.unloadStartedAt || undoLocked(s)) { toast('You are past that step'); return; }
+        f.parked = false;
+        f.serviceStartedAt = null;
+        f.step = 'navigate';
+        recordUndo(s, 'PARKED', 'NOT_PARKED');
+      });
+      toast('Undone. Tap I\u2019m parked when you are.');
+    },
+    'rd-undo-unload': function (d) {
+      withStop(d.id, function (s) {
+        var f = s.flow;
+        if (!f.unloadStartedAt || undoLocked(s)) return;
+        f.unloadStartedAt = null;
+        f.unloadUndos = (Number(f.unloadUndos) || 0) + 1;
+        recordUndo(s, 'UNLOAD_STARTED', 'NOT_UNLOADING');
+      });
+      toast('Undone');
     },
 
     /* CUSTOMER CANCELED OR REFUSED AT THE DOOR (live-dispatch-1). */
@@ -14167,8 +14328,8 @@
         if (s.flow.etaTextSent) return;
         s.flow.etaTextSent = true;
         if (s.flow.mapsArrival) s.plannedEta = addMinutes(s.flow.mapsArrival, 5);
-        sharedMirror('ETA_SENT', s, { told_eta: s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : null,
-          maps_arrival: s.flow.mapsArrival });
+        rememberTap(s, 'ETA_SENT', sharedMirror('ETA_SENT', s, { told_eta: s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : null,
+          maps_arrival: s.flow.mapsArrival }));
       });
       toast('Recorded');
     },
@@ -14638,9 +14799,9 @@
            lives on the stop or drives any decision. The call rule reads the
            approved promise instead. */
         if (d.key === 'etaTextSent' && s.flow.etaTextSent) {
-          sharedMirror('ETA_SENT', s, {
+          rememberTap(s, 'ETA_SENT', sharedMirror('ETA_SENT', s, {
             told_eta: s.flow.mapsArrival ? addMinutes(s.flow.mapsArrival, 5) : null,
-            maps_arrival: s.flow.mapsArrival });
+            maps_arrival: s.flow.mapsArrival }));
         }
         /* THE THANK-YOU TO A CUSTOMER WHO ALREADY REVIEWED CARRIES OUR INFO TO SHARE (driver-flow-next-1): sending it
            is the referral note going out, recorded the way "I sent our information" is (NOTE REFERRAL_ASK, sent), with

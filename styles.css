@@ -1141,6 +1141,17 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 .rd-showbar { display: flex; justify-content: flex-end; margin: 0 0 6px; }
 .rd-chip { min-height: 40px; padding: 6px 14px; border-radius: 999px; border: 2px solid var(--line); background: var(--bg);
   font-family: var(--font-head); font-weight: 700; font-size: 16px; width: auto; margin: 0; }
+/* driver-undo-1: the customer's first name and number in full, then Call and Text on the Show customer row. */
+.rd-contact { margin: 0 0 6px; }
+.rd-contact-line { margin: 0 0 4px; font-size: 17px; line-height: 1.3; }
+.rd-contact-name { font-family: var(--font-head); font-weight: 800; }
+.rd-contact-phone { font-weight: 700; color: inherit; letter-spacing: .02em; }
+.rd-contact-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rd-contact-btn { min-width: 64px; text-align: center; text-decoration: none; }
+.rd-contact-show { margin-left: auto; }
+.rd-contact-card { margin-top: 14px; }
+.rd-contact-card .rd-check-row { display: block; }
+[data-undo] { margin-top: 8px; }
 .rd-mat { display: flex; align-items: center; gap: 12px; }
 .rd-mat-thumb { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 8px; background: #fff center / contain no-repeat; border: 1px solid var(--line); }
 /* The customer's view: pure white, only the picture and its caption, nothing to press (a tap closes it). */

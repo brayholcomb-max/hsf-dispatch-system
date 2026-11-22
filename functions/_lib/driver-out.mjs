@@ -108,7 +108,7 @@ async function outStops(db, date, driverId) {
             (SELECT COUNT(*) FROM completion_events e WHERE e.route_stop_id = s.id
                AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE')) AS work_n,
             (SELECT COUNT(*) FROM completion_events e WHERE e.route_stop_id = s.id
-               AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE', 'ETA_SENT', 'STARTED_DRIVING')) AS started_n
+               AND e.event_type NOT IN ('CANCELLATION', 'ORDER_CHANGE', 'ETA_SENT', 'STARTED_DRIVING', 'UNDO')) AS started_n
        FROM route_stops s JOIN orders o ON o.id = s.order_id
       WHERE s.route_id = ? AND s.status = 'PENDING' ORDER BY s.stop_sequence, s.created_at`).bind(route.id).all()
     .catch(() => ({ results: [] }));
