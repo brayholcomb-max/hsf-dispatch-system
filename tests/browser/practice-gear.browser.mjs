@@ -113,13 +113,15 @@ try {
 
   console.log('\n== 3. Call and Text on a practice stop ==');
   eq('the typical delivery starts', await tap('[data-act="practice-start"][data-scenario="typical"]'), 'OK'); await wait(400);
-  ok('the contact strip has Call and Text', await has('#main [data-contact-strip] [data-act="sim-call"]') && await has('#main [data-contact-strip] [data-act="sim-call"][data-kind="text"]'));
-  await tap('#main [data-contact-strip] [data-act="sim-call"][data-kind="text"]');
+  /* driver-undo-1 (owner call 2026-11-22): the number at the top is the Call (simulated here); Call and Text are in the card. */
+  ok('the number at the top is a (simulated) Call, and the card under the page has Call and Text', await has('#main [data-contact-strip] [data-contact-phone="1"][data-act="sim-call"]:not([data-kind])') &&
+    await has('#main [data-contact-card] [data-act="sim-call"]:not([data-kind])') && await has('#main [data-contact-card] [data-act="sim-call"][data-kind="text"]'));
+  await tap('#main [data-contact-card] [data-act="sim-call"][data-kind="text"]');
   const tt = await toast();
   ok('  Text: "no text opened", never "no call made"', /PRACTICE — no text opened\. On a route this opens Messages to \(555\) 010-0001\./.test(tt) && !/call/i.test(tt), tt);
   await wait(700);
-  await tap('#main [data-contact-strip] [data-act="sim-call"]:not([data-kind])');
-  ok('  Call: "no call made"', /PRACTICE — no call made\./.test(await toast()));
+  await tap('#main [data-contact-strip] [data-contact-phone="1"]');
+  ok('  Call (tap the number): "no call made"', /PRACTICE — no call made\./.test(await toast()));
 
   console.log('\n== 4. "I already sent it", then the way back, in Practice ==');
   await tap('#actionbar [data-act="start-driving"]');

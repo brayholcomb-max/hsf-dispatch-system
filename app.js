@@ -4201,20 +4201,28 @@
     if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
     return d.length === 10 ? '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6) : String(p || '').trim();
   }
-  /* One line and the row the Show customer chip was already on, so a page grows by one short line, not a box: the
-     name and the number in full (itself a Call link), then Call and Text on the left of Show customer. */
+  /* ON THE SHOW CUSTOMER ROW, NOT ABOVE IT (driver-undo-1, owner call 2026-11-22). The first shape added a line over
+     that row (about 26 px), which pushed the minute buttons on the arrival-text page and the door's agenda statement
+     below the fold (both pages had about a pixel to spare). Now the name and the number in full share the row the
+     Show customer chip was already on, so the top of a stop page is no taller than before. Tapping the number calls
+     (Practice: the simulated call); Call and Text buttons are in the customer card under the page. A long first name is
+     shortened with an ellipsis, never the number. On the payment page (no Show customer chip there, as before) nothing
+     is added at the top; the card under the page has the number. */
   function rdContactStripHtml(s, showChip) {
     var show = showChip ? '<button type="button" class="btn rd-chip rd-contact-show" data-show-customer="' + esc(s.id) + '">Show customer</button>' : '';
-    if (!s || s.status !== 'PENDING') return show ? '<div class="rd-showbar">' + show + '</div>' : '';
+    if (!s || s.status !== 'PENDING' || !showChip) return show ? '<div class="rd-showbar">' + show + '</div>' : '';
     var shown = phoneShown(s.phone);
     var digits = telDigits(s.phone);
-    return '<div class="rd-contact" data-contact-strip="' + esc(s.id) + '">' +
-      '<p class="rd-contact-line"><span class="rd-contact-name">' + esc(rdFirst(s)) + '</span> \u00b7 ' +
-        (digits ? (practiceState.active ? '<span class="rd-contact-phone" data-contact-phone="1">' + esc(shown) + '</span>'
-          : '<a class="rd-contact-phone" data-contact-phone="1" href="tel:' + esc(digits) + '">' + esc(shown) + '</a>') : '<span class="rd-contact-phone" data-contact-phone="0">no number on this stop, call the office</span>') +
-      '</p>' +
-      '<div class="rd-contact-row">' + (digits ? phoneAction('Call', s.phone, 'rd-chip rd-contact-btn') +
-        smsAction('Text', s.phone, 'rd-chip rd-contact-btn') : '') + show + '</div>' +
+    var num = !digits
+      ? '<span class="rd-contact-phone rd-contact-none" data-contact-phone="0">no number on this stop, call the office</span>'
+      : practiceState.active
+        ? '<button type="button" class="rd-contact-phone rd-contact-tap" data-act="sim-call" data-phone="' + esc(s.phone || '') +
+          '" data-contact-phone="1">' + esc(shown) + '</button>'
+        : '<a class="rd-contact-phone" data-contact-phone="1" href="tel:' + esc(digits) + '">' + esc(shown) + '</a>';
+    return '<div class="rd-showbar rd-contact" data-contact-strip="' + esc(s.id) + '">' +
+      '<p class="rd-contact-line"><span class="rd-contact-name">' + esc(rdFirst(s)) + '</span>' +
+        '<span class="rd-contact-dot">\u00a0\u00b7\u00a0</span>' + num + '</p>' +
+      show +
     '</div>';
   }
   function rdContactCardHtml(s) {

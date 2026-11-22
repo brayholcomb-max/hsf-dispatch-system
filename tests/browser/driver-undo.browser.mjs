@@ -93,14 +93,21 @@ try {
   await wait(600);
 
   console.log('\n== 1. the customer, at the top and under every page ==');
+  /* driver-undo-1, owner call 2026-11-22: the name and the number share the Show customer row, so the top of the page is
+     no taller than before (the minute buttons and the door's statement stay above the fold); the number is the Call
+     link; Call and Text buttons live in the card under the page. */
   const strip = JSON.parse(await js(`JSON.stringify((function(){ var c = document.querySelector('#main [data-contact-strip]'); if (!c) return null;
-    var tel = c.querySelector('a[href^="tel:"].rd-contact-btn'), sms = c.querySelector('a[href^="sms:"]');
-    var main = document.getElementById('main'); var first = main.innerText.trim().indexOf('Martha \u00b7 (555) 012-3456') === 0;
-    return { text: c.innerText.replace(/\\s+/g, ' ').trim(), tel: tel && tel.getAttribute('href'), sms: sms && sms.getAttribute('href'), first: first }; })())`));
+    var tel = c.querySelector('a[href^="tel:"][data-contact-phone="1"]'), chip = c.querySelector('[data-show-customer]');
+    var main = document.getElementById('main'); var first = main.innerText.replace(/\\s+/g, ' ').trim().indexOf('Martha \u00b7 (555) 012-3456') === 0;
+    var line = c.querySelector('.rd-contact-line').getBoundingClientRect(), cr = chip ? chip.getBoundingClientRect() : null;
+    return { text: c.innerText.replace(/\\s+/g, ' ').trim(), tel: tel && tel.getAttribute('href'), first: first,
+      height: Math.round(c.getBoundingClientRect().height), chipHeight: cr ? Math.round(cr.height) : null,
+      oneRow: !!cr && Math.abs((line.top + line.bottom) / 2 - (cr.top + cr.bottom) / 2) < 3,
+      telVisible: !!tel && tel.getBoundingClientRect().right <= (cr ? cr.left : 9999) && tel.getBoundingClientRect().width > 60 }; })())`));
   ok('the stop page starts with the name and the number in full', strip && strip.first && strip.text.indexOf(PHONE) !== -1, strip);
-  ok('  on the Show customer row, so the page grows by one line', await js(`!!document.querySelector('#main [data-contact-strip] .rd-contact-row [data-show-customer]') &&
-    document.querySelectorAll('#main [data-show-customer]').length === 1 && document.querySelector('#main [data-contact-strip]').getBoundingClientRect().height < 110`));
-  eq('  Call is a tel: link and Text an sms: link to that number', [strip && strip.tel, strip && strip.sms], ['tel:5550123456', 'sms:5550123456']);
+  ok('  on the Show customer row, one row, no taller than the chip (the page grows by nothing)', !!strip && strip.oneRow &&
+    strip.height <= strip.chipHeight && (await js(`document.querySelectorAll('#main [data-show-customer]').length`)) === 1, strip);
+  eq('  the number itself is the Call link (tap = call), whole and beside the chip', [strip && strip.tel, strip && strip.telVisible], ['tel:5550123456', true]);
   const card = await js(`(function(){ var c = document.querySelector('#main [data-contact-card]'); return c ? c.innerText.replace(/\\s+/g, ' ') : ''; })()`);
   ok('  under the page: the whole card (number, address, where it goes, the note, the promised time, the map)',
     card.indexOf(PHONE) !== -1 && /41 Invented Hollow Rd/.test(card) && /Left of the garage/.test(card) && /Gate code 4412/.test(card) &&
@@ -117,7 +124,8 @@ try {
   ok('  it recorded ETA_SENT and STARTED_DRIVING', !!eta1 && m.some((c) => c.type === 'STARTED_DRIVING'), m.map((c) => c.type));
   ok('the drive page asks "Did Martha get your arrival text?"', await has('[data-problem="eta-check"] [data-act="rd-undo-eta"]') &&
     /Did Martha get your arrival text\?/.test(await js(`document.getElementById('main').innerText`)));
-  ok('  the number is still at the top, with Text', await has('#main [data-contact-strip] a[href="sms:5550123456"]'));
+  ok('  the number is still at the top, tap to call; Text is in the card under the page', await has('#main [data-contact-strip] a[href="tel:5550123456"]') &&
+    await has('#main [data-contact-card] a[href="sms:5550123456"]'));
   await shot('driver-undo-02-eta-check-390');
   await tap('[data-act="rd-undo-eta"]');
   m = await calls();
