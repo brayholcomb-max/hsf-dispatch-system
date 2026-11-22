@@ -43,6 +43,7 @@ import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
 import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.mjs';
 import { toldFor } from '../../../_lib/time-windows.mjs';
 import { priorReviewsFor, priorReviewForDriver } from '../../../_lib/prior-review.mjs';
+import { officeAddedFor } from '../../../_lib/move-stops.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -434,6 +435,9 @@ export const onRequestGet = handler(async (context) => {
          can see a driver on track to arrive before it and offer "Ask to come early". A told window is a soft promise;
          the customer's own hard window still travels as promise_open_min / promise_close_min. One read for the route. */
       const toldOf = await toldFor(db, stops.map((s) => s.order_id), route.route_date).catch(() => new Map());
+      /* ADDED BY THE OFFICE AFTER THE DAY WAS SENT (move-stop-1): MOVE A STOP, DRIVER IS OUT, ADD TO DRIVER NOW. The phone
+         says "NEW STOP added by the office" until he opens it. Not personal data: sent for every stop. */
+      const officeOf = await officeAddedFor(db, { date: route.route_date, driverId: who.driverId }).catch(() => new Map());
       /* ALREADY REVIEWED, READ LIVE (review-ref-1, owner 2026-11-13: "just ask for a referral instead of a review"). Only for
          the stops whose details are sent (the current one, the done ones, or the full view), and only a HIGH answer
          reaches the phone (prior-review.mjs): a review that arrives after the route was sent counts on the next sync. */
@@ -549,6 +553,10 @@ export const onRequestGet = handler(async (context) => {
             return t ? { start_min: t.start_min, end_min: t.end_min, early_yes: !!t.early_yes } : null;
           })(),
           early_ask: earlyOf.get(s.id) || null,
+          office_added: (() => {
+            const a = officeOf.get(String(s.order_id));
+            return a && s.status === 'PENDING' ? { at: a.at, how: a.how, from: a.from } : null;
+          })(),
           status: s.status,
           stop_version: s.version,
           /* ONE TRIP OF A SPLIT ORDER (order-split-trips-1): which trip, of how many, and whether this

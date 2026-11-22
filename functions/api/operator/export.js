@@ -140,6 +140,8 @@ const ENTITIES = {
      a driver gave. */
   held_stops: 'SELECT * FROM held_stops ORDER BY held_at',
   driver_outs: 'SELECT * FROM driver_outs ORDER BY created_at',
+  /* move-stop-1 (0129): each stop the office moved off one driver's sent route. */
+  stop_moves: 'SELECT * FROM stop_moves ORDER BY created_at',
   recovery_texts: 'SELECT * FROM recovery_texts ORDER BY created_at',
   truck_capacity_statements: 'SELECT * FROM truck_capacity_statements ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',

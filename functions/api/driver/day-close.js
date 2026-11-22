@@ -19,13 +19,16 @@
 
      POST { route_id, closed_at, return_kind, return_at, return_label,
             money_handoff, money_note, property_handoff, property_note,
-            stops_total, stops_settled, write_key } */
+            stops_total, stops_settled, write_key,
+            leave_open?: { stop_ids, why: OFFICE_MOVED | NOT_DOING, note } }   (move-stop-1: stops he leaves open,
+            still owed, the office told by name) */
 
 import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, requireDb }
   from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
-import { closeRefusal, recordedLate, dayCloseFor } from '../../_lib/day-close.mjs';
+import { closeRefusal, recordedLate, dayCloseFor, readLeaveOpen, LEAVE_OPEN_WHY, LEAVE_OPEN_EXCEPTION, DELIVERED_EVENTS }
+  from '../../_lib/day-close.mjs';
 import { deriveRoute } from '../operator/learning.js';
 import { recordRouteActuals } from '../operator/plan-actuals.js';
 import { deriveWorkFromDayClose, releasePayForRoute, recordDerivedWork } from '../../_lib/back-office.mjs';
@@ -99,7 +102,21 @@ export const onRequestPost = handler(async (context) => {
             SUM(CASE WHEN status IN ('COMPLETE', 'CANCELED') THEN 1 ELSE 0 END) AS settled
        FROM route_stops WHERE route_id = ?`).bind(routeId).first();
 
-  const refusal = closeRefusal({ route, driverId: who.driverId, stops, body });
+  /* STOPS HE LEAVES OPEN (move-stop-1): only his own open stops with nothing delivered, paid or finished on them. */
+  const leave = readLeaveOpen(body);
+  let leftOpen = [];
+  if (leave && route.driver_id === who.driverId) {
+    const { results: openRows = [] } = await db.prepare(
+      `SELECT s.id, s.order_id, o.customer_name,
+              (SELECT COUNT(*) FROM completion_events e WHERE e.route_stop_id = s.id
+                 AND e.event_type IN (${DELIVERED_EVENTS.map(() => '?').join(', ')})) AS delivered_n
+         FROM route_stops s JOIN orders o ON o.id = s.order_id
+        WHERE s.route_id = ? AND s.status NOT IN ('COMPLETE', 'CANCELED')`).bind(...DELIVERED_EVENTS, routeId).all()
+      .catch(() => ({ results: [] }));
+    leftOpen = openRows.filter((r) => leave.ids.includes(String(r.id)) && Number(r.delivered_n || 0) === 0);
+  }
+
+  const refusal = closeRefusal({ route, driverId: who.driverId, stops, body, leftOpen: leftOpen.length });
   if (refusal) {
     /* WHICH CUSTOMER, BY NAME (driver-close-1). "One stop is still open" was all the phone ever heard, and the phone
        then said the day was closed anyway (Bowman, 11/14 4:51 PM: "it says my day is closed"). The open stops go back
@@ -110,12 +127,16 @@ export const onRequestPost = handler(async (context) => {
         const { results = [] } = await db.prepare(
           `SELECT s.id AS route_stop_id, s.stop_sequence, o.customer_name,
                   (SELECT GROUP_CONCAT(DISTINCT e.event_type) FROM completion_events e
-                    WHERE e.route_stop_id = s.id AND e.event_type IN ('DELIVERED', 'PAYMENT', 'PHOTO')) AS recorded
+                    WHERE e.route_stop_id = s.id AND e.event_type IN ('DELIVERED', 'PAYMENT', 'PHOTO', 'COMPLETE')) AS recorded
              FROM route_stops s JOIN orders o ON o.id = s.order_id
             WHERE s.route_id = ? AND s.status NOT IN ('COMPLETE', 'CANCELED')
             ORDER BY s.stop_sequence`).bind(routeId).all();
-        openStops = results.map((r) => ({ route_stop_id: r.route_stop_id, customer_name: r.customer_name || null,
-          stop_sequence: r.stop_sequence, recorded: String(r.recorded || '').split(',').filter(Boolean) }));
+        openStops = results.map((r) => {
+          const recorded = String(r.recorded || '').split(',').filter(Boolean);
+          /* move-stop-1: nothing delivered, paid or finished there, so he may leave it open ("The office moved it"). */
+          return { route_stop_id: r.route_stop_id, customer_name: r.customer_name || null, stop_sequence: r.stop_sequence,
+            recorded: recorded.filter((t) => t !== 'COMPLETE'), can_leave: !recorded.some((t) => DELIVERED_EVENTS.includes(t)) };
+        });
       } catch (e) { openStops = null; }
       /* And the office can see the driver tried (unfinished-stops.mjs shows the stop with its button at once). One row
          per quarter hour: the phone re-asks on its own while the stop is open, and that is not news each time. */
@@ -197,6 +218,30 @@ export const onRequestPost = handler(async (context) => {
   ).run();
 
   const close = await dayCloseFor(db, routeId);
+
+  /* THE STOPS HE LEFT OPEN, TOLD TO THE OFFICE BY NAME (move-stop-1). Nothing is recorded on the stops (no money, no
+     status): they stay owed. One open exception per stop (never doubled), and an audit row with what he said. */
+  if (leftOpen.length) {
+    try {
+      const drv = await db.prepare(`SELECT display_name FROM drivers WHERE id = ?`).bind(route.driver_id).first().catch(() => null);
+      const firstName = String((drv && drv.display_name) || 'The driver').trim().split(/\s+/)[0];
+      const ts = nowIso();
+      const said = LEAVE_OPEN_WHY[leave.why];
+      const stmts = leftOpen.map((r) => db.prepare(
+        `INSERT INTO exceptions (id, route_stop_id, order_id, severity, type, message, resolved, created_at)
+         SELECT ?, ?, ?, 'WARN', ?, ?, 0, ?
+          WHERE NOT EXISTS (SELECT 1 FROM exceptions WHERE route_stop_id = ? AND type = ? AND resolved = 0)`
+      ).bind(newId('exc'), r.id, r.order_id, LEAVE_OPEN_EXCEPTION,
+        firstName + ' finished his day without ' + (r.customer_name || 'a customer') + ' (he says ' + said + ')' +
+          (leave.note ? ': "' + leave.note + '"' : '') + '. Nothing was delivered or paid there, so it is still owed. ' +
+          'Move it to another driver (TODAY > Move a stop), or settle it on the order.',
+        ts, r.id, LEAVE_OPEN_EXCEPTION));
+      await db.batch(stmts);
+      await audit(db, { actorType: 'DRIVER', actorId: who.driverId, action: 'DAY_CLOSED_WITH_OPEN_STOPS', entityType: 'route',
+        entityId: routeId, after: { why: leave.why, note: leave.note || null,
+          stops: leftOpen.map((r) => ({ route_stop_id: r.id, order_id: r.order_id, customer_name: r.customer_name || null })) } });
+    } catch (e) { /* the day is closed; the stops are still open on the route either way */ }
+  }
 
   /* THE END HE TYPED, AND WHY (driver-walkthrough-fixes-1, owner 2026-10-22): when the driver changed the end time the
      phone proposed (his last event), his reason is kept beside the close so the owner sees it with the hours. */
@@ -428,6 +473,8 @@ export const onRequestPost = handler(async (context) => {
   return ok({
     recorded: true, duplicate: false, route_id: routeId, close,
     recorded_late: late,
+    /* move-stop-1: the stops he left open (still owed; the office has them). */
+    ...(leftOpen.length ? { left_open: leftOpen.map((r) => ({ route_stop_id: r.id, customer_name: r.customer_name || null })) } : {}),
     return_time_required: !!returnRequired,
     ...(returnRequired ? { return_required: returnRequired } : {}),
     ...(timeRefused ? { time_refused: timeRefused } : {}),

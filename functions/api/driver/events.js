@@ -175,11 +175,16 @@ export const onRequestPost = handler(async (context) => {
           WHERE t.stop_id = ?`).bind(stopId).first().catch(() => null);
       if (tomb && tomb.driver_id === who.driverId) {
         const cancelled = String(tomb.order_status || '').toUpperCase() === 'CANCELED';
+        /* move-stop-1: the office moved it to another driver (MOVE A STOP), said as that. */
+        const moved = !cancelled && await db.prepare(`SELECT 1 AS x FROM stop_moves WHERE from_stop_id = ? LIMIT 1`)
+          .bind(stopId).first().catch(() => null);
         results.push({ event_id: eventId, ok: false,
           code: cancelled ? 'STOP_CANCELED' : 'STOP_REMOVED', retry: false,
           message: cancelled
             ? (tomb.customer_name || 'That customer') + ' cancelled. This stop is no longer on ' +
               'your route — do not deliver to them.'
+            : moved
+            ? (tomb.customer_name || 'That customer') + ' is going to another driver. This stop is no longer on your route today.'
             : 'This stop was moved off your route when the day was re-planned. Check your ' +
               'updated route before going there.' });
         continue;

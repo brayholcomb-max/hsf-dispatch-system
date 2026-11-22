@@ -38,6 +38,26 @@ export const HANDOFF_STATES = ['DONE', 'EXCEPTION'];
 
 export const DAY_CLOSE_EVENT = 'DAY_CLOSED';
 
+/* "THE OFFICE MOVED THESE / I'M NOT DOING THEM" (move-stop-1, Desmond Sunday 2026-11-22). Six stops were handed to other
+   drivers by text; they stayed PENDING on his route, so FINISH DAY was refused and he could not end his day. A close may
+   name stops it leaves open, with why. Such a stop is NOT settled: nothing is recorded on it, no money, it stays owed and
+   on HSF's books as open, and the office is told by name (an exception per stop). Only a stop with nothing delivered,
+   paid or finished on it can be left this way; a stop he delivered goes through "Did you deliver <name>?" as before. */
+export const LEAVE_OPEN_WHY = Object.freeze({ OFFICE_MOVED: 'the office moved it to another driver', NOT_DOING: 'he is not doing it' });
+export const LEAVE_OPEN_EXCEPTION = 'DRIVER_LEFT_STOP';
+/* Recorded on a stop, these say it WAS delivered (or paid): it is never left open by FINISH DAY. */
+export const DELIVERED_EVENTS = ['DELIVERED', 'PAYMENT', 'COMPLETE'];
+
+/* { ids: [route_stop_id], why: OFFICE_MOVED | NOT_DOING, note } or null. */
+export function readLeaveOpen(body) {
+  const l = body && body.leave_open;
+  if (!l || typeof l !== 'object') return null;
+  const ids = (Array.isArray(l.stop_ids) ? l.stop_ids : []).map((x) => String(x || '').trim()).filter(Boolean);
+  if (!ids.length) return null;
+  const why = String(l.why || '').toUpperCase();
+  return { ids: [...new Set(ids)], why: LEAVE_OPEN_WHY[why] ? why : 'NOT_DOING', note: String(l.note || '').trim().slice(0, 300) };
+}
+
 /* --------------------------------------------------------------------------
    WHAT A CLOSE MUST CONTAIN
    -------------------------------------------------------------------------- */
@@ -48,14 +68,15 @@ export const DAY_CLOSE_EVENT = 'DAY_CLOSED';
    NOT CHECKED HERE: whether the driver "should" be closing. That is the
    phone's business and the phone owns the button. This checks that what
    arrived is a fact rather than a shape. */
-export function closeRefusal({ route, driverId, stops, body }) {
+export function closeRefusal({ route, driverId, stops, body, leftOpen = 0 }) {
   if (!route) return { reason: 'NO_ROUTE', says: 'There is no route to close.' };
   if (route.driver_id !== driverId) {
     return { reason: 'NOT_YOUR_ROUTE', says: 'That is not your route.' };
   }
 
   const total = Number((stops && stops.total) || 0);
-  const settled = Number((stops && stops.settled) || 0);
+  /* A stop the driver left open by name (readLeaveOpen) is answered for: the office has it, it is still owed. */
+  const settled = Number((stops && stops.settled) || 0) + Number(leftOpen || 0);
   /* EVERY CUSTOMER IS ANSWERED FOR. Not "most", and not "the driver said so":
      the server counts its own rows. A stop still open at close is work nobody
      has finished, and closing the day over the top of it is how a delivery
