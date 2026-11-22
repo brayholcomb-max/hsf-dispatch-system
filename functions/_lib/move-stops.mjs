@@ -104,9 +104,15 @@ export async function moveStopsPreview(db, env, { date, fromDriverId, choices = 
   if (!m.ok) return m;
   const goneIds = new Set(moving.map((s) => String(s.order_id)));
   const keeps = list.filter((x) => !goneIds.has(String(x.order_id)));
+  /* HE ALREADY TEXTED THIS CUSTOMER (owner 11/22: no typed reason, a clear line, and the drafted text kept in front). */
+  const notices = [];
   for (const sv of m.stopViews) {
     const s = byOrder.get(String(sv.order_id));
     sv.wood_on_his_truck = !!(s && s.wood_on_his_truck);
+    if (sv.set_off) {
+      notices.push({ kind: 'ETA_ALREADY_TEXTED', order_id: sv.order_id,
+        what: first(me.name) + ' already texted ' + (sv.customer_name || 'this customer') + ' an arrival time; the customer text below replaces it.' });
+    }
   }
   return {
     ok: true, mode: 'PREVIEW', delivery_date: date, driver,
@@ -115,7 +121,7 @@ export async function moveStopsPreview(db, env, { date, fromDriverId, choices = 
     keeps: { count: keeps.length, stops: keeps.map((x) => ({ order_id: x.order_id, customer_name: x.customer_name, was_arrive: x.was_arrive })),
       says: keeps.length ? first(me.name) + ' keeps ' + (keeps.length === 1 ? '1 stop' : keeps.length + ' stops') + ', as sent. He stays on the crew.'
         : first(me.name) + ' has nothing left after this; FINISH DAY works on his phone. He stays on the crew.' },
-    warnings: m.warnings, needs_reason: m.warnings.length > 0, blocked: m.blocked,
+    warnings: m.warnings, needs_reason: m.warnings.length > 0, blocked: m.blocked, notices,
     versions: Object.fromEntries([[String(me.driver_id), Number(route.version || 0)], ...m.effects.map((e) => [String(e.driver_id), e.route_version])]),
     says: m.moves.map((x) => (m.byOrder.get(x.order_id) || {}).customer_name + ' to ' + first(x.to)).join(', ') +
       (m.held.length ? (m.moves.length ? '; ' : '') + m.held.length + ' held for a driver' : '') + '. Nobody else moves.',

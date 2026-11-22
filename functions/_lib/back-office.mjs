@@ -884,12 +884,25 @@ export async function routePayReadiness(db, routeId) {
     `SELECT id, status, order_id, stop_sequence FROM route_stops
       WHERE route_id = ? ORDER BY stop_sequence`).bind(routeId).all();
 
-  const unfinished = stops.filter(
-    (s) => TERMINAL_STOP_STATUSES.indexOf(String(s.status || '').toUpperCase()) === -1);
-
   const close = await db.prepare(
     `SELECT route_id, closed_at FROM route_day_close WHERE route_id = ?`)
     .bind(routeId).first();
+
+  /* LEFT FOR THE OFFICE (move-stop-1, owner 11/22: "pay for his DELIVERED stops goes through right away; only the skipped
+     stops wait for the office"). A stop the driver left open at FINISH DAY ("The office moved these / I'm not doing them",
+     an open DRIVER_LEFT_STOP problem on a closed day) is the office's to settle: it no longer holds his pay. It is still
+     owed and still on TODAY; it is listed here as left_for_office. */
+  let leftForOffice = new Set();
+  if (close) {
+    const { results: left = [] } = await db.prepare(
+      `SELECT DISTINCT e.route_stop_id FROM exceptions e JOIN route_stops s ON s.id = e.route_stop_id
+        WHERE s.route_id = ? AND e.type = 'DRIVER_LEFT_STOP' AND e.resolved = 0`).bind(routeId).all()
+      .catch(() => ({ results: [] }));
+    leftForOffice = new Set(left.map((r) => String(r.route_stop_id)));
+  }
+  const notTerminal = stops.filter(
+    (s) => TERMINAL_STOP_STATUSES.indexOf(String(s.status || '').toUpperCase()) === -1);
+  const unfinished = notTerminal.filter((s) => !leftForOffice.has(String(s.id)));
 
   const work = await db.prepare(
     `SELECT id, minutes FROM employee_work
@@ -907,6 +920,7 @@ export async function routePayReadiness(db, routeId) {
     stops_total: stops.length, stops_finished: stops.length - unfinished.length,
     unfinished: unfinished.map((s) => ({ stop_id: s.id, order_id: s.order_id,
       seq: s.stop_sequence, status: s.status })),
+    left_for_office: notTerminal.filter((s) => leftForOffice.has(String(s.id))).map((s) => ({ stop_id: s.id, order_id: s.order_id })),
     day_closed: !!close, work_id: work ? work.id : null,
     compensation_id: comp ? comp.id : null
   };

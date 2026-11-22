@@ -185,6 +185,9 @@ try {
   eq('  Mose', await click(`#opSheet [data-act="mv-pick"][data-id="${max.id}"]`), 'OK');
   ok('step 4 of 4: check: Mose’s day with Ashby NEW, what Desmond keeps (2 stops, as sent)', await waitFor(`document.querySelector('#opSheet [data-mv-step="check"] [data-mv-effect="${max.id}"] .la-stop--new')`, 30000) &&
     await has('#opSheet [data-mv-keeps="2"]') && /keeps 2 stops, as sent/.test(await sheetText()), await sheetText());
+  ok('  the ETA line: "Desmond already texted Henry Ashby an arrival time; the customer text below replaces it." (no reason asked)',
+    await has('#opSheet [data-mv-notice="ETA_ALREADY_TEXTED"]') && /already texted Henry Ashby an arrival time; the customer text below replaces it/.test(await sheetText()) &&
+    !(await has('#mvReason [data-mv-warn="ETA_ALREADY_TEXTED"]')), await sheetText());
   ok('  the customer text is shown, and HSF does not send it', /The customer text \(HSF does not send it\)/.test(await sheetText()) &&
     /Mose will be bringing your Sophomore today/.test(await sheetText()), await sheetText());
   if (await has('#mvReason')) await js(`(function(){ var r = document.getElementById('mvReason'); r.value = 'Mose said yes by phone'; r.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()`);

@@ -20,6 +20,7 @@
  *   node tests/backend/move-stops.test.mjs
  */
 import { freshDb, ins } from './_memory-db.mjs';
+import { routePayReadiness } from '../../functions/_lib/back-office.mjs';
 import { sha256Hex } from '../../functions/_lib/auth.mjs';
 import { buildCommit, eligibleOrderIds, computeInputHash } from '../../functions/_lib/day-commit.mjs';
 import { recoveryText, yourPackage, keepsTold } from '../../functions/_lib/recovery-texts.mjs';
@@ -229,6 +230,17 @@ async function main() {
   ok('  nothing written by a preview', JSON.stringify(w.stops()) === JSON.stringify(before.stops) &&
     w.raw.prepare(`SELECT COUNT(*) AS n FROM stop_moves`).get().n === 0, null);
 
+  /* OWNER 11/22: an ETA-texted stop moves with NO typed reason, and a clear line says the new text replaces his. */
+  const pvA = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [ashby]: max } } });
+  const nA = (pvA.data && pvA.data.notices) || [];
+  ok('Ashby (he texted his ETA): "Desmond already texted Henry Ashby an arrival time; the customer text below replaces it."',
+    pvA.status === 200 && nA.length === 1 && nA[0].kind === 'ETA_ALREADY_TEXTED' &&
+    nA[0].what === 'Desmond already texted Henry Ashby an arrival time; the customer text below replaces it.', pvA.data && pvA.data.notices);
+  ok('  it is a notice, never a warning: no typed reason for it, and the drafted text is there',
+    !(pvA.data.warnings || []).some((x) => x.kind === 'ETA_ALREADY_TEXTED') && (pvA.data.texts || []).some((t) => t.order_id === ashby && /Mose will be bringing/.test(t.body || '')),
+    pvA.data && [pvA.data.warnings, pvA.data.texts]);
+  ok('  and a stop he never texted has no such line', ((P.notices) || []).length === 0, P.notices);
+
   console.log('\n==== 3. the refusals ====');
   const worked = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [renfrow]: max } } });
   ok('a stop he parked at is refused by name (STOP_WORKED), even in a preview', worked.status === 409 && worked.error.code === 'STOP_WORKED' &&
@@ -397,6 +409,11 @@ async function main() {
   ok('  the office is told by name: one open problem per stop ("Desmond finished his day without Grace Hollins (he says the office moved it ...")',
     exc.length === 2 && exc.every((e) => e.resolved === 0 && e.severity === 'WARN') &&
     exc.some((e) => e.route_stop_id === hug && /^Desmond finished his day without Grace Hollins \(he says the office moved it to another driver\)\. Nothing was delivered or paid there, so it is still owed\./.test(e.message)), exc);
+  /* OWNER 11/22: pay for his delivered work goes through now; only the stops he left wait for the office. */
+  const ready = await routePayReadiness(w.db, dRouteId);
+  ok('  HIS PAY IS NOT HELD by the stops he left: nothing unfinished, both "left for the office", pay past WORK_IN_PROGRESS',
+    ready.unfinished.length === 0 && ready.left_for_office.length === 2 && ready.state !== 'WORK_IN_PROGRESS' &&
+    (leave.data.pay || {}).state !== 'WORK_IN_PROGRESS', { ready, pay: leave.data.pay });
   ok('  and an audit row with what he said', w.raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'DAY_CLOSED_WITH_OPEN_STOPS' AND entity_id = ?`).get(dRouteId).n === 1, null);
   const again = await w.call('/api/driver/day-close', { token: w.tokens.get(desmond), body: closeBody({ leave_open: { stop_ids: [cic, hug], why: 'OFFICE_MOVED' } }) });
   ok('  the same close again is the duplicate it is (no second problem)', again.status === 200 && again.data.duplicate === true &&
@@ -433,6 +450,7 @@ async function main() {
   ok('0129 is additive (CREATE only) and the newest migration', !/\b(DROP|UPDATE|DELETE|ALTER)\b/i.test(sql) && files[files.length - 1] === '0129_stop_moves.sql', files.slice(-3));
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   ok('  stop_moves is in the export', exp.includes('stop_moves: '), null);
+  ok('  the Operator check step shows the ETA notice inside the text box (data-mv-notice)', /data-mv-notice=/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')), null);
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
   ok('Operator 5.0H.184.0: MOVE A STOP TO ANOTHER DRIVER on TODAY\'s card (first), on NOW\'s driver page and on the order sheet, with its doors',

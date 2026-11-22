@@ -4516,6 +4516,9 @@ a.btn-text { display: inline-flex; align-items: center; }
 .mv-go { display: block; font-size: 0.95rem; font-weight: 700; margin-top: 0.15rem; }
 .mv-texts { padding-left: 1.2rem; display: grid; gap: 0.5rem; overflow-wrap: anywhere; }
 .trk-move { width: 100%; margin-top: 0.5rem; }
+.mv-textbox { margin: 0.6rem 0; }
+.mv-textbox--now { padding: 0.6rem 0.75rem; border: 0.1875rem solid var(--warn, #b45309); border-radius: 0.6rem; }
+.mv-notice { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
 .avl-barn { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0 0 0.625rem; font-size: 0.95rem; }
 .avl-barn input { margin-top: 0.2rem; width: 1.25rem; height: 1.25rem; flex: none; }
 

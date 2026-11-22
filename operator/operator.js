@@ -10616,6 +10616,10 @@
     var texts = (p.texts || []).map(function (t) {
       return '<li><strong>' + esc(t.customer_name || 'Customer') + ':</strong> ' + esc(t.body || t.blocked_reason || '') + '</li>';
     }).join('');
+    /* He already texted the customer an arrival time (owner 11/22): said plainly, no reason asked, the new text right under it. */
+    var notices = (p.notices || []).map(function (n) {
+      return '<p class="mv-notice" data-mv-notice="' + esc(n.kind) + '"><strong>' + esc(n.what) + '</strong></p>';
+    }).join('');
     return '<div data-mv-step="check">' +
       (held
         ? '<p class="rcv-line"><strong>' + esc(sv.customer_name || 'This stop') + ' waits for a driver</strong>' +
@@ -10633,7 +10637,8 @@
       (warns ? '<div class="la-warn" data-mv-warnings="' + p.warnings.length + '"><p class="la-label">This breaks:</p><ul>' + warns + '</ul>' +
           '<label class="field"><span>Why is it OK to send anyway? (needed)</span>' +
           '<textarea id="mvReason" rows="2" placeholder="For example: Mose said yes by phone">' + esc(m.override || '') + '</textarea></label></div>' : '') +
-      (texts ? '<p class="la-label">The customer text (HSF does not send it)</p><ul class="mv-texts">' + texts + '</ul>' : '') +
+      (texts || notices ? '<div class="mv-textbox' + (notices ? ' mv-textbox--now' : '') + '">' + notices +
+        (texts ? '<p class="la-label">The customer text (HSF does not send it)</p><ul class="mv-texts">' + texts + '</ul>' : '') + '</div>' : '') +
       '<button type="button" class="btn btn--quiet btn--sm" data-act="mv-back-who">Choose another driver</button>' +
       '<p class="sub">Nobody else’s route changes.</p></div>';
   }
