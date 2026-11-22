@@ -1107,6 +1107,10 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 .rd-banner-text { font-size: 18px; }
 .rd-banner .btn { margin-bottom: 0; }
 .rd-banner .rd-text { min-height: 44px; }
+/* move-stop-1: a second banner under the first (a stop the office added, one it moved away) sits flush below it. */
+.rd-banner + .rd-banner { margin-top: 0; }
+.rd-banner--new { border-left: 6px solid var(--brand); }
+.rd-banner--new .rd-banner-title { color: var(--brand); letter-spacing: 0.02em; }
 .rd-dim { opacity: 0.45; }
 .actionbar .rd-dim .btn, .rd-dim .btn { pointer-events: none; }
 

@@ -19,7 +19,8 @@ import {
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
   refreshStopLive, fetchOrderPhoto, uploadStackPhoto, createStackPhotoQueue, idbPhotoStore,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
-  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime, fetchMyReferrals, sendBarnCheckin
+  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime, fetchMyReferrals, sendBarnCheckin,
+  officeRemovalOnly, movedAwayOf
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -2333,7 +2334,7 @@ function dayCloseState(routeId) {
 /* FINISH DAY. Local first, always. */
 async function closeDay({ routeId, returnKind, returnAt, returnLabel,
                           moneyHandoff, moneyNote, propertyHandoff, propertyNote,
-                          stopsTotal, stopsSettled, closedAt: endAt, endNote }) {
+                          stopsTotal, stopsSettled, closedAt: endAt, endNote, leaveOpen = null }) {
   /* THE OFFICIAL END (owner 2026-10-22): the driver confirms when his day ended (his last event, or a time he typed
      with a reason) and that is the close time pay runs to. Never later than now. */
   const endMs = Date.parse(endAt || '');
@@ -2351,6 +2352,9 @@ async function closeDay({ routeId, returnKind, returnAt, returnLabel,
     stops_total: stopsTotal == null ? null : Number(stopsTotal),
     stops_settled: stopsSettled == null ? null : Number(stopsSettled),
     end_note: endNote || '',
+    /* move-stop-1: stops he leaves open ("The office moved these / I'm not doing them"): still owed, the office told. */
+    leave_open: leaveOpen && Array.isArray(leaveOpen.stopIds) && leaveOpen.stopIds.length
+      ? { stop_ids: leaveOpen.stopIds.map(String), why: leaveOpen.why === 'NOT_DOING' ? 'NOT_DOING' : 'OFFICE_MOVED' } : null,
     /* Derived once, here, so a replay is the same close however many times the
        queue delivers it. */
     write_key: 'dayclose:' + (routeId || 'local') + ':' + closedAt,
@@ -2445,6 +2449,7 @@ async function flushDayClose({ force = false } = {}) {
       property_handoff: rec.property_handoff, property_note: rec.property_note,
       stops_total: rec.stops_total, stops_settled: rec.stops_settled,
       end_note: rec.end_note || '',
+      ...(rec.leave_open ? { leave_open: rec.leave_open } : {}),
       write_key: rec.write_key
     });
   } catch (e) {
@@ -2549,6 +2554,29 @@ async function answerOpenStop({ routeStopId, delivered, completePayload = null, 
   }
   await flushQueueBriefly();
   const close = rec ? await flushDayClose({ force: true }) : null;
+  const a = app();
+  if (a) a.renderIfIdle();
+  return { ok: true, closed: !!(close && close.synced), refused: (close && close.refused) || null,
+    open_stops: (close && close.open_stops) || [], offline: !!(close && close.offline) };
+}
+
+/* "THE OFFICE MOVED IT / I'M NOT DOING IT" (move-stop-1), answered for a customer HSF named when it refused FINISH DAY. The
+   stop is added to the close's leave_open (nothing is recorded on the stop itself: no event, no money), the answer is kept
+   on the close so the screen says it, and the close is asked again at once. HSF accepts it for a stop with nothing
+   delivered, paid or finished on it, and tells the office by name. */
+async function leaveOpenStop({ routeStopId, why = 'OFFICE_MOVED' } = {}) {
+  const id = String(routeStopId || '').trim();
+  if (!id) return { ok: false, reason: 'NO_STOP' };
+  const rec = readDayClose();
+  if (!rec) return { ok: false, reason: 'NO_CLOSE' };
+  const prev = rec.leave_open && Array.isArray(rec.leave_open.stop_ids) ? rec.leave_open.stop_ids : [];
+  const kept = writeDayClose({ ...rec,
+    leave_open: { stop_ids: [...new Set([...prev, id])], why: why === 'NOT_DOING' ? 'NOT_DOING' : 'OFFICE_MOVED' },
+    answers: { ...(rec.answers || {}), [id]: 'LEFT_OPEN' } });
+  if (!kept) return { ok: false, reason: 'NOT_SAVED' };
+  state.dayClose = kept;
+  await flushQueueBriefly();
+  const close = await flushDayClose({ force: true });
   const a = app();
   if (a) a.renderIfIdle();
   return { ok: true, closed: !!(close && close.synced), refused: (close && close.refused) || null,
@@ -2761,6 +2789,26 @@ async function sync({ manual = false, nextAfterClose = false, takeToday = false 
     state.routeUpdate = '';
     toast(newDayWords(result.remote));
     return { ok: true, action: 'INSTALLED', updated: true, newDay: true, why: replacement.newDayWhy };
+  }
+
+  /* THE OFFICE MOVED STOPS TO ANOTHER DRIVER, AND NOTHING ELSE CHANGED (move-stop-1, Desmond 11/22: the handed-off stops
+     stayed open on his phone and FINISH DAY could not close). Every stop that stays is exactly as it was, so this is
+     applied at once whatever he has started, and Home says which customers went (shift.movedAwayNotice) until he taps OK. */
+  if (officeRemovalOnly(shift, result.remote, plan)) {
+    const away = movedAwayOf(result.remote);
+    const gone = (plan.remove || []).map((r) => ({ order_id: String(r.local.sharedOrderId),
+      name: r.local.name || r.local.address || 'A customer', to: away.get(String(r.local.sharedOrderId)) || null }));
+    apply(result.remote, plan);
+    const sh = a.getShift();
+    sh.movedAwayNotice = [...(Array.isArray(sh.movedAwayNotice) ? sh.movedAwayNotice : []), ...gone.map((g) => ({ ...g, at: Date.now() }))];
+    if (a.saveShift) a.saveShift();
+    state.routeUpdate = '';
+    reportAcceptance(result.remote.route_id || (result.remote.route && result.remote.route.route_id) || null,
+      result.remote.version || (result.remote.route && result.remote.route.version) || null, 'APPLIED');
+    toast(gone.length === 1 ? gone[0].name + ' is going to another driver. It is off your route.'
+      : gone.length + ' stops are going to another driver. They are off your route.');
+    a.render();
+    return { ok: true, action: 'INSTALLED', updated: true, movedAway: gone.length };
   }
 
   /* A first install with nothing started can be applied straight away — there
@@ -3893,6 +3941,25 @@ function cancelRequest() {
 }
 
 
+/* The customers a waiting route update adds (with "added by the office" when the server says so) or moves away, in words:
+   a name when the phone may show it, else the address. */
+function pendingWords(which) {
+  try {
+    const p = state.pendingPlan;
+    if (!p || !p.plan) return [];
+    if (which === 'add') {
+      return (p.plan.add || []).map((rs) => {
+        const snap = rs.snapshot || {};
+        return { name: (rs.detail_withheld ? '' : snap.name) || '', address: rs.address || snap.address || '',
+          office: !!rs.office_added, from: rs.office_added && rs.office_added.from ? String(rs.office_added.from) : null };
+      });
+    }
+    const away = movedAwayOf(p.remote);
+    return (p.plan.remove || []).filter((r) => r.local && away.has(String(r.local.sharedOrderId)))
+      .map((r) => ({ name: r.local.name || r.local.address || 'A customer', to: away.get(String(r.local.sharedOrderId)) || null }));
+  } catch { return []; }
+}
+
 function status() {
   const id = identity();
   return {
@@ -3902,6 +3969,9 @@ function status() {
     dead: queue ? queue.dead().length : 0,
     lastSyncAt: (() => { try { return localStorage.getItem(LASTSYNC_KEY); } catch { return null; } })(),
     pendingUpdate: !!state.pendingPlan,
+    /* move-stop-1: what a waiting update brings and takes away, so the banner can say "NEW STOP added by the office". */
+    pendingAdds: pendingWords('add'),
+    pendingAway: pendingWords('away'),
     pendingNewDay: pendingNewDay(),
     revoked: state.revoked,
     request: storedRequest(),
@@ -4506,7 +4576,7 @@ const api = {
   loadReadiness, confirmReadiness, leaveBarn, flushDepartures, flushBarnOutboxes,
   departureQueueSize: () => (state.departureQueue || []).filter((q) => !q.refused).length,
   loadLoads, recordLoad, flushLoadEvents, flushReadiness,
-  closeDay, flushDayClose, dayCloseState, answerOpenStop,
+  closeDay, flushDayClose, dayCloseState, answerOpenStop, leaveOpenStop,
   startLocationSharing, stopLocationSharing,
   /* Read by the Driver's home screen and Settings so the phone can say, in
      plain words, whether it is sharing and what kind of sharing it is. */

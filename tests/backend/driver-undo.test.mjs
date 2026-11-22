@@ -171,9 +171,10 @@ console.log('\n== 5. the barn: LOAD READY taken back before GO, never after ==')
 
 console.log('\n== 6. readers and the phone ==');
 {
-  const out = readFileSync(join(ROOT, 'functions/_lib/driver-out.mjs'), 'utf8');
+  /* move-stop-1: DRIVER IS OUT's stop reader moved to stop-moves.mjs (shared with MOVE A STOP). */
+  const out = readFileSync(join(ROOT, 'functions/_lib/stop-moves.mjs'), 'utf8');
   const add = readFileSync(join(ROOT, 'functions/_lib/live-add.mjs'), 'utf8');
-  ok('a take-back alone never makes a stop "started" (driver-out, live-add)', /'ETA_SENT', 'STARTED_DRIVING', 'UNDO'\)\) AS started_n/.test(out) &&
+  ok('a take-back alone never makes a stop "started" (driver-out / stop-moves, live-add)', /'ETA_SENT', 'STARTED_DRIVING', 'UNDO'\)\) AS started_n/.test(out) &&
     /'ETA_SENT', 'STARTED_DRIVING', 'UNDO'\)\) AS started_n/.test(add));
   const wt = readFileSync(join(ROOT, 'functions/_lib/where-trucks.mjs'), 'utf8');
   ok('where-trucks reads the told ETA with notUndoneSql', /event_type = 'ETA_SENT'\s*\n\s*AND \$\{notUndoneSql\('e'\)\}/.test(wt));

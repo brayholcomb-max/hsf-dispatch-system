@@ -146,7 +146,11 @@ export function refreshStopLive(localStops, remote) {
   for (const ls of localStops) {
     if (!ls || !ls.sharedOrderId) continue;
     const rs = byKey.get(syncKeyLocal(ls));
-    if (!rs || rs.detail_withheld === true) continue;
+    if (!rs) continue;
+    /* move-stop-1: "added by the office" is not personal, so it is refreshed for every stop, details or not. */
+    const oa = officeAddedSeed(rs);
+    if (JSON.stringify(oa) !== JSON.stringify(ls.officeAdded || null)) { ls.officeAdded = oa; out.changed += 1; }
+    if (rs.detail_withheld === true) continue;
     const upd = heldUpdate(ls, rs);
     const photos = orderPhotosSeed(rs);
     const updBefore = JSON.stringify(ls.liveUpdate || null), photosBefore = JSON.stringify(ls.orderPhotos || []);
@@ -172,6 +176,53 @@ export function refreshStopLive(localStops, remote) {
     if (oc !== (ls.officeContact || null)) { ls.officeContact = oc; out.changed += 1; }
   }
   return out;
+}
+
+/* ADDED BY THE OFFICE (move-stop-1): { at, how: MOVED | ADDED, from } when the office put this stop on the route after the
+   day was sent (MOVE A STOP, DRIVER IS OUT, ADD TO DRIVER NOW), else null. Null from an older server. */
+export function officeAddedSeed(remoteStop) {
+  const a = remoteStop && remoteStop.office_added;
+  if (!a || typeof a !== 'object') return null;
+  return { at: String(a.at || ''), how: String(a.how || '').toUpperCase() === 'ADDED' ? 'ADDED' : 'MOVED',
+    from: a.from ? String(a.from) : null };
+}
+
+/* MOVED TO ANOTHER DRIVER (move-stop-1): the orders the office took off this driver's route today (route.moved_away).
+   Map order id -> who has it now (a first name, or null when it waits for a driver). */
+export function movedAwayOf(remote) {
+  const list = remote && remote.route && Array.isArray(remote.route.moved_away) ? remote.route.moved_away : [];
+  return new Map(list.filter((m) => m && m.order_id).map((m) => [String(m.order_id), m.to ? String(m.to) : null]));
+}
+
+/* Work AT THE DOOR on this phone: he got there, parked, started the work, or the stop is closed. Texting his ETA or setting
+   off is not (the office may move such a stop, and the phone then lets it go). */
+export function doorStarted(localStop) {
+  if (!localStop) return false;
+  if (localStop.status && localStop.status !== 'PENDING') return true;
+  const f = localStop.flow || {};
+  return !!(f.serviceStartedAt || f.parked || f.arrivedAt);
+}
+
+/* THE OFFICE ONLY TOOK STOPS AWAY (move-stop-1): every stop that goes was moved to another driver by the office and has
+   nothing at the door on this phone, and every stop that stays keeps its stop, its truckload and its place. Nothing the
+   driver is doing changes, so the phone applies it at once instead of holding it for a tap (a stop he can no longer
+   deliver must not hold his FINISH DAY open). */
+export function officeRemovalOnly(local, remote, plan) {
+  if (!plan || plan.action !== 'UPDATE_AVAILABLE' || plan.differentRoute) return false;
+  if ((plan.add || []).length || (plan.keptBecauseStarted || []).length || !(plan.remove || []).length) return false;
+  const away = movedAwayOf(remote);
+  if (!plan.remove.every((r) => away.has(String(r.local && r.local.sharedOrderId)) && !doorStarted(r.local))) return false;
+  if (duplicateSharedStops((local && local.stops) || [])) return false;
+  const goneKeys = new Set(plan.remove.map((r) => syncKeyLocal(r.local)));
+  const staying = ((local && local.stops) || []).filter((ls) => ls.sharedOrderId && !goneKeys.has(syncKeyLocal(ls)));
+  const remoteStops = (remote && remote.stops) || [];
+  if (staying.length !== remoteStops.length) return false;
+  return staying.every((ls, i) => {
+    const rs = remoteStops[i];
+    const li = (x) => (x === undefined || x === null ? 1 : Number(x));
+    return syncKeyLocal(ls) === syncKeyRemote(rs) && String(ls.sharedStopId || '') === String(rs.stop_id || '') &&
+      li(ls.loadIndex) === li(rs.load_index);
+  });
 }
 
 /* ALREADY REVIEWED (review-ref-1, owner 2026-11-13): { source, basis, reviewDate } when HSF is sure this customer already
@@ -399,7 +450,9 @@ export function stopSeedFromSnapshot(remoteStop) {
     /* extra-work-hourly-1: the order's extra work by the hour, on the stop that collects; timed at the door. */
     extraWork: extraWorkSeed(remoteStop),
     /* live-dispatch-1: the office handles this customer's texts and calls (the reason in words), or null. */
-    officeContact: remoteStop.office_contact ? String(remoteStop.office_contact) : null
+    officeContact: remoteStop.office_contact ? String(remoteStop.office_contact) : null,
+    /* move-stop-1: put on this route by the office after the day was sent ("NEW STOP added by the office"), or null. */
+    officeAdded: officeAddedSeed(remoteStop)
   };
 }
 
@@ -636,8 +689,11 @@ export function planRouteSync(local, remote) {
   });
 
   const remoteOrderIds = new Set(remoteStops.map(syncKeyRemote));
+  /* MOVED TO ANOTHER DRIVER (move-stop-1): a stop the office moved away goes even when he had texted his ETA or set off
+     for it; only work at the door keeps it on this phone (his work is never dropped). */
+  const away = movedAwayOf(remote);
   const remove = localStops.filter((ls) => ls.sharedOrderId && !remoteOrderIds.has(syncKeyLocal(ls)))
-    .map((ls) => ({ local: ls, started: stopStarted(ls) }));
+    .map((ls) => ({ local: ls, started: stopStarted(ls) && !(away.has(String(ls.sharedOrderId)) && !doorStarted(ls)) }));
 
   return {
     action: 'UPDATE_AVAILABLE',

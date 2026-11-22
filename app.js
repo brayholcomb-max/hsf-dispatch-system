@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.46.0';
+  var APP_BUILD = 'Driver build 4.47.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -1451,6 +1451,8 @@
         shift.finishCashAt = null; shift.finishCashHow = ''; shift.finishCashCents = 0; shift.cashTextedAt = null;
         shift.finishGear = {}; shift.finishGearAt = null; shift.endClock = ''; shift.endReason = '';
         shift.loadCheck = { loads: [], adj: 0, reported: false, skipped: false };
+        /* move-stop-1: the old day's left-open stops, moved-away notices and seen marks go with it. */
+        shift.leaveOpen = null; shift.movedAwayNotice = []; shift.officeSeen = {};
       }
       shift.stops = stops;
       if (sharedRoute) shift.sharedRoute = sharedRoute;
@@ -4436,8 +4438,64 @@
     var closedDay = false;
     try { closedDay = !!dayClose().closed; } catch (e) { closedDay = false; }
     if (!st || !st.pendingUpdate || closedDay) return '';
-    return rdBanner('route-changed', 'Your route changed.', 'The owner moved a stop. Check your new list before you drive.',
-      rdMain('See my new route', 'rd-new-route'));
+    var rc = routeChangedWords(st);
+    return rdBanner(rc.key, rc.title, rc.text, rdMain('See my new route', 'rd-new-route'));
+  }
+  /* WHAT A WAITING ROUTE UPDATE IS, IN WORDS (move-stop-1, owner 11/22: the drivers kept asking "will the app change?").
+     A stop the office added says so, by name (or address when the name is not on the phone yet), and who it came from. */
+  function routeChangedWords(st) {
+    var adds = (st && st.pendingAdds) || [];
+    var away = (st && st.pendingAway) || [];
+    var office = adds.filter(function (x) { return x.office; });
+    var who = function (x) { return x.name || x.address || 'A customer'; };
+    if (office.length) {
+      return { key: 'office-added-pending', title: 'NEW STOP added by the office',
+        text: (office.length === 1 ? who(office[0]) + (office[0].from ? ' (was on ' + office[0].from + '’s route)' : '') + ' is now yours.'
+          : office.length + ' new stops are now yours: ' + office.map(who).join(', ') + '.') +
+          (away.length ? ' ' + away.map(function (x) { return x.name; }).join(', ') + ' went to another driver.' : '') +
+          ' See where it goes before you drive.' };
+    }
+    if (away.length) {
+      return { key: 'route-changed', title: 'Your route changed.',
+        text: away.map(function (x) { return x.name; }).join(', ') + (away.length === 1 ? ' is' : ' are') +
+          ' going to another driver. Check your new list before you drive.' };
+    }
+    return { key: 'route-changed', title: 'Your route changed.', text: 'The owner moved a stop. Check your new list before you drive.' };
+  }
+  /* ---------- Stops the office added or moved away (move-stop-1) ---------- */
+  function officeAddedUnseen(s) {
+    if (!s || !s.officeAdded || s.status !== 'PENDING' || practiceState.active) return false;
+    var seen = shift.officeSeen || {};
+    return !seen[s.sharedStopId || s.id];
+  }
+  function markOfficeAddedSeen(s) {
+    shift.officeSeen = shift.officeSeen || {};
+    shift.officeSeen[s.sharedStopId || s.id] = Date.now();
+    saveShift();
+  }
+  function officeNoticesHtml() {
+    if (practiceState.active || previewMode()) return '';
+    var out = '';
+    /* Said for the rest of that day at most (18 hours), until he taps OK. */
+    var gone = (Array.isArray(shift.movedAwayNotice) ? shift.movedAwayNotice : []).filter(function (g) {
+      return g && g.name && Date.now() - (Number(g.at) || 0) < 18 * 3600000; });
+    if (gone.length) {
+      out += rdBanner('moved-away', gone.length === 1 ? gone[0].name + ' went to another driver.' : gone.length + ' stops went to another driver.',
+        (gone.length === 1 ? '' : gone.map(function (g) { return g.name; }).join(', ') + '. ') +
+          'The office moved ' + (gone.length === 1 ? 'it' : 'them') + '. It is off your route: do not deliver there.',
+        rdMain('OK', 'moved-away-ok'));
+    }
+    var added = shift.stops.filter(officeAddedUnseen);
+    if (added.length) {
+      var a = added[0];
+      var label = a.name || a.address || 'A new stop';
+      out += '<section class="rd-banner rd-banner--new" data-problem="office-added" data-office-added="' + esc(a.id) + '" role="status">' +
+        '<p class="rd-banner-title">NEW STOP added by the office</p>' +
+        '<p class="rd-banner-text">' + esc(label) + (a.officeAdded.from ? ' (was on ' + esc(a.officeAdded.from) + '’s route)' : '') +
+          (added.length > 1 ? ' and ' + (added.length - 1) + ' more' : '') + '. It is on your route now.</p>' +
+        rdMain('Open the new stop', 'goto-stop', { id: a.id }) + '</section>';
+    }
+    return out;
   }
   function rdEtaPage(s) {
     var f = s.flow;
@@ -6082,9 +6140,8 @@
     var closedDay = false;
     try { closedDay = !!dayClose().closed; } catch (e) { closedDay = false; }
     if (st && st.pendingUpdate && !closedDay && !st.pendingNewDay) {
-      return { block: true, html: rdBanner('route-changed', 'Your route changed.',
-        'The owner moved a stop. Check your new list before you drive.',
-        rdMain('See my new route', 'rd-new-route')) };
+      var rc = routeChangedWords(st);
+      return { block: true, html: rdBanner(rc.key, rc.title, rc.text, rdMain('See my new route', 'rd-new-route')) };
     }
     var online = true;
     try { online = navigator.onLine !== false; } catch (e) { online = true; }
@@ -6328,6 +6385,8 @@
       showBack: false,
       rd: true,
       html: (banner ? banner.html : '') +
+        /* move-stop-1: a stop the office added (until he opens it) or moved to another driver (until he taps OK). */
+        (banner && banner.block ? '' : officeNoticesHtml()) +
         /* NO SIGNAL IS NOT A PROBLEM, AND IT IS SAID (5.0H.52): one quiet line, never a chip. */
         (rdOffline() ? '<p class="rd-sub small" data-offline="1" style="margin:0 0 4px">No signal. Keep working: your work is waiting on this phone and sends itself.</p>' : '') +
         '<div class="rd rd--home' + (dim ? ' rd-dim' : '') + '" data-home="1"' +
@@ -8212,7 +8271,8 @@
         var badge = s.status === 'COMPLETE' ? '<span class="pill pill--ok">Done</span>'
           : (s.status === 'SKIPPED' ? '<span class="pill pill--warn">Moved on</span>'
           : (s.status === 'CANCELED' ? '<span class="pill pill--danger">Canceled</span>'
-          : (isNext ? '<span class="pill pill--brand">Next</span>' : '')));
+          : (officeAddedUnseen(s) ? '<span class="pill pill--brand" data-office-added-row="' + esc(s.id) + '">NEW · added by the office</span>'
+          : (isNext ? '<span class="pill pill--brand">Next</span>' : ''))));
         /* A header for each load, and — between two loads — the reload itself,
            with the tap that opens the next manifest. */
         var divider = '';
@@ -8290,6 +8350,8 @@
          * the list, so the customer he is part way through is the first thing
          * he sees wherever he lands. */
         resumeCardHtml() +
+        /* move-stop-1: stops the office moved away, and stops it added, said above the list. */
+        officeNoticesHtml() +
         (loadCount() > 1
           ? '<div class="note note--info"><strong>This day is ' + loadCount() +
               ' truckloads.</strong> The barn reload between them is a step on this ' +
@@ -9095,6 +9157,8 @@
   Screens.stop = function (id) {
     var s = getStop(id);
     if (!s) return notFound();
+    /* "NEW STOP added by the office" ends when he opens it (move-stop-1). */
+    if (officeAddedUnseen(s)) markOfficeAddedSeen(s);
 
     if (s.status === 'CANCELED') {
       return {
@@ -11769,9 +11833,26 @@
     var out = returnOutstanding();
     return !!out && out.length === 0;
   }
+  /* STOPS HE LEAVES OPEN (move-stop-1): "The office moved these / I'm not doing them". Only stops HSF knows (a shared
+     stop id) that are still open on this phone; the close carries them (leave_open) and HSF keeps them owed. */
+  function leftOpenIds() {
+    var l = shift.leaveOpen;
+    if (!l || !Array.isArray(l.ids)) return [];
+    var open = unresolvedStops().map(function (s) { return s.sharedStopId; });
+    return l.ids.filter(function (id) { return open.indexOf(id) !== -1; });
+  }
+  function stillToAnswer() {
+    var left = leftOpenIds();
+    return unresolvedStops().filter(function (s) { return !(s.sharedStopId && left.indexOf(s.sharedStopId) !== -1); });
+  }
+  function leaveableStops() {
+    return stillToAnswer().filter(function (s) {
+      return !!s.sharedStopId && !(s.result && (s.result.payMethod || s.result.completedAt));
+    });
+  }
   function finishBlockers(except) {
     var out = [];
-    var open = unresolvedStops();
+    var open = stillToAnswer();
     if (open.length) out.push(open.length === 1 ? 'One stop is still open.' : open.length + ' stops are still open.');
     if (!shift.returnConfirmedAt) out.push('Confirm where you ended up.');
     var leftAll = returnOutstanding();
@@ -12000,7 +12081,7 @@
       var id = String(o.route_stop_id || '');
       var mine = shift.stops.filter(function (x) { return x.sharedStopId === id; })[0] || null;
       return { id: id, name: (mine && mine.name) || o.customer_name || 'A customer', stop: mine,
-        answer: answers[id] || null };
+        answer: answers[id] || null, canLeave: o.can_leave === true };
     }).filter(function (o) { return !!o.id; });
   }
   function finishRefusedPage(dc) {
@@ -12016,6 +12097,9 @@
         if (o.answer === 'DELIVERED') {
           parts.push(box + '<p class="rd-strong">' + esc(o.name) + '</p><p class="rd-sub">You said delivered. ' +
             (online ? 'It is going to HSF now.' : 'It goes to HSF as soon as you have signal.') + '</p></div>');
+        } else if (o.answer === 'LEFT_OPEN') {
+          parts.push(box + '<p class="rd-strong">' + esc(o.name) + '</p><p class="rd-sub">You said the office moved it, or you are not ' +
+            'doing it. Mr. Ashcroft has it; it stays owed. ' + (online ? 'It is going to HSF now.' : 'It goes to HSF as soon as you have signal.') + '</p></div>');
         } else if (o.answer === 'NOT_DELIVERED') {
           parts.push(box + '<p class="rd-strong">' + esc(o.name) + '</p><p class="rd-sub">You said not delivered. ' +
             'Mr. Ashcroft settles it, and your day closes when he does.</p>' +
@@ -12023,7 +12107,10 @@
         } else {
           parts.push(box + '<p class="rd-strong">Did you deliver ' + esc(o.name) + '?</p>' +
             '<div class="rd-choices">' + rdChoice('Delivered', 'close-ans-delivered', false, { id: o.id }) +
-            rdChoice('Not delivered', 'close-ans-not', false, { id: o.id }) + '</div></div>');
+            rdChoice('Not delivered', 'close-ans-not', false, { id: o.id }) +
+            /* move-stop-1: nothing delivered there, so he may leave it open and still finish his day. */
+            (o.canLeave ? rdChoice('The office moved it / I’m not doing it', 'close-ans-leave', false, { id: o.id }) : '') +
+            '</div></div>');
         }
       });
     } else {
@@ -12097,11 +12184,24 @@
 
     var step = finishStepNow();
     var label = '<p class="rd-step" data-finish-step="' + step + '/4">Step ' + step + ' of 4</p>';
-    var openBanner = open.length
-      ? rdBanner('open-stops', open.length === 1 ? 'One stop is still open.' : open.length + ' stops are still open.',
-          'Finish ' + (open.length === 1 ? 'it' : 'them') + ' or record what happened before you close the day.',
-          rdQuiet('Open the stops', 'goto-stops'))
+    var left = leftOpenIds();
+    var toAnswer = stillToAnswer();
+    var openBanner = toAnswer.length
+      ? rdBanner('open-stops', toAnswer.length === 1 ? 'One stop is still open.' : toAnswer.length + ' stops are still open.',
+          'Finish ' + (toAnswer.length === 1 ? 'it' : 'them') + ' or record what happened before you close the day.',
+          rdQuiet('Open the stops', 'goto-stops'),
+          /* NOT A DEAD END (move-stop-1, Desmond 11/22): the office moved them, or he is not doing them. */
+          leaveableStops().length ? rdQuiet('The office moved ' + (toAnswer.length === 1 ? 'it' : 'these') + ' / I’m not doing ' +
+            (toAnswer.length === 1 ? 'it' : 'them'), 'finish-leave-open') : '')
       : '';
+    if (left.length) {
+      var leftNames = unresolvedStops().filter(function (s) { return left.indexOf(s.sharedStopId) !== -1; })
+        .map(function (s) { return s.name || s.address || 'A customer'; });
+      openBanner += '<div class="rd-box" data-left-open="' + left.length + '"><p class="rd-sub">You are leaving ' +
+        esc(leftNames.join(', ')) + ' open. The office has ' + (left.length === 1 ? 'it' : 'them') +
+        ' and ' + (left.length === 1 ? 'it stays' : 'they stay') + ' owed. Nothing is paid or recorded there.</p>' +
+        rdTextBtn('Undo', 'finish-leave-undo') + '</div>';
+    }
     var blockers = finishBlockers();
     var blockList = '<ul class="rd-sub small" id="finishBlockers" style="margin:0 0 10px;padding-left:20px">' +
       blockers.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>';
@@ -13183,6 +13283,7 @@
         return;
       }
       var open = unresolvedStops();
+      var leaving = leftOpenIds();
       var hf = finishHandoffs();
       var moneyH = hf.money, property = hf.property, endAt = hf.endAt, endNote = hf.endNote;
 
@@ -13214,7 +13315,9 @@
         stopsTotal: shift.stops.length,
         stopsSettled: settled,
         closedAt: endAt,
-        endNote: endNote
+        endNote: endNote,
+        /* move-stop-1: the stops he leaves open, and why. */
+        leaveOpen: leaving.length ? { stopIds: leaving, why: (shift.leaveOpen && shift.leaveOpen.why) || 'OFFICE_MOVED' } : null
       }).then(function (res) {
         if (res && !res.ok && res.refused) {
           /* HSF REFUSED IT (driver-close-1): not closed, and the page names who is still open. The driver has said
@@ -13245,6 +13348,45 @@
     },
 
     'close-ans-delivered': function (d) { answerRefusedStop(d.id, true); },
+    /* move-stop-1: "The office moved it / I'm not doing it" for a customer HSF named when it refused the close. */
+    'close-ans-leave': function (d) {
+      if (!(window.HSF && HSF.shared && HSF.shared.leaveOpenStop)) return;
+      HSF.shared.leaveOpenStop({ routeStopId: d.id, why: 'OFFICE_MOVED' }).then(function (res) {
+        if (!res || !res.ok) { toast('That did not save on this phone. Try again.'); render(); return; }
+        if (res.closed) {
+          var rec = dayClose().record;
+          if (rec && rec.closed_at) { shift.endedAt = rec.closed_at; saveShift(); }
+          toast('Day closed');
+        } else toast('Mr. Ashcroft has it. HSF closes your day when it hears.');
+        render();
+      });
+    },
+    /* move-stop-1: the stops still open, left for the office ("The office moved these / I'm not doing them"). */
+    'finish-leave-open': function () {
+      var list = leaveableStops();
+      if (!list.length) return;
+      openModal({
+        title: list.length === 1 ? 'Leave this stop open?' : 'Leave these stops open?',
+        bodyHtml: '<ul class="rd-sub" data-leave-list="' + list.length + '" style="padding-left:20px">' + list.map(function (s) {
+            return '<li>' + esc(s.name || s.address || 'A customer') + '</li>'; }).join('') + '</ul>' +
+          '<p>Nothing is delivered or paid there. HSF keeps ' + (list.length === 1 ? 'it' : 'them') + ' as still owed and tells ' +
+          'Mr. Ashcroft by name. You can finish your day.</p>' +
+          '<div class="rd-choices">' + rdChoice('The office moved ' + (list.length === 1 ? 'it' : 'them') + ' to another driver', 'leave-open-why', false, { v: 'OFFICE_MOVED' }) +
+            rdChoice('I’m not doing ' + (list.length === 1 ? 'it' : 'them'), 'leave-open-why', false, { v: 'NOT_DOING' }) + '</div>',
+        confirmLabel: 'Cancel',
+        onConfirm: function () { closeModal(); }
+      });
+    },
+    'leave-open-why': function (d) {
+      var list = leaveableStops();
+      shift.leaveOpen = { ids: list.map(function (s) { return s.sharedStopId; }), why: d.v === 'NOT_DOING' ? 'NOT_DOING' : 'OFFICE_MOVED', at: Date.now() };
+      saveShift();
+      closeModal();
+      toast(list.length === 1 ? 'Left open. Finish your day.' : list.length + ' stops left open. Finish your day.');
+      render();
+    },
+    'finish-leave-undo': function () { shift.leaveOpen = null; saveShift(); render(); },
+    'moved-away-ok': function () { shift.movedAwayNotice = []; saveShift(); render(); },
     'close-ans-not': function (d) { answerRefusedStop(d.id, false); },
 
     'goto-endroute': function () {

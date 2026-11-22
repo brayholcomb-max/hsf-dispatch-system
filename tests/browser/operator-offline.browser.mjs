@@ -74,7 +74,7 @@ try {
       document.getElementById('enrollBtn').click(); return 'ENROLLED'; }
     return 'OPEN'; })()`);
   ok('the Operator opens', await waitFor(`!document.getElementById('tabs').hidden`, 40000));
-  ok('  and is Operator 5.0H.183.0', /OPERATOR_BUILD = 'Operator 5\.0H\.183\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('  and is Operator 5.0H.184.0', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
 
   console.log('\n== 1. with signal: TODAY loads and is kept ==');
   await click('.tab[data-screen="today"]');

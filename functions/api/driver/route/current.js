@@ -320,6 +320,17 @@ export const onRequestGet = handler(async (context) => {
   ).bind(who.driverId, route.route_date, route.route_date).all().catch(() => ({ results: [] }));
   const closedRouteIds = closedRows.map((r) => String(r.id));
 
+  /* MOVED TO ANOTHER DRIVER BY THE OFFICE (move-stop-1): the orders MOVE A STOP took off this driver's route today. The phone
+     lets go of such a stop even when he had texted his ETA or set off for it (nothing at the door), so FINISH DAY is not
+     held open by a customer who is now another driver's. Order ids and who has it now (a first name, or null = held). */
+  const { results: movedRows = [] } = await db.prepare(
+    `SELECT m.order_id, m.created_at, d.display_name AS to_name FROM stop_moves m LEFT JOIN drivers d ON d.id = m.to_driver_id
+      WHERE m.delivery_date = ? AND m.from_driver_id = ? ORDER BY m.created_at`
+  ).bind(route.route_date, who.driverId).all().catch(() => ({ results: [] }));
+  const movedAway = movedRows
+    .filter((r) => !stops.some((s) => String(s.order_id) === String(r.order_id) && s.status === 'PENDING'))
+    .map((r) => ({ order_id: String(r.order_id), to: r.to_name ? String(r.to_name).trim().split(/\s+/)[0] : null, at: r.created_at }));
+
   /* WHERE THE BARN IS (driver-fixes-2, owner 2026-10-20: after the last stop the phone opens the map to the barn).
      The home-base load point the Operator already holds; only sent to this paired driver with his route. */
   const barnRow = await db.prepare(
@@ -372,6 +383,7 @@ export const onRequestGet = handler(async (context) => {
       later_dates: laterDates,
       owner_contact: { name: 'Bray', phone: brayPhone ? String(brayPhone) : null },
       closed_route_ids: closedRouteIds,
+      moved_away: movedAway,
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
       /* When he is due at the barn, as approved (release-c-1). */
       ...barnStartOf(route.planned_schedule_json),
