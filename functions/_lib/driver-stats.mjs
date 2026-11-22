@@ -58,6 +58,7 @@ import { CUSTOM_COUNT_DEVIATION } from './custom-count-review.mjs';
 import { driverHourlyCents } from './back-office.mjs';
 import { JUNIOR_GOAL_MINUTES, juniorGoalFor, stopSplit } from './junior-goal.mjs';
 import { timedEventSql } from './stop-settle.mjs';
+import { loadFlags } from './barn-checkin.mjs';
 
 /* ------------------------------------------------------------------ ASSUMPTIONS (stated, returned with every answer) */
 export const WOOD_CENTS_PER_JE = 8800;
@@ -196,7 +197,7 @@ async function readStopEvents(db, from, to) {
 async function readLoadEvents(db, from, to) {
   const { results = [] } = await db.prepare(
     `SELECT ${loadEventRouteSql('le')} AS route_id, le.load_index, le.event, COALESCE(le.client_created_at, le.created_at) AS at,
-            le.planned_je, le.counted_pieces, le.barn_event_json, COALESCE(le.note, '') AS note
+            le.planned_je, le.counted_pieces, le.barn_event_json, COALESCE(le.note, '') AS note, le.honesty_flags
        FROM route_load_events le
       WHERE ${loadEventDaySql('le')} BETWEEN ? AND ?
       ORDER BY at ASC`).bind(from, to).all();
@@ -570,8 +571,13 @@ export async function driverFacts(db, { lo, hi, today, concurrency = 6 }) {
         if (seg && Number(seg.count_target_pieces) > 0) target = Number(seg.count_target_pieces);
       }
     }
+    /* barn-checkin-1: a load whose barn taps were flagged (off site, no location, started-to-ready under 2 min) is never a
+       loading-speed sample. */
+    const flags = loadFlags(evs);
     loadFacts.push({ route_id: routeId, driver_id: rt.driver_id, date: rt.route_date, load_index: Number(li), minutes, je,
-      minutes_ok: minutes !== null && minutes >= PLAUSIBLE.LOAD_MINUTES.min && minutes <= PLAUSIBLE.LOAD_MINUTES.max && je > 0,
+      flags,
+      minutes_ok: minutes !== null && minutes >= PLAUSIBLE.LOAD_MINUTES.min && minutes <= PLAUSIBLE.LOAD_MINUTES.max && je > 0 &&
+        !flags.length,
       counted: counted ? Number(counted.counted_pieces) : null, target });
   }
 

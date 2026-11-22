@@ -38,6 +38,7 @@ import { defaultAssumptions, serviceMinutesForItems, juniorEquivalent }
   from '../../_lib/optimizer/adapter.mjs';
 import { trucksByDriver, capacityOf } from '../../_lib/trucks.mjs';
 import { timedEventSql } from '../../_lib/stop-settle.mjs';
+import { loadFlags, barnDay } from '../../_lib/barn-checkin.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -54,7 +55,7 @@ function minutesBetween(a, b) {
 }
 
 /* The comparison for one date, computed from what is on the day right now. */
-async function compare(db, date) {
+async function compare(db, date, { withBarn = true } = {}) {
   const std = await getActiveStandards(db);
   const assumptions = defaultAssumptions();
 
@@ -90,7 +91,7 @@ async function compare(db, date) {
 
   const { results: loadEvents = [] } = await db.prepare(
     `SELECT ${loadEventRouteSql('le')} AS route_id, le.driver_id, le.load_index, le.event,
-            COALESCE(le.client_created_at, le.created_at) AS created_at, le.planned_je
+            COALESCE(le.client_created_at, le.created_at) AS created_at, le.planned_je, le.note, le.honesty_flags
        FROM route_load_events le WHERE ${loadEventDaySql('le')} = ?
       ORDER BY COALESCE(le.client_created_at, le.created_at) ASC`
   ).bind(date).all();
@@ -182,6 +183,9 @@ async function compare(db, date) {
        it is recorded — a first measurement of something the model does not
        cover is more useful than a comparison against a number nobody set. */
     const loadMinutes = minutesBetween(at('LOAD_STARTED'), at('LOAD_CONFIRMED'));
+    /* barn-checkin-1: tapped away from the barn, with no location, or started and ready inside two minutes. Shown, and
+       never recorded as evidence (recordView). */
+    const flags = loadFlags(evs);
     const plannedJe = evs.length && evs[0].planned_je !== null
       ? Number(evs[0].planned_je) : null;
     const actualJe = stops
@@ -203,6 +207,8 @@ async function compare(db, date) {
       actual_basis: loadMinutes === null
         ? 'NOT MEASURED — this load has no start-to-confirm pair recorded.'
         : 'LOAD_STARTED to LOAD_CONFIRMED on the driver\'s phone',
+      flags,
+      learnable: flags.length === 0,
       planned_je: plannedJe === null ? round1(actualJe) : round1(plannedJe),
       capacity_je: anyStop && anyStop.capacity_je !== null
         ? Number(anyStop.capacity_je) : null
@@ -293,6 +299,9 @@ async function compare(db, date) {
   return {
     date,
     standards_rev: std.rev,
+    /* AT THE BARN (barn-checkin-1): per driver, the told barn time, the check-in and where the phone was, the arrival HSF
+       stands behind, minutes late, minutes at the barn before the truck left, each load's flags. */
+    ...(withBarn ? { barn: await barnDay(db, date).catch(() => []) } : {}),
     stops: stopRows,
     loads: loadRows,
     days: dayRows,
@@ -315,6 +324,7 @@ async function recordView(db, date, view, keep = () => true) {
 
   const push = (row, key, extra = {}) => {
     if (row.planned === null && row.actual === null) return;   // records nothing
+    if (row.scope === 'LOAD' && Array.isArray(row.flags) && row.flags.length) return;   // barn-checkin-1: not evidence
     if (!keep(row)) return;
     queued += 1;
     statements.push(db.prepare(
@@ -350,7 +360,7 @@ async function recordView(db, date, view, keep = () => true) {
 export async function recordRouteActuals(db, routeId) {
   const route = await db.prepare(`SELECT id, route_date, driver_id FROM routes WHERE id = ?`).bind(String(routeId)).first();
   if (!route) return { recorded: 0 };
-  const view = await compare(db, route.route_date);
+  const view = await compare(db, route.route_date, { withBarn: false });
   const mine = view.stops.filter((r) => r.route_id === route.id);
   const finished = (st) => ['COMPLETE', 'CANCELED'].includes(String(st || '').toUpperCase());
   const allDone = mine.length > 0 && mine.every((r) => finished(r.status));

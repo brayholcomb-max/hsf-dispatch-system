@@ -43,6 +43,7 @@ import { CADENCE, cadenceFor, freshness, PROVIDER_WORDS, haversineMetres }
 import { businessToday } from '../../_lib/business-date.mjs';
 import { recordLocationPermission, recordLocationHealth } from '../../_lib/location-permission.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { geofenceArrival } from '../../_lib/barn-checkin.mjs';
 
 const today = () => businessToday();
 const PROVIDERS = ['NATIVE_BACKGROUND', 'WEB_FOREGROUND', 'MANUAL_TEST'];
@@ -187,7 +188,9 @@ export const onRequestPost = handler(async (context) => {
       ? String(body.provider).toUpperCase() : 'WEB_FOREGROUND';
     /* AUTO_LEFT_BARN (live-track-1): the phone saw itself leave the barn with no GO tapped. It opens sharing only; the
        departure (pay, the day) is still his own GO. */
-    const startedBy = ['DEPARTED', 'LOAD_LEFT_BARN', 'DRIVER_STARTED', 'AUTO_LEFT_BARN']
+    /* BARN_CHECKIN (barn-checkin-1): "I'm at the barn" turns sharing on, so the barn taps that follow can be judged
+       against where the phone was and the truck's arrival can be seen by the server (barn-checkin.mjs). */
+    const startedBy = ['DEPARTED', 'LOAD_LEFT_BARN', 'DRIVER_STARTED', 'AUTO_LEFT_BARN', 'BARN_CHECKIN']
       .includes(String(body.started_by || '').toUpperCase())
       ? String(body.started_by).toUpperCase() : 'DRIVER_STARTED';
 
@@ -233,6 +236,10 @@ export const onRequestPost = handler(async (context) => {
   } catch { activityFor = null; }
 
   const result = await recordSamples(db, session, samples, { activityFor });
+  /* AT THE BARN, SEEN BY THE PHONE (barn-checkin-1): the first good fix on the barn property before the truck first left,
+     from sharing that did not start because he left, is his barn arrival from the server. One per route, cheap when it
+     already has one, never a reason to fail the samples. */
+  if (result.accepted > 0) await geofenceArrival(db, { session }).catch(() => null);
   /* THE DAY'S SUMMARY IS KEPT HERE, WHERE THE POSITIONS ARRIVE (ops-fixes-1). It used to be written by the Operator's
      NOW screen reading it, so a read changed data. driverDayLocation's own throttle (status changed, or new samples
      and five minutes passed) keeps this to one write in a few minutes. Off the response, and never a reason to fail. */

@@ -34,7 +34,8 @@
 import { customerAmountSql } from './price-truth.mjs';
 import { moneyByDriver } from './money-by-driver.mjs';
 import { driverHourlyCents, owedFrom, minutesFrom } from './back-office.mjs';
-import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT, basisOfRecord }
+import { payStartBasis, payStartFrom, payBasisConsequence, barnArrivalOf, PAY_START_DEFAULT, basisOfRecord,
+  HONEST_SE, HONEST_LE }
   from './shift-evidence.mjs';
 import { GO_INFERRED_LOAD_NOTE } from './onboard-inventory.mjs';
 import { BONUS_CENTS, LEDGER_CUTOVER, BONUS_CLASS } from './review-attribution.mjs';
@@ -623,12 +624,13 @@ function payRowsQuery(db, date, dataMode, to = null) {
             COALESCE(co.official_end_at, dc.closed_at) AS closed_at, dc.return_at, dc.return_kind,
             CASE WHEN co.official_end_at IS NOT NULL THEN 0 ELSE dc.recorded_late END AS recorded_late,
             /* timekeeping-1: the barn arrival, for the pay-start rule and for what the other rule would pay. */
+            /* barn-checkin-1: an OFF_SITE tap is not a barn arrival (shift-evidence.mjs HONEST_SE / HONEST_LE). */
             (SELECT MIN(se.occurred_at) FROM shift_events se WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL'
-                AND se.business_date = r.route_date) AS shift_arrival_at,
+                AND se.business_date = r.route_date AND ${HONEST_SE}) AS shift_arrival_at,
             (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
               WHERE ${loadEventRouteSql('le')} = r.id AND le.load_index = 1
                 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
-                AND COALESCE(le.note, '') <> ?) AS load_arrival_at,
+                AND COALESCE(le.note, '') <> ? AND ${HONEST_LE}) AS load_arrival_at,
             dc.money_handoff,
             w.id AS work_id, w.minutes, w.source AS work_source, w.evidence AS work_evidence, w.notes AS work_notes,
             c.id AS comp_id, c.owed_cents, c.paid_cents, c.payment_status, c.bonus_cents,

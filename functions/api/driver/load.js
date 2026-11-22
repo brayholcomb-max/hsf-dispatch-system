@@ -24,7 +24,8 @@
 
      GET  ?date=YYYY-MM-DD&load=N    → the manifest for that load
      POST { route_id, load_index, event, note, write_key }
-          event: LOAD_STARTED | LOAD_CONFIRMED | LEFT_BARN | RETURNED_TO_BARN */
+          event: LOAD_STARTED | LOAD_CONFIRMED | LEFT_BARN | RETURNED_TO_BARN
+          position: { lat, lng, accuracy_m, at }   optional (barn-checkin-1): the phone's fix at the tap */
 
 import { handler, ok, badRequest, notFound, unauthorized, forbidden, readJson, requireDb }
   from '../../_lib/http.mjs';
@@ -48,6 +49,8 @@ import { businessDate } from '../../_lib/business-date.mjs';
 import { recordLoadEventFact } from '../../_lib/shift-evidence.mjs';
 import { normalizeWoodType } from '../../_lib/standards.mjs';
 import { countTargetInWood, applyLoadWood } from '../../_lib/load-wood.mjs';
+import { judgeTap, flagsForNewEvent, locationColumns, joinFlags, BARN_TAP_EVENTS, GAP_EVENTS }
+  from '../../_lib/barn-checkin.mjs';
 
 const today = () => businessToday();
 
@@ -549,18 +552,47 @@ export const onRequestPost = handler(async (context) => {
      and the timing readers use COALESCE(client_created_at, created_at). */
   const clientAt = plausibleClientTime(body.client_created_at, ts);
 
+  /* WHERE THE PHONE WAS, AND WHETHER THIS WAS A LOAD (barn-checkin-1, owner 2026-11-22).
+   *
+   * Milo tapped LOAD STARTED and the wood at 9:13 on the road and got to the barn after 10:00; Desmond tapped both at 8:07
+   * with no signal and no GPS. A barn tap is judged against where the phone was (the fix it carried, else the nearest
+   * shared fix within 10 minutes): OFF_SITE and NO_LOCATION are kept on the row as flags, and a LOAD STARTED to LOAD READY
+   * (else GO) of under two minutes is IMPLAUSIBLE_GAP. THE TAP IS ALWAYS RECORDED: a driver is never stopped from
+   * loading. Flagged loads are never learned from and an OFF_SITE tap is never a barn arrival (barn-checkin.mjs). Never
+   * on practice, and a failure here records the tap unjudged, exactly as before. */
+  let honesty = null;
+  if ((BARN_TAP_EVENTS.includes(event) || GAP_EVENTS.includes(event)) && !route.practice_session_id &&
+      String(route.data_mode || 'PRODUCTION').toUpperCase() !== 'PRACTICE') {
+    try {
+      const tapAt = clientAt || ts;
+      const judged = BARN_TAP_EVENTS.includes(event)
+        ? await judgeTap(db, { driverId: who.driverId, date: route.route_date, tapAt, bodyPosition: body.position || null })
+        : null;
+      const { results: existing = [] } = await db.prepare(
+        `SELECT event, note, COALESCE(client_created_at, created_at) AS at FROM route_load_events
+          WHERE route_id = ? AND load_index = ? AND event IN ('LOAD_STARTED', 'LOAD_CONFIRMED', 'LEFT_BARN')`
+      ).bind(routeId, loadIndex).all();
+      honesty = { judged, flags: flagsForNewEvent({ event, verdict: judged ? judged.verdict : null, existing, at: tapAt,
+        note: String(body.note || '').trim() || null }) };
+    } catch (e) { honesty = null; }
+  }
+  const loc = locationColumns(honesty && honesty.judged);
+
   const rowId = newId('rle');
   const res = await db.prepare(
     `INSERT OR IGNORE INTO route_load_events
        (id, route_id, driver_id, delivery_date, load_index, event, planned_je,
         note, write_key, created_at, composition_json, truck_id, barn_event_json,
-        counted_pieces, count_started_at, count_completed_at, client_created_at, wood_type)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        counted_pieces, count_started_at, count_completed_at, client_created_at, wood_type,
+        lat, lng, accuracy_m, fix_at, fix_source, barn_distance_m, location_verdict, honesty_flags)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(rowId, routeId, who.driverId, route.route_date, loadIndex, event,
     eventJe,
     String(body.note || '').trim() || null, writeKey || null, ts,
     compositionJson, truckIdForLoad, barnEventJson,
-    countedPieces, countStartedAt, countCompletedAt, clientAt, eventWood).run();
+    countedPieces, countStartedAt, countCompletedAt, clientAt, eventWood,
+    loc.lat, loc.lng, loc.accuracy_m, loc.fix_at, loc.fix_source, loc.barn_distance_m, loc.location_verdict,
+    honesty ? joinFlags(honesty.flags) : null).run();
 
   const wrote = !!(res && res.meta && res.meta.changes);
   if (!wrote && writeKey) {
@@ -584,7 +616,8 @@ export const onRequestPost = handler(async (context) => {
   try {
     await recordLoadEventFact(db, { route, driverId: who.driverId, deviceId: who.deviceId || null, event,
       loadIndex, writeKey: writeKey || null, rowId, clientAt: body.client_created_at || null,
-      occurredAt: clientAt, receivedAt: ts, note: String(body.note || '').trim() || null });
+      occurredAt: clientAt, receivedAt: ts, note: String(body.note || '').trim() || null,
+      location: honesty && honesty.judged ? honesty.judged : null });
   } catch (e) { /* the load event stands; the shift fact can be derived again from it */ }
 
   /* WHERE A RE-HOMED EVENT CAME FROM, kept beside it (driver-day-guard-1). The row itself is the
@@ -810,6 +843,8 @@ export const onRequestPost = handler(async (context) => {
   }
 
   return ok({ recorded: true, event, load_index: loadIndex, at: ts,
+    /* barn-checkin-1: what HSF made of where the phone was. Said to the phone; never a refusal. */
+    ...(honesty ? { location_verdict: honesty.judged ? honesty.judged.verdict : null, flags: honesty.flags } : {}),
     ...(eventWood ? { wood_type: eventWood, wood_applied: woodApplied ? woodApplied.wood_type || null : null,
       ...(woodTarget !== null ? { count_target_pieces: woodTarget } : {}) } : {}),
     ...(redirectedFrom ? { route_id: routeId, redirected_from: redirectedFrom } : {}),

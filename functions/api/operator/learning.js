@@ -24,6 +24,7 @@ import { defaultAssumptions, serviceMinutesForItems } from '../../_lib/optimizer
 import { judge, environmentOf, summarise, buildRecommendation,
          recordObservation, MIN_SAMPLE } from '../../_lib/learning.mjs';
 import { timedEventSql } from '../../_lib/stop-settle.mjs';
+import { loadFlags, barnDay } from '../../_lib/barn-checkin.mjs';
 
 const minutesBetween = (a, b) => {
   if (!a || !b) return null;
@@ -226,7 +227,7 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
        shift block below never has to reach for a load event again. */
     const close = await dayCloseFor(db, route.id);
     const { results: loadEvents = [] } = await db.prepare(
-      `SELECT id, load_index, event, note, COALESCE(client_created_at, created_at) AS created_at
+      `SELECT id, load_index, event, note, honesty_flags, COALESCE(client_created_at, created_at) AS created_at
          FROM route_load_events
         WHERE route_id = ? ORDER BY COALESCE(client_created_at, created_at)`).bind(route.id).all();
 
@@ -246,7 +247,14 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
       const environment = environmentOf({
         dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
         observedAt: at('LOAD_CONFIRMED'), routeStatus: route.status });
-      const verdict = judge({ metric: 'LOAD_MINUTES', value, environment });
+      /* A FLAGGED LOAD IS NOT LEARNED FROM (barn-checkin-1). Tapped away from the barn, with no location, or started and
+         "ready" inside two minutes: the clock did not measure loading. Kept, quarantined, with the reason. */
+      const flags = loadFlags(evs);
+      const judged = judge({ metric: 'LOAD_MINUTES', value, environment });
+      const verdict = flags.length && judged.quality === 'ELIGIBLE'
+        ? { quality: 'QUARANTINED', reason: 'BARN TAP FLAGGED — ' + flags.join(', ') +
+            ': the taps do not show where or how long the truck was loaded' }
+        : judged;
       written.push(await recordObservation(db, {
         metric: 'LOAD_MINUTES', subject: 'BARN',
         driver_id: route.driver_id, route_id: route.id, load_index: loadIndex,
@@ -301,7 +309,12 @@ export async function deriveDay(db, date, { onlyRouteId = null } = {}) {
       const environment = environmentOf({
         dataMode: route.data_mode, preCutover: false, cutoverAt: cut,
         observedAt: endAt, routeStatus: route.status });
-      const verdict = endAt
+      /* barn-checkin-1: a shift that starts at a load tap made away from the barn (or with no location) starts at a
+         time nobody can stand behind. */
+      const startFlags = String(firstStart.honesty_flags || '').split(',').filter((f) => f === 'OFF_SITE' || f === 'NO_LOCATION');
+      const verdict = endAt && startFlags.length
+        ? { quality: 'QUARANTINED', reason: 'BARN TAP FLAGGED — the first LOAD STARTED was ' + startFlags.join(', ') }
+        : endAt
         ? judge({ metric: 'SHIFT_MINUTES', value: shift, environment })
         : { quality: 'QUARANTINED',
             reason: close
@@ -364,8 +377,12 @@ export const onRequestGet = handler(async (context) => {
   /* PIECES PER PACKAGE, BY WOOD (wood-at-barn-1): the stacking counts the drivers already send, averaged per
      Junior / Sophomore / Freshman in each wood. Read-only, like everything here: it never changes a standard. */
   const woodPieces = await woodPiecesSummary(db).catch(() => null);
+  /* AT THE BARN (barn-checkin-1): for a date, each driver's told barn time, check-in, honest arrival, minutes late, load
+     minutes and flags. Read-only. */
+  const barn = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? await barnDay(db, date).catch(() => null) : null;
   return ok({
     derived_now: derived,
+    ...(barn ? { barn_checkins: barn } : {}),
     wood_pieces: woodPieces,
     observations: obs.map((o) => ({
       id: o.id, metric: o.metric, subject: o.subject, delivery_date: o.delivery_date,

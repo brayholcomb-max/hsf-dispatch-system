@@ -73,23 +73,28 @@ const guarded = (route) => !!route && !route.practice_session_id;
 
 /* One INSERT OR IGNORE on (route, event, client key): a double tap and an offline replay carry the same key and land
    once. Returns a statement so a caller can put it inside its own batch. */
+/* `location` (barn-checkin-1, migration 0128): where the phone was, as barn-checkin.mjs judged it, or null (not judged). */
 export function shiftEventStatement(db, { route, driverId = null, event, occurredAt = null, source, timeBasis,
   evidence, clientKey, sourceRef = null, clientAt = null, recordedAt = null, deviceId = null, enteredBy = null,
-  note = null }) {
+  note = null, location = null }) {
   if (!STORED_EVENTS.includes(event)) throw new Error('not a stored shift event: ' + event);
   const heard = recordedAt || nowIso();
   const at = occurredAt ? iso(ms(occurredAt)) : null;
   const offline = timeBasis === 'PHONE' && at ? Math.max(0, Math.round((ms(heard) - ms(at)) / 60000)) : null;
+  const fix = (location && location.fix) || null;
+  const n = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
   return db.prepare(
     `INSERT OR IGNORE INTO shift_events
        (id, route_id, driver_id, route_date, business_date, event, occurred_at, source, time_basis, evidence,
         client_key, source_ref, client_at, recorded_at, offline_minutes, device_id, entered_by, note, data_mode,
-        created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        created_at, lat, lng, accuracy_m, fix_at, fix_source, barn_distance_m, location_verdict)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(newId('sev'), route.id, driverId || route.driver_id, route.route_date,
     businessDate(ms(at || heard)) || route.route_date, event, at, source, timeBasis, String(evidence),
     String(clientKey), sourceRef, clientAt ? String(clientAt).slice(0, 40) : null, heard, offline,
-    deviceId, enteredBy, note, String(route.data_mode || 'PRODUCTION').toUpperCase(), heard);
+    deviceId, enteredBy, note, String(route.data_mode || 'PRODUCTION').toUpperCase(), heard,
+    fix ? n(fix.lat) : null, fix ? n(fix.lng) : null, fix ? n(fix.accuracy_m) : null, fix ? (fix.at || null) : null,
+    fix ? (fix.source || null) : null, location ? n(location.distance_m) : null, location ? (location.verdict || null) : null);
 }
 
 async function writeOne(db, fields) {
@@ -103,7 +108,7 @@ async function writeOne(db, fields) {
    plausible, or null (then the receipt stands in, labelled RECEIPT). Best-effort for the caller: it throws only on a
    database error, and the load event is already recorded. */
 export async function recordLoadEventFact(db, { route, driverId, deviceId = null, event, loadIndex, writeKey = null,
-  rowId = null, clientAt = null, occurredAt = null, receivedAt, note = null }) {
+  rowId = null, clientAt = null, occurredAt = null, receivedAt, note = null, location = null }) {
   if (!guarded(route)) return null;
   const at = occurredAt || receivedAt;
   const basis = occurredAt ? 'PHONE' : 'RECEIPT';
@@ -117,7 +122,7 @@ export async function recordLoadEventFact(db, { route, driverId, deviceId = null
   if (!shift) return null;
   return writeOne(db, { route, driverId, event: shift, occurredAt: at, source: 'PHONE', timeBasis: basis,
     evidence: 'LOAD_EVENT:' + event + ':' + idx, clientKey: writeKey || rowId || (event + ':' + idx + ':' + at),
-    sourceRef: rowId, clientAt, recordedAt: receivedAt, deviceId });
+    sourceRef: rowId, clientAt, recordedAt: receivedAt, deviceId, location: shift === 'BARN_ARRIVAL' ? location : null });
 }
 
 /* A DEPARTURE TICK FOR HSF PROPERTY KEPT AT THE BARN. The phone sends no tap time with a tick, so the receipt is the
@@ -242,12 +247,19 @@ const RETURN_FACTS = `
        JOIN route_stops s2 ON s2.id = ce.route_stop_id
       WHERE s2.route_id = r.id AND ce.event_type = 'COMPLETE') AS last_complete_at`;
 
+/* AN OFF-SITE TAP IS NOT A BARN ARRIVAL (barn-checkin-1, owner 2026-11-22). Milo's 9:13 LOAD STARTED was tapped on the
+   road and he reached the barn after 10:00; HSF filed 9:13 as his arrival. A row barn-checkin.mjs judged OFF_SITE (the
+   phone's fix was nowhere near the barn) is left out here and in day-money.mjs's pay rows. NO_LOCATION and unjudged rows
+   still count, exactly as every row did before: HSF cannot prove them wrong, and the office sees them flagged. */
+export const HONEST_SE = `COALESCE(se.location_verdict, '') <> 'OFF_SITE'`;
+export const HONEST_LE = `COALESCE(le.location_verdict, '') <> 'OFF_SITE'`;
 const ARRIVAL_FACTS = `
     (SELECT MIN(se.occurred_at) FROM shift_events se
-      WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL' AND se.business_date = r.route_date) AS shift_arrival_at,
+      WHERE se.route_id = r.id AND se.event = 'BARN_ARRIVAL' AND se.business_date = r.route_date
+        AND ${HONEST_SE}) AS shift_arrival_at,
     (SELECT MIN(COALESCE(le.client_created_at, le.created_at)) FROM route_load_events le
       WHERE ${LE_ON_ROUTE} AND le.load_index = 1 AND le.event IN ('LOAD_STARTED', 'LOAD_COUNTED', 'LOAD_CONFIRMED')
-        AND COALESCE(le.note, '') <> ?) AS load_arrival_at`;
+        AND COALESCE(le.note, '') <> ? AND ${HONEST_LE}) AS load_arrival_at`;
 
 /* Every fact the decisions below need, for the routes `where` selects. One statement, so TODAY pays one trip for it
    however many drivers there were. `binds` are the where clause's own. */
