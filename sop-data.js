@@ -116,6 +116,22 @@ HSF.YOU_BRING = {
   ]
 };
 
+/* HSF GIVES YOU (owner Bray 2026-11-22: "remember we provide HSF shirt, and moisture meter, and envelope for payment").
+   The other half of YOU BRING: what HSF hands each working driver at the barn and what he must have with him on every
+   route. Shown under YOU BRING (Practice, setup) and on Prepare for tomorrow, never as tick boxes there: he gets them at
+   the barn, so they are ticked at the barn (START TODAY: the meter with the wheelbarrow, the strap and the blower or
+   broom; the shirt and the envelope on the rest of the checklist, the server's HSF_SHIRT, MOISTURE_METER and
+   PAYMENT_ENVELOPE). Each item says, in a few words, what it is for. */
+HSF.HSF_GIVES = {
+  title: 'HSF GIVES YOU',
+  text: 'HSF hands you these at the barn. Have all three with you on every route. They go back at the end of the day.',
+  items: [
+    { id: 'shirt',    text: 'HSF shirt',        how: 'Wear it the whole route.' },
+    { id: 'meter',    text: 'Moisture meter',   how: 'At the door, the customer tests a piece with it.' },
+    { id: 'envelope', text: 'Payment envelope', how: 'Cash and checks go in it. Hand it in at the end of the day.' }
+  ]
+};
+
 /* DP1 (2026-09-30): `departure` names the item on the server's departure list
    (functions/_lib/readiness.mjs) that records the same fact. The Driver app asks
    those once, as the departure list, and draws only the items without one here,
@@ -147,6 +163,9 @@ HSF.START_CHECKLIST = [
   /* driver-redesign-1 (2026-10-18): asked with the wheelbarrow and the strap on START TODAY, fresh that morning. */
   { id: 'meter',     stage: 'barn', departure: 'MOISTURE_METER', text: 'Moisture meter is in my truck right now', required: true, today: true,
     hint: 'Keep this assigned meter for the full route. It goes back with the shirt after the shift.' },
+  /* HSF GIVES YOU (owner 2026-11-22): the payment envelope, handed out with the shirt and the meter. */
+  { id: 'envelope',  stage: 'barn', departure: 'PAYMENT_ENVELOPE', text: 'HSF payment envelope received from the Operator',
+    hint: 'Every cash and check payment goes in this envelope. Hand in the envelope, with the money in it, at the end of the day.' },
   { id: 'findmy',    stage: 'barn', departure: 'LOCATION', text: 'SHARE LOCATION WITH OPERATOR — (404) 555-0188',
     hint: 'Apple Find My → share with the Operator → “Until End of Day.” Required for the shift.', needsNet: true },
   { id: 'photos',    stage: 'barn', text: 'Package photos available offline' },
@@ -198,7 +217,7 @@ HSF.END_CHECKLIST = [
   { id: 'gear',    text: 'Returned moisture meter and other HSF equipment' },
   { id: 'wood',    text: 'Returned ANY EXTRA HSF FIREWOOD to the barn/load point',
     hint: 'Never leave HSF route wood in a personal truck overnight unless the Operator directs otherwise.' },
-  { id: 'cash',    text: 'Turned in cash and checks' },
+  { id: 'cash',    text: 'Turned in the payment envelope with the cash and checks in it' },
   { id: 'digital', text: 'Confirmed Venmo / Zelle payer names and amounts' },
   { id: 'photos',  text: 'Operator has all completion photos' },
   { id: 'report',  text: 'Reported complaints, damage, payment issues, reloads, unpaid deliveries' },
@@ -707,7 +726,7 @@ HSF.REFERENCE = [
     body: [
       { t: 'ul', v: [
         'Arrive clean-shaven, with no piercings, and customer-ready with a full tank, charged phone, charger, water, YOUR OWN gloves, proper footwear, YOUR OWN wheelbarrow, YOUR OWN tie-down strap, and one working cleanup tool: leaf blower OR broom. Bring weather gear as needed, and your own flashlight only if the route may run before sunrise-plus-30-minutes or after sunset.',
-        'At the barn the Operator hands each working driver ONE HSF shirt and ONE HSF moisture meter. Confirm both are physically in hand before departure, keep that assigned meter for the full route, and return both after the shift. Shirt on; no visible earbuds around customers; no gum while interacting with customers.',
+        'At the barn the Operator hands each working driver ONE HSF shirt, ONE HSF moisture meter and ONE HSF payment envelope. Confirm all three are physically in hand before departure, keep that assigned meter for the full route, put every cash and check payment in the envelope, and return all three after the shift. Shirt on; no visible earbuds around customers; no gum while interacting with customers.',
         'Share your live location with the operator’s designated phone in Apple Find My using “Until End of Day.” This is required for the shift.',
         'In Settings, run PREPARE FOR OFFLINE USE and CHECK OFFLINE RESOURCES: all six field resources (Freshman, Sophomore, and Junior package photos, plus the Google review, Venmo, and Zelle QRs) must show on your phone with no signal.',
         'You do not need to memorize the whole route before leaving. Each stop opens on NAVIGATE / SEND ETA and shows the full customer card — package, amount due, STACKED/DUMPED, placement, expected-home status, and review status — when you need it.',
@@ -916,7 +935,7 @@ HSF.REFERENCE = [
         'Show the finished result, describe a real above-and-beyond step, ask if the customer is satisfied, and make reasonable changes.',
         'We prefer cash: ask for cash first. Check payable to High School Firewood, Venmo, and Zelle only if they have no cash. Use only the exact Venmo/Zelle recipient information given by the operator; never guess.',
         'ZELLE GOES TO highschool.firewood@gmail.com, NEVER OUR PHONE NUMBER. A Zelle sent to our phone number sits pending and the bank cancels it after 14 days. Show the customer the Zelle code (it is that email) or have them type the email. If they already sent it to the phone number, tell the owner.',
-        'Do not count cash in front of the customer. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources (Zelle: highschool.firewood@gmail.com, never the phone number). If payment is not clearly completed, report UNPAID rather than guessing.',
+        'Do not count cash in front of the customer. Cash and checks go straight into the HSF payment envelope. For Venmo or Zelle, note the payer name and amount and make sure the customer used the exact HSF recipient shown in the route/resources (Zelle: highschool.firewood@gmail.com, never the phone number). If payment is not clearly completed, report UNPAID rather than guessing.',
         'The payment method is always recorded. The amount is recorded only if you actually verified it — if a Venmo/Zelle amount was not clearly confirmed, leave the amount blank and the app flags it for the operator honestly. UNPAID always reports the amount due.',
         /* OS1 (owner correction): one neutral rule for everybody. Choosing whom to ask by how
            happy they seemed is review gating, which Google prohibits. */
@@ -979,7 +998,7 @@ HSF.REFERENCE = [
     tags: 'end route complete return shirt equipment cash closeout',
     body: [
       { t: 'ul', v: [
-        'Return the HSF shirt, moisture meter, and any other HSF equipment.',
+        'Return the HSF shirt, moisture meter, and any other HSF equipment. Hand in the payment envelope with the cash and checks in it.',
         'Return ANY EXTRA HSF FIREWOOD to the barn/load point. Never leave HSF route wood in a personal truck overnight unless the Operator directs otherwise. Not returning to the barn? Follow the assigned return/hand-off instructions on the End route screen.',
         'Turn in cash/checks and confirm Venmo/Zelle payer names and amounts.',
         'Make sure the operator has all completion photos.',
@@ -995,7 +1014,7 @@ HSF.REFERENCE = [
     tags: 'shirt earbuds gum clothing flashlight strap',
     body: [
       { t: 'ul', v: [
-        'Wear the HSF shirt provided by the operator and return it after every shift.',
+        'Wear the HSF shirt provided by the operator and return it after every shift. HSF also gives you the moisture meter and the payment envelope: have both with you on every route.',
         'Comfortable shorts/pants, layers, hats, rain gear, and work-appropriate clothing are fine.',
         'No visible earbuds around customers.',
         'Do not chew gum while interacting with customers.',

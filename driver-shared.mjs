@@ -1619,6 +1619,7 @@ export const DEPARTURE_ITEMS_LOCAL = [
   { key: 'WEATHER_GEAR', label: 'Weather and dark gear if needed', ownership: 'DRIVER_OWNED', why: 'Short winter days and rain are normal here.', optional: true },
   { key: 'HSF_SHIRT', label: 'HSF shirt', ownership: 'HSF_OWNED', why: 'The customer should know who is in their driveway.', optional: true },
   { key: 'MOISTURE_METER', label: 'Moisture meter', ownership: 'HSF_OWNED', why: 'It answers the one question customers ask most.', today_only: true },
+  { key: 'PAYMENT_ENVELOPE', label: 'HSF payment envelope (cash and checks go in it)', ownership: 'HSF_OWNED', why: 'Every cash and check payment comes back in one place.', optional: true },
   { key: 'LOCATION', label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
   { key: 'OFFLINE_MEDIA', label: 'Package photos and payment/review codes saved offline', ownership: 'DRIVER_OWNED', system: true, why: 'Half these driveways have no signal.', optional: true },
   { key: 'LOAD_CHECKED', label: 'Load checked against the route', ownership: 'DRIVER_OWNED', system: true, why: 'The wrong load is a wasted trip for everyone on it.' }

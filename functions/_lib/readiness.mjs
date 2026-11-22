@@ -52,6 +52,11 @@ export const DEPARTURE_ITEMS = [
   { key: 'HSF_SHIRT',     label: 'HSF shirt',                    ownership: 'HSF_OWNED',    why: 'The customer should know who is in their driveway.', optional: true },
   /* Asked on START TODAY with the wheelbarrow and the strap, fresh: a meter ticked last night is not in the truck now. */
   { key: 'MOISTURE_METER',label: 'Moisture meter',               ownership: 'HSF_OWNED',    why: 'It answers the one question customers ask most.', today_only: true },
+  /* HSF GIVES YOU (owner Bray 2026-11-22: "we provide HSF shirt, and moisture meter, and envelope for payment"). Handed
+     out at the barn with the shirt and the meter; optional like the shirt, so it never holds a truck. `custody: false`:
+     the envelope comes back WITH the cash and checks (the return list's CASH_CHECKS, and the cash custody Lyle closes
+     when he marks the money received), so it opens no equipment_custody row of its own that nothing would ever close. */
+  { key: 'PAYMENT_ENVELOPE', label: 'HSF payment envelope (cash and checks go in it)', ownership: 'HSF_OWNED', why: 'Every cash and check payment comes back in one place.', optional: true, custody: false },
   { key: 'LOCATION',      label: 'Location sharing on if required', ownership: 'DRIVER_OWNED', why: 'So somebody knows where the truck is.', optional: true },
   /* THE TWO THE PHONE CAN ANSWER ITSELF (P2, 2026-09-20).
    *
@@ -265,6 +270,8 @@ export function confirmStatements(db, {
   const def = (phase === 'RETURN' ? RETURN_ITEMS : DEPARTURE_ITEMS)
     .find((i) => i.key === itemKey);
   const ownership = def ? def.ownership : 'DRIVER_OWNED';
+  /* An HSF item that comes back inside another one (the payment envelope, with the cash) keeps no custody row of its own. */
+  const custody = ownership === 'HSF_OWNED' && !(def && def.custody === false);
   const statements = [];
 
   statements.push(db.prepare(
@@ -290,7 +297,7 @@ export function confirmStatements(db, {
   ).bind(newId('rev'), driverId, date, itemKey, phase, state, note || null,
     actorType, actorId || null, writeKey || null, ts));
 
-  if (ownership === 'HSF_OWNED') {
+  if (custody) {
     if (phase === 'DEPARTURE' && state === 'CONFIRMED') {
       statements.push(db.prepare(
         `INSERT INTO equipment_custody

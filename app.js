@@ -3189,7 +3189,24 @@
           must.map(row).join('') + '</div>' : '') +
         rest.map(row).join('') +
       '</div>' +
-    '</div>';
+    '</div>' + hsfGivesHtml(false);
+  }
+  /* HSF GIVES YOU (owner Bray 2026-11-22: "remember we provide HSF shirt, and moisture meter, and envelope for payment").
+     The other half of YOU BRING, under it and outside its block (that block is only his own three tick boxes): what HSF
+     hands him at the barn, each with what it is for, in words, never as boxes (he ticks them at the barn, where he gets
+     them). `rd` draws it for the redesigned pages (Prepare for tomorrow). */
+  function hsfGivesHtml(rd) {
+    var g = (window.HSF && HSF.HSF_GIVES) || null;
+    if (!g || !g.items || !g.items.length) return '';
+    var rows = g.items.map(function (it) {
+      return '<li data-gives-item="' + esc(it.id) + '"><b>' + esc(it.text) + '</b>: ' + esc(it.how) + '</li>';
+    }).join('');
+    var list = '<ul style="margin:6px 0 0;padding-left:20px">' + rows + '</ul>';
+    return rd
+      ? '<div class="rd-box" data-gear="hsfgives" style="margin-top:12px"><span class="rd-note-label">' + esc(g.title) + '</span>' +
+          '<span class="rd-sub small" style="display:block;margin-top:4px">' + esc(g.text) + '</span>' + list + '</div>'
+      : '<div class="note note--info" role="note" data-gear="hsfgives" style="margin-bottom:12px"><strong>' + esc(g.title) + '</strong>' +
+          '<p class="mb0" style="margin-top:4px">' + esc(g.text) + '</p>' + list + '</div>';
   }
 
   /* THE TRUCK HSF ALREADY HAS IS AN ANSWER (livefix-3-store-3): empty draft fields take the server's. */
@@ -4563,6 +4580,8 @@
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1">Let them test the wood</h1>',
+        /* HSF GIVES YOU (owner 2026-11-22): the meter HSF handed him at the barn is the one the customer uses. */
+        '<p class="rd-sub" data-meter-line="1">Hand ' + esc(rdFirst(s)) + ' the HSF moisture meter. They pick any piece and take the reading themselves.</p>',
         '<p class="rd-label">Say something like this</p>',
         '<div class="rd-say" data-say="moisture">“' + esc(SOP.MESSAGES.moistureExample) + '”</div>',
         /* The old moisture step's own guidance (6de094f4), folded: a high reading, and rain. */
@@ -5492,9 +5511,9 @@
           '<p class="rd-sub" data-never-guess="1">If you cannot confidently confirm the payment went through, pick Didn’t pay instead. The owner checks it.</p>'
         : '<p class="rd-sub">Zelle is not set up on this phone. Pick another way, or Didn’t pay.</p>';
     } else if (r.payMethod === 'CASH') {
-      extra = '<p class="rd-sub">Do not count the cash in front of them.</p>';
+      extra = '<p class="rd-sub" data-envelope-line="CASH">Do not count the cash in front of them. It goes in the HSF payment envelope.</p>';
     } else if (r.payMethod === 'CHECK') {
-      extra = '<p class="rd-sub">Made out to High School Firewood.</p>';
+      extra = '<p class="rd-sub" data-envelope-line="CHECK">Made out to High School Firewood. It goes in the HSF payment envelope.</p>';
     } else if (r.payMethod === 'UNPAID' && isPayLater(s)) {
       /* pay-later-1: the pay link, one tap, then on. It stays owed until HSF sees the money. */
       extra = rdPayLinkHtml(s) +
@@ -6428,8 +6447,11 @@
             '<span class="rd-tick-txt">' + esc(it.short || it.text) + '</span></label>';
         }).join('') + '</div>',
         y.must ? '<p class="rd-sub small">' + esc(y.must) + '.</p>' : '',
+        /* The whole checklist stays here (owner walkthrough round 2: a driver who kept his shirt can say so the night
+           before); HSF GIVES YOU under it says what HSF hands him at the barn. */
         rdChecklistHtml('Also bring (tap each one)'),
-        '<p class="rd-sub small" data-meter-note="1">The moisture meter is handed to you at the barn. You tick it there, with the wheelbarrow, the strap and the blower or broom.</p>'
+        hsfGivesHtml(true),
+        '<p class="rd-sub small" data-meter-note="1">You tick the moisture meter at the barn, with the wheelbarrow, the strap and the blower or broom.</p>'
       ]),
       /* Never "ready" on evidence it does not have: with no route on the phone there is nothing to be ready for. */
       actionbar: rdMain('I’m ready', 'rd-ready', null, !allOn || !truth.hasRoute,
@@ -12083,6 +12105,7 @@
           '<span class="rd-money" data-cash-total="' + esc(money(fromCents(total))) + '">$' + esc(money(fromCents(total))) + '</span>' +
           m.cashList.map(function (x) { return handoverLine(x, 'cash'); }).join('') +
           m.checks.map(function (x) { return handoverLine(x, 'check'); }).join('') + '</div>');
+        parts.push('<p class="rd-sub" data-envelope-line="FINISH">Keep it all in the HSF payment envelope. The envelope is what you hand in.</p>');
         parts.push('<p class="rd-sub">It stays with you, on HSF’s books, until Mr. Ashcroft marks it received.</p>');
       } else {
         parts.push('<p class="rd-big" data-handover="none">No cash or checks today.</p>');
