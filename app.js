@@ -2198,17 +2198,46 @@
      A Senior is three Junior-sized sections; a quantity of two is two of that
      package's sections. Summed across the real lines, so the driver counts
      what they are actually stacking. */
-  function sectionCount(stop) {
+  /* ONE CUSTOMER, ONE STACK (stack-count-fix-1, owner Bray 2026-11-22; Ansel at Mr. Chilcott's, 1 Junior +
+     1 Sophomore in secondary wood: "about 2 × 213 pieces", Section 1 of 2 "213 of 213", then Section 2 of 2 "0 of
+     213": "it was 213, and then ask for it again when it was just a junior and a sophomore"). Above, every package
+     LINE became its own section, yet every section was given the WHOLE stop's target (stopTargetCount), the page said
+     "sections × total", the button would not go until each section had a count, and the finish compared the count
+     with total × sections (426), so 213 read as a miscount and a second 213 would have doubled the pieces sent.
+     The packages one customer bought go in one stack: every line that is a single stack (Freshman, Sophomore,
+     Junior, a custom line, any quantity) is ONE section whose target is their sum (160 + 53 = 213). Only a package
+     that is itself several stacks (a Senior: three Junior-sized sections, PACKAGE_META sections > 1) keeps its own
+     sections, each with its own target. The section targets always add up to what the stop is. `pkgs` null: the
+     shape only (sectionCount), every target 0. */
+  function sectionTargets(stop, pkgs) {
     var lines = stopLines(stop);
+    var out = [], one = -1, i;
     if (!lines.length) {
-      var meta = SOP.PACKAGE_META[stop.pkg];
-      return meta ? meta.sections : 1;
+      var meta = SOP.PACKAGE_META[stop && stop.pkg];
+      for (i = 0; i < (meta && meta.sections ? meta.sections : 1); i++) out.push(0);
+      return out;
     }
-    return lines.reduce(function (n, l) {
+    lines.forEach(function (l) {
+      var qty = Number(l.quantity) || 1;
       var m = SOP.PACKAGE_META[l.package];
-      var per = m && m.sections ? m.sections : 1;
-      return n + per * (Number(l.quantity) || 1);
-    }, 0) || 1;
+      var per = !pkgs ? 0 : (l.package === 'CUSTOM' ? (Number(l.customPieces) || 0) : pkgTargetCount(l.package, pkgs));
+      if (m && m.sections > 1) {
+        for (i = 0; i < m.sections * qty; i++) out.push(per);
+        return;
+      }
+      if (one < 0) { one = out.length; out.push(0); }
+      out[one] += per * qty;
+    });
+    return out.length ? out : [0];
+  }
+  function sectionCount(stop) {
+    return sectionTargets(stop, null).length;
+  }
+  /* "213", or "3 × 160" for a Senior's equal sections; unequal sections say their sum. */
+  function sectionTargetsWords(targets) {
+    var sum = targets.reduce(function (a, b) { return a + b; }, 0);
+    var same = targets.length > 1 && targets.every(function (t) { return t === targets[0]; });
+    return same ? targets.length + ' \u00d7 ' + targets[0] : String(sum);
   }
 
   /* Which LINE a given section belongs to, so the count screen can name the
@@ -4524,7 +4553,7 @@
   }
   function rdCounterHtml(s, sec) {
     var v = rdCountValue(s, sec);
-    var target = s.pkg === 'CUSTOM' ? 0 : stopTargetCount(s, stdPk(s));
+    var target = s.pkg === 'CUSTOM' ? 0 : (sectionTargets(s, stdPk(s))[sec] || 0);
     return oneCounterHtml({
       key: String(sec), value: v, target: target && !isFillStop(s) ? target : 0, label: 'Pieces stacked',
       adjAct: 'rd-count-adj', data: { id: s.id, sec: sec },
@@ -4639,7 +4668,7 @@
     f.woodAsk = false;
     f.checks.delivered = true;
     f.checks.neat = true;
-    var target = s.pkg === 'CUSTOM' ? 0 : stopTargetCount(s, stdPk(s)) * sections;
+    var target = s.pkg === 'CUSTOM' ? 0 : sectionTargets(s, stdPk(s)).reduce(function (a, b) { return a + b; }, 0);
     if (target && materiallyOff(total, target) && f.countOffToldAt !== total) {
       f.countOffToldAt = total;
       sharedMirror('EXCEPTION', s, { severity: 'WARN', type: 'DRIVER_ISSUE',
@@ -4763,8 +4792,7 @@
     if (s.pkg === 'CUSTOM') return 'A Junior is about ' + pk.JUNIOR.count + ' pieces';
     var t = stopTargetCount(s, pk);
     if (!t) return '';
-    var sections = sectionCount(s);
-    return (s.pkg === 'FRESHMAN' ? 'Exactly ' : 'About ') + (sections > 1 ? sections + ' \u00d7 ' : '') + t + ' pieces';
+    return (s.pkg === 'FRESHMAN' ? 'Exactly ' : 'About ') + sectionTargetsWords(sectionTargets(s, pk)) + ' pieces';
   }
   function rdWoodDoorPage(s) {
     var f = s.flow;
@@ -4805,7 +4833,8 @@
     if (woodDoorDue(s)) return rdWoodDoorPage(s);
     var f = s.flow;
     var sections = s.pkg === 'CUSTOM' ? 1 : sectionCount(s);
-    var target = s.pkg === 'CUSTOM' ? rdTargetFor(s, 0) : stopTargetCount(s, stdPk(s));
+    var targets = s.pkg === 'CUSTOM' ? [rdTargetFor(s, 0)] : sectionTargets(s, stdPk(s));
+    var target = targets.reduce(function (a, b) { return a + b; }, 0);
     var total = 0, i;
     for (i = 0; i < sections; i++) total += rdCountValue(s, i);
     var what = s.pkg === 'CUSTOM'
@@ -4813,8 +4842,8 @@
       : 'This trip: <b>' + esc(itemsLabel(s) || pkgLabel(s)) + '</b>' +
         /* wood-at-barn-1: "Junior · Mexican wood · about N pieces" (N from the revision), the wood his load went out as. */
         (stopWoodMatters(s) ? ' · <span data-stop-wood="' + (stopWood(s) || DEFAULT_WOOD) + '">' + esc(WOOD_WORDS[stopWood(s) || DEFAULT_WOOD]) + '</span>' +
-          (target ? ' · about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')
-          : (target ? ', about <b>' + (sections > 1 ? sections + ' × ' : '') + target + ' pieces</b>' : '')) + '.';
+          (target ? ' · about <b>' + sectionTargetsWords(targets) + ' pieces</b>' : '')
+          : (target ? ', about <b>' + sectionTargetsWords(targets) + ' pieces</b>' : '')) + '.';
     if (s.pkg === 'FRESHMAN') what = 'This trip: <b>' + esc(pkgLabel(s)) + '</b>, exactly <b>' + target + ' pieces</b>.';
     var counters = '';
     for (i = 0; i < sections; i++) {
@@ -4897,7 +4926,7 @@
         : (f.visual[0] === 'RECHECK'
             ? rdStepBar(rdTextBtn('Fix the count', 'step-back', { id: s.id }), rdMain('I rechecked. It matches', 'visual-confirm', { id: s.id, sec: 0 }))
             : rdStepBar(rdTextBtn('It looks short. I’ll add wood', 'visual-set', { id: s.id, sec: 0, v: 'ADJUST' }),
-                rdMain('It matches the ' + esc(label) + ' photo', 'visual-set', { id: s.id, sec: 0, v: 'MATCHES' })))
+                rdMain(pkgs.length > 1 ? 'It matches the photos' : 'It matches the ' + esc(label) + ' photo', 'visual-set', { id: s.id, sec: 0, v: 'MATCHES' })))
     };
   }
 
