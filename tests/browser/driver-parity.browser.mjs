@@ -129,6 +129,10 @@ try {
   console.log('\n== Start today, then the next stop ==');
   await render('#/start'); await wait(1500);
   let s = await screen();
+  /* barn-checkin-1 (Driver 4.46.0): on the route's own morning Start asks "At the barn?" first; he taps in, then the gear. */
+  eq('  on the route morning Start asks "At the barn?" first', [s.h1, await click('#actionbar [data-act="barn-checkin"]')], ['At the barn?', 'OK']);
+  await wait(900); await render('#/start'); await wait(700);
+  s = await screen();
   ok('  Start today keeps the old start\'s other parts, quietly: the truck, the rest of the checklist, the start notice',
     /Truck:/.test(s.text) && /The rest of the checklist/.test(s.text) && /Starting away from the barn\?/.test(s.text) &&
     (await js(`document.querySelectorAll('[data-checklist] .rd-tick').length`)) >= 5, s.text.slice(0, 600));

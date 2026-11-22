@@ -115,7 +115,8 @@ try {
   eq('  then: Which wood are you stacking?', await h1(), 'Which wood are you stacking?');
   await click('[data-act="rd-wood-door"].btn--primary'); await wait(500);
   const door = JSON.parse(await js(`JSON.stringify((function(){ var b = document.querySelector('[data-agenda-statement]'); if (!b) return null; var r = b.getBoundingClientRect();
-    return { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize), inSight: r.bottom <= document.getElementById('actionbar').getBoundingClientRect().top + 1 }; })())`));
+    return { text: b.textContent, size: parseFloat(getComputedStyle(b).fontSize), inSight: r.bottom <= document.getElementById('actionbar').getBoundingClientRect().top + 1,
+      bottom: Math.round(r.bottom), barTop: Math.round(document.getElementById('actionbar').getBoundingClientRect().top) }; })())`));
   ok('  the door page: the owner\'s agenda statement, big, in sight before he walks up', !!door && /^“In order to make the best use of your time/.test(door.text) &&
     /we.ll collect payment/.test(door.text) && /Does that work for you\?”$/.test(door.text) && door.size >= 24 && door.inSight, door);
   await snap('door-agenda-statement');
@@ -233,6 +234,9 @@ try {
   console.log('\n== 3. Start today: the checklist in front of him, the required gear still holds the route ==');
   await setToday(DAY);
   await render('#/start'); await wait(1500); await render(); await wait(400);
+  /* barn-checkin-1 (Driver 4.46.0): on the route's own morning Start asks "At the barn?" first; he taps in, then the gear. */
+  eq('  on the route morning Start asks "At the barn?" first', [await h1(), await click('#actionbar [data-act="barn-checkin"]')], ['At the barn?', 'OK']);
+  await wait(900); await render('#/start'); await wait(700);
   ok('  Start today shows the checklist inline, tap to check', (await js(`document.querySelectorAll('[data-checklist] .rd-tick').length`)) >= 6 &&
     !(await js(`!!document.querySelector('[data-act="goto-readiness"] .rd-row-txt') && /The rest of the checklist/.test(document.querySelector('[data-start-more]').innerText)`)));
   for (const k of ['PHONE', 'WATER', 'GLOVES_BOOTS', 'HSF_SHIRT']) { await click('[data-checklist] .rd-tick[data-key="' + k + '"]'); await wait(700); }
