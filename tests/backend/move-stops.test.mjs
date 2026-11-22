@@ -7,11 +7,11 @@
  * need to have better infrastructure so we can next time get the order to Mose. This is ridiculous."
  *
  * This replays that afternoon on the real schema, planner and endpoints in-process (no dev server, no network):
- *   Desmond on a sent route with 5 stops (Cibelli parked on, Bowditch he texted his ETA for, Venable, Hubbell, McArdle);
+ *   Desmond on a sent route with 5 stops (Renfrow parked on, Ashby he texted his ETA for, Vantrease, Hollins, Mabry);
  *   Milo, Tobin and Lowell on sent routes; Mose said YES and has no route.
  *   1. LIST: his stops, the parked one refused by name; 2. PREVIEW a subset (Mose with a barn trip, ranked; nothing
  *   written); 3. the refusals (worked stop, not his stop, past a stated end, a reason for a broken promise, a route that
- *   changed, a stop with no choice); 4. SEND: Venable to Mose, Bowditch to Tobin, McArdle held; Desmond stays in the crew,
+ *   changed, a stop with no choice); 4. SEND: Vantrease to Mose, Ashby to Tobin, Mabry held; Desmond stays in the crew,
  *   his other stops exactly as sent, his phone drops the stop; nobody else's route moves; the receiving phones say
  *   "added by the office"; 5. FINISH DAY with stops still open: "The office moved these" closes his day, the stops stay
  *   owed, the office is told; a delivered stop cannot be left that way; the office then moves the stop he left;
@@ -167,18 +167,18 @@ async function main() {
   const tobin = await w.driver('Tobin Mercer', { je: 3.5, make: 'Ford', model: 'F-250' }, { requested_start: '07:30', estimated_end: '19:00', end_is_hard: 0 });
   const lowell = await w.driver('Lowell Pruitt', { je: 2.45 });
   const max = await w.driver('Mose Oakley', { je: 2.45 }, { requested_start: '12:00', estimated_end: '19:30', end_is_hard: 0 });
-  const names = ['Carla Cibelli', 'Henry Bowditch', 'Paul Venable', 'Grace Hubbell', 'Owen McArdle',
+  const names = ['Carla Renfrow', 'Henry Ashby', 'Paul Vantrease', 'Grace Hollins', 'Owen Mabry',
     'James Carter', 'William Brooks', 'David Lane', 'Thomas Reed', 'Steven Price', 'Mark Ellis', 'Paul Turner'];
   const ord = names.map((n) => w.order(n, 'JUNIOR'));
-  const [cibelli, bowditch, venable, hubbell, mcardle] = ord;
+  const [renfrow, ashby, vantrease, hollins, mabry] = ord;
   const plan = [[desmond, [0, 1, 2, 3, 4]], [milo, [5, 6, 7]], [tobin, [8, 9]], [lowell, [10, 11]]];
   const T0 = H('09:00');
   await w.sendDay(plan.map(([d, idx]) => ({ driver_id: d, starts_at_barn: '08:00', stops: idx.map((i, k) => ({ order_id: ord[i],
     load_index: k < 2 ? 1 : 2, planned_arrival_min: T0 + k * 80, planned_departure_min: T0 + k * 80 + 50 })) })));
-  /* What each customer was TOLD the evening before: the day-before window around the planned arrival. Hubbell was told
+  /* What each customer was TOLD the evening before: the day-before window around the planned arrival. Hollins was told
      9:00 to 11:00 (already over by 1 PM: any driver is late for it now). */
   for (const s of w.stops()) {
-    const early = s.order_id === hubbell;
+    const early = s.order_id === hollins;
     ins(w.raw, 'customer_message_snapshots', { communication_id: 'cm_' + s.id, order_id: s.order_id, route_stop_id: s.id, route_id: s.route_id,
       route_version: s.route_version, driver_id: s.driver_id, delivery_date: D,
       range_start_min: early ? H('09:00') : s.planned_arrival_min - 30, range_end_min: early ? H('11:00') : s.planned_arrival_min + 240,
@@ -190,30 +190,30 @@ async function main() {
   const dStops = sent.filter((s) => s.driver_id === desmond);
   const stopOf = (oid) => dStops.find((s) => s.order_id === oid);
 
-  console.log('\n==== 1. 1:00 PM: Desmond is parked at Cibelli and has texted Bowditch his ETA; the office opens MOVE A STOP ====');
+  console.log('\n==== 1. 1:00 PM: Desmond is parked at Renfrow and has texted Ashby his ETA; the office opens MOVE A STOP ====');
   setClock('2031-06-15T16:40:00.000Z');                     // 12:40 PM
-  await w.tap(desmond, stopOf(cibelli).id, 'ARRIVED');
-  await w.tap(desmond, stopOf(cibelli).id, 'PARKED');
-  await w.tap(desmond, stopOf(bowditch).id, 'ETA_SENT');
+  await w.tap(desmond, stopOf(renfrow).id, 'ARRIVED');
+  await w.tap(desmond, stopOf(renfrow).id, 'PARKED');
+  await w.tap(desmond, stopOf(ashby).id, 'ETA_SENT');
   setClock('2031-06-15T17:00:00.000Z');                     // 1:00 PM
   const before = { routes: w.routes(), stops: w.stops() };
   const list = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond } });
   const L = list.data || {};
   const row = (oid) => (L.stops_to_do || []).find((x) => x.order_id === oid) || {};
   ok('LIST: his 5 stops still to do, in his order', list.status === 200 && L.mode === 'LIST' && (L.stops_to_do || []).length === 5 &&
-    L.stops_to_do.map((x) => x.order_id).join() === [cibelli, bowditch, venable, hubbell, mcardle].join(), list.raw);
-  ok('  Cibelli (he parked there) is NOT movable, and says why in words', row(cibelli).movable === false &&
-    /Desmond already parked at 12:40 PM at Carla Cibelli, so it stays with him/.test(row(cibelli).why_not || ''), row(cibelli));
-  ok('  Bowditch is movable and says he had set off for it (ETA text)', row(bowditch).movable === true && row(bowditch).set_off === true && /set off/.test(row(bowditch).says || ''), row(bowditch));
-  ok('  Venable, Hubbell, McArdle are movable', [venable, hubbell, mcardle].every((o) => row(o).movable === true), L.stops_to_do);
+    L.stops_to_do.map((x) => x.order_id).join() === [renfrow, ashby, vantrease, hollins, mabry].join(), list.raw);
+  ok('  Renfrow (he parked there) is NOT movable, and says why in words', row(renfrow).movable === false &&
+    /Desmond already parked at 12:40 PM at Carla Renfrow, so it stays with him/.test(row(renfrow).why_not || ''), row(renfrow));
+  ok('  Ashby is movable and says he had set off for it (ETA text)', row(ashby).movable === true && row(ashby).set_off === true && /set off/.test(row(ashby).says || ''), row(ashby));
+  ok('  Vantrease, Hollins, Mabry are movable', [vantrease, hollins, mabry].every((o) => row(o).movable === true), L.stops_to_do);
   ok('  a LIST writes nothing', JSON.stringify(w.stops()) === JSON.stringify(before.stops), null);
 
-  console.log('\n==== 2. PREVIEW one stop: Venable ====');
-  const pv = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [venable]: null } } });
+  console.log('\n==== 2. PREVIEW one stop: Vantrease ====');
+  const pv = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [vantrease]: null } } });
   const P = pv.data || {};
   const sv = (P.stops || [])[0] || {};
-  ok('the preview is for Venable alone, with ranked drivers', pv.status === 200 && P.mode === 'PREVIEW' && (P.stops || []).length === 1 &&
-    sv.order_id === venable && sv.candidates.length >= 3 && sv.candidates.every((c) => c.says && c.arrive), pv.raw);
+  ok('the preview is for Vantrease alone, with ranked drivers', pv.status === 200 && P.mode === 'PREVIEW' && (P.stops || []).length === 1 &&
+    sv.order_id === vantrease && sv.candidates.length >= 3 && sv.candidates.every((c) => c.says && c.arrive), pv.raw);
   const maxC = (sv.candidates || []).find((c) => c.driver_id === max);
   ok('  Mose (YES, no route) is a choice: a barn trip first, "starts Mose\'s day"', maxC && maxC.spare && maxC.barn_trip && /barn trip, then there about/.test(maxC.says) &&
     /starts Mose’s day/.test(maxC.says), maxC);
@@ -227,43 +227,43 @@ async function main() {
     w.raw.prepare(`SELECT COUNT(*) AS n FROM stop_moves`).get().n === 0, null);
 
   console.log('\n==== 3. the refusals ====');
-  const worked = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [cibelli]: max } } });
+  const worked = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [renfrow]: max } } });
   ok('a stop he parked at is refused by name (STOP_WORKED), even in a preview', worked.status === 409 && worked.error.code === 'STOP_WORKED' &&
     /parked/.test(worked.error.message || ''), worked.raw);
-  const wsend = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices: { [cibelli]: max } } });
+  const wsend = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices: { [renfrow]: max } } });
   ok('  and at SEND', wsend.status === 409 && wsend.error.code === 'STOP_WORKED', wsend.raw);
   const notHis = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [ord[5]]: max } } });
   ok('  another driver\'s stop is not his to move (NOT_HIS_STOP)', notHis.status === 409 && notHis.error.code === 'NOT_HIS_STOP', notHis.raw);
-  const noPick = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices: { [venable]: null } } });
+  const noPick = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices: { [vantrease]: null } } });
   ok('  SEND needs a driver (or Hold) for every stop being moved (CHOOSE_EVERY_STOP)', noPick.status === 400 && noPick.error.code === 'CHOOSE_EVERY_STOP', noPick.raw);
   const noStop = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true } });
   ok('  SEND with no stop at all is refused (CHOOSE_A_STOP)', noStop.status === 400 && noStop.error.code === 'CHOOSE_A_STOP', noStop.raw);
-  /* PAST A STATED END: Tobin says "till 1:30, hard" (his last delivery done by then); with Venable he cannot make it. */
+  /* PAST A STATED END: Tobin says "till 1:30, hard" (his last delivery done by then); with Vantrease he cannot make it. */
   const lastMin = H('13:40');
   const endHH = (m) => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
   w.raw.prepare(`UPDATE driver_availability SET estimated_end = ?, end_is_hard = 1, end_basis = 'STATED' WHERE driver_id = ? AND delivery_date = ?`)
     .run(endHH(lastMin - 10), tobin, D);
-  const pvT2 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [venable]: tobin } } });
-  ok('Tobin "till ' + endHH(lastMin - 10) + '" (hard): Venable on Tobin is PAST HIS STATED END, in words', pvT2.status === 200 && pvT2.data.blocked &&
+  const pvT2 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [vantrease]: tobin } } });
+  ok('Tobin "till ' + endHH(lastMin - 10) + '" (hard): Vantrease on Tobin is PAST HIS STATED END, in words', pvT2.status === 200 && pvT2.data.blocked &&
     pvT2.data.blocked.kind === 'PAST_DRIVER_END' && /Past Tobin’s stated end/.test(pvT2.data.blocked.what) &&
     (pvT2.data.stops[0].candidates.find((c) => c.driver_id === tobin) || {}).past_end === true, pvT2.data && pvT2.data.blocked);
   const pastSend = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true,
-    choices: { [venable]: tobin }, versions: pvT2.data.versions, override_reason: 'Tobin said it is fine' } });
+    choices: { [vantrease]: tobin }, versions: pvT2.data.versions, override_reason: 'Tobin said it is fine' } });
   ok('  SEND is REFUSED whatever the reason (PAST_DRIVER_END, the EXTEND_END path), and nothing changed', pastSend.status === 409 &&
     pastSend.error.code === 'PAST_DRIVER_END' && JSON.stringify(w.stops()) === JSON.stringify(before.stops), pastSend.raw);
   const ext = await w.call('/api/operator/live-add', { body: { action: 'EXTEND_END', date: D, driver_id: tobin, new_end: '21:00' } });
-  const pvT3 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [venable]: tobin } } });
+  const pvT3 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [vantrease]: tobin } } });
   ok('  "He agreed": EXTEND_END saves his later end, and the same move is no longer blocked', ext.status === 200 && pvT3.status === 200 && !pvT3.data.blocked, [ext.raw, pvT3.data && pvT3.data.blocked]);
   w.raw.prepare(`UPDATE driver_availability SET estimated_end = '19:00', end_is_hard = 0 WHERE driver_id = ? AND delivery_date = ?`).run(tobin, D);
-  /* A BROKEN PROMISE: Hubbell was told 9:00 to 11:00 (over); whoever brings her now is later than that. */
-  const pvH = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [hubbell]: max } } });
-  ok('Hubbell on Mose breaks what she was told: a warning in words, a reason needed', pvH.status === 200 && pvH.data.needs_reason === true &&
-    pvH.data.warnings.some((x) => x.kind === 'BREAKS_PROMISE' && /Grace Hubbell/.test(x.what)), pvH.data && pvH.data.warnings);
+  /* A BROKEN PROMISE: Hollins was told 9:00 to 11:00 (over); whoever brings her now is later than that. */
+  const pvH = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [hollins]: max } } });
+  ok('Hollins on Mose breaks what she was told: a warning in words, a reason needed', pvH.status === 200 && pvH.data.needs_reason === true &&
+    pvH.data.warnings.some((x) => x.kind === 'BREAKS_PROMISE' && /Grace Hollins/.test(x.what)), pvH.data && pvH.data.warnings);
   const noWhy = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true,
-    choices: { [hubbell]: max }, versions: pvH.data.versions } });
+    choices: { [hollins]: max }, versions: pvH.data.versions } });
   ok('  SEND without a typed reason is refused (NEEDS_REASON), with the picture', noWhy.status === 409 && noWhy.error.code === 'NEEDS_REASON' &&
     noWhy.error.preview && noWhy.error.preview.stops, noWhy.raw);
-  const choices = { [venable]: max, [bowditch]: tobin, [mcardle]: 'HOLD' };
+  const choices = { [vantrease]: max, [ashby]: tobin, [mabry]: 'HOLD' };
   const pv4 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices } });
   const p4 = pv4.data;
   const stale = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices,
@@ -272,7 +272,7 @@ async function main() {
     stale.status === 409 && stale.error.code === 'ROUTE_CHANGED' && stale.error.preview && stale.error.preview.stops &&
     JSON.stringify(w.stops()) === JSON.stringify(before.stops), stale.raw);
   /* The race itself: Milo's route is changed by somebody else after the owner looked, and Milo is a receiver. */
-  const raceChoices = { [venable]: milo };
+  const raceChoices = { [vantrease]: milo };
   const pvR = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: raceChoices } });
   w.raw.prepare(`UPDATE routes SET version = version + 1 WHERE driver_id = ? AND route_date = ?`).run(milo, D);
   const race = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true,
@@ -281,27 +281,27 @@ async function main() {
     race.error.code === 'ROUTE_CHANGED', race.raw);
   w.raw.prepare(`UPDATE routes SET version = version - 1 WHERE driver_id = ? AND route_date = ?`).run(milo, D);
 
-  console.log('\n==== 4. SEND: Venable to Mose, Bowditch to Tobin, McArdle held ====');
-  ok('the owner\'s choice previews: Mose starts his day with Venable (barn trip), Tobin gets Bowditch, McArdle held', pv4.status === 200 &&
-    p4.effects.some((e) => e.driver_id === max && e.joins_crew && e.stops.some((r) => r.order_id === venable && r.is_new && r.barn_before)) &&
-    p4.effects.some((e) => e.driver_id === tobin && e.gets.includes(bowditch)) && p4.held.length === 1 && p4.held[0] === mcardle, p4);
+  console.log('\n==== 4. SEND: Vantrease to Mose, Ashby to Tobin, Mabry held ====');
+  ok('the owner\'s choice previews: Mose starts his day with Vantrease (barn trip), Tobin gets Ashby, Mabry held', pv4.status === 200 &&
+    p4.effects.some((e) => e.driver_id === max && e.joins_crew && e.stops.some((r) => r.order_id === vantrease && r.is_new && r.barn_before)) &&
+    p4.effects.some((e) => e.driver_id === tobin && e.gets.includes(ashby)) && p4.held.length === 1 && p4.held[0] === mabry, p4);
   const send = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true, choices,
     versions: p4.versions, override_reason: p4.needs_reason ? 'Mose said yes by phone' : undefined } });
   ok('SEND lands in one batch and says what happened', send.status === 200 && send.data.sent === true && /Nobody else moved/.test(send.data.says) &&
-    /Paul Venable is on Mose’s phone/.test(send.data.says) && /Desmond’s phone drops them; his other stops stay as sent/.test(send.data.says), send.raw);
+    /Paul Vantrease is on Mose’s phone/.test(send.data.says) && /Desmond’s phone drops them; his other stops stay as sent/.test(send.data.says), send.raw);
   const after = w.stops();
   const dAfter = after.filter((s) => s.driver_id === desmond);
-  ok('  Venable and McArdle are OFF Desmond\'s route, remembered for his phone (tombstones)',
-    !dAfter.some((s) => s.order_id === venable || s.order_id === mcardle) &&
-    w.raw.prepare(`SELECT COUNT(*) AS n FROM route_stop_tombstones WHERE order_id IN (?, ?) AND driver_id = ?`).get(venable, mcardle, desmond).n === 2, dAfter);
-  const bStop = dAfter.find((s) => s.order_id === bowditch);
-  ok('  Bowditch (he had texted his ETA) stays on his route CLOSED: CANCELED, door_outcome DRIVER_OUT, $0, "Moved to Tobin by the office"',
+  ok('  Vantrease and Mabry are OFF Desmond\'s route, remembered for his phone (tombstones)',
+    !dAfter.some((s) => s.order_id === vantrease || s.order_id === mabry) &&
+    w.raw.prepare(`SELECT COUNT(*) AS n FROM route_stop_tombstones WHERE order_id IN (?, ?) AND driver_id = ?`).get(vantrease, mabry, desmond).n === 2, dAfter);
+  const bStop = dAfter.find((s) => s.order_id === ashby);
+  ok('  Ashby (he had texted his ETA) stays on his route CLOSED: CANCELED, door_outcome DRIVER_OUT, $0, "Moved to Tobin by the office"',
     bStop && bStop.status === 'CANCELED' && bStop.door_outcome === 'DRIVER_OUT' &&
     /Moved to Tobin by the office/.test(w.raw.prepare(`SELECT canceled_reason FROM route_stops WHERE id = ?`).get(bStop.id).canceled_reason) &&
     w.raw.prepare(`SELECT finalized_amount_cents AS c FROM route_stops WHERE id = ?`).get(bStop.id).c === 0, bStop);
-  const keep = (rows) => rows.filter((s) => s.order_id === cibelli || s.order_id === hubbell)
+  const keep = (rows) => rows.filter((s) => s.order_id === renfrow || s.order_id === hollins)
     .map((s) => [s.id, s.order_id, s.status, s.stop_sequence, s.version, s.load_index, s.planned_arrival_min, s.snap].join('|')).join('\n');
-  ok('  HIS OTHER STOPS ARE EXACTLY AS SENT: Cibelli and Hubbell, same status, order, version, load, time and snapshot',
+  ok('  HIS OTHER STOPS ARE EXACTLY AS SENT: Renfrow and Hollins, same status, order, version, load, time and snapshot',
     keep(dAfter) === keep(before.stops.filter((s) => s.driver_id === desmond)), dAfter);
   const dRoute = w.routes().find((r) => r.driver_id === desmond);
   ok('  Desmond\'s route moved on a version (his phone fetches it again) and is still his sent route',
@@ -311,64 +311,64 @@ async function main() {
     w.raw.prepare(`SELECT COUNT(*) AS n FROM driver_outs`).get().n === 0, crew);
   const maxRoute = w.routes().find((r) => r.driver_id === max);
   const mStops = after.filter((s) => s.driver_id === max);
-  ok('  Mose has a SENT route with Venable on it (snapshot, time, load)', maxRoute && maxRoute.status === 'APPROVED' && mStops.length === 1 &&
-    mStops[0].order_id === venable && mStops[0].snap && Number.isFinite(mStops[0].planned_arrival_min) && mStops[0].load_index >= 1, mStops);
+  ok('  Mose has a SENT route with Vantrease on it (snapshot, time, load)', maxRoute && maxRoute.status === 'APPROVED' && mStops.length === 1 &&
+    mStops[0].order_id === vantrease && mStops[0].snap && Number.isFinite(mStops[0].planned_arrival_min) && mStops[0].load_index >= 1, mStops);
   const tStops = after.filter((s) => s.driver_id === tobin);
-  ok('  Tobin has Bowditch, on a new route version, with his own stops kept in his order', tStops.some((s) => s.order_id === bowditch && s.status === 'PENDING') &&
+  ok('  Tobin has Ashby, on a new route version, with his own stops kept in his order', tStops.some((s) => s.order_id === ashby && s.status === 'PENDING') &&
     w.routes().find((r) => r.driver_id === tobin).version === before.routes.find((r) => r.driver_id === tobin).version + 1 &&
-    tStops.filter((s) => s.order_id !== bowditch).map((s) => s.order_id).join() === before.stops.filter((s) => s.driver_id === tobin).map((s) => s.order_id).join(), tStops);
+    tStops.filter((s) => s.order_id !== ashby).map((s) => s.order_id).join() === before.stops.filter((s) => s.driver_id === tobin).map((s) => s.order_id).join(), tStops);
   const untouched = [milo, lowell].every((d) => {
     const r0 = before.routes.find((r) => r.driver_id === d), r1 = w.routes().find((r) => r.driver_id === d);
     return r0.version === r1.version && JSON.stringify(before.stops.filter((s) => s.driver_id === d)) === JSON.stringify(after.filter((s) => s.driver_id === d));
   });
   ok('  NOBODY ELSE MOVED: Milo and Lowell, same route version, same stops, same snapshots', untouched, null);
   const live = after.filter((s) => s.status === 'PENDING');
-  ok('  every customer on at most one live stop; 12 - Bowditch closed - McArdle held = 11 live... Cibelli included (10 + Bowditch on Tobin)',
-    live.length === 11 && new Set(live.map((s) => s.order_id)).size === 11 && !live.some((s) => s.order_id === mcardle), live.length);
-  ok('  McArdle waits at the top of TODAY ("Needs a driver")', (await activeHolds(w.db, D)).some((h) => h.order_id === mcardle), null);
+  ok('  every customer on at most one live stop; 12 - Ashby closed - Mabry held = 11 live... Renfrow included (10 + Ashby on Tobin)',
+    live.length === 11 && new Set(live.map((s) => s.order_id)).size === 11 && !live.some((s) => s.order_id === mabry), live.length);
+  ok('  Mabry waits at the top of TODAY ("Needs a driver")', (await activeHolds(w.db, D)).some((h) => h.order_id === mabry), null);
   const moves = w.raw.prepare(`SELECT order_id, to_driver_id, outcome, left_as, from_driver_id FROM stop_moves ORDER BY order_id`).all();
   const mv = (o) => moves.find((m) => m.order_id === o) || {};
-  ok('  stop_moves: Venable MOVED to Mose (REMOVED), Bowditch MOVED to Tobin (CLOSED), McArdle HELD (REMOVED)', moves.length === 3 &&
-    mv(venable).to_driver_id === max && mv(venable).left_as === 'REMOVED' && mv(bowditch).to_driver_id === tobin && mv(bowditch).left_as === 'CLOSED' &&
-    mv(mcardle).outcome === 'HELD' && mv(mcardle).to_driver_id === null && moves.every((m) => m.from_driver_id === desmond), moves);
+  ok('  stop_moves: Vantrease MOVED to Mose (REMOVED), Ashby MOVED to Tobin (CLOSED), Mabry HELD (REMOVED)', moves.length === 3 &&
+    mv(vantrease).to_driver_id === max && mv(vantrease).left_as === 'REMOVED' && mv(ashby).to_driver_id === tobin && mv(ashby).left_as === 'CLOSED' &&
+    mv(mabry).outcome === 'HELD' && mv(mabry).to_driver_id === null && moves.every((m) => m.from_driver_id === desmond), moves);
   ok('  a plan_commits row (the day re-approved) and an audit row; no DRIVER_OUT', w.raw.prepare(`SELECT COUNT(*) AS n FROM plan_commits WHERE plan_id LIKE 'stop_move_%' AND status = 'COMMITTED'`).get().n === 1 &&
     w.raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'MOVE_STOPS'`).get().n === 1 &&
     w.raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'DRIVER_OUT'`).get().n === 0, null);
   const cs = JSON.parse(w.raw.prepare(`SELECT committed_state_json AS j FROM plan_commits WHERE plan_id LIKE 'stop_move_%'`).get().j);
   const csD = (cs.routes || []).find((r) => r.driver_id === desmond);
-  ok('  the day\'s commitment keeps Desmond\'s route without the moved stops, and has Mose\'s', csD && !csD.stops.some((x) => [venable, mcardle, bowditch].includes(x.order_id)) &&
+  ok('  the day\'s commitment keeps Desmond\'s route without the moved stops, and has Mose\'s', csD && !csD.stops.some((x) => [vantrease, mabry, ashby].includes(x.order_id)) &&
     (cs.routes || []).some((r) => r.driver_id === max), cs.routes && cs.routes.map((r) => r.driver_id + ':' + (r.stops || []).length));
   const texts = w.raw.prepare(`SELECT order_id, kind, body, status FROM recovery_texts ORDER BY order_id`).all();
   const tx = (oid) => texts.find((t) => t.order_id === oid) || {};
-  ok('THE TEXTS: drafts for Venable (Mose), Bowditch (Tobin) and McArdle (held), none sent', /^Hi Mr\. Venable, quick update: Mose will be bringing your Junior today/.test(tx(venable).body || '') &&
-    /Tobin will be bringing your Junior today/.test(tx(bowditch).body || '') && tx(mcardle).kind === 'HELD' && texts.every((t) => t.status === 'DRAFT'), texts);
+  ok('THE TEXTS: drafts for Vantrease (Mose), Ashby (Tobin) and Mabry (held), none sent', /^Hi Mr\. Vantrease, quick update: Mose will be bringing your Junior today/.test(tx(vantrease).body || '') &&
+    /Tobin will be bringing your Junior today/.test(tx(ashby).body || '') && tx(mabry).kind === 'HELD' && texts.every((t) => t.status === 'DRAFT'), texts);
 
   console.log('\n==== the phones ====');
   const dPhone = await w.call('/api/driver/route/current?date=' + D, { token: w.tokens.get(desmond) });
   const dps = (dPhone.data && dPhone.data.stops) || [];
-  ok('Desmond\'s phone: Venable, McArdle and Bowditch (closed) are gone from his list; Cibelli and Hubbell are there', dPhone.status === 200 &&
-    !dps.some((s) => s.order_id === venable || s.order_id === mcardle || s.order_id === bowditch) &&
-    dps.some((s) => s.order_id === cibelli && s.status === 'PENDING') && dps.some((s) => s.order_id === hubbell && s.status === 'PENDING'), dps.map((s) => s.order_id + ':' + s.status));
+  ok('Desmond\'s phone: Vantrease, Mabry and Ashby (closed) are gone from his list; Renfrow and Hollins are there', dPhone.status === 200 &&
+    !dps.some((s) => s.order_id === vantrease || s.order_id === mabry || s.order_id === ashby) &&
+    dps.some((s) => s.order_id === renfrow && s.status === 'PENDING') && dps.some((s) => s.order_id === hollins && s.status === 'PENDING'), dps.map((s) => s.order_id + ':' + s.status));
   ok('  nothing on his own route is marked "added by the office"', dps.every((s) => !s.office_added), null);
-  const lateTap = await w.tap(desmond, stopOf(venable).id, 'ARRIVED');
+  const lateTap = await w.tap(desmond, stopOf(vantrease).id, 'ARRIVED');
   const lr = lateTap.raw && (lateTap.raw.results || (lateTap.raw.data && lateTap.raw.data.results) || [])[0];
-  ok('  a late tap from his phone on Venable is told it is going to another driver', lr && lr.ok === false && lr.retry === false &&
-    /Paul Venable is going to another driver/.test(lr.message || ''), lateTap.raw);
+  ok('  a late tap from his phone on Vantrease is told it is going to another driver', lr && lr.ok === false && lr.retry === false &&
+    /Paul Vantrease is going to another driver/.test(lr.message || ''), lateTap.raw);
   const lateB = await w.tap(desmond, bStop.id, 'PARKED');
   const lrB = lateB.raw && (lateB.raw.results || (lateB.raw.data && lateB.raw.data.results) || [])[0];
-  ok('  and on Bowditch (closed): going to another driver, never "cancelled, do not deliver"', lrB && lrB.code === 'STOP_CANCELED' && /going to another driver/.test(lrB.message || ''), lateB.raw);
+  ok('  and on Ashby (closed): going to another driver, never "cancelled, do not deliver"', lrB && lrB.code === 'STOP_CANCELED' && /going to another driver/.test(lrB.message || ''), lateB.raw);
   const mPhone = await w.call('/api/driver/route/current?date=' + D, { token: w.tokens.get(max) });
-  const mv0 = ((mPhone.data && mPhone.data.stops) || []).find((s) => s.order_id === venable) || {};
-  ok('Mose\'s phone gets Venable, marked "added by the office", moved from Desmond', mPhone.status === 200 && mv0.office_added &&
+  const mv0 = ((mPhone.data && mPhone.data.stops) || []).find((s) => s.order_id === vantrease) || {};
+  ok('Mose\'s phone gets Vantrease, marked "added by the office", moved from Desmond', mPhone.status === 200 && mv0.office_added &&
     mv0.office_added.how === 'MOVED' && mv0.office_added.from === 'Desmond', mv0.office_added);
   const tPhone = await w.call('/api/driver/route/current?date=' + D, { token: w.tokens.get(tobin) });
   const tps = (tPhone.data && tPhone.data.stops) || [];
-  ok('  Tobin\'s phone: Bowditch is marked added by the office; his own stops are not', (tps.find((s) => s.order_id === bowditch) || {}).office_added &&
-    tps.filter((s) => s.order_id !== bowditch).every((s) => !s.office_added), tps.map((s) => s.order_id + ':' + !!s.office_added));
+  ok('  Tobin\'s phone: Ashby is marked added by the office; his own stops are not', (tps.find((s) => s.order_id === ashby) || {}).office_added &&
+    tps.filter((s) => s.order_id !== ashby).every((s) => !s.office_added), tps.map((s) => s.order_id + ':' + !!s.office_added));
   const kPhone = await w.call('/api/driver/route/current?date=' + D, { token: w.tokens.get(milo) });
   ok('  Milo\'s phone: nothing added', ((kPhone.data && kPhone.data.stops) || []).every((s) => !s.office_added), null);
   const list2 = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond } });
-  ok('MOVE A STOP for Desmond again: Cibelli (parked) and Hubbell left', list2.status === 200 && list2.data.stops_to_do.map((x) => x.order_id).join() === [cibelli, hubbell].join(), list2.raw);
+  ok('MOVE A STOP for Desmond again: Renfrow (parked) and Hollins left', list2.status === 200 && list2.data.stops_to_do.map((x) => x.order_id).join() === [renfrow, hollins].join(), list2.raw);
 
   console.log('\n==== 5. FINISH DAY with stops still open ("The office moved these / I\'m not doing them") ====');
   setClock('2031-06-15T21:00:00.000Z');                     // 5:00 PM
@@ -380,7 +380,7 @@ async function main() {
     (refusedClose.raw && refusedClose.raw.error && refusedClose.raw.error.open_stops) || [];
   ok('FINISH DAY over 2 open stops is refused, naming them, each one he may leave open (nothing delivered there)',
     refusedClose.status === 400 && /STOPS_UNRESOLVED/.test(JSON.stringify(refusedClose.raw)) && os.length === 2 && os.every((o) => o.can_leave === true), refusedClose.raw);
-  const cic = stopOf(cibelli).id, hug = stopOf(hubbell).id;
+  const cic = stopOf(renfrow).id, hug = stopOf(hollins).id;
   const partial = await w.call('/api/driver/day-close', { token: w.tokens.get(desmond), body: closeBody({ leave_open: { stop_ids: [cic], why: 'OFFICE_MOVED' } }) });
   ok('  leaving only ONE of the two open is still refused (every customer is answered for)', partial.status === 400 &&
     /STOPS_UNRESOLVED/.test(JSON.stringify(partial.raw)), partial.raw);
@@ -391,9 +391,9 @@ async function main() {
     w.raw.prepare(`SELECT COUNT(*) AS n FROM completion_events WHERE route_stop_id IN (?, ?) AND event_type IN ('DELIVERED', 'PAYMENT', 'COMPLETE')`).get(cic, hug).n === 0 &&
     w.raw.prepare(`SELECT COUNT(*) AS n FROM payment_status WHERE route_stop_id IN (?, ?)`).get(cic, hug).n === 0, null);
   const exc = w.raw.prepare(`SELECT route_stop_id, type, severity, message, resolved FROM exceptions WHERE type = 'DRIVER_LEFT_STOP' ORDER BY route_stop_id`).all();
-  ok('  the office is told by name: one open problem per stop ("Desmond finished his day without Grace Hubbell (he says the office moved it ...")',
+  ok('  the office is told by name: one open problem per stop ("Desmond finished his day without Grace Hollins (he says the office moved it ...")',
     exc.length === 2 && exc.every((e) => e.resolved === 0 && e.severity === 'WARN') &&
-    exc.some((e) => e.route_stop_id === hug && /^Desmond finished his day without Grace Hubbell \(he says the office moved it to another driver\)\. Nothing was delivered or paid there, so it is still owed\./.test(e.message)), exc);
+    exc.some((e) => e.route_stop_id === hug && /^Desmond finished his day without Grace Hollins \(he says the office moved it to another driver\)\. Nothing was delivered or paid there, so it is still owed\./.test(e.message)), exc);
   ok('  and an audit row with what he said', w.raw.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'DAY_CLOSED_WITH_OPEN_STOPS' AND entity_id = ?`).get(dRouteId).n === 1, null);
   const again = await w.call('/api/driver/day-close', { token: w.tokens.get(desmond), body: closeBody({ leave_open: { stop_ids: [cic, hug], why: 'OFFICE_MOVED' } }) });
   ok('  the same close again is the duplicate it is (no second problem)', again.status === 200 && again.data.duplicate === true &&
@@ -411,18 +411,18 @@ async function main() {
     lOpen.some((o) => o.route_stop_id === lStops[0].id && o.can_leave === false), lClose.raw);
 
   console.log('\n==== then the office moves the stop he left ====');
-  const pvAfter = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [hubbell]: null } } });
-  ok('Hubbell is still movable after his day closed; Desmond (day closed) is never offered as a receiver elsewhere',
-    pvAfter.status === 200 && pvAfter.data.stops[0].order_id === hubbell, pvAfter.raw);
+  const pvAfter = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, choices: { [hollins]: null } } });
+  ok('Hollins is still movable after his day closed; Desmond (day closed) is never offered as a receiver elsewhere',
+    pvAfter.status === 200 && pvAfter.data.stops[0].order_id === hollins, pvAfter.raw);
   const pvMilo = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: milo, choices: { [ord[7]]: null } } });
   ok('  (a move of Milo\'s stop lists Desmond as unavailable: "Desmond finished his day")', pvMilo.status === 200 &&
     !pvMilo.data.stops[0].all_candidate_ids.includes(desmond) && (pvMilo.data.unavailable || []).some((u) => u.driver_id === desmond && /finished his day/.test(u.why)), pvMilo.data && pvMilo.data.unavailable);
   const hugSend = await w.call('/api/operator/day-recovery', { body: { action: 'MOVE_STOPS', date: D, from_driver_id: desmond, send: true,
-    choices: { [hubbell]: tobin }, versions: pvAfter.data.versions, override_reason: 'Grace said later is fine' } });
-  ok('  Hubbell to Tobin: sent; the problem Desmond raised for it is gone with the stop', hugSend.status === 200 &&
+    choices: { [hollins]: tobin }, versions: pvAfter.data.versions, override_reason: 'Grace said later is fine' } });
+  ok('  Hollins to Tobin: sent; the problem Desmond raised for it is gone with the stop', hugSend.status === 200 &&
     w.raw.prepare(`SELECT COUNT(*) AS n FROM exceptions WHERE type = 'DRIVER_LEFT_STOP' AND resolved = 0 AND route_stop_id = ?`).get(hug).n === 0 &&
-    w.stops().some((s) => s.driver_id === tobin && s.order_id === hubbell && s.status === 'PENDING'), hugSend.raw);
-  ok('  the typed reason is kept on the move', w.raw.prepare(`SELECT override_reason FROM stop_moves WHERE order_id = ?`).get(hubbell).override_reason === 'Grace said later is fine', null);
+    w.stops().some((s) => s.driver_id === tobin && s.order_id === hollins && s.status === 'PENDING'), hugSend.raw);
+  ok('  the typed reason is kept on the move', w.raw.prepare(`SELECT override_reason FROM stop_moves WHERE order_id = ?`).get(hollins).override_reason === 'Grace said later is fine', null);
 
   console.log('\n==== 6. the release ====');
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
