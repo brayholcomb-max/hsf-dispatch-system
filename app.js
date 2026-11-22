@@ -2679,7 +2679,8 @@
      opens a real thread, exactly like phoneAction. */
   function smsAction(label, phone, cls) {
     if (practiceState.active) {
-      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-phone="' +
+      /* practice-fix (2026-11-22): a Text button said "no call made" in Practice. */
+      return '<button type="button" class="btn ' + (cls || '') + '" data-act="sim-call" data-kind="text" data-phone="' +
         esc(phone || '') + '">' + label + '</button>';
     }
     var digits = telDigits(phone);
@@ -5920,7 +5921,9 @@
     }
     var thankText = f.thankYouText === null || f.thankYouText === undefined ? composeThankYou(s) : f.thankYouText;
     /* price-photo-1: a photo HSF is saving by itself is not owed by the driver. */
-    var photoOwed = f.checks.photo && !f.photoSent && stackPhotoStatus(s) !== 'SAVING' && stackPhotoStatus(s) !== 'SAVED';
+    var photoOwed = f.checks.photo && !f.photoSent && stackPhotoStatus(s) !== 'SAVING' && stackPhotoStatus(s) !== 'SAVED' &&
+      /* Practice told him two pages back that the photo saves itself and there is nothing to send. */
+      !practiceState.active;
     /* CHECK THE PAYMENT (the old Complete step's first card): what this phone recorded, before he finishes. */
     var payLine = !paymentDue(s) ? noPayWords(s)
       : isPayLater(s) ? 'Not home, will pay later ($' + money(fromCents(stopDueCents(s))) + ' owed)'
@@ -11010,7 +11013,7 @@
           expectedHome: 'YES',
           placement: 'Along the left garage wall, on the concrete pad.',
           payMethodKnown: 'CASH',
-          notes: 'PRACTICE: a normal stacked delivery with the customer home. The customer pays the full amount in CASH when asked and happily agrees to scan the review QR. Work every step, recording each load.'
+          notes: 'PRACTICE: a normal stacked delivery with the customer home. The customer pays the full amount in CASH when asked and happily agrees to scan the review QR. Work every step, adding each wheelbarrow to the count.'
         });
       },
       checks: [
@@ -11171,7 +11174,7 @@
       sub: 'Three separate Junior visual checks',
       build: function () {
         return pStop({
-          name: 'The Prices', title: 'Mr.', phone: '(555) 010-0006',
+          name: 'Tom Price', title: 'Mr.', phone: '(555) 010-0006',
           address: '1450 Old Mill Rd (practice)',
           pkg: 'SENIOR', amountDue: pkgPriceStr('SENIOR'), service: 'STACKED',
           reviewStatus: 'ASK',
@@ -11224,7 +11227,7 @@
 
     juniorCount: {
       title: 'Junior — count load by load',
-      sub: 'Record every wheelbarrow (your own wheelbarrow) in THIS LOAD',
+      sub: 'Add every wheelbarrow (your own wheelbarrow) to the count as you stack',
       build: function () {
         return pStop({
           name: 'Walt Greer', title: 'Mr.', phone: '(555) 010-0008',
@@ -11234,7 +11237,7 @@
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
           expectedHome: 'YES',
           placement: 'Along the back porch rail.',
-          notes: 'PRACTICE: record each wheelbarrow (your own wheelbarrow) load in THIS LOAD as you go — at least three separate loads — instead of remembering one big number.'
+          notes: 'PRACTICE: on Stack and count, type each wheelbarrow (your own wheelbarrow) and tap Add as you go — at least three separate wheelbarrows — instead of remembering one big number.'
         });
       },
       checks: [
@@ -11532,6 +11535,25 @@
   /* v4.6: four required Core Practices; everything else is advanced. */
   var CORE_SCENARIOS = ['typical', 'unexpectedEnough', 'customFormula', 'zelle'];
 
+  /* THE WHOLE ROUTE DAY, IN ORDER (practice-fix, owner Bray 2026-11-22, practising with the crew). Practice starts at
+     the first customer, so the barn on this branch ("I'm at the barn", the gear, LOAD READY and its way back, GO) and the
+     end of the day were never in front of a new driver until his first real morning. One folded list, in the real
+     app's own button words; nothing to tap, nothing recorded. */
+  function practiceDayHtml() {
+    var steps = [
+      'The night before: <b>Prepare for tomorrow</b>. Tick your wheelbarrow, strap and blower or broom.',
+      'At the barn: tap <b>I’m at the barn</b> when you pull in.',
+      'HSF gives you your <b>HSF shirt</b>, <b>moisture meter</b> and <b>payment envelope</b>. Tick what is in your truck right now.',
+      'Load the truck. Tap <b>LOAD READY</b>, then <b>GO</b>. Count wrong? <b>Not ready yet? Fix the count</b> works until GO.',
+      'Every customer: the practice stops below. Tapped a step too soon? The page gives you a way back until the wood is delivered.',
+      'End of the day: <b>Finish the day</b>. Hand in the payment envelope with the cash and checks, and return the shirt and the meter.'
+    ];
+    return '<details class="help" data-practice-day="1" style="margin-bottom:12px"><summary>How a route day goes</summary>' +
+      '<div class="help-body"><ol style="margin:0;padding-left:20px">' +
+      steps.map(function (t) { return '<li style="margin-bottom:6px">' + t + '</li>'; }).join('') + '</ol>' +
+      '<p class="small muted mb0">Practice starts at the first customer. The barn steps happen on your real route morning.</p></div></details>';
+  }
+
   Screens.practice = function () {
     var rowFor = function (key, i) {
       var sc = SCENARIOS[key];
@@ -11555,6 +11577,7 @@
       html:
         youBringHtml('setup') +
         (gearAll('setup') ? '' : '<p class="small" data-gear="practice-hint"><strong>Tick what you bring first. Then the practice stops open.</strong></p>') +
+        practiceDayHtml() +
         /* NO TRAINING GATE (owner 10/17): practice is offered, never required, and nothing waits on it. */
         '<h2 class="h" data-practice-start="1">Start with these</h2>' +
         '<p class="small muted">Four everyday stops. Practice as often as you like; nothing here is sent or saved to a real route.</p>' +
@@ -13602,6 +13625,7 @@
     },
 
     'sim-call': function (d) {
+      if (d && d.kind === 'text') { toast('PRACTICE — no text opened. On a route this opens Messages to ' + (d.phone || 'the number') + '.'); return; }
       toast('PRACTICE — no call made. On a route this calls ' + (d.phone || 'the number') + '.');
     },
 
@@ -14113,6 +14137,8 @@
         f.etaSkipped = false;
         f.etaTextOpenedAt = null;
         f.mapsArrival = '';
+        /* Practice says "a sample map time is filled in": after the take-back it is, again (practice-eta-1's 20 minutes). */
+        if (practiceState.active) f.mapsArrival = addMinutes(nowHHMM(), 20);
         f.prearrivalText = null;
         if (f.skipped && f.skipped.navigate) delete f.skipped.navigate;
         f.step = 'navigate';

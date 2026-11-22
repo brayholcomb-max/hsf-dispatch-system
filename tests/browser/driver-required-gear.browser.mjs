@@ -201,7 +201,8 @@ try {
   /* ------------------------------------------------ (d) the practice steps */
   console.log('\n== (d) practice steps that name a wheelbarrow or a broom ==');
   const menu = await ev(`(function(){ return (document.getElementById('main').innerText || '').replace(/\\s+/g,' '); })()`);
-  ok('the count-by-wheelbarrow scenario in the menu says "(your own wheelbarrow)"', /Record every wheelbarrow \(your own wheelbarrow\) in THIS LOAD/.test(menu), menu.slice(0, 400));
+  /* practice-gear-1 (2026-11-22): the "THIS LOAD" field is gone from the count page; each wheelbarrow is added to the count. */
+  ok('the count-by-wheelbarrow scenario in the menu says "(your own wheelbarrow)"', /Add every wheelbarrow \(your own wheelbarrow\) to the count as you stack/.test(menu), menu.slice(0, 400));
 
   /* Run the real scenario, then put the stop on the step under test (in memory, so nothing is rewritten on reload). */
   const stepText = async (scenario, step) => {
