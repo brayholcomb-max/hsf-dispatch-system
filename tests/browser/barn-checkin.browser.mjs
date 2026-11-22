@@ -105,12 +105,14 @@ try {
     customer_name: 'Nora Whitfield ' + tail, phone: '(555) 042-' + tail, address: '41 Invented Barnlot Rd, Cumming, GA 30040',
     service: 'STACKED', requested_date: D, source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
   await api('/api/operator/assign', { body: { order_id: o.data && o.data.order_id, driver_id: drv.driver_id, date: D } });
-  const offered = await api('/api/operator/plan?date=' + D);
+  /* A same-day plan starts from now (PLAN FROM NOW, crew-intent starts_from NOW), or it is refused for times already past. */
+  await api('/api/operator/crew-intent', { body: { date: D, mode: 'DEFAULT', starts_from: 'NOW' } });
+  const offered = await api('/api/operator/plan?date=' + D + '&replan=1');
   const sent = await api('/api/operator/plan', { body: { date: D, action: 'APPROVE_ALL', plan_id: offered.data.plan_id,
     server_plan_token: offered.data.server_plan_token, input_hash: offered.data.input_hash, plan_fingerprint: offered.data.plan_fingerprint,
     idempotency_key: 'barnci-' + stamp, assignments: offered.data.plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((x) => ({ order_id: x.order_id })) })),
     objective: offered.data.plan.objective, engine: offered.data.plan.engine } });
-  eq('today is sent', sent.status, 200);
+  ok('today is sent', sent.status === 200, { status: sent.status, data: sent.data, offered: offered.status, why: offered.data && (offered.data.reason || offered.data.error) });
   ROUTE = sql(`SELECT id FROM routes WHERE driver_id = ${lit(drv.driver_id)} AND route_date = ${lit(D)} AND status = 'APPROVED';`);
   ok('  his route is approved', !!ROUTE, ROUTE);
 
