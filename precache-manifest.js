@@ -227,6 +227,10 @@
          a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
          an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
+   v123: 4.46.0 - barn-checkin-1 (owner Bray, Sun 2026-11-22: "these guys need to login when they get to the barn").
+         On the route's morning Home and Start ask "At the barn?" first: I'M AT THE BARN records the time with one fresh
+         fix (queued with no signal) and turns location sharing on for the route. Barn load taps carry a quick fix. Nothing
+         is ever blocked: an off-site check-in is recorded and said back to him.
    v122: 4.45.0 - driver-close-1 (Bowman and Sawyer, Sat 2026-11-14: "I clicked finish day and it says my day is closed").
          A FINISH DAY that HSF refuses is NOT closed on the phone: "Your day is NOT closed", the open customer by name,
          "Did you deliver <name>?" DELIVERED (the missing finish goes out, no time made up) / NOT DELIVERED (the office is
@@ -245,7 +249,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v122';
+self.HSF_CACHE = 'hsf-driver-v123';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

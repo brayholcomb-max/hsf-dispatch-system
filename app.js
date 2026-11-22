@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.45.0';
+  var APP_BUILD = 'Driver build 4.46.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -1800,8 +1800,39 @@
     if (d === 0) return { min: 0, late: false, words: 'Now' };
     return { min: d, late: true, words: hm(-d) + ' past your barn time' };
   }
-  /* He is at the barn as far as this phone knows: the route started, load 1 begun, or the moisture meter ticked today. */
+  /* I'M AT THE BARN (barn-checkin-1, owner 2026-11-22: "these guys need to login when they get to the barn"). His own
+     check-in for the held route's day on this phone (driver-shared.mjs keeps it first, then sends it), or null. */
+  function myBarnCheckin() {
+    try {
+      var d = heldRouteDate() || bizToday();
+      return (window.HSF && HSF.shared && HSF.shared.checkinFor) ? HSF.shared.checkinFor(d) : null;
+    } catch (e) { return null; }
+  }
+  /* The check-in is asked on the route's own morning, before anything else, until he has tapped it or the truck has
+     left. Never in practice or preview, never for a day ahead, never for a hand-entered day. */
+  function needsBarnCheckin() {
+    if (practiceState.active || previewMode() || shift.manualMode) return false;
+    var d = heldRouteDate();
+    if (!d || d !== bizToday()) return false;
+    if (myBarnCheckin()) return false;
+    if (shift.startRouteSent) return false;
+    try { if (loadState(1).leftBarnAt) return false; } catch (e) { /* no loads */ }
+    return true;
+  }
+  function checkinLineHtml() {
+    var c = myBarnCheckin();
+    if (!c) return '';
+    if (c.verdict === 'OFF_SITE') {
+      return '<div class="note note--warn" data-checked-in="OFF_SITE"><strong>Checked in ' + esc(fmtClock(c.at)) +
+        ', but your phone was not at the barn.</strong> HSF sees where your phone was. Load as usual.</div>';
+    }
+    return '<p class="rd-sub" data-checked-in="' + esc(c.verdict || (c.synced ? 'SENT' : 'ON_PHONE')) + '">Checked in at the barn ' +
+      esc(fmtClock(c.at)) + (c.synced ? '' : ' (sends when you have signal)') + '.</p>';
+  }
+  /* He is at the barn as far as this phone knows: he checked in, the route started, load 1 begun, or the moisture meter
+     ticked today. */
   function barnCheckedIn() {
+    if (myBarnCheckin()) return true;
     if (shift.startedAt) return true;
     try { var l1 = loadState(1); if (l1.startedAt || l1.confirmedAt || l1.leftBarnAt) return true; } catch (e) { /* no loads */ }
     try {
@@ -6060,7 +6091,8 @@
         v.quiet = rdQuiet(said ? 'Later than that?' : 'I\u2019m running late', 'goto-late');
       }
       if (by !== null) v.lines.push('<p class="rd-sub">' + stopsWord() + '</p>');
-      v.main = rdMain('Start today', 'goto-start');
+      /* barn-checkin-1: on the route's morning the first thing is "I'm at the barn"; Start today follows it. */
+      v.main = needsBarnCheckin() ? rdMain('I\u2019m at the barn', 'barn-checkin') : rdMain('Start today', 'goto-start');
       rdLaterLine(v);
     } else if (next && reloadDue()) {
       var lp = loadPlace(activeLoad());
@@ -6345,6 +6377,24 @@
     if (departureListOn() && HSF.shared.readinessState && !HSF.shared.readinessState() && HSF.shared.loadReadiness) {
       HSF.shared.loadReadiness(readinessDate());
     }
+    /* I'M AT THE BARN FIRST (barn-checkin-1). One tap when he pulls in: HSF records the time and where the phone is. It
+       never blocks anything: wherever the phone is, the tap is recorded and the gear comes next. */
+    if (needsBarnCheckin()) {
+      var byC = barnByMin(routeShape().barnStartMin);
+      return {
+        title: 'Start today',
+        showBack: true,
+        rd: true,
+        html: rdPage('', [
+          '<p class="rd-kicker">Today, ' + esc(routeDayName(heldRouteDate() || bizToday())) + '</p>',
+          '<h1 class="rd-h1">At the barn?</h1>',
+          byC === null ? '' : '<div class="rd-box" data-barn-by="' + esc(clockOfMin(byC)) + '">Be at the barn by <b>' +
+            esc(clockOfMin(byC)) + '</b></div>',
+          '<p class="rd-sub" data-checkin-ask="1">Tap when you pull in at the barn. HSF records the time and where your phone is.</p>'
+        ]),
+        actionbar: rdMain('I\u2019m at the barn', 'barn-checkin')
+      };
+    }
     var truckDay = heldRouteDate() || bizToday();
     var truckQ = dayTruckQuestion(truckDay);
     if (truckQ) return { title: 'Start today', showBack: true, rd: true, html: rdPage('', [truckQ]) };
@@ -6364,6 +6414,7 @@
       html: rdPage('', [
         '<p class="rd-kicker">Today, ' + esc(routeDayName(heldRouteDate() || bizToday())) + '</p>',
         '<h1 class="rd-h1">In your truck right now?</h1>',
+        checkinLineHtml(),
         y.must ? '<p class="gear-must-line" data-gear="must-line">' + esc(y.must) + '</p>' : '',
         '<div class="rd-ticks" data-gear="barn">' + rows.map(function (r) { return r.html; }).join('') + '</div>',
         rdChecklistHtml('The rest of the checklist (tap each one)'),
@@ -12707,6 +12758,21 @@
      * the readiness list before it writes anything — see
      * functions/api/driver/readiness.js and functions/_lib/work-state.mjs. */
     'goto-start': function () { go('start'); },
+    /* I'M AT THE BARN (barn-checkin-1). Saved on the phone at once, sent with one fresh fix (queued with no signal), and
+       location sharing turns on for the route. Then the gear. */
+    'barn-checkin': function () {
+      var date = heldRouteDate() || bizToday();
+      var routeId = readinessRouteId() || (shift.sharedRoute && (shift.sharedRoute.route_id || shift.sharedRoute.routeId)) || null;
+      if (window.HSF && HSF.shared && HSF.shared.checkInAtBarn) {
+        HSF.shared.checkInAtBarn({ routeId: routeId, date: date }).then(function (res) {
+          var d = res && res.ok ? (res.data || {}) : null;
+          if (d && d.verdict === 'OFF_SITE' && d.says) toast(d.says);
+          render();
+        }, function () { render(); });
+      }
+      toast('Checked in ' + fmtClock(Date.now()));
+      go('start');
+    },
     /* on-time-1 */
     'goto-late': function () { go('late'); },
     'late-eta': function (d) {

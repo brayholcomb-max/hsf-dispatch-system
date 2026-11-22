@@ -19,7 +19,7 @@ import {
   applyRouteSync, planRouteSync, stopStarted, pruneStaleLocalStops, routeShapeFromRemote, refreshStopNav,
   refreshStopLive, fetchOrderPhoto, uploadStackPhoto, createStackPhotoQueue, idbPhotoStore,
   fetchLoads, recordLoadEvent, postDayClose, locationRequest,
-  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime, fetchMyReferrals
+  fetchMyAvailability, sendMyAvailability, fetchDayTruck, chooseDayTruck, sendOnTime, fetchMyReferrals, sendBarnCheckin
 } from './driver-sync.mjs';
 import { createLocationSharing } from './driver-location.mjs';
 import { createEventQueue } from './event-queue.mjs';
@@ -1023,6 +1023,94 @@ async function flushOnTime() {
   }
   store.outbox = keep;
   saveOnTime(store);
+}
+
+/* ---------------------------------------------------------------------------
+   I'M AT THE BARN (barn-checkin-1, owner Bray 2026-11-22: "these guys need to login when they get to the barn")
+
+   One tap when he pulls in, before the gear and before loading. Kept on the phone first (Home and Start know he checked
+   in with no signal), then sent with one fresh fix and the same write key until HSF has it. The tap also turns location
+   sharing on for his route (started_by BARN_CHECKIN), so the server can see the truck at the barn and judge the load taps
+   that follow. Where the phone is never stops him: HSF records the tap and says what it saw.
+   --------------------------------------------------------------------------- */
+const CHECKIN_KEY = 'hsfBarnCheckin_v1';
+const BARN_TAP_EVENTS = ['LOAD_STARTED', 'WOOD_LOADED', 'LOAD_COUNTED', 'LOAD_CONFIRMED'];
+function checkinStore() {
+  try { const v = JSON.parse(localStorage.getItem(CHECKIN_KEY) || 'null'); return v && typeof v === 'object' ? v : { days: {}, outbox: [] }; }
+  catch { return { days: {}, outbox: [] }; }
+}
+function saveCheckins(v) { try { localStorage.setItem(CHECKIN_KEY, JSON.stringify(v)); } catch { /* the tap still goes up this session */ } }
+/* One fresh fix, or null. Never throws and never waits longer than `timeoutMs`. */
+function quickFix(timeoutMs = 8000, maximumAge = 60000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    setTimeout(() => finish(null), timeoutMs + 500);
+    try {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) return finish(null);
+      navigator.geolocation.getCurrentPosition(
+        (p) => finish({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: p.coords.accuracy,
+          at: new Date(p.timestamp || Date.now()).toISOString() }),
+        () => finish(null), { enableHighAccuracy: true, timeout: timeoutMs, maximumAge });
+    } catch { finish(null); }
+  });
+}
+/* His check-in for a route day on this phone, or null. */
+function checkinFor(date) {
+  const me = (identity() || {}).id || null;
+  const r = date ? (checkinStore().days || {})[date] : null;
+  return r && r.driver === me ? r : null;
+}
+async function checkInAtBarn({ routeId = null, date } = {}) {
+  if (!date) return { ok: false, why: 'NO_DATE' };
+  const me = (identity() || {}).id || null;
+  const store = checkinStore();
+  const had = (store.days || {})[date];
+  if (had && had.driver === me) return { ok: true, already: true, checkin: had };
+  const at = new Date().toISOString();
+  const item = { date, route_id: routeId || undefined, client_at: at, driver: me,
+    write_key: 'checkin:' + date + ':' + (me || 'x') + ':' + Date.parse(at) };
+  (store.days = store.days || {})[date] = { driver: me, route_id: routeId || null, at, verdict: null, synced: false };
+  saveCheckins(store);
+  if (isPracticeMode()) return { ok: true, practice: true, checkin: store.days[date] };
+  const a0 = app(); if (a0) a0.render();
+  /* Sharing first, so the fixes start flowing while he gears up (the server refuses a closed or past day). */
+  if (sharedDataEnabled() && routeId && date === businessDayOf(Date.now())) {
+    startLocationSharing({ routeId, date, startedBy: 'BARN_CHECKIN' }).catch(() => null);
+  }
+  item.position = await quickFix(8000);
+  const s2 = checkinStore();
+  if (!sharedDataEnabled()) return { ok: true, local: true, checkin: (s2.days || {})[date] };
+  const { driver, ...payload } = item;
+  const res = await sendBarnCheckin(payload);
+  const d = res && res.ok ? (res.data || {}) : null;
+  if (d && (d.recorded || d.already_recorded)) {
+    const day = (s2.days || {})[date];
+    if (day) { day.synced = true; day.verdict = d.verdict || null; day.says = d.says || null; }
+  } else if (res && res.offline) {
+    (s2.outbox = s2.outbox || []).push(item);
+  }
+  saveCheckins(s2);
+  const a = app(); if (a) a.render();
+  return res || { ok: false };
+}
+async function flushCheckins() {
+  const store = checkinStore();
+  const list = store.outbox || [];
+  if (!list.length || !sharedDataEnabled() || isPracticeMode()) return;
+  const me = (identity() || {}).id || null;
+  const keep = [];
+  for (const item of list) {
+    if (item.driver !== me) continue;                       // never sent as somebody else's
+    const { driver, ...payload } = item;
+    const res = await sendBarnCheckin(payload);
+    if (res && !res.ok && res.offline) { keep.push(item); continue; }
+    const d = res && res.ok ? (res.data || {}) : null;
+    const day = (store.days || {})[item.date];
+    if (d && day) { day.synced = true; day.verdict = d.verdict || null; day.says = d.says || null; }
+  }
+  store.outbox = keep;
+  saveCheckins(store);
 }
 
 /* ---------------------------------------------------------------------------
@@ -2110,6 +2198,13 @@ async function recordLoad({ routeId, loadIndex, event, note, je = null,
     /* WRITTEN DOWN BEFORE ANY ATTEMPT TO SEND IT, so a refresh at a barn with no
        signal cannot lose it. */
     saveLoadEventQueue();
+    /* WHERE THE PHONE WAS (barn-checkin-1): a barn tap carries one quick fix, added to the saved tap once it comes (a few
+       seconds at most). No fix is not a failure: the server says NO_LOCATION and the load goes on. */
+    if (BARN_TAP_EVENTS.includes(event) && !isPracticeMode()) {
+      const fix = await quickFix(4000, 120000);
+      const q = state.loadEventQueue.find((x) => x.writeKey === writeKey);
+      if (fix && q && !q.position) { q.position = fix; saveLoadEventQueue(); }
+    }
   }
   if (event === 'LOAD_DID_NOT_FIT') state.routeUpdate = 'WAITING_FOR_CONNECTION';
   const res = await flushLoadEvents();
@@ -2464,6 +2559,7 @@ let barnFlush = null;
 function flushBarnOutboxes() {
   if (barnFlush) return barnFlush;
   barnFlush = (async () => {
+    try { await flushCheckins(); } catch { /* retried on the next sync */ }
     try { await flushReadiness(); } catch { /* retried on the next sync */ }
     try { await flushDepartures(); } catch { /* retried on the next sync */ }
     try { await flushLoadEvents(); } catch { /* retried on the next sync */ }
@@ -4398,6 +4494,8 @@ const api = {
   loadMyReferrals, myReferrals,
   /* on-time-1 */
   reportRunningLate, reportGapReason, flushOnTime, lateReportFor,
+  /* barn-checkin-1 */
+  checkInAtBarn, checkinFor, flushCheckins,
   /* no-idle-1 */
   reportEarlyAsk, reportEarlyAnswer,
   openCorrection, closeCorrection, correctionSetLine, correctionAddLine,

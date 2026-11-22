@@ -73,7 +73,9 @@ console.log('\n== the privacy policy promises only what this release does ==');
 {
   const t = text(read('privacy.html'));
   ok('it names the contact address', t.includes('highschool.firewood@gmail.com'), null);
-  ok('it says location is between GO and FINISH DAY', /between\s+GO\s+and\s+FINISH DAY|from when you tap\s+GO\s+until you tap\s+FINISH DAY/.test(t), null);
+  /* barn-checkin-1 (2026-11-22): sharing starts at "I'm at the barn", else GO. */
+  ok('it says location is from I\u2019m at the barn (or GO) to FINISH DAY', /from when you tap\s+I\u2019m at the barn\s+\(or\s+GO\s*,\s*if you did not\s*\)\s+until you tap\s+FINISH DAY/.test(t) &&
+    /Between\s+I\u2019m at the barn\s+\(or\s+GO\s*\)\s+and\s+FINISH DAY/.test(t), null);
   ok('it says there are no ads and no tracking', /no ads/.test(t) && /no tracking/.test(t), null);
   ok('it names who sees data: owners and dispatch, Google Maps for drive times',
      /owners and the person running dispatch/.test(t) && /Google Maps Platform/.test(t) && /drive times/.test(t), null);

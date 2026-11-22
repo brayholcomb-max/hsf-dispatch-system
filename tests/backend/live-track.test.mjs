@@ -323,9 +323,9 @@ console.log('\n== the driver is told, every screen, while it shares ==');
      /noLiveLine: !!body\.noLiveLine,/.test(app) && (app.match(/noLiveLine/g) || []).length === 6);
   ok('  an iPhone in the browser is pointed at the HSF Driver app', /locIphoneWeb\(st\)/.test(fn) && /function locIphoneWeb[\s\S]{0,200}WEB_FOREGROUND[\s\S]{0,120}iPhone/.test(app) &&
      /apps\.apple\.com\/us\/app\/high-school-firewood-driver\/id6820266248/.test(app));
-  ok('Driver 4.45.0 (live-track-1 was 4.42.0)', /var APP_BUILD = 'Driver build 4\.45\.0'/.test(app));
-  ok('hsf-driver-v122 (live-track-1 was v119)', /self\.HSF_CACHE = 'hsf-driver-v122'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-     /Driver build 4\.45\.0 \/ hsf-driver-v122/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.46.0 (live-track-1 was 4.42.0)', /var APP_BUILD = 'Driver build 4\.46\.0'/.test(app));
+  ok('hsf-driver-v123 (live-track-1 was v119)', /self\.HSF_CACHE = 'hsf-driver-v123'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+     /Driver build 4\.46\.0 \/ hsf-driver-v123/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

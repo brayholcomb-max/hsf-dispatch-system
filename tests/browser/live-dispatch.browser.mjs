@@ -100,7 +100,7 @@ try {
   await chrome.goto(API + '/?ld=' + Date.now()); await sleep(2200);
   await sync(); await sleep(3000);
   eq('the stop is on the phone', await stopJs(A, `return s.sharedStopId || 'NO_SHARED_ID';`), SA);
-  ok('Driver build 4.45.0', /APP_BUILD = 'Driver build 4\.45\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.46.0', /APP_BUILD = 'Driver build 4\.46\.0'/.test(await (await fetch(API + '/app.js')).text()));
   const setup = (oid, minutesAgo, step) => stopJs(oid, `if (!sh.startedAt) sh.startedAt = Date.now();
     (window.HSF.START_CHECKLIST || []).forEach(function (it) { sh.startChecklist[it.id] = true; });
     sh.startRouteSent = true; sh.truckConfirmed = true;

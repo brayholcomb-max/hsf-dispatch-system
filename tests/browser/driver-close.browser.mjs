@@ -137,7 +137,7 @@ try {
   await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); return 1; })()`);
   await sleep(3000);
   eq('Greg Ellison is on the phone', await stopJs(S_ELLI, `return s.sharedStopId;`), S_ELLI);
-  ok('Driver build 4.45.0', /APP_BUILD = 'Driver build 4\.45\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.46.0', /APP_BUILD = 'Driver build 4\.46\.0'/.test(await (await fetch(API + '/app.js')).text()));
 
   console.log('\n== Driver: the tip box, and the one tip question ==');
   await stopJs(S_ELLI, `var a2 = a; if (!sh.startedAt) sh.startedAt = Date.now();

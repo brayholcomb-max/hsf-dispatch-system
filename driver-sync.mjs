@@ -1280,6 +1280,11 @@ export function sendOnTime(payload) {
   return driverPost('/api/driver/on-time', payload);
 }
 
+/* I'M AT THE BARN (barn-checkin-1): the check-in with the phone's fix, when it has one. */
+export function sendBarnCheckin(payload) {
+  return driverPost('/api/driver/barn-checkin', payload);
+}
+
 /* GATE 5: the same-day readiness checklist and the gate on leaving. */
 export function fetchReadiness(date) {
   return driverGet('/api/driver/readiness' + (date ? '?date=' + encodeURIComponent(date) : ''));
@@ -1331,9 +1336,12 @@ export function fetchLoads(date) {
 }
 export function recordLoadEvent({ routeId, loadIndex, event, note, writeKey, je = null,
   counted = null, countStartedAt = null, countCompletedAt = null,
-  leftBehind = null, cause = null, clientAt = null, woodType = null }) {
+  leftBehind = null, cause = null, clientAt = null, woodType = null, position = null }) {
   return driverPost('/api/driver/load', {
     route_id: routeId, load_index: loadIndex, event, note, write_key: writeKey,
+    /* barn-checkin-1: where the phone was at the tap ({ lat, lng, accuracy_m, at }), when it knew. The server judges it;
+       nothing is ever refused for it. */
+    position: position || undefined,
     /* WOOD_LOADED / LOAD_CONFIRMED (wood-at-barn-1): MEXICAN or NORMAL, which wood is on the truck. */
     wood_type: woodType || undefined,
     /* When it happened on the phone (OS1, migration 0079); the server keeps it if plausible. */
