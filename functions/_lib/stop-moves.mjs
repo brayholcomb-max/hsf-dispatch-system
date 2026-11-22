@@ -47,6 +47,8 @@ const lexLess = (a, b) => { for (let i = 0; i < a.length; i++) { if (a[i] !== b[
 export const first = (name) => String(name || 'The driver').trim().split(/\s+/)[0];
 const clock = (m) => (Number.isFinite(m) ? clockFromMinutes(m) : null);
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
+/* A planned minute, or NaN when there is none (Number(null) is 0, which read as "12:00 AM"). */
+const minOrNaN = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 const etClock = (iso) => { const m = businessMinutes(new Date(iso)); return Number.isFinite(m) ? clockFromMinutes(m) : null; };
 
 /* ---------------------------------------------------------------------------------------------------------------
@@ -159,7 +161,7 @@ async function receiverOf(db, env, { date, driverId, moving, nowMs, syntheticRoa
   const open = pending.filter((s) => !locked.includes(s));
   const entry = (s) => ({ order_id: s.order_id, stop_id: s.id, customer_name: s.customer_name, lat: s.lat, lng: s.lng,
     address: s.address, load_index: Number(s.load_index) || 1, je: Number(s.load_je) || round2(jeOf(world, s, s.order_id)),
-    service: serviceOf(world, s, s.order_id), was_arrive: Number(s.planned_arrival_min),
+    service: serviceOf(world, s, s.order_id), was_arrive: minOrNaN(s.planned_arrival_min),
     promise: promiseOf(s, world.told.get(s.order_id)), told: world.told.get(s.order_id) || null });
   const lockedEntries = locked.map((s) => ({ ...entry(s), locked: true,
     arrived_min: world.anchor.stop_id === s.id && world.anchor.kind === 'AT_CUSTOMER' && world.anchor.at_ms
@@ -167,7 +169,7 @@ async function receiverOf(db, env, { date, driverId, moving, nowMs, syntheticRoa
   const openEntries = open.map(entry);
   const newEntries = new Map(moving.map((m) => [m.order_id, { order_id: m.order_id, customer_name: m.customer_name, lat: m.lat,
     lng: m.lng, address: m.address, is_new: true, service: serviceOf(world, m, m.order_id),
-    je: round2(jeOf(world, m, m.order_id)), was_arrive: Number(m.planned_arrival_min),
+    je: round2(jeOf(world, m, m.order_id)), was_arrive: minOrNaN(m.planned_arrival_min),
     promise: promiseOf(m, world.told.get(m.order_id)), told: world.told.get(m.order_id) || null }]));
   const road = await roadFor(env, db, world, nowMs, date, [...newEntries.values()]);
   const curLoad = lockedEntries.length ? lockedEntries[lockedEntries.length - 1].load_index
@@ -320,7 +322,7 @@ export async function previewMoves(db, env, { date, fromDriverId, roster, stops,
       ((a.added_minutes ?? 1e9) - (b.added_minutes ?? 1e9)) || String(a.name).localeCompare(String(b.name)));
     stopViews.push({ order_id: s.order_id, stop_id: s.id, customer_name: s.customer_name,
       items: itemsSummary((linesOf.get(s.order_id) || []).map((i) => ({ package: i.package, quantity: i.quantity, custom_pieces: i.custom_pieces }))) || s.package || null,
-      address: s.address || null, was_arrive: clock(Number(s.planned_arrival_min)),
+      address: s.address || null, was_arrive: clock(minOrNaN(s.planned_arrival_min)),
       promise: (() => { const pr = promiseOf(s, toldNow.get(s.order_id)); return pr ? { text: pr.text, measures: pr.measures, source: pr.source } : null; })(),
       started: Number(s.started_n || 0) > 0, worked: Number(s.work_n || 0) > 0, set_off: !!s.set_off,
       candidates: cands.slice(0, CANDIDATES_SHOWN), more_candidates: Math.max(0, cands.length - CANDIDATES_SHOWN),

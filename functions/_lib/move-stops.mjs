@@ -66,7 +66,7 @@ function stopRow(s, me, told) {
   const why = whyNotMovable(s, me.name);
   const pr = promiseOf(s, told);
   return { order_id: s.order_id, stop_id: s.id, customer_name: s.customer_name || null, address: s.address || null,
-    package: s.package || null, was_arrive: clock(Number(s.planned_arrival_min)), load_index: Number(s.load_index) || 1,
+    package: s.package || null, was_arrive: s.planned_arrival_min === null || s.planned_arrival_min === undefined ? null : clock(Number(s.planned_arrival_min)), load_index: Number(s.load_index) || 1,
     promise: pr ? { text: pr.text, measures: pr.measures, source: pr.source } : null,
     set_off: !!s.set_off, wood_on_his_truck: !!s.wood_on_his_truck,
     movable: !why, why_not: why || null,

@@ -184,6 +184,8 @@ async function main() {
       range_start_min: early ? H('09:00') : s.planned_arrival_min - 30, range_end_min: early ? H('11:00') : s.planned_arrival_min + 240,
       planned_arrival_min: s.planned_arrival_min, sent_at: new Date().toISOString(), created_at: new Date().toISOString() });
   }
+  /* A stop sent with no planned time (it happens to a route planned from now): never shown as "12:00 AM". */
+  w.raw.prepare(`UPDATE route_stops SET planned_arrival_min = NULL WHERE order_id = ?`).run(mabry);
   const sent = w.stops();
   ok('Sunday is sent: 4 routes, 12 stops; Mose said yes and has no route', w.routes().filter((r) => r.status === 'APPROVED').length === 4 &&
     sent.length === 12 && !sent.some((s) => s.driver_id === max), sent.length);
@@ -205,6 +207,7 @@ async function main() {
   ok('  Renfrow (he parked there) is NOT movable, and says why in words', row(renfrow).movable === false &&
     /Desmond already parked at 12:40 PM at Carla Renfrow, so it stays with him/.test(row(renfrow).why_not || ''), row(renfrow));
   ok('  Ashby is movable and says he had set off for it (ETA text)', row(ashby).movable === true && row(ashby).set_off === true && /set off/.test(row(ashby).says || ''), row(ashby));
+  ok('  a stop with no planned time says none (never "was about 12:00 AM")', row(mabry).was_arrive === null, row(mabry));
   ok('  Vantrease, Hollins, Mabry are movable', [vantrease, hollins, mabry].every((o) => row(o).movable === true), L.stops_to_do);
   ok('  a LIST writes nothing', JSON.stringify(w.stops()) === JSON.stringify(before.stops), null);
 
