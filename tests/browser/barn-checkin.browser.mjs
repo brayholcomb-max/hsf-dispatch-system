@@ -63,6 +63,16 @@ const BARN = { lat: 34.3101, lng: -84.1702 };
 const ROAD = { lat: BARN.lat + 0.05, lng: BARN.lng };
 const barnBefore = sql(`SELECT COALESCE(latitude, 'NULL') || '|' || COALESCE(longitude, 'NULL') FROM load_points WHERE id = 'barn';`);
 sql(`UPDATE load_points SET latitude = ${BARN.lat}, longitude = ${BARN.lng} WHERE id = 'barn';`);
+/* LATE IN THE DAY (driver-undo-1 qualification, 2026-11-22). This route is planned from NOW, and the barn's 7:00 PM return
+   is a planning limit: at 4:55 PM the one stop came back BARN_RETURN ("fits if trucks may be back by 7:15 PM"), so the
+   suite failed every evening run. For the suite's own life the barn return is the latest the setting allows (22:00), put
+   back in finally. Later than that a route for today cannot be planned at all: said (NOT RUN), not failed, like midnight. */
+const barnSettingBefore = sql(`SELECT value_json FROM operator_settings WHERE key = 'barn';`);
+{
+  let v = {}; try { v = barnSettingBefore ? JSON.parse(barnSettingBefore) : {}; } catch { v = {}; }
+  sql(`INSERT INTO operator_settings (key, value_json, updated_at, updated_by) VALUES ('barn', ${lit(JSON.stringify({ ...v, latest_return: '22:00' }))},
+    ${lit(new Date().toISOString())}, 'test:barn-checkin') ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json;`);
+}
 
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
@@ -108,6 +118,10 @@ try {
   /* A same-day plan starts from now (PLAN FROM NOW, crew-intent starts_from NOW), or it is refused for times already past. */
   await api('/api/operator/crew-intent', { body: { date: D, mode: 'DEFAULT', starts_from: 'NOW' } });
   const offered = await api('/api/operator/plan?date=' + D + '&replan=1');
+  const unplacedWhy = (((offered.data && offered.data.plan && offered.data.plan.unassigned) || [])[0] || {}).why_not_placed || {};
+  if (offered.status === 200 && !((offered.data.plan.assignments || []).length) && unplacedWhy.code === 'BARN_RETURN') {
+    throw { notRun: 'too late in the day to plan a route for today (' + (unplacedWhy.says || 'BARN_RETURN') + ')' };
+  }
   const sent = await api('/api/operator/plan', { body: { date: D, action: 'APPROVE_ALL', plan_id: offered.data.plan_id,
     server_plan_token: offered.data.server_plan_token, input_hash: offered.data.input_hash, plan_fingerprint: offered.data.plan_fingerprint,
     idempotency_key: 'barnci-' + stamp, assignments: offered.data.plan.assignments.map((a) => ({ driver_id: a.driver_id, stops: a.stops.map((x) => ({ order_id: x.order_id })) })),
@@ -169,12 +183,14 @@ try {
   eq('plan-actuals: checked in ON_SITE, arrival = the check-in, load 1 flagged', [!!b.checked_in_at, b.checkin_verdict, b.arrival_basis, b.flags],
     [true, 'ON_SITE', 'CHECKIN:TAP', ['LOAD_1_OFF_SITE']]);
 } catch (err) {
-  failures++;
-  console.log('FAIL the run threw  ' + String((err && err.stack) || err));
+  if (err && err.notRun) { notRun++; console.log('\nNOT RUN — ' + err.notRun); }
+  else { failures++; console.log('FAIL the run threw  ' + String((err && err.stack) || err)); }
 } finally {
   try {
     const [lat, lng] = barnBefore.split('|');
     sql(`UPDATE load_points SET latitude = ${lat === 'NULL' || lat === '' ? 'NULL' : Number(lat)}, longitude = ${lng === 'NULL' || lng === '' ? 'NULL' : Number(lng)} WHERE id = 'barn';`);
+    sql(barnSettingBefore ? `UPDATE operator_settings SET value_json = ${lit(barnSettingBefore)} WHERE key = 'barn';`
+      : `DELETE FROM operator_settings WHERE key = 'barn';`);
     if (ROUTE) sql(`UPDATE driver_tracking_sessions SET ended_at = ${lit(new Date().toISOString())}, ended_by = 'DRIVER_STOPPED' WHERE route_id = ${lit(ROUTE)} AND ended_at IS NULL;
       UPDATE routes SET status = 'CANCELED' WHERE id = ${lit(ROUTE)};
       UPDATE route_stops SET status = 'CANCELED' WHERE route_id = ${lit(ROUTE)};`);
