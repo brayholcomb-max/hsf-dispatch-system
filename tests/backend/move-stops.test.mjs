@@ -430,4 +430,17 @@ async function main() {
   ok('0129 is additive (CREATE only) and the newest migration', !/\b(DROP|UPDATE|DELETE|ALTER)\b/i.test(sql) && files[files.length - 1] === '0129_stop_moves.sql', files.slice(-3));
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   ok('  stop_moves is in the export', exp.includes('stop_moves: '), null);
+  const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
+  const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
+  ok('Operator 5.0H.184.0: MOVE A STOP TO ANOTHER DRIVER on TODAY\'s card (first), on NOW\'s driver page and on the order sheet, with its doors',
+    /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(op) && op.indexOf('data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER') > 0 &&
+    op.indexOf('data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER') < op.indexOf('data-act="rcv-out">A DRIVER IS OUT') &&
+    /trk-move" data-act="mv-open"/.test(op) && />MOVE TO ANOTHER DRIVER</.test(op) &&
+    ['mv-open', 'mv-driver', 'mv-stop', 'mv-pick', 'mv-back-who', 'mv-extend', 'mv-text-open', 'mv-text-copy'].every((a) => op.includes("act === '" + a + "'")), null);
+  const mvCss = css.slice(css.indexOf('/* move-stop-1'), css.indexOf('.avl-barn'));
+  ok('  its CSS is rem only (a px size re-breaks large text)', mvCss.length > 50 && !/\d+px/.test(mvCss), mvCss);
+  const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
+  ok('Driver 4.47.0: the office-added banner, the moved-away notice, and FINISH DAY\'s "The office moved these / I\'m not doing them"',
+    /APP_BUILD = 'Driver build 4\.47\.0'/.test(app) && /NEW STOP added by the office/.test(app) && /'moved-away-ok'/.test(app) &&
+    /'finish-leave-open'/.test(app) && /'close-ans-leave'/.test(app), null);
 }

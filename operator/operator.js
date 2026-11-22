@@ -5049,6 +5049,10 @@
             (pos.current ? 'Open where he is in Maps' : 'Last position, ' + esc(pos.at_clock || '') + ', in Maps') + '</a>' : '') +
         '</p>' : '') +
       (d.is_practice ? '<p class="sub">Practice run — not counted.</p>' : '') +
+      /* move-stop-1: his stops still to do, each one movable to another driver from here. */
+      (detail && left > 0 && !d.is_practice && (state.nowData || {}).is_today !== false
+        ? '<button type="button" class="btn btn--quiet trk-move" data-act="mv-open" data-driver="' + esc(d.driver_id) + '" data-name="' + esc(d.driver_name) +
+          '" data-date="' + esc(nowDay()) + '">Move a stop to another driver</button>' : '') +
       /* A DRIVER WHO HAS NOT LEFT, OR IS LATE, IS ONE TAP FROM A CALL (notify-deeplink-1). */
       (detail && d.driver_phone
         ? '<a class="btn btn--primary btn--big trk-call" data-call="driver" href="tel:' + esc(String(d.driver_phone).replace(/[^0-9+]/g, '')) +
@@ -9882,6 +9886,12 @@
               ? '<div class="la-order"><button type="button" class="btn btn--sm" data-act="live-add" data-order="' + esc(o.id) +
                   '" data-date="' + esc(HSFBusinessDate.today()) + '">ADD TO A DRIVER NOW</button>' +
                   '<p class="sub">Today’s order, on nobody’s phone yet.</p></div>' : '') +
+            /* move-stop-1: a stop on a sent route today goes to another driver's phone from here. */
+            (d.assignment && d.assignment.route_status === 'APPROVED' && d.assignment.status === 'PENDING' &&
+              d.assignment.route_date === HSFBusinessDate.today() && d.assignment.driver_id
+              ? '<div class="la-order"><button type="button" class="btn btn--sm" data-act="mv-open" data-order="' + esc(o.id) +
+                  '" data-driver="' + esc(d.assignment.driver_id) + '" data-date="' + esc(d.assignment.route_date) + '">MOVE TO ANOTHER DRIVER</button>' +
+                  '<p class="sub">Off this driver’s phone and onto another’s, with the times checked. Nobody else moves.</p></div>' : '') +
             (d.assignment && d.assignment.route_status === 'APPROVED' && !d.assignment.door_outcome &&
               (d.assignment.status === 'PENDING' || d.assignment.status === 'CANCELED')
               ? '<div class="la-order"><button type="button" class="btn btn--quiet btn--sm" data-act="door-outcome" data-id="' + esc(o.id) +
@@ -10361,7 +10371,9 @@
     }
     if (d && d.sent && d.today) {
       html += '<section class="card rcv-tools" data-rcv-tools="1"><p class="rcv-line"><strong>Something changed today?</strong></p>' +
-        '<button type="button" class="btn" data-act="rcv-out">A DRIVER IS OUT</button>' +
+        /* move-stop-1 (owner 11/22: "get the order to Mose"): one stop to another driver's phone, the everyday change. */
+        '<button type="button" class="btn" data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER</button>' +
+        '<button type="button" class="btn btn--quiet" data-act="rcv-out">A DRIVER IS OUT</button>' +
         '<button type="button" class="btn btn--quiet btn--sm" data-act="rcv-truck">Fix a truck size</button></section>';
     }
     return html;
@@ -10491,6 +10503,190 @@
         }
         throw e;
       });
+  }
+
+  /* MOVE A STOP TO ANOTHER DRIVER (move-stop-1, owner Sunday 2026-11-22 5:10 PM: "You need to have better infrastructure so
+     we can next time get the order to Mose. This is ridiculous."). Six stops were moved by text that day. One task per
+     screen, phone first:
+       1 of 4  whose stop (TODAY), skipped from NOW's driver page and from the order sheet;
+       2 of 4  which stop: his stops still to do; a stop with work at the door says why it stays with him;
+       3 of 4  who takes it: every possible driver ranked (his ETA against what the customer was TOLD, his new last
+               delivery against his stated end), or Hold;
+       4 of 4  check and send: the receiving route with the new times, what the first driver keeps (as sent), what breaks
+               (a typed reason), past a stated end (HE AGREED: SAVE HIS NEW END), the drafted customer text;
+       done    the text to copy or open in Messages. HSF never sends it.
+     The server does every check (functions/_lib/move-stops.mjs); this only shows them. */
+  function mvPost(body) {
+    var m = state.moveStop;
+    return api('/operator/day-recovery', { method: 'POST', body: Object.assign({ action: 'MOVE_STOPS', date: m.date, from_driver_id: m.from }, body || {}) });
+  }
+  function openMoveStop(opts) {
+    opts = opts || {};
+    var d = state.recovery || {};
+    state.moveStop = { date: opts.date || d.delivery_date || HSFBusinessDate.today(), from: opts.driverId || null, fromName: opts.driverName || '',
+      order_id: opts.orderId || null, choice: null, preview: null, override: '' };
+    if (state.moveStop.from && state.moveStop.order_id) return moveStopWhoStep();
+    if (state.moveStop.from) return moveStopListStep();
+    var show = function (dd) {
+      var rows = ((dd && dd.drivers) || []).filter(function (x) { return x.has_route && x.stops_left > 0 && !x.out; }).map(function (x) {
+        return '<button type="button" class="la-pick" data-act="mv-driver" data-id="' + esc(x.driver_id) + '" data-name="' + esc(x.name) + '">' +
+          '<strong>' + esc(x.name) + '</strong><span class="la-pick-sub">' + esc(x.stops_left === 1 ? '1 stop left' : x.stops_left + ' stops left') +
+          (x.day_closed ? ' · finished his day' : '') + '</span></button>';
+      }).join('');
+      return openSheet({ title: 'Move a stop', subtitle: 'Step 1 of 4: whose stop?', okLabel: null, cancelLabel: 'Close', staticActions: true,
+        body: '<div class="la-list" data-mv-step="driver">' + (rows || '<p class="empty">Nobody has stops left today.</p>') + '</div>' });
+    };
+    if (d && d.drivers && d.delivery_date === state.moveStop.date) return show(d);
+    return api('/operator/day-recovery?date=' + state.moveStop.date).then(function (dd) { state.recovery = dd; return show(dd); })
+      .catch(function (e) { toast((e && e.message) || 'Could not load the day.'); });
+  }
+  function moveStopListStep() {
+    var m = state.moveStop;
+    return mvPost({}).then(function (p) {
+      m.fromName = (p.driver && p.driver.name) || m.fromName;
+      var rows = (p.stops_to_do || []).map(function (x) {
+        var sub = [x.was_arrive ? 'was about ' + x.was_arrive : null, x.promise ? 'told ' + x.promise.text : null, x.says].filter(Boolean).join(' · ');
+        if (!x.movable) {
+          return '<div class="la-pick mv-stuck" data-mv-stop-stuck="' + esc(x.order_id) + '"><strong>' + esc(x.customer_name || 'Customer') + '</strong>' +
+            '<span class="la-pick-sub">' + esc(sub) + '</span><span class="mv-why">' + esc(x.why_not || 'This one stays with him.') + '</span></div>';
+        }
+        return '<button type="button" class="la-pick" data-act="mv-stop" data-id="' + esc(x.order_id) + '">' +
+          '<strong>' + esc(x.customer_name || 'Customer') + '</strong><span class="la-pick-sub">' + esc(sub) + '</span>' +
+          '<span class="mv-go">Move to another driver ›</span></button>';
+      }).join('');
+      closeSheet();
+      return openSheet({ title: liveAddFirst(m.fromName) + '’s stops', subtitle: 'Step 2 of 4: which stop?', okLabel: null, cancelLabel: 'Close',
+        staticActions: true, body: '<div class="la-list" data-mv-step="stop">' + (rows || '<p class="empty">Nothing left to deliver.</p>') + '</div>' +
+          '<p class="sub">' + esc(p.says || '') + ' His other stops stay as they were sent.</p>' });
+    }).catch(function (e) { toast((e && e.message) || 'That could not be worked out.'); });
+  }
+  function moveStopWhoStep() {
+    var m = state.moveStop;
+    var ch = {}; ch[m.order_id] = null;
+    return mvPost({ choices: ch }).then(function (p) {
+      var sv = (p.stops || [])[0] || {};
+      m.fromName = (p.driver && p.driver.name) || m.fromName;
+      var cands = (sv.candidates || []).map(function (c) {
+        return '<button type="button" class="rcv-cand' + (c.past_end ? ' rcv-cand--past' : '') + '" data-act="mv-pick" data-id="' + esc(c.driver_id) + '">' +
+          '<strong>' + esc(c.name) + (sv.suggested === c.driver_id ? ' <em>(suggested)</em>' : '') + '</strong>' +
+          '<span class="rcv-sub">' + esc(c.says) + '</span></button>';
+      }).join('');
+      var un = (p.unavailable || []).map(function (u) { return '<li>' + esc(u.name) + ': ' + esc(u.why) + '</li>'; }).join('');
+      closeSheet();
+      return openSheet({ title: sv.customer_name || 'Move a stop', subtitle: 'Step 3 of 4: who takes it?', okLabel: null, cancelLabel: 'Close',
+        staticActions: true,
+        body: '<div data-mv-step="who"><p class="rcv-line"><span class="rcv-sub">' + esc([sv.items, sv.promise ? 'told ' + sv.promise.text : null,
+            sv.was_arrive ? 'was about ' + sv.was_arrive + ' with ' + liveAddFirst(m.fromName) : null,
+            sv.set_off ? liveAddFirst(m.fromName) + ' had set off for it' : null,
+            sv.wood_on_his_truck ? 'the wood is on ' + liveAddFirst(m.fromName) + '’s truck' : null].filter(Boolean).join(' · ')) + '</span></p>' +
+          '<div class="rcv-cands">' + (cands || '<p class="empty">Nobody can take it today.</p>') +
+            '<button type="button" class="rcv-cand" data-act="mv-pick" data-id="HOLD"><strong>Hold (no driver yet)</strong>' +
+              '<span class="rcv-sub">Off ' + esc(liveAddFirst(m.fromName)) + '’s route; waits at the top of TODAY</span></button></div>' +
+          (sv.more_candidates ? '<p class="sub">' + sv.more_candidates + ' more drivers could take it, later or with more broken.</p>' : '') +
+          (un ? '<details class="rcv-preview-texts"><summary>Not offered</summary><ul>' + un + '</ul></details>' : '') + '</div>' });
+    }).catch(function (e) { toast((e && e.message) || 'That could not be worked out.'); });
+  }
+  function moveStopCheckStep() {
+    var m = state.moveStop;
+    var ch = {}; ch[m.order_id] = m.choice;
+    return mvPost({ choices: ch }).then(function (p) {
+      m.preview = p;
+      var sheet = el('opSheet');
+      if (sheet && sheet.querySelector('[data-mv-step="check"]')) { el('sheetBody').innerHTML = moveStopCheckHtml(p); syncMoveStopOk(); return; }
+      closeSheet();
+      openSheet({ title: ((p.stops || [])[0] || {}).customer_name || 'Move a stop', subtitle: 'Step 4 of 4: check, then send',
+        okLabel: 'SEND', body: moveStopCheckHtml(p), onSave: function () { return moveStopSend(); } });
+      syncMoveStopOk();
+    }).catch(function (e) { toast((e && e.message) || 'That could not be worked out.'); });
+  }
+  function moveStopCheckHtml(p) {
+    var m = state.moveStop;
+    var sv = (p.stops || [])[0] || {};
+    var e = (p.effects || [])[0] || null;
+    var held = (p.held || []).length > 0;
+    var rows = e ? (e.stops || []).map(function (r) {
+      var told = r.told ? (r.keeps_told === false ? 'told ' + r.told.start + ' to ' + r.told.end + ': NOW LATER' : 'inside what they were told') : '';
+      return (r.barn_before ? '<li class="la-barn">Barn trip: load ' + esc(String(r.load_index)) + '</li>' : '') +
+        '<li class="la-stop' + (r.is_new ? ' la-stop--new' : '') + (r.keeps_told === false || r.verdict === 'LATE' ? ' la-stop--late' : '') + '">' +
+        '<span class="la-stop-name">' + (r.is_new ? '<strong>NEW</strong> ' : '') + esc(r.customer_name || 'Customer') + '</span>' +
+        '<span class="la-stop-eta">about ' + esc(r.arrive || '?') + (r.was_arrive && r.was_arrive !== r.arrive ? ' (was ' + esc(r.was_arrive) + ')' : '') + '</span>' +
+        (told ? '<span class="la-stop-promise"><b>' + esc(told) + '</b></span>' : '') + '</li>';
+    }).join('') : '';
+    var warns = (p.warnings || []).map(function (w) { return '<li data-mv-warn="' + esc(w.kind) + '">' + esc(w.what) + '</li>'; }).join('');
+    var texts = (p.texts || []).map(function (t) {
+      return '<li><strong>' + esc(t.customer_name || 'Customer') + ':</strong> ' + esc(t.body || t.blocked_reason || '') + '</li>';
+    }).join('');
+    return '<div data-mv-step="check">' +
+      (held
+        ? '<p class="rcv-line"><strong>' + esc(sv.customer_name || 'This stop') + ' waits for a driver</strong>' +
+            '<span class="rcv-sub">Off ' + esc(liveAddFirst(m.fromName)) + '’s route, first on TODAY as "Needs a driver". The day cannot be closed out until it has one.</span></p>'
+        : (e ? '<div class="rcv-effect" data-mv-effect="' + esc(e.driver_id) + '"><p class="la-label">' + esc(e.name) + (e.joins_crew ? ' (starts his day: put in the crew)' : '') + '</p>' +
+            '<ol class="la-stops">' + rows + '</ol>' +
+            '<p class="sub">Last delivery done about <strong>' + esc(e.last_finish || '?') + '</strong>' +
+              (e.stated_end ? '. He said ' + esc(e.stated_end) + (e.stated_end_is_hard ? ' at the latest' : ' or so') : '') +
+              (e.added_minutes ? '. Adds about ' + e.added_minutes + ' min' : '') + '.</p>' +
+            (e.blocked ? '<div class="la-warn la-block" data-mv-blocked="' + esc(e.driver_id) + '"><p class="la-label">Not sent: ' + esc(e.blocked.what) + '</p>' +
+              '<label class="field"><span>He agreed to work until</span><input type="time" data-mv-newend="' + esc(e.driver_id) + '" value="' + esc(laEndValue(e.blocked.needs_until_min)) + '"></label>' +
+              '<button type="button" class="btn btn--quiet btn--sm" data-act="mv-extend" data-id="' + esc(e.driver_id) + '">HE AGREED: SAVE HIS NEW END</button></div>' : '') +
+          '</div>' : '')) +
+      '<p class="sub" data-mv-keeps="' + esc(String((p.keeps || {}).count || 0)) + '">' + esc((p.keeps || {}).says || '') + '</p>' +
+      (warns ? '<div class="la-warn" data-mv-warnings="' + p.warnings.length + '"><p class="la-label">This breaks:</p><ul>' + warns + '</ul>' +
+          '<label class="field"><span>Why is it OK to send anyway? (needed)</span>' +
+          '<textarea id="mvReason" rows="2" placeholder="For example: Mose said yes by phone">' + esc(m.override || '') + '</textarea></label></div>' : '') +
+      (texts ? '<p class="la-label">The customer text (HSF does not send it)</p><ul class="mv-texts">' + texts + '</ul>' : '') +
+      '<button type="button" class="btn btn--quiet btn--sm" data-act="mv-back-who">Choose another driver</button>' +
+      '<p class="sub">Nobody else’s route changes.</p></div>';
+  }
+  function syncMoveStopOk() {
+    var sheet = el('opSheet');
+    var okb = sheet && sheet.querySelector('[data-sheet-ok]');
+    var r = el('mvReason');
+    if (r) r.addEventListener('input', function () { state.moveStop.override = r.value; });
+    var p = state.moveStop && state.moveStop.preview;
+    if (okb && p) {
+      var e = (p.effects || [])[0];
+      okb.disabled = !!p.blocked;
+      okb.textContent = p.blocked ? 'PAST HIS STATED END: ASK FIRST'
+        : (p.held && p.held.length ? 'HOLD IT FOR A DRIVER' : (p.needs_reason ? 'SEND ANYWAY' : 'SEND TO ' + liveAddFirst(e && e.name).toUpperCase() + '’S PHONE'));
+    }
+  }
+  function moveStopSend() {
+    var m = state.moveStop, p = m.preview;
+    if (!p) return Promise.reject(new Error('Nothing to send yet.'));
+    var reason = ((el('mvReason') && el('mvReason').value) || m.override || '').trim();
+    if (p.needs_reason && reason.length < 8) return Promise.reject(new Error('Say why it is OK to send it anyway.'));
+    var ch = {}; ch[m.order_id] = m.choice;
+    return mvPost({ choices: ch, versions: p.versions, override_reason: reason || undefined, send: true })
+      .then(function (r) {
+        var texts = (r.preview && r.preview.texts) || p.texts || [];
+        state.moveStop = null;
+        if (state.screen === 'today') renderToday({ quiet: true });
+        if (state.screen === 'now') loadNow();
+        setTimeout(function () { moveStopDone(r, texts); }, 0);
+      }, function (e) {
+        var code = e && e.payload && e.payload.error && e.payload.error.code;
+        var fresh = e && e.payload && e.payload.error && e.payload.error.preview;
+        if ((code === 'ROUTE_CHANGED' || code === 'PAST_DRIVER_END' || code === 'NEEDS_REASON') && fresh) {
+          m.preview = fresh; el('sheetBody').innerHTML = moveStopCheckHtml(fresh); syncMoveStopOk();
+        }
+        throw e;
+      });
+  }
+  /* DONE: what happened, and the customer text to copy or open in Messages (HSF never sends it). */
+  function moveStopDone(r, texts) {
+    state.moveStopTexts = texts || [];
+    var rows = (texts || []).map(function (t, i) {
+      return '<div class="rcv-row" data-mv-text="' + i + '"><p class="rcv-line"><strong>' + esc(t.customer_name || 'Customer') + '</strong></p>' +
+        (t.body ? '<p class="rcv-text">' + esc(t.body) + '</p>' +
+          '<div class="rcv-pair"><button type="button" class="btn rcv-main" data-act="mv-text-open" data-id="' + i + '">TEXT ' +
+            esc(String(t.customer_name || 'them').split(/\s+/)[0].toUpperCase()) + '</button>' +
+          '<button type="button" class="btn btn--quiet btn--sm" data-act="mv-text-copy" data-id="' + i + '">Copy the text</button></div>'
+          : '<p class="rcv-sub">' + esc(t.blocked_reason || 'No draft.') + '</p>') + '</div>';
+    }).join('');
+    return openSheet({ title: 'Moved', subtitle: r.says || 'Done.', okLabel: null, cancelLabel: 'Done', staticActions: true,
+      body: '<div data-mv-step="done">' + (rows ? '<p class="la-label">Text the customer (HSF does not send it)</p>' + rows
+        : '<p class="sub">No customer text needed.</p>') +
+        '<p class="sub">The text also waits on TODAY until you mark it sent or skip it.</p></div>' });
   }
 
   /* FIX A TRUCK SIZE: who, then the number. Only the planning number changes. */
@@ -16397,6 +16593,25 @@
       return api('/operator/live-add', { method: 'POST', body: { action: 'EXTEND_END', date: state.driverOut.date, driver_id: id, new_end: ne2 } })
         .then(function (r) { toast(r.says || 'Saved.'); return driverOutPreview(); })
         .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    /* MOVE A STOP (move-stop-1). */
+    if (act === 'mv-open') return openMoveStop({ driverId: t.getAttribute('data-driver') || null, driverName: t.getAttribute('data-name') || '',
+      orderId: t.getAttribute('data-order') || null, date: t.getAttribute('data-date') || null });
+    if (act === 'mv-driver') { state.moveStop.from = id; state.moveStop.fromName = t.getAttribute('data-name') || ''; return moveStopListStep(); }
+    if (act === 'mv-stop') { state.moveStop.order_id = id; return moveStopWhoStep(); }
+    if (act === 'mv-pick') { state.moveStop.choice = id; state.moveStop.override = ''; return moveStopCheckStep(); }
+    if (act === 'mv-back-who') { state.moveStop.choice = null; return moveStopWhoStep(); }
+    if (act === 'mv-extend') {
+      var mne = (document.querySelector('[data-mv-newend="' + id + '"]') || {}).value || '';
+      return api('/operator/live-add', { method: 'POST', body: { action: 'EXTEND_END', date: state.moveStop.date, driver_id: id, new_end: mne } })
+        .then(function (r) { toast(r.says || 'Saved.'); return moveStopCheckStep(); })
+        .catch(function (e) { toast((e && e.message) || 'That did not save.'); });
+    }
+    if (act === 'mv-text-open' || act === 'mv-text-copy') {
+      var mt = (state.moveStopTexts || [])[Number(id)];
+      if (!mt || !mt.body) return;
+      if (act === 'mv-text-open') return textInMessages(mt.body, mt.phone);
+      return copyRaw(mt.body).then(function (okc) { toast(okc ? 'Copied.' : 'Could not copy on this phone; press and hold the text.'); });
     }
     if (act === 'rcv-truck') return openTruckSize(null);
     if (act === 'rcv-truck-driver') { closeSheet(); return openTruckSize(id); }
