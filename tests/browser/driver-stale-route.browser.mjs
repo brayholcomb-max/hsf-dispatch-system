@@ -44,6 +44,17 @@ mkdirSync(SHOTS, { recursive: true });
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
 const chrome = await Chrome.launch(SHOTS);
+
+/* barn-checkin-1 (Driver 4.46.0) asks "I'm at the barn" first on the route's own morning. This suite is about what comes
+   after it, so the phone holds his check-in for that day, as it does once he has tapped it (barn-checkin.browser covers
+   the tap itself). move-stop-1 gate: these suites still expected Start today first. */
+const checkedIn = (day) => chrome.eval(`(function(){ var st = null; try { st = HSF.shared.status(); } catch (e) { st = null; }
+  var id = (st && st.driver && st.driver.id) || (JSON.parse(localStorage.getItem('hsfDriverIdentity_v1') || 'null') || {}).id || null;
+  var d = ${JSON.stringify(day || '')} || (window.HSFApp && HSFApp.routeShape && (HSFApp.routeShape().routeDate || HSFApp.routeShape().route_date)) || '';
+  if (!d) return 'NO_DAY';
+  var s = JSON.parse(localStorage.getItem('hsfBarnCheckin_v1') || 'null') || { days: {}, outbox: [] }; s.days = s.days || {};
+  s.days[d] = { driver: id, route_id: null, at: new Date().toISOString(), verdict: 'ON_SITE', synced: true };
+  localStorage.setItem('hsfBarnCheckin_v1', JSON.stringify(s)); if (window.HSFApp) HSFApp.render(); return 1; })()`);
 if (!chrome) { console.log('NOT RUN — Chrome'); console.log('PASSED 0   FAILED 0   NOT RUN 1'); process.exit(0); }
 const js = (src) => chrome.eval(src);
 const click = (sel) => js(`(function(){ var e = document.querySelector(${J(sel)}); if (!e) return 'MISSING'; if (e.disabled) return 'DISABLED'; e.click(); return 'OK'; })()`);
@@ -167,6 +178,7 @@ try {
   ok('  opened on ' + FRI_A + ', the phone holds that day with no tap', got && h.date === FRI_A, h);
   eq('  its 3 stops and nothing of ' + TUE_A, h.stops.length, 3);
   eq('  ' + TUE_A + '’s start does not carry over', h.startedAt, null);
+  await checkedIn(FRI_A);
   await render('#/home'); await wait(800);
   let s = await screen();
   ok('  Home: today, with its stops (never "Route done" or "Finish the day")', !/Route done|Finish the day/.test(s.text) && /Today/.test(s.text), s);
@@ -205,6 +217,7 @@ try {
   const took = await waitFor(`HSFApp.routeShape().routeDate === ${J(FRI_B)}`, 15000);
   h = await held();
   ok('  brings ' + FRI_B + '’s route onto the phone', took && h.date === FRI_B && h.stops.length === 1, h);
+  await checkedIn(FRI_B);
   await render('#/home'); await wait(800);
   s = await screen();
   eq('  Home: Start today', s.main.map((m) => m.label + (m.off ? ' (off)' : '')), ['Start today']);

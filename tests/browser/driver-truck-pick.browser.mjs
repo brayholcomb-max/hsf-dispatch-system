@@ -35,6 +35,17 @@ if ((await api('/api/health').catch(() => ({ status: 0 }))).status !== 200) {
 const stamp = Date.now();
 const tail = String(stamp).slice(-4);
 const chrome = await Chrome.launch('tests/browser/artifacts');
+
+/* barn-checkin-1 (Driver 4.46.0) asks "I'm at the barn" first on the route's own morning. This suite is about what comes
+   after it, so the phone holds his check-in for that day, as it does once he has tapped it (barn-checkin.browser covers
+   the tap itself). move-stop-1 gate: these suites still expected Start today first. */
+const checkedIn = (day) => chrome.eval(`(function(){ var st = null; try { st = HSF.shared.status(); } catch (e) { st = null; }
+  var id = (st && st.driver && st.driver.id) || (JSON.parse(localStorage.getItem('hsfDriverIdentity_v1') || 'null') || {}).id || null;
+  var d = ${JSON.stringify(day || '')} || (window.HSFApp && HSFApp.routeShape && (HSFApp.routeShape().routeDate || HSFApp.routeShape().route_date)) || '';
+  if (!d) return 'NO_DAY';
+  var s = JSON.parse(localStorage.getItem('hsfBarnCheckin_v1') || 'null') || { days: {}, outbox: [] }; s.days = s.days || {};
+  s.days[d] = { driver: id, route_id: null, at: new Date().toISOString(), verdict: 'ON_SITE', synced: true };
+  localStorage.setItem('hsfBarnCheckin_v1', JSON.stringify(s)); if (window.HSFApp) HSFApp.render(); return 1; })()`);
 const js = (src) => chrome.eval(src);
 const click = (sel) => js(`(function(){ var e = document.querySelector(${J(sel)}); if (!e) return 'MISSING'; if (e.disabled) return 'DISABLED'; e.click(); return 'OK'; })()`);
 const render = (hash) => js(`(function(){ ${hash ? `location.hash = ${J(hash)};` : ''} HSFApp.render(); return 1; })()`);
@@ -175,7 +186,7 @@ try {
   ok('  with capacity UNKNOWN until HSF knows', (r.options || []).some((o) => o.truck_id === r.chosen_truck_id && o.capacity_evidence === 'UNKNOWN'), r.options);
 
   console.log('\n== Start today shows the same answer ==');
-  await setToday(D1);
+  await setToday(D1); await checkedIn(D1);
   await render('#/start'); await wait(1500); await render(); await wait(300);
   p = await page();
   eq('  "Truck: <it>" with Change on Start today', p.row, 'Truck: 2015 Toyota Tundra ' + tail + ' Change');
@@ -193,7 +204,7 @@ try {
   eq('  no truck row', p.row, null);
   eq('  Prepare for tomorrow as before', p.h1, 'Prepare for tomorrow');
   eq('  the gear ticks are right there', p.gear, true);
-  await setToday(D2);
+  await setToday(D2); await checkedIn(D2);
   await render('#/start'); await wait(1200);
   p = await page();
   eq('  Start today asks no truck question', p.question, null);

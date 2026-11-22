@@ -74,6 +74,17 @@ async function day(label, date, { cap = 2, n = 3 } = {}) {
 }
 
 const chrome = await Chrome.launch('tests/browser/artifacts');
+
+/* barn-checkin-1 (Driver 4.46.0) asks "I'm at the barn" first on the route's own morning. This suite is about what comes
+   after it, so the phone holds his check-in for that day, as it does once he has tapped it (barn-checkin.browser covers
+   the tap itself). move-stop-1 gate: these suites still expected Start today first. */
+const checkedIn = (day) => chrome.eval(`(function(){ var st = null; try { st = HSF.shared.status(); } catch (e) { st = null; }
+  var id = (st && st.driver && st.driver.id) || (JSON.parse(localStorage.getItem('hsfDriverIdentity_v1') || 'null') || {}).id || null;
+  var d = ${JSON.stringify(day || '')} || (window.HSFApp && HSFApp.routeShape && (HSFApp.routeShape().routeDate || HSFApp.routeShape().route_date)) || '';
+  if (!d) return 'NO_DAY';
+  var s = JSON.parse(localStorage.getItem('hsfBarnCheckin_v1') || 'null') || { days: {}, outbox: [] }; s.days = s.days || {};
+  s.days[d] = { driver: id, route_id: null, at: new Date().toISOString(), verdict: 'ON_SITE', synced: true };
+  localStorage.setItem('hsfBarnCheckin_v1', JSON.stringify(s)); if (window.HSFApp) HSFApp.render(); return 1; })()`);
 async function network(online) {
   await chrome.send('Network.enable', {});
   await chrome.send('Network.emulateNetworkConditions', { offline: !online, latency: online ? 40 : 0,
@@ -109,6 +120,7 @@ async function startDay(full = true) {
       await wait(450);
     }
   }
+  await checkedIn(null);
   await home();
   await tap('[data-act="goto-start"]'); await wait(1500);
   for (let i = 0; i < 40; i++) {

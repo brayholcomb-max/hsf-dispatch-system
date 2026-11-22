@@ -174,6 +174,10 @@ try {
   const held = JSON.parse(await js(`JSON.stringify((HSFApp.getShift().stops.filter(function (s) { return s.sharedOrderId === ${J(goodId)}; })[0] || {}).navPoint || null)`));
   ok('the phone holds the point on the stop', !!held && held.lat === np.lat && held.lng === np.lng, held);
   await setToday(DAY);
+  /* The route's day on an iPhone in the browser, not sharing: live-track-1's "Get the HSF Driver app" sheet covers the stop
+     (barn-checkin-1 moved sharing to the barn check-in, so it now shows here). This suite is about the address, so it
+     answers "Use the browser today" for that day, as a driver would (the sheet has its own suites). */
+  await js(`(function(){ try { localStorage.setItem('hsfGetAppLater_v1', ${J(DAY)}); } catch (e) {} HSFApp.render(); return 1; })()`);
   const sid = await js(`HSFApp.getShift().stops.filter(function (s) { return s.sharedOrderId === ${J(goodId)}; })[0].id`);
 
   await js(`(function(){ var s = HSFApp.stopById(${J(sid)}); s.flow.mapsArrival = '10:00'; s.flow.etaTextSent = true; s.flow.startedDriving = true; s.flow.step = 'navigate'; HSFApp.saveShift(); location.hash = '#/stop/' + s.id; HSFApp.render(); return 1; })()`); await wait(800);
