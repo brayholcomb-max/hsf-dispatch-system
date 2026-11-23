@@ -23,28 +23,50 @@ import { nowIso, audit } from '../../_lib/db.mjs';
 import { sendPush, VAPID_PUBLIC_KEY, NOTIFICATION_TEXT } from '../../_lib/web-push.mjs';
 import { PUSH, pushSentence } from '../../_lib/operator-events.mjs';
 import { sendingReadiness, readRules, NOTIFY_KINDS, recipientsFor, inQuiet } from '../../_lib/notify-rules.mjs';
+import { phoneAnswers } from '../../_lib/push-health.mjs';
 
 /* Everything the server can say about whether this phone could ever be buzzed. The browser half —
    permission, service worker, the subscription object itself — is only knowable on the device, so
    the app fills that in beside this. Neither half alone is an answer. */
-async function serverState(db, identity) {
+async function serverState(db, identity, deviceId = null) {
   const { results: subs = [] } = await db.prepare(
-    `SELECT id, identity, operator_device_id, active, created_at, last_used_at, last_error
+    `SELECT id, identity, operator_device_id, categories_json, active, created_at, last_used_at, last_error
        FROM push_subscriptions ORDER BY created_at DESC`
   ).all();
   const mine = subs.filter((s) => !identity || s.identity === identity);
   const active = mine.filter((s) => Number(s.active) === 1);
+  /* ACCEPTED IS NOT ANSWERED (order-notify-1, Lyle 11/23): Apple took every new-order push for three days while
+     Lyle's phone showed none of them. Whether each phone has been asking HSF for its alerts is the one fact on the
+     server that says a phone is really hearing them (push-health.mjs). */
+  const health = await phoneAnswers(db, active).catch(() => new Map());
+  const devices = active.map((s) => {
+    const h = health.get(s.id) || {};
+    return {
+      subscription_id: s.id, device_id: s.operator_device_id || null,
+      this_device: !!deviceId && s.operator_device_id === deviceId,
+      created_at: s.created_at, last_used_at: s.last_used_at || null,
+      last_error: s.last_error || null,
+      answered_at: h.answered_at || null, unanswered: h.unanswered || 0,
+      unanswered_since: h.unanswered_since || null, silent: !!h.silent
+    };
+  });
+  const here = devices.filter((d) => d.this_device);
   return {
     registered_here: mine.length,
     active_here: active.length,
+    silent_here: devices.filter((d) => d.silent).length,
+    /* THIS phone (the device token that asked), when it holds a subscription: silent if any of its subscriptions is. */
+    this_phone: here.length ? {
+      subscriptions: here.length,
+      silent: here.some((d) => d.silent),
+      answered_at: here.map((d) => d.answered_at).filter(Boolean).sort().pop() || null,
+      unanswered: here.reduce((n, d) => n + d.unanswered, 0),
+      unanswered_since: here.map((d) => d.unanswered_since).filter(Boolean).sort()[0] || null
+    } : null,
     registered_any_identity: subs.length,
     active_any_identity: subs.filter((s) => Number(s.active) === 1).length,
     /* Named rather than dumped: an endpoint is a credential for talking to somebody's phone. */
-    devices: active.map((s) => ({
-      subscription_id: s.id, device_id: s.operator_device_id || null,
-      created_at: s.created_at, last_used_at: s.last_used_at || null,
-      last_error: s.last_error || null
-    })),
+    devices,
     vapid_public_key_configured: !!VAPID_PUBLIC_KEY
   };
 }
@@ -55,7 +77,7 @@ export const onRequestGet = handler(async (context) => {
   const db = requireDb(context.env);
   const identity = (actor && actor.identity) || null;
 
-  const server = await serverState(db, identity);
+  const server = await serverState(db, identity, (actor && actor.deviceId) || null);
   /* CAN THIS APP SIGN A PUSH, AND IF NOT, EXACTLY WHICH SECRET (notify-lyle-1). A boolean, never a
      value. The notifier Worker's own key is not visible from here and is reported as unknown. */
   const sending = sendingReadiness(context.env);
@@ -86,7 +108,8 @@ export const onRequestGet = handler(async (context) => {
     /* The first thing in the way, in the order a person fixes them. */
     blocking: server.active_here === 0
       ? 'NO_SUBSCRIPTION_REGISTERED_FOR_THIS_IDENTITY'
-      : (!sending.pages_signing_key ? 'NO_SIGNING_KEY_ON_PAGES' : null)
+      : (!sending.pages_signing_key ? 'NO_SIGNING_KEY_ON_PAGES'
+        : ((server.this_phone && server.this_phone.silent) ? 'THIS_PHONE_NOT_ANSWERING' : null))
   });
 });
 

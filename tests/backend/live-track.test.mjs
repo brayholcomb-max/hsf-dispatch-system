@@ -303,7 +303,7 @@ console.log('\n== NOW asks every 20 s; the Operator draws it ==');
   ok('the row shows the live numbers and the verdict', /nowLiveHtml\(d\) \+ nowVerdictHtml\(d\.next\)/.test(op));
   ok('the driver page shows the told window', /window ' \+ esc\(d\.next\.window_says\)/.test(op));
   ok('his day shows the time at each stop', /nowStopTimesHtml\(d\) \+/.test(op) && /Time at each stop/.test(op));
-  ok('Operator 5.0H.184.0 (live-track-1 was 5.0H.178.0)', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(op));
+  ok('Operator 5.0H.185.0 (live-track-1 was 5.0H.178.0)', /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
   const block = (css.match(/\.trk-live \{[^}]*\}/) || [''])[0];
   ok('Operator CSS for the line is rem, never px (large text)', block && !/\dpx/.test(block), block);

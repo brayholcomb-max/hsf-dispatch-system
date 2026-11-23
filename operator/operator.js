@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.184.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.185.0';
 
   var state = {
     screen: 'today',
@@ -471,7 +471,7 @@
     var menuB = el('menuBtn'); if (menuB) menuB.hidden = !!locked;
     if (locked) closeBarMenu();
     paintHeaderChrome();
-    if (!locked) paintAlertsChip();
+    if (!locked) { paintAlertsChip(); checkAlertsAnswering(); }
     /* Nothing protected is left on screen behind the auth card. */
     if (locked) { var m = el('main'); if (m) m.innerHTML = ''; }
   }
@@ -19854,6 +19854,28 @@
       .catch(function () { set(false); });
   }
 
+  /* A time a person reads: the phone's own clock and words ("Thu, 11/20, 4:16 PM"). */
+  function alertWhen(iso) {
+    var d = new Date(iso || '');
+    if (isNaN(d.getTime())) return 'a while ago';
+    try { return d.toLocaleString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return d.toString(); }
+  }
+
+  /* ONCE PER OPENING, ASK HSF WHETHER THIS PHONE IS STILL SHOWING ITS ALERTS (order-notify-1). The header chip was
+     worked out on the phone alone, so it said "Alerts on" for the three days Lyle's phone showed nothing. One GET:
+     a phone HSF has not heard from since alerts were sent to it shows "Alerts off" and the mark on Menu, which is the
+     door to FIX NOTIFICATIONS. A failed request changes nothing. */
+  var alertsAnswerChecked = false;
+  function checkAlertsAnswering() {
+    if (alertsAnswerChecked || state.locked) return;
+    alertsAnswerChecked = true;
+    api('/operator/push-test').then(function (d) {
+      var tp = d && d.server && d.server.this_phone;
+      if (tp && tp.silent) setAlertsServerOk(false);
+    }).catch(function () { /* nothing: the chip keeps what the phone said */ });
+  }
+
   function renderMore() {
     var byId = {};
     MORE_ITEMS.concat(ROUTE_TOOLS).forEach(function (m) { byId[m.id] = m; });
@@ -22206,17 +22228,26 @@
             'the Home Screen app.</strong> Do this once:</p>' + installStepsHtml() + keyNote;
           return;
         }
+        /* ACCEPTED IS NOT ANSWERED (order-notify-1, Lyle 11/23): a phone can hold permission, a worker and a
+           subscription, and Apple can take every push for it, while the phone shows none of them. HSF knows the last
+           time this phone asked for an alert (push-health.mjs); alerts sent since then that it never asked about mean
+           it is not hearing them, and only a fresh subscription from this phone repairs that. */
+        var tp = chainState.server && chainState.server.this_phone;
+        var silent = !!(tp && tp.silent);
+        chainState.silent = silent;
         var live = chainState.perm === 'granted' && !!chainState.sub &&
-                   !!chainState.server && chainState.server.active_here > 0;
+                   !!chainState.server && chainState.server.active_here > 0 && !silent;
         setAlertsServerOk(live);
         var html = '';
         html += live
           ? '<p class="statusstrip statusstrip--ok" id="notifState" data-on="1">ON — ALERTS ARE SET UP ON THIS PHONE</p>'
-          : '<p class="statusstrip" id="notifState" data-on="0">OFF — NOT SET UP ON THIS PHONE YET</p>';
+          : (silent
+            ? '<p class="statusstrip" id="notifState" data-on="0" data-silent="1">OFF — THIS PHONE STOPPED SHOWING ALERTS</p>'
+            : '<p class="statusstrip" id="notifState" data-on="0">OFF — NOT SET UP ON THIS PHONE YET</p>');
         html += keyNote;
         if (chainState.perm !== 'denied') {
           html += '<button type="button" class="btn btn--primary btn--big" id="notifOn">' +
-            (live ? 'CHECK IT AGAIN' : 'TURN ON NOTIFICATIONS') + '</button>';
+            (silent ? 'FIX NOTIFICATIONS' : (live ? 'CHECK IT AGAIN' : 'TURN ON NOTIFICATIONS')) + '</button>';
         }
         if (live) {
           html += '<button type="button" class="btn btn--quiet" id="notifTest">SEND A TEST TO THIS PHONE</button>' +
@@ -22241,6 +22272,12 @@
                   ? 'Nothing is registered for this phone. Unblock notifications first.'
                   : 'The phone and HSF disagree — tap TURN ON NOTIFICATIONS above to fix it.')
                 : null) +
+          row('This phone is showing HSF\u2019s alerts', tp ? !silent : null,
+              silent
+                ? (tp.unanswered + ' alert' + (tp.unanswered === 1 ? '' : 's') + ' sent since ' +
+                   alertWhen(tp.answered_at || tp.unanswered_since) + ' never showed on this phone. ' +
+                   'Tap FIX NOTIFICATIONS above, then SEND A TEST TO THIS PHONE.')
+                : (tp && tp.answered_at ? 'Last showed one ' + alertWhen(tp.answered_at) + '.' : null)) +
           row('HSF can send', sending ? !!sending.pages_signing_key : null,
               sending && !sending.pages_signing_key ? 'Waiting on the owner to set the signing key (above).' : null) +
           '</ul>';
@@ -22271,8 +22308,10 @@
         if (onBtn) {
           onBtn.addEventListener('click', function () {
             onBtn.disabled = true; say('Setting this phone up…');
-            /* EVERY LINK, IN ONE TAP. Re-registering the worker and re-subscribing is safe and
-               idempotent, and it is what repairs a phone that has permission but no record. */
+            /* A PHONE THAT STOPPED SHOWING ALERTS gets a FRESH subscription (order-notify-1): its old one is one Apple
+               still accepts and the phone ignores, so reusing it would repair nothing. The old endpoint is retired on
+               HSF too, so nothing is sent to it again. */
+            var fresh = !!chainState.silent;
             navigator.serviceWorker.register('/operator/sw.js', { scope: '/operator/' })
               .then(function (reg) {
                 return navigator.serviceWorker.ready.then(function () { return reg; });
@@ -22280,11 +22319,20 @@
               .then(function (reg) {
                 return Notification.requestPermission().then(function (p) {
                   if (p !== 'granted') { throw new Error('This phone is not allowing notifications.'); }
-                  return reg.pushManager.getSubscription().then(function (existing) {
-                    return existing || reg.pushManager.subscribe({
+                  var subscribe = function () {
+                    return reg.pushManager.subscribe({
                       userVisibleOnly: true,
                       applicationServerKey: VAPID_PUBLIC_KEY_BYTES()
                     });
+                  };
+                  return reg.pushManager.getSubscription().then(function (existing) {
+                    if (existing && !fresh) return existing;
+                    if (!existing) return subscribe();
+                    var oldEp = existing.endpoint;
+                    return existing.unsubscribe().catch(function () { return false; }).then(function () {
+                      return api('/operator/push-subscription?endpoint=' + encodeURIComponent(oldEp),
+                        { method: 'DELETE' }).catch(function () { return null; });
+                    }).then(subscribe);
                   });
                 });
               })
