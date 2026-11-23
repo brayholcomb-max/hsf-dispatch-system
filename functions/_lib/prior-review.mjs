@@ -32,7 +32,7 @@
 import { normalizeName as canonicalName } from './canonical.mjs';
 import { nameKeys } from './review-paste.mjs';
 import { phoneKey } from './review-lineage.mjs';
-import { reviewerParts, nicknameOf } from './google-reviews-feed.mjs';
+import { reviewerParts, nicknameOf, readStatus as readFeedStatus } from './google-reviews-feed.mjs';
 import { businessDate, businessDayOf } from './business-date.mjs';
 
 export const HIGH = 'HIGH';
@@ -268,7 +268,12 @@ export async function priorReviewsFor(db, customers, { asOf = businessDate(Date.
     }
     const owners = wanted.size ? await ownersOf(db, [...wanted].filter(Boolean)) : new Map();
     for (const p of pending) {
-      out.set(p.c.id, decidePriorReview(p.customer, { records: p.records, reviews, owners, asOf }));
+      /* `searched` (review-status-1): the review list was read and this customer has a first + last name to look for.
+         Without both, "nothing found" means nothing (a failed read returns no rows), so it can never become "No review yet". */
+      const keys = customerNameKeys(p.customer.customer_name, p.customer.identity_name);
+      const searched = reviews.length > 0 && keys.length > 0;
+      out.set(p.c.id, { ...decidePriorReview(p.customer, { records: p.records, reviews, owners, asOf }), searched,
+        near_name: searched ? nearNameReview(reviews, keys, { asOf, phone: p.c.phone }) : false });
     }
   } catch { /* nothing known */ }
   return out;
@@ -278,4 +283,66 @@ export async function priorReviewsFor(db, customers, { asOf = businessDate(Date.
 export function priorReviewForDriver(p) {
   if (!p || p.confidence !== HIGH) return null;
   return { reviewed: true, source: p.source, basis: p.basis, review_date: p.review_date || null };
+}
+
+/* ------------------------------------------------------------------ THE LINE ON THE DRIVER'S STOP (review-status-1)
+ *
+ * Owner (Bray) 2026-11-23: "Design the app so drivers know in the app if people have left a review." Each stop shows one
+ * short line by the customer's name: "Already left us a Google review" (with its date when known), "No review yet", or
+ * nothing at all when HSF cannot say.
+ *
+ *   REVIEWED  a HIGH answer (above). The review step already asks for a referral instead (review-ref-1).
+ *   NOT_YET   ALL of: no record and no Google name match of any strength (not even LOW), no review even close to the
+ *             name (`near_name`: the same last name, a spouse included), the review list was actually read and the
+ *             customer has a first + last name to look for (`searched`), AND the Google review feed fetched
+ *             the whole profile successfully in the last FEED_FRESH_HOURS. A stale or unconnected feed means HSF does not
+ *             know, so nothing is shown.
+ *   null      everything else: a LOW match, a failed read, no name, a quiet feed. The phone shows nothing.
+ *
+ * NOT_YET is information, not a different ask: everybody who has not reviewed is asked the same neutral way (Google's
+ * policy forbids review gating). Its only cost when wrong: the customer reviewed under a name HSF cannot tie to them,
+ * and the driver asks as he would have anyway ("They said they already left a review" is still on the page). */
+export const FEED_FRESH_HOURS = 48;
+
+/* IS ANY REVIEW EVEN CLOSE TO THIS NAME? (review-status-1) Wider than nameRelation on purpose, because it only ever
+   withholds "No review yet": the same last name with any first name (a spouse, "Bob" for Robert, "J." for Lyle), or a
+   Google name that is one word and is the customer's first name. A review already matched to another household only is
+   somebody else's and is skipped, as are anonymous, deleted and later-dated ones. Pure. */
+export function nearNameReview(reviews, keys, { asOf = null, phone = null } = {}) {
+  const pairs = (keys || []).map((k) => k.split('|'));
+  if (!pairs.length) return false;
+  const myPhone = phoneKey(phone);
+  return (reviews || []).some((rv) => {
+    if (!rv || rv.anonymous || rv.deleted) return false;
+    if (asOf && isDay(rv.review_date) && rv.review_date > asOf) return false;
+    const m = rv.matched_phone_keys || [];
+    if (m.length && !m.includes(myPhone)) return false;
+    const parts = rv.parts === undefined ? reviewerParts(rv.reviewer_name) : rv.parts;
+    if (!parts) return false;
+    return pairs.some(([f, l]) => (parts.last ? parts.last === l : parts.first === f || parts.first === l));
+  });
+}
+
+/* Is the review feed's last good fetch recent enough for "nothing found" to mean "no review yet"? Pure. */
+export function feedIsFresh(status, now = Date.now()) {
+  const t = Date.parse((status && status.last_success_at) || '');
+  if (!Number.isFinite(t)) return false;
+  const age = now - t;
+  /* A last check stamped in the future is a clock problem, not freshness. */
+  if (age < -5 * 60e3 || age >= FEED_FRESH_HOURS * 3600e3) return false;
+  /* A profile that answered with no reviews at all is not a listing to trust "not yet" against. */
+  const n = status.review_count;
+  return n === undefined || n === null || Number(n) > 0;
+}
+
+export async function reviewFeedFresh(db, now = Date.now()) {
+  try { return feedIsFresh(await readFeedStatus(db), now); } catch { return false; }
+}
+
+/* WHAT THE DRIVER'S PHONE IS SENT for the line: 'REVIEWED', 'NOT_YET' or null. Pure. The date of a REVIEWED answer
+   travels in prior_review (priorReviewForDriver), never twice. */
+export function reviewKnownForDriver(p, { feedFresh = false } = {}) {
+  if (p && p.confidence === HIGH) return 'REVIEWED';
+  if (p && !p.confidence && p.reviewed === false && p.searched === true && p.near_name === false && feedFresh === true) return 'NOT_YET';
+  return null;
 }

@@ -227,6 +227,10 @@
          a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
          an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
+   v125: 4.48.0 - review-status-1 (owner Bray, Mon 2026-11-23: "Design the app so drivers know in the app if people have
+         left a review"). The stop page and the customer card say, by the customer's name, "Already left us a Google
+         review ✓ (Oct 12)" with "Don't ask for another review. Thank them for it.", or "No review yet" (the review feed
+         is fresh and nothing matches them), or nothing when HSF cannot say. The review ask itself is unchanged.
    v124: 4.47.0 - move-stop-1 (owner Bray, Sun 2026-11-22 5:10 PM: "get the order to Mose"). A stop the office adds or
          moves onto his route says "NEW STOP added by the office" (Home, the route list) until he opens it; a stop the
          office moves to another driver leaves his phone at once (even after his ETA text) and Home says who went; FINISH
@@ -253,7 +257,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v124';
+self.HSF_CACHE = 'hsf-driver-v125';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */
