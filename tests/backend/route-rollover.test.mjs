@@ -6,8 +6,8 @@
  *
  * WHAT THIS HOLDS (no server, no browser):
  *   the rule      a held route dated BEFORE today gives way to a later, different route from HSF with no tap, finished
- *                 or not; a CLOSED day dated today does too; the ROUTE UPDATED tap is kept only for a change to the
- *                 same day mid-delivery; the phone never goes back to an earlier day
+ *                 or not; a CLOSED day dated today waits for the Prepare tap (its cash line stays until morning); the
+ *                 ROUTE UPDATED tap is kept for a change to today mid-delivery; the phone never goes back to an earlier day
  *   the network   fetchAssignedRoute, driverGet and driverPost keep their deadline running through res.json(): a reply
  *                 whose headers arrive and whose body never does is OFFLINE inside the deadline, not a hang
  *   timedFetch    (driver-shared) the same for every caller that reads res.json() itself
@@ -78,8 +78,12 @@ console.log('\n== the rule: an earlier day never holds today’s route back ==')
 
   const todayClosed = held(TODAY, [done('c1')], 'rte_today', 2);
   const tomorrow = { ...remote, route: { ...remote.route, route_id: 'rte_tomorrow', route_date: '2026-11-24' } };
-  eq('a CLOSED day dated today gives way to a later route with no tap', (roll(todayClosed, tomorrow, { dayClosed: () => true }) || {}).newDayWhy, 'CLOSED_HERE');
-  eq('  the same when HSF says it closed', (roll(todayClosed, { ...tomorrow, route: { ...tomorrow.route, closed_route_ids: ['rte_today'] } }) || {}).newDayWhy, 'CLOSED_ON_SERVER');
+  /* Owner decision 11/23: a CLOSED day dated today stays until morning (Home's cash line lives on it); only the
+     "Prepare for <next day>" tap takes the next route the same evening. */
+  eq('a CLOSED day dated today is NOT replaced on its own (the cash line stays until morning)', roll(todayClosed, tomorrow, { dayClosed: () => true }), null);
+  eq('  nor when HSF says it closed', roll(todayClosed, { ...tomorrow, route: { ...tomorrow.route, closed_route_ids: ['rte_today'] } }), null);
+  eq('  the Prepare tap still takes it', (roll(todayClosed, tomorrow, { dayClosed: () => true, allowToday: true }) || {}).newDayWhy, 'CLOSED_HERE');
+  eq('  and the next morning it is an earlier day and goes on its own', (replaceFinishedDayPlan(todayClosed, tomorrow, planRouteSync(todayClosed, tomorrow), { today: '2026-11-24', dayClosed: () => true }) || {}).newDayWhy, 'CLOSED_HERE');
 
   /* What still waits for USE UPDATED ROUTE: the same day, mid-delivery. */
   const midDay = held(TODAY, [done('m1'), openStarted('m2')], 'rte_156c9addcd55421b9a14', 2);

@@ -306,7 +306,7 @@ console.log('\n== the phone: a closed earlier day does not hold today\u2019s rou
   const tapped = replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed, allowToday: true });
   ok('the "Prepare for <next day>" tap replaces a closed day dated today with the later route', !!tapped && tapped.remove.length === 2, tapped);
   eq('  but never a day that is not closed, tap or no tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: open, allowToday: true }), null);
-  eq('  route-rollover-1: and without the tap too (a closed day is over)', (replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }) || {}).newDayWhy, 'CLOSED_HERE');
+  eq('  and never without the tap (route-rollover-1 kept this: the cash line stays until morning)', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when the server\u2019s route is not a later day', replaceFinishedDayPlan(phone, { ...sunday, route: { ...sunday.route, route_date: SAT } }, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when it is only a new version of the same route', replaceFinishedDayPlan(phone, sunday, { ...plan, differentRoute: false }, { today: DAY, dayClosed: closed }), null);
 }
@@ -379,7 +379,7 @@ console.log('\n== stale-route-1: when an earlier day on the phone gives way to t
   eq('safety: today\u2019s route, every stop done, is not replaced by a later day', go(todayDone, later), null);
   eq('  nor with nothing started', go(phoneOf([untouched('t3')], DAY), later), null);
   eq('  nor by the "Get today\u2019s route" tap', go(phoneOf([done('t4'), openStarted('t5')], DAY), later, { driverTapped: true }), null);
-  eq('  route-rollover-1: when HSF says today is closed it goes, no Prepare tap needed', (go(todayDone, withServerClose(later, ['rte_tue'])) || {}).newDayWhy, 'CLOSED_ON_SERVER');
+  eq('  nor when HSF says it is closed, without the Prepare tap', go(todayDone, withServerClose(later, ['rte_tue'])), null);
   eq('  with the Prepare tap and HSF\u2019s close it is (the closed-day rule, unchanged)', (go(todayDone, withServerClose(later, ['rte_tue']), { allowToday: true }) || {}).newDayWhy, 'CLOSED_ON_SERVER');
   eq('  but the Prepare tap alone never replaces an unclosed today, even all done', go(todayDone, later, { allowToday: true }), null);
   eq('safety: a server route that is not a later day is never a new day', go(allDone, { ...friday, route: { ...friday.route, route_date: TUE } }), null);

@@ -779,8 +779,9 @@ export function pruneStaleLocalStops(local) {
    route-rollover-1 (2026-11-23): an old day with a started stop still open is let go too ('EARLIER_DAY'). Holding
    it for a tap left Sawyer at the barn with no route. A day before today is never work in progress.
 
-   allowToday (driver-walkthrough-fixes-1): kept for callers. Since route-rollover-1 a CLOSED day dated today is
-   replaced by a later route without it.
+   allowToday (driver-walkthrough-fixes-1): the driver closed TODAY's day and tapped "Prepare for <next day>" on Home.
+   That tap is the answer the automatic rule waits for, so a CLOSED day dated today is replaced too. Never set by
+   an automatic sync (route-rollover-1 kept it that way: the cash reminder on today's shift stays until morning).
 
    driverTapped (stale-route-1): the driver tapped "Get today's route" while his phone holds an unfinished day
    from BEFORE today. That tap is his answer, so the old day goes whatever its state. A day dated today is never
@@ -837,9 +838,10 @@ export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, 
          storage, and the server keeps offering an unfinished past route ahead of a later one (route/current), so a
          driver finishing late is not switched under himself. */
       why = heldDayOverReason(local, remote, { dayClosed }) || (driverTapped ? 'DRIVER_TAPPED' : 'EARLIER_DAY');
-    } else if (localDate === String(today)) {
-      /* Today's day: once it is closed (here or on HSF) it is over, tap or no tap (route-rollover-1). An open day
-         dated today is the one case that still waits for USE UPDATED ROUTE: a change mid-delivery. */
+    } else if (allowToday && localDate === String(today)) {
+      /* Today's day: only a close (here or on HSF) with the Prepare tap. Kept a tap on purpose (route-rollover-1,
+         owner decision 11/23): Home's "You still have $X in cash" line lives on today's shift and must stay until
+         morning; by then today is an earlier day and goes on its own. */
       const r = heldDayOverReason(local, remote, { dayClosed });
       if (r === 'CLOSED_HERE' || r === 'CLOSED_ON_SERVER') why = r;
     }
