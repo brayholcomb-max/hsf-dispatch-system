@@ -1159,6 +1159,11 @@ label.rd-tick input { position: absolute; opacity: 0; width: 1px; height: 1px; p
 .rd-contact-show { margin-left: auto; flex: none; }
 .rd-contact-card { margin-top: 14px; }
 .rd-contact-card .rd-check-row { display: block; }
+/* move-stop-1 gate (address-truth at 200% text): the card's Call / Text pair sat in two fixed halves, so at 200% "Text
+   <name>" ran past the screen edge. They stand side by side while both fit, one above the other when not, and a long
+   name wraps inside its button. */
+.rd-contact-card .rd-two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr)); }
+.rd-contact-card .rd-two > .btn { white-space: normal; line-height: 1.2; min-width: 0; }
 [data-undo] { margin-top: 8px; }
 .rd-mat { display: flex; align-items: center; gap: 12px; }
 .rd-mat-thumb { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 8px; background: #fff center / contain no-repeat; border: 1px solid var(--line); }

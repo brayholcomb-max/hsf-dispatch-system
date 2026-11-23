@@ -45,6 +45,16 @@ const stamp = Date.now();
 const tail = String(stamp).slice(-4);
 const chrome = await Chrome.launch('tests/browser/artifacts');
 const js = (src) => chrome.eval(src);
+/* barn-checkin-1 (Driver 4.46.0) asks "I'm at the barn" first on the route's own morning. This suite is about what comes
+   after it, so the phone holds his check-in for that day, as it does once he has tapped it (barn-checkin.browser covers
+   the tap itself). move-stop-1 gate: this suite still expected Start today first. */
+const checkedIn = (day) => chrome.eval(`(function(){ var st = null; try { st = HSF.shared.status(); } catch (e) { st = null; }
+  var id = (st && st.driver && st.driver.id) || (JSON.parse(localStorage.getItem('hsfDriverIdentity_v1') || 'null') || {}).id || null;
+  var d = ${JSON.stringify(day || '')} || (window.HSFApp && HSFApp.routeShape && (HSFApp.routeShape().routeDate || HSFApp.routeShape().route_date)) || '';
+  if (!d) return 'NO_DAY';
+  var s = JSON.parse(localStorage.getItem('hsfBarnCheckin_v1') || 'null') || { days: {}, outbox: [] }; s.days = s.days || {};
+  s.days[d] = { driver: id, route_id: null, at: new Date().toISOString(), verdict: 'ON_SITE', synced: true };
+  localStorage.setItem('hsfBarnCheckin_v1', JSON.stringify(s)); if (window.HSFApp) HSFApp.render(); return 1; })()`);
 const until = async (cond, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await js(cond)) return true; await wait(150); } return false; };
 const click = (sel) => js(`(function(){ var e = document.querySelector(${J(sel)}); if (!e) return 'MISSING'; if (e.disabled) return 'DISABLED'; e.click(); return 'OK'; })()`);
 const vis = (sel) => js(`(function(){ var e = document.querySelector(${J(sel)}); if (!e) return false; var r = e.getBoundingClientRect(); var cs = getComputedStyle(e);
@@ -179,7 +189,7 @@ try {
   ok('  Home is the night before again', !!(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
 
   console.log('\n== 3. on the route\'s own day: the normal flow, exactly as before ==');
-  await setToday(DAY); await render('#/home'); await wait(400);
+  await setToday(DAY); await checkedIn(DAY); await render('#/home'); await wait(400);
   ok('Home offers Start today', await js(`!!document.querySelector('#actionbar [data-act="goto-start"].btn--primary')`), (await mainText()).slice(0, 300));
   ok('  and no night-before Home', !(await js(`!!document.querySelector('#main [data-home][data-night-before]')`)));
   await render('#/stop/' + sid); await wait(400);

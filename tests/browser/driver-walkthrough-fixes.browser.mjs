@@ -48,6 +48,16 @@ const stamp = Date.now();
 const tail = String(stamp).slice(-4);
 const chrome = await Chrome.launch(SHOTS);
 const js = (src) => chrome.eval(src);
+/* barn-checkin-1 (Driver 4.46.0) asks "I'm at the barn" first on the route's own morning. This suite is about what comes
+   after it, so the phone holds his check-in for that day, as it does once he has tapped it (barn-checkin.browser covers
+   the tap itself). move-stop-1 gate: this suite still expected Start today first. */
+const checkedIn = (day) => chrome.eval(`(function(){ var st = null; try { st = HSF.shared.status(); } catch (e) { st = null; }
+  var id = (st && st.driver && st.driver.id) || (JSON.parse(localStorage.getItem('hsfDriverIdentity_v1') || 'null') || {}).id || null;
+  var d = ${JSON.stringify(day || '')} || (window.HSFApp && HSFApp.routeShape && (HSFApp.routeShape().routeDate || HSFApp.routeShape().route_date)) || '';
+  if (!d) return 'NO_DAY';
+  var s = JSON.parse(localStorage.getItem('hsfBarnCheckin_v1') || 'null') || { days: {}, outbox: [] }; s.days = s.days || {};
+  s.days[d] = { driver: id, route_id: null, at: new Date().toISOString(), verdict: 'ON_SITE', synced: true };
+  localStorage.setItem('hsfBarnCheckin_v1', JSON.stringify(s)); if (window.HSFApp) HSFApp.render(); return 1; })()`);
 const click = (sel) => js(`(function(){ var e = document.querySelector(${J(sel)}); if (!e) return 'MISSING'; if (e.disabled) return 'DISABLED'; e.click(); return 'OK'; })()`);
 const render = (hash) => js(`(function(){ ${hash ? `location.hash = ${J(hash)};` : ''} HSFApp.render(); return 1; })()`);
 const setToday = (d) => js(`(function(){ if (!window.__realToday) window.__realToday = HSFBusinessDate.today;
@@ -334,7 +344,7 @@ try {
     localStorage.setItem('hsfDriverIdentity_v1', JSON.stringify({ id: ${J(driverId)}, name: ${J(DRIVER)} })); return 1; })()`);
   await chrome.goto(API + '/'); await wait(2500);
   await setToday(DAY1);
-  await syncNow();
+  await syncNow(); await checkedIn(DAY1);
   eq('  the phone holds the three stops of ' + DAY1, await js(`HSFApp.getShift().stops.length`), 3);
   eq('  in two loads', await js(`HSFApp.routeShape().loadCount`), 2);
   await render('#/start'); await wait(1000);
