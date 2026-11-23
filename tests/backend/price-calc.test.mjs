@@ -210,7 +210,8 @@ console.log('\n== 5. the phone source ==');
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   const shared = readFileSync(join(ROOT, 'driver-shared.mjs'), 'utf8');
   ok('the sync saves the active revision on the phone, route or no route (setLiveStandards)',
-    /const result = await checkForAssignedRoute\(shift\);\s*state\.syncing = false;[\s\S]{0,400}a\.setLiveStandards\(result\.activeStandards\)/.test(shared));
+    /* route-rollover-1: the check now sits in try/catch/finally (state.syncing always clears); the order is the same. */
+    /result = await checkForAssignedRoute\(shift\);[\s\S]{0,300}finally \{\s*state\.syncing = false;\s*\}[\s\S]{0,500}a\.setLiveStandards\(result\.activeStandards\)/.test(shared));
   ok('  the bridge exposes it', /setLiveStandards: function \(wp\) \{ return setLiveStandards\(wp\); \}/.test(app));
   ok('  kept in Settings (liveStandards), so Practice (which never syncs) has it', /settings\.liveStandards = next;\s*saveSettings\(\);/.test(app));
   ok('phoneWoodPricing: shipped list as SOP.STANDARDS_SHIPPED_REV, HSF\'s active over it, a real stop only when NEWER',
