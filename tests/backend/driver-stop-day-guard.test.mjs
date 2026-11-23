@@ -296,7 +296,8 @@ console.log('\n== the phone: a closed earlier day does not hold today\u2019s rou
   const applied = applyRouteSync(phone, sunday, rep, () => ({ status: 'PENDING', flow: {} }));
   eq('  the phone ends with only today\u2019s stop', applied.stops.map((x) => x.sharedOrderId), ['ord_sun1']);
   eq('  and today\u2019s route as its route', applied.sharedRoute.route_id, 'rte_sun');
-  eq('a day that was NOT closed on the phone is never discarded', replaceFinishedDayPlan(phone, sunday, plan, { today: DAY, dayClosed: open }), null);
+  /* route-rollover-1: an earlier day goes whether or not it was closed (Sawyer, 2026-11-23). */
+  eq('route-rollover-1: an earlier day NOT closed on the phone is replaced too (EARLIER_DAY)', (replaceFinishedDayPlan(phone, sunday, plan, { today: DAY, dayClosed: open }) || {}).newDayWhy, 'EARLIER_DAY');
   eq('nor is a route dated today or later replaced this way', replaceFinishedDayPlan({ ...phone, sharedRoute: { route_id: 'rte_x', route_date: DAY, version: 1 } }, sunday, plan, { today: DAY, dayClosed: closed }), null);
   /* driver-walkthrough-fixes-1: after FINISH DAY, Home offers "Prepare for <next day>"; that tap (allowToday) is the
      driver saying today is over, so a CLOSED day dated today is replaced by the later route. Never on its own. */
@@ -305,7 +306,7 @@ console.log('\n== the phone: a closed earlier day does not hold today\u2019s rou
   const tapped = replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed, allowToday: true });
   ok('the "Prepare for <next day>" tap replaces a closed day dated today with the later route', !!tapped && tapped.remove.length === 2, tapped);
   eq('  but never a day that is not closed, tap or no tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: open, allowToday: true }), null);
-  eq('  and never without the tap', replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }), null);
+  eq('  route-rollover-1: and without the tap too (a closed day is over)', (replaceFinishedDayPlan(todayPhone, later, plan, { today: DAY, dayClosed: closed }) || {}).newDayWhy, 'CLOSED_HERE');
   eq('nor when the server\u2019s route is not a later day', replaceFinishedDayPlan(phone, { ...sunday, route: { ...sunday.route, route_date: SAT } }, plan, { today: DAY, dayClosed: closed }), null);
   eq('nor when it is only a new version of the same route', replaceFinishedDayPlan(phone, sunday, { ...plan, differentRoute: false }, { today: DAY, dayClosed: closed }), null);
 }
@@ -341,13 +342,13 @@ console.log('\n== stale-route-1: when an earlier day on the phone gives way to t
   /* 1. CONRAD: closed on HSF only. The phone's stops look started and are not all finished here (a completion the
         phone never recorded), so only the server's close can let the day go. */
   const conrad = phoneOf([done('c1'), openStarted('c2')]);
-  eq('closed on HSF only: without the server\u2019s word it waits (one stop looks open)', go(conrad, friday), null);
+  eq('route-rollover-1: closed on HSF only, even without the server\u2019s word it goes (an earlier day)', (go(conrad, friday) || {}).newDayWhy, 'EARLIER_DAY');
   const cRep = go(conrad, withServerClose(friday, ['rte_tue']));
   ok('closed on HSF only: the old day is replaced, no tap', !!cRep && cRep.newDay === true && cRep.newDayWhy === 'CLOSED_ON_SERVER' && cRep.remove.length === 2, cRep);
   const cApplied = applyRouteSync(conrad, friday, cRep, fresh);
   eq('  the phone ends with Friday\u2019s three stops and nothing of Tuesday', cApplied.stops.map((x) => x.sharedOrderId), ['ord_fri1', 'ord_fri2', 'ord_fri3']);
   eq('  and Friday as its route', [cApplied.sharedRoute.route_id, cApplied.sharedRoute.route_date], ['rte_fri', DAY]);
-  eq('  another day closed on HSF does not count', go(conrad, withServerClose(friday, ['rte_other'])), null);
+  eq('  another day closed on HSF is not the reason (it goes as an earlier day)', (go(conrad, withServerClose(friday, ['rte_other'])) || {}).newDayWhy, 'EARLIER_DAY');
 
   /* 2. EVERY STOP DONE, closed nowhere (Conrad's phone exactly: two delivered stops, the close made elsewhere). */
   const allDone = phoneOf([done('d1'), done('d2'), { ...done('d3'), status: 'SKIPPED' }, { ...openStarted('d4'), serverDone: true }]);
@@ -361,13 +362,16 @@ console.log('\n== stale-route-1: when an earlier day on the phone gives way to t
 
   /* 4. GENUINELY UNFINISHED: one delivered, one started and still open, closed nowhere. */
   const unfinished = phoneOf([done('u1'), openStarted('u2')]);
-  eq('a genuinely unfinished earlier day is NEVER replaced on its own', go(unfinished, friday), null);
+  /* route-rollover-1 (owner, 2026-11-23: "this cannot happen at all"): an earlier day never holds today back. */
+  const uAuto = go(unfinished, friday);
+  ok('route-rollover-1: an unfinished earlier day is replaced on its own (EARLIER_DAY)', !!uAuto && uAuto.newDayWhy === 'EARLIER_DAY' && uAuto.remove.length === 2 && uAuto.keptBecauseStarted.length === 0, uAuto);
+  eq('  the phone ends with today\u2019s stops only', applyRouteSync(unfinished, friday, uAuto, fresh).stops.map((x) => x.sharedOrderId), ['ord_fri1', 'ord_fri2', 'ord_fri3']);
   const uPlan = planRouteSync(unfinished, friday);
   ok('  the usual rules hold it for a tap', uPlan.action === 'UPDATE_AVAILABLE' && uPlan.differentRoute, uPlan);
   ok('  and the phone knows the new day is waiting behind it', heldDayBehind(unfinished, friday, uPlan, DAY));
   const tapped = go(unfinished, friday, { driverTapped: true });
   ok('  the driver\u2019s "Get today\u2019s route" tap replaces it', !!tapped && tapped.newDayWhy === 'DRIVER_TAPPED' && tapped.remove.length === 2, tapped);
-  eq('  one done and one untouched stop is still unfinished (neither all done nor nothing started)', go(phoneOf([done('m1'), untouched('m2')]), friday), null);
+  eq('  one done and one untouched stop: replaced as an earlier day', (go(phoneOf([done('m1'), untouched('m2')]), friday) || {}).newDayWhy, 'EARLIER_DAY');
 
   /* SAFETY: a route in progress TODAY is never given up this way, by any of the new rules or by the tap. */
   const todayDone = phoneOf([done('t1'), done('t2')], DAY);
@@ -375,7 +379,7 @@ console.log('\n== stale-route-1: when an earlier day on the phone gives way to t
   eq('safety: today\u2019s route, every stop done, is not replaced by a later day', go(todayDone, later), null);
   eq('  nor with nothing started', go(phoneOf([untouched('t3')], DAY), later), null);
   eq('  nor by the "Get today\u2019s route" tap', go(phoneOf([done('t4'), openStarted('t5')], DAY), later, { driverTapped: true }), null);
-  eq('  nor when HSF says it is closed, without the Prepare tap', go(todayDone, withServerClose(later, ['rte_tue'])), null);
+  eq('  route-rollover-1: when HSF says today is closed it goes, no Prepare tap needed', (go(todayDone, withServerClose(later, ['rte_tue'])) || {}).newDayWhy, 'CLOSED_ON_SERVER');
   eq('  with the Prepare tap and HSF\u2019s close it is (the closed-day rule, unchanged)', (go(todayDone, withServerClose(later, ['rte_tue']), { allowToday: true }) || {}).newDayWhy, 'CLOSED_ON_SERVER');
   eq('  but the Prepare tap alone never replaces an unclosed today, even all done', go(todayDone, later, { allowToday: true }), null);
   eq('safety: a server route that is not a later day is never a new day', go(allDone, { ...friday, route: { ...friday.route, route_date: TUE } }), null);

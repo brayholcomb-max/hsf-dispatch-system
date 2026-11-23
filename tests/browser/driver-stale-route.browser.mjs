@@ -8,9 +8,8 @@
  * WHAT THIS HOLDS, on the real app against the dev server:
  *   A  a phone holding a past day whose stops are done, closed on HSF only (another phone), opens on the new day
  *      and shows the new day's stops with no tap; the old day's start does not carry over
- *   B  a phone holding a past day that is genuinely unfinished (a started stop still open) is never switched on
- *      its own, but Home leads with "Get today's route" and one line saying why; Help has the same row; the tap
- *      brings today's stops and keeps the unsent work
+ *   B  route-rollover-1 (2026-11-23): a phone holding a past day that is genuinely unfinished (a started stop still
+ *      open) is switched to the new day on its own too, with nothing waiting behind a banner
  *
  * The phone's "today" is set before the app boots (the server's today is the real one, and fixture days are far in
  * the future). In B the route the server offers is pinned to the new day, which is what production does once the
@@ -198,30 +197,21 @@ try {
   eq('  on ' + TUE_B + ' the phone holds that day: 2 stops', [h.date, h.stops.length], [TUE_B, 2]);
   eq('  one delivered, one started and still open', await workTheDay(TUE_B, 1, 1), 2);
   await reopen(FRI_B, FRI_B);
-  await waitFor(`HSF.shared.status().pendingUpdate`, 15000);
-  await wait(1500);
+  /* route-rollover-1 (Sawyer, Mon 2026-11-23; owner: "this cannot happen at all"): an earlier day, finished or not,
+     never holds today's route behind a tap. B used to assert the "Get today's route" banner; the phone now takes the
+     new day on its own, and the earlier day's unsent work keeps its own storage. */
+  const tookB = await waitFor(`HSFApp.routeShape().routeDate === ${J(FRI_B)}`, 20000);
   h = await held();
-  eq('  opened on ' + FRI_B + ': the unfinished day is NOT switched on its own', h.date, TUE_B);
-  await render('#/home'); await wait(800);
-  s = await screen();
-  console.log('INFO Home', J({ h1: s.h1, main: s.main, text: s.text.slice(0, 300) }));
-  eq('  Home leads with one red button: Get today’s route', s.main.filter((m) => !m.off).map((m) => m.label), ['Get today’s route']);
-  ok('  with one line saying why (the earlier day is still on the phone)', /still on this phone/.test(s.text) && /not finished/.test(s.text), s.text.slice(0, 400));
-  ok('  and that today’s route is ready', /route is ready/i.test(s.text), s.text.slice(0, 300));
-  await snap('b-home-get-today');
-  await render('#/help'); await wait(600);
-  ok('  Help shows the "Get today’s route" row', await js(`!!document.querySelector('[data-help-route-get] [data-act="route-get"]')`));
-  await snap('b-help-row');
-  await render('#/home'); await wait(500);
-  eq('  the tap', await click('#actionbar [data-act="route-get"], #main [data-act="route-get"]'), 'OK');
-  const took = await waitFor(`HSFApp.routeShape().routeDate === ${J(FRI_B)}`, 15000);
-  h = await held();
-  ok('  brings ' + FRI_B + '’s route onto the phone', took && h.date === FRI_B && h.stops.length === 1, h);
+  if (!tookB) console.log('INFO screen', J(await screen()));
+  ok('  opened on ' + FRI_B + ', the unfinished earlier day gives way with no tap', tookB && h.date === FRI_B && h.stops.length === 1, h);
+  eq('  ' + TUE_B + '\u2019s start does not carry over', h.startedAt, null);
+  eq('  and nothing waits behind a banner', await js(`!!HSF.shared.status().pendingUpdate`), false);
   await checkedIn(FRI_B);
   await render('#/home'); await wait(800);
   s = await screen();
+  ok('  Home: no "Get today\u2019s route"', !/Get today\u2019s route/.test(s.text), s.text.slice(0, 300));
   eq('  Home: Start today', s.main.map((m) => m.label + (m.off ? ' (off)' : '')), ['Start today']);
-  await snap('b-home-after-tap');
+  await snap('b-home-new-day');
 } catch (err) {
   failures++;
   console.log('FAIL the run threw  ' + String((err && err.stack) || err));

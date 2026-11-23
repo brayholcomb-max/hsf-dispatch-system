@@ -663,8 +663,32 @@ function boot() {
    carry on" and an app that appears to hang. */
 const NET_TIMEOUT_MS = 8000;
 
+/* THE BODY IS INSIDE THE DEADLINE (route-rollover-1, 2026-11-23). The timer used to be cleared as soon as the headers
+   arrived, so every caller's `await res.json()` had no limit: a barn-edge connection that delivers headers and then
+   stalls left the caller waiting for ever. The abort timer now runs until the body has been read (or the deadline
+   passes), and json()/text() on the returned response are raced against the rest of the same deadline, rejecting
+   with TIMEOUT, which every caller already treats as no signal. */
+function bindBodyDeadline(res, endAt, done) {
+  try {
+    ['json', 'text', 'blob', 'arrayBuffer'].forEach((m) => {
+      const orig = res && typeof res[m] === 'function' ? res[m] : null;
+      if (!orig) return;
+      res[m] = function () {
+        let t = null;
+        const left = Math.max(0, endAt - Date.now());
+        return Promise.race([
+          Promise.resolve().then(() => orig.call(res)),
+          new Promise((_, reject) => { t = setTimeout(() => reject(new Error('TIMEOUT')), left + 250); })
+        ]).finally(() => { if (t) clearTimeout(t); done(); });
+      };
+    });
+  } catch { done(); }
+  return res;
+}
+
 function timedFetch(url, options = {}, ms = NET_TIMEOUT_MS) {
   const opts = { ...options };
+  const endAt = Date.now() + ms;
   let timer = null;
   try {
     if (typeof AbortController === 'function') {
@@ -673,14 +697,17 @@ function timedFetch(url, options = {}, ms = NET_TIMEOUT_MS) {
       timer = setTimeout(() => { try { ac.abort(); } catch { /* already done */ } }, ms);
     }
   } catch { /* no AbortController: the race below still bounds it */ }
+  const done = () => { if (timer) { clearTimeout(timer); timer = null; } };
 
   const network = fetch(url, opts);
-  const deadline = new Promise((_, reject) =>
-    setTimeout(() => reject(new Error('TIMEOUT')), ms + 250));
-
-  return Promise.race([network, deadline]).finally(() => {
-    if (timer) clearTimeout(timer);
+  let dl = null;
+  const deadline = new Promise((_, reject) => {
+    dl = setTimeout(() => reject(new Error('TIMEOUT')), ms + 250);
   });
+
+  return Promise.race([network, deadline]).then(
+    (res) => { if (dl) clearTimeout(dl); return bindBodyDeadline(res, endAt, done); },
+    (err) => { if (dl) clearTimeout(dl); done(); throw err; });
 }
 
 function esc(s) {
@@ -2683,8 +2710,18 @@ async function sync({ manual = false, nextAfterClose = false, takeToday = false 
   } catch { /* a tidy-up never blocks a sync */ }
 
   let shift = a.getShift();
-  const result = await checkForAssignedRoute(shift);
-  state.syncing = false;
+  /* ALWAYS LET GO OF THE BUSY FLAG (route-rollover-1, 2026-11-23). A throw or a reject inside the route check used to
+     leave state.syncing true, and every sync after it — open, return, the hourly check, the driver's own tap —
+     answered BUSY until the app was killed. A failed check is now an ordinary failed check. */
+  let result;
+  try {
+    result = await checkForAssignedRoute(shift);
+  } catch (e) {
+    result = { ok: false, error: 'SYNC_FAILED', message: String((e && e.message) || e) };
+  } finally {
+    state.syncing = false;
+  }
+  if (!result || typeof result !== 'object') result = { ok: false, error: 'SYNC_FAILED' };
   /* THE ACTIVE PRICE LIST (price-calc-1): kept on the phone for Help's Order calculator and Practice, whatever the
      route answer was. A stop is never priced from it; each stop keeps its own revision. */
   try { if (result && result.activeStandards && a.setLiveStandards) a.setLiveStandards(result.activeStandards); } catch { /* never blocks a sync */ }

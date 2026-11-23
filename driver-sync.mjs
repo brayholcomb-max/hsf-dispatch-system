@@ -776,12 +776,11 @@ export function pruneStaleLocalStops(local) {
        tap he was never told to make;
      - every stop of the old day is finished (complete, skipped, cancelled, or done on the server);
      - no stop of the old day was started on this phone.
-   An old day with a started stop still open is GENUINELY UNFINISHED and is never let go on its own: the driver
-   is shown today's route and asked (driverTapped, below).
+   route-rollover-1 (2026-11-23): an old day with a started stop still open is let go too ('EARLIER_DAY'). Holding
+   it for a tap left Sawyer at the barn with no route. A day before today is never work in progress.
 
-   allowToday (driver-walkthrough-fixes-1): the driver closed TODAY's day and tapped "Prepare for <next day>" on Home.
-   That tap is the answer the automatic rule waits for, so a CLOSED day dated today is replaced too. Never set by
-   an automatic sync.
+   allowToday (driver-walkthrough-fixes-1): kept for callers. Since route-rollover-1 a CLOSED day dated today is
+   replaced by a later route without it.
 
    driverTapped (stale-route-1): the driver tapped "Get today's route" while his phone holds an unfinished day
    from BEFORE today. That tap is his answer, so the old day goes whatever its state. A day dated today is never
@@ -832,10 +831,15 @@ export function replaceFinishedDayPlan(local, remote, plan, { today, dayClosed, 
     if (!(localDate < remoteDate)) return null;
     let why = '';
     if (localDate < String(today)) {
-      why = heldDayOverReason(local, remote, { dayClosed });
-      if (!why && driverTapped) why = 'DRIVER_TAPPED';
-    } else if (allowToday && localDate === String(today)) {
-      /* Today's day: only a close (here or on HSF) with the Prepare tap. */
+      /* route-rollover-1 (Sawyer, Mon 2026-11-23; owner: "this cannot happen at all"). A day BEFORE today never holds
+         the new route back, finished or not: the reason is named when there is one, and otherwise it is simply an
+         earlier day. Nothing of it is lost by going: unsent events, messages and the close-out keep their own
+         storage, and the server keeps offering an unfinished past route ahead of a later one (route/current), so a
+         driver finishing late is not switched under himself. */
+      why = heldDayOverReason(local, remote, { dayClosed }) || (driverTapped ? 'DRIVER_TAPPED' : 'EARLIER_DAY');
+    } else if (localDate === String(today)) {
+      /* Today's day: once it is closed (here or on HSF) it is over, tap or no tap (route-rollover-1). An open day
+         dated today is the one case that still waits for USE UPDATED ROUTE: a change mid-delivery. */
       const r = heldDayOverReason(local, remote, { dayClosed });
       if (r === 'CLOSED_HERE' || r === 'CLOSED_ON_SERVER') why = r;
     }
@@ -1027,6 +1031,25 @@ export function applyRouteSync(local, remote, plan, makeStop) {
 
 /* Returns { enabled:false } when the flag is off, { offline:true } when the
    network failed (local route preserved), or { ok:true, remote }. */
+/* THE DEADLINE COVERS THE BODY TOO (route-rollover-1, 2026-11-23). Every call below cleared its timer the moment the
+   headers arrived and then awaited res.json() with no limit. At a barn edge the headers get through and the body
+   does not: the server records the download, and the phone waits for ever (Sawyer, 7:47 AM, the route was served
+   and never shown). The abort timer now runs until the body is read, and the read itself is raced against what is
+   left of the same deadline. A body that does not arrive in time is OFFLINE, exactly like no answer at all. */
+export const BODY_TIMEOUT = Symbol('BODY_TIMEOUT');
+export async function readJsonBy(res, endAt) {
+  let t = null;
+  try {
+    const left = Math.max(0, Number(endAt) - Date.now());
+    return await Promise.race([
+      Promise.resolve().then(() => res.json()),
+      new Promise((resolve) => { t = setTimeout(() => resolve(BODY_TIMEOUT), left + 250); })
+    ]);
+  } catch (e) {
+    return (e && e.name === 'AbortError') ? BODY_TIMEOUT : null;
+  } finally { if (t) clearTimeout(t); }
+}
+
 export async function fetchAssignedRoute() {
   if (!config.enabled) return { enabled: false };
   if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
@@ -1035,24 +1058,26 @@ export async function fetchAssignedRoute() {
   /* 5.0F: bounded, for the same reason as everywhere else — a route check that
      never returns is worse than one that fails, because the caller waits. */
   const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const endAt = Date.now() + 8000;
   const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, 8000) : null;
 
-  let res;
+  let res, data = null;
   try {
-    res = await config.fetchImpl(config.baseUrl + '/api/driver/route/current', {
-      headers: { Authorization: 'Bearer ' + config.deviceToken },
-      ...(controller ? { signal: controller.signal } : {})
-    });
-  } catch {
-    /* Offline, or the deadline fired. Either way the answer is the same: keep
-       whatever is already on the phone and carry on with the route. */
-    return { ok: false, offline: true, error: 'OFFLINE' };
+    try {
+      res = await config.fetchImpl(config.baseUrl + '/api/driver/route/current', {
+        headers: { Authorization: 'Bearer ' + config.deviceToken },
+        ...(controller ? { signal: controller.signal } : {})
+      });
+    } catch {
+      /* Offline, or the deadline fired. Either way the answer is the same: keep
+         whatever is already on the phone and carry on with the route. */
+      return { ok: false, offline: true, error: 'OFFLINE' };
+    }
+    data = await readJsonBy(res, endAt);
+    if (data === BODY_TIMEOUT) return { ok: false, offline: true, error: 'OFFLINE' };
   } finally {
     if (deadline) clearTimeout(deadline);
   }
-
-  let data = null;
-  try { data = await res.json(); } catch { data = null; }
 
   if (res.status === 404) {
     /* The server says whether a route is being planned for this driver
@@ -1246,27 +1271,30 @@ async function driverPost(path, payload, timeoutMs = 10000) {
   if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
 
   const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const endAt = Date.now() + timeoutMs;
   const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
-  let res;
+  let res, data = null;
   try {
-    res = await config.fetchImpl(config.baseUrl + path, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer ' + config.deviceToken,
-                 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      ...(controller ? { signal: controller.signal } : {})
-    });
-  } catch {
-    /* Offline is not failure — the caller queues and replays with the same
-       write key, which the server treats as one action however many times it
-       arrives. */
-    return { ok: false, offline: true, error: 'OFFLINE' };
+    try {
+      res = await config.fetchImpl(config.baseUrl + path, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + config.deviceToken,
+                   'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        ...(controller ? { signal: controller.signal } : {})
+      });
+    } catch {
+      /* Offline is not failure — the caller queues and replays with the same
+         write key, which the server treats as one action however many times it
+         arrives. */
+      return { ok: false, offline: true, error: 'OFFLINE' };
+    }
+    /* A reply cut off mid-body is the same: the write key makes the replay one action (route-rollover-1). */
+    data = await readJsonBy(res, endAt);
+    if (data === BODY_TIMEOUT) return { ok: false, offline: true, error: 'OFFLINE' };
   } finally {
     if (deadline) clearTimeout(deadline);
   }
-
-  let data = null;
-  try { data = await res.json(); } catch { data = null; }
   if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
   if (!res.ok || !data || data.ok !== true) {
     return { ok: false,
@@ -1287,20 +1315,23 @@ async function driverGet(path, timeoutMs = 8000) {
   if (!config.deviceToken) return { ok: false, error: 'NO_DEVICE_TOKEN' };
   if (!config.fetchImpl) return { ok: false, error: 'NO_FETCH' };
   const controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  const endAt = Date.now() + timeoutMs;
   const deadline = controller ? setTimeout(() => { try { controller.abort(); } catch {} }, timeoutMs) : null;
-  let res;
+  let res, data = null;
   try {
-    res = await config.fetchImpl(config.baseUrl + path, {
-      headers: { Authorization: 'Bearer ' + config.deviceToken },
-      ...(controller ? { signal: controller.signal } : {})
-    });
-  } catch {
-    return { ok: false, offline: true, error: 'OFFLINE' };
+    try {
+      res = await config.fetchImpl(config.baseUrl + path, {
+        headers: { Authorization: 'Bearer ' + config.deviceToken },
+        ...(controller ? { signal: controller.signal } : {})
+      });
+    } catch {
+      return { ok: false, offline: true, error: 'OFFLINE' };
+    }
+    data = await readJsonBy(res, endAt);
+    if (data === BODY_TIMEOUT) return { ok: false, offline: true, error: 'OFFLINE' };
   } finally {
     if (deadline) clearTimeout(deadline);
   }
-  let data = null;
-  try { data = await res.json(); } catch { data = null; }
   if (res.status === 401 || res.status === 403) return { ok: false, error: 'DEVICE_NOT_AUTHORIZED' };
   if (!res.ok || !data || data.ok !== true) {
     return { ok: false, error: (data && data.error && data.error.code) || 'REQUEST_FAILED',
