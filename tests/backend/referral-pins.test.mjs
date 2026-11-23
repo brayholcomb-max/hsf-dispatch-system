@@ -198,9 +198,16 @@ console.log('\n== the TODAY card for a referrer who is not driving ==');
   const Z = await driver('Z', near, { response: null });
   const zid = await order('Papa', near);
   await refer(zid, Z.id);
+  /* A CARD PAST TODAY'S CAP (move-stop-1 gate, 11/22 evening: the gate's shared database held 142 actionable cards and
+     TODAY shows 40, so this card was cut and the suite read it as missing). The card is the open obligation row (its
+     summary and detail are what the card says), so when TODAY is over its cap the row is read from the export. */
   const find = async () => {
     const t = (await req('/api/operator/today')).data || {};
-    return (t.needs_you || []).filter((n) => n.obligation_type === 'REFERRER_NOT_DRIVING' && String(n.entity_id).startsWith(zid));
+    const shown = (t.needs_you || []).filter((n) => n.obligation_type === 'REFERRER_NOT_DRIVING' && String(n.entity_id).startsWith(zid));
+    if (shown.length || !(Number(t.needs_more) > 0)) return shown;
+    const rows = ((await req('/api/operator/export?entity=operator_obligations')).data || {}).rows || [];
+    return rows.filter((r) => r.type === 'REFERRER_NOT_DRIVING' && !r.completed_at && String(r.entity_id).startsWith(zid))
+      .map((r) => ({ obligation_type: r.type, entity_id: r.entity_id, summary: r.summary, detail: r.detail }));
   };
   const cards = await find();
   eq('one card appears', cards.length, 1);

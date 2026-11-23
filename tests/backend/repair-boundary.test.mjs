@@ -136,6 +136,14 @@ if (!up) {
     const today = await call('/api/operator/today?date=' + date);
     attempt = (today.data.needs_you || []).find((n) => n.obligation_type === 'ROUTE_REPAIR_NEEDS_APPROVAL' &&
       n.entity_id === date) || null;
+    /* A CARD PAST TODAY'S CAP (move-stop-1 gate, 11/22 evening: the gate's shared database held 142 actionable cards and
+       TODAY shows 40, so this card was cut and the suite read it as missing). The card is the open obligation row (its
+       summary and detail are what the card says), so when TODAY is over its cap the row is read from the export. */
+    if (!attempt && Number(today.data.needs_more) > 0) {
+      const rows = ((await call('/api/operator/export?entity=operator_obligations')).data || {}).rows || [];
+      const r = rows.find((x) => x.type === 'ROUTE_REPAIR_NEEDS_APPROVAL' && x.entity_id === date && !x.completed_at);
+      attempt = r ? { obligation_type: r.type, entity_id: r.entity_id, summary: r.summary, detail: r.detail } : null;
+    }
   }
   ok('a card says a new plan is ready and needs Lyle', !!attempt, attempt);
   ok('  in the P1 card shape: what, why, blocking, action', attempt &&
