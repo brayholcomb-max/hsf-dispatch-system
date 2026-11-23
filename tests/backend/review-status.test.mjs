@@ -216,7 +216,7 @@ console.log('\n== 5. the driver page ==');
   const css = readFileSync(join(ROOT, 'styles.css'), 'utf8');
   ok('the words: "Already left us a Google review", the check mark, "No review yet"',
     /Already left us a Google review ' \+\s*'<span aria-hidden="true">\\u2713<\/span>'/.test(app) && /data-review-known="NOT_YET">No review yet<\/p>/.test(app));
-  ok('  and for a reviewer: "Don\'t ask for another review. Thank them for it."', /Don\\u2019t ask for another review\. Thank them for it\./.test(app));
+  ok('  and for a reviewer: "Ask for a referral instead."', /<span class="rd-review-hint">Ask for a referral instead\.<\/span>/.test(app));
   ok('the line is by the name on the stop page ("Drive to <name>")',
     /'<h1 class="rd-h1">Drive to ' \+ esc\(s\.name \|\| 'the next stop'\) \+ '<\/h1>',\s*\/\*[^*]*\*\/\s*rdReviewLineHtml\(s\),/.test(app));
   ok('  and under the name on the customer card', /function customerCardHtml\(s\)[\s\S]{0,2200}esc\(s\.service\) \+ '<\/span><\/div>' \+\s*\/\*[^*]*\*\/\s*rdReviewLineHtml\(s\) \+/.test(app));
@@ -225,8 +225,10 @@ console.log('\n== 5. the driver page ==');
   ok('REVIEWED comes from everything HSF knows (rdKnownReviewed) or what they said at this door; NOT_YET only from the server',
     /function rdReviewKnown\(s\)[\s\S]{0,400}rdKnownReviewed\(s\) \|\| \(s\.result && s\.result\.reviewOutcome === 'ALREADY REVIEWED'\)[\s\S]{0,200}s\.reviewKnown === 'NOT_YET'/.test(app));
   ok('"They say they never left a review" (the match was wrong) shows no line', /if \(s\.flow && s\.flow\.priorReviewWrong\) return null;/.test(app));
-  ok('the customer card no longer says ASK FOR REVIEW to a customer HSF knows reviewed',
-    /rdReviewKnown\(s\) === 'REVIEWED' \? 'ALREADY REVIEWED' : \(s\.reviewStatus === 'ASK' \? 'ASK FOR REVIEW'/.test(app));
+  /* OWNER 11/23: "Don't be changing the ask for the review." The card's Review row and the QR sheet are exactly as before. */
+  ok('the customer card\'s Review row is unchanged (the order\'s own ASK / ALREADY)',
+    /\(s\.reviewStatus === 'ASK' \? 'ASK FOR REVIEW' : \(s\.reviewStatus === 'ALREADY' \? 'ALREADY REVIEWED' : '—'\)\)\]/.test(app));
+  ok('the QR sheet is unchanged', /'qt-qrcodes': function \(d\) \{\s*var s = getStop\(d\.id\);\s*var already = s && s\.reviewStatus === 'ALREADY';/.test(app));
 
   /* NO REVIEW GATING: the review ask does not read the line. Everybody who has not reviewed gets the same ask. */
   const page = app.slice(app.indexOf('function rdReviewPage(s)'), app.indexOf('function rdReviewedThanks(s)'));

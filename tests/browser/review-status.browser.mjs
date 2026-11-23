@@ -8,7 +8,7 @@
  *   UNKNOWN   "J. <last name>" on Google: a weak match, so HSF cannot say
  *
  * At 390 px and 320 px the driver app (real server, real sync) shows, by the name on "Drive to <name>" and on the
- * customer card: "Already left us a Google review ✓ (<date>)" + "Don't ask for another review. Thank them for it.",
+ * customer card: "Already left us a Google review ✓ (<date>)" + "Ask for a referral instead.",
  * "No review yet", or nothing. The review step asks the reviewer for a referral instead (review-ref-1), and asks the
  * NOT YET and UNKNOWN customers the SAME neutral way, word for word (no review gating). With the feed gone quiet, the
  * NOT YET line disappears on the next sync; the REVIEWED line stays.
@@ -150,9 +150,9 @@ try {
       eq(k + ':   nothing sideways', await sideways(), false);
     }
     eq('REVIEWED: "Drive to Kathryn ..."', seen.rev.h1, 'Drive to ' + CUST.rev.name);
-    ok('  "Already left us a Google review ✓ (' + REVIEW_WORDS + ')" + "Don’t ask for another review. Thank them for it."',
+    ok('  "Already left us a Google review ✓ (' + REVIEW_WORDS + ')" + "Ask for a referral instead."',
       seen.rev.line && seen.rev.line.k === 'REVIEWED' &&
-      seen.rev.line.text === 'Already left us a Google review ✓ (' + REVIEW_WORDS + ') Don’t ask for another review. Thank them for it.', seen.rev.line);
+      seen.rev.line.text === 'Already left us a Google review ✓ (' + REVIEW_WORDS + ') Ask for a referral instead.', seen.rev.line);
     ok('  right under the name, on screen, text only (no button)', seen.rev.line && seen.rev.line.belowName && seen.rev.line.inside && seen.rev.line.buttons === 0, seen.rev.line);
     ok('  in the "done" green', seen.rev.line && /rgb\(21, 112, 58\)/.test(seen.rev.line.color), seen.rev.line && seen.rev.line.color);
     ok('NOT YET: "No review yet", under the name, text only', seen.yet.line && seen.yet.line.k === 'NOT_YET' && seen.yet.line.text === 'No review yet' &&
@@ -167,8 +167,9 @@ try {
       card[k] = { line: await line(), text: await mainText() };
       if (w === 390 && k === 'rev') await chrome.screenshot('review-status-card-rev-' + w);
     }
-    ok('customer card, REVIEWED: the line, and the Review row says ALREADY REVIEWED (not ASK FOR REVIEW)',
-      card.rev.line && card.rev.line.k === 'REVIEWED' && /Review ALREADY REVIEWED/.test(card.rev.text) && !/ASK FOR REVIEW/.test(card.rev.text), card.rev);
+    /* OWNER 11/23: "Don't be changing the ask for the review." Only the line is new; the Review row is the order's own. */
+    ok('customer card, REVIEWED: the line; the Review row unchanged (the order says ASK)',
+      card.rev.line && card.rev.line.k === 'REVIEWED' && /Review ASK FOR REVIEW/.test(card.rev.text), card.rev);
     ok('customer card, NOT YET: "No review yet", the Review row unchanged (ASK FOR REVIEW)', card.yet.line && card.yet.line.k === 'NOT_YET' &&
       /Review ASK FOR REVIEW/.test(card.yet.text), card.yet.line);
     ok('customer card, UNKNOWN: no line, the Review row unchanged', card.unk.line === null && /Review ASK FOR REVIEW/.test(card.unk.text), card.unk.line);

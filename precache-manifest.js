@@ -229,8 +229,9 @@
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
    v125: 4.48.0 - review-status-1 (owner Bray, Mon 2026-11-23: "Design the app so drivers know in the app if people have
          left a review"). The stop page and the customer card say, by the customer's name, "Already left us a Google
-         review ✓ (Oct 12)" with "Don't ask for another review. Thank them for it.", or "No review yet" (the review feed
-         is fresh and nothing matches them), or nothing when HSF cannot say. The review ask itself is unchanged.
+         review ✓ (Oct 12)" with "Ask for a referral instead.", or "No review yet" (the review feed
+         is fresh and nothing matches them), or nothing when HSF cannot say. The review ask, the card's
+         Review row and the QR sheet are unchanged.
    v124: 4.47.0 - move-stop-1 (owner Bray, Sun 2026-11-22 5:10 PM: "get the order to Mose"). A stop the office adds or
          moves onto his route says "NEW STOP added by the office" (Home, the route list) until he opens it; a stop the
          office moves to another driver leaves his phone at once (even after his ETA text) and Home says who went; FINISH

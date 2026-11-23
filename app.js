@@ -5869,7 +5869,7 @@
   /* THE REVIEW LINE BY THE CUSTOMER'S NAME (review-status-1, owner Bray 2026-11-23: "Design the app so drivers know in
      the app if people have left a review"). One short line, never a button:
        REVIEWED  HSF knows (rdKnownReviewed), or they told him so at this door: "Already left us a Google review ✓ (Oct 12)"
-                 and "Don't ask for another review. Thank them for it." The review step asks for a referral instead.
+                 and "Ask for a referral instead." The review step already does that (review-ref-1); this changes nothing in it.
        NOT_YET   the server is sure enough nothing matches them (prior-review.mjs reviewKnownForDriver): "No review yet".
                  Information only: the review ask is the same neutral ask for everyone who has not reviewed (Google
                  forbids review gating), so nothing else on the stop changes.
@@ -5894,7 +5894,7 @@
       var day = rdReviewDayWords(s.priorReview && s.priorReview.reviewDate);
       return '<p class="rd-review-line rd-review-line--done" data-review-known="REVIEWED">Already left us a Google review ' +
         '<span aria-hidden="true">\u2713</span>' + (day ? ' <span class="rd-review-day">(' + esc(day) + ')</span>' : '') +
-        '<span class="rd-review-hint">Don\u2019t ask for another review. Thank them for it.</span></p>';
+        '<span class="rd-review-hint">Ask for a referral instead.</span></p>';
     }
     if (k === 'NOT_YET') return '<p class="rd-review-line" data-review-known="NOT_YET">No review yet</p>';
     return '';
@@ -9049,7 +9049,7 @@
          the Driver to work out a price and collect it, at the one door where he
          must do neither. The obligation decides this row now. */
       ['Amount due', amountDueWords(s, overridden)],
-      ['Review', laterTripFollows(s) ? (isSplitPart(s) ? 'Asked by ' + splitCollector(s) : 'On the last trip') : (rdReviewKnown(s) === 'REVIEWED' ? 'ALREADY REVIEWED' : (s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : '—'))],
+      ['Review', laterTripFollows(s) ? (isSplitPart(s) ? 'Asked by ' + splitCollector(s) : 'On the last trip') : (s.reviewStatus === 'ASK' ? 'ASK FOR REVIEW' : (s.reviewStatus === 'ALREADY' ? 'ALREADY REVIEWED' : '—'))],
       ['Expected home', s.expectedHome || '—'],
       ['Payment if known', s.payMethodKnown || '—'],
       ['Window', s.windowPart || '—'],
@@ -15832,8 +15832,7 @@
     /* v4.6 quick tool: one chooser, then a full CUSTOMER VIEW per QR. */
     'qt-qrcodes': function (d) {
       var s = getStop(d.id);
-      /* review-status-1: every way HSF knows they reviewed, not only the order sheet's ALREADY. */
-      var already = !!s && rdReviewKnown(s) === 'REVIEWED';
+      var already = s && s.reviewStatus === 'ALREADY';
       openSheet('QR codes',
         (already ? '<div class="note note--warn small"><strong>Review on file' + (s && s.reviewOnFile ? ': ' + esc(s.reviewOnFile) : '') + '.</strong> Thank that person — anyone else who has not personally reviewed may still be asked.</div>' : '') +
         btn('GOOGLE REVIEW', 'qt-qrshow', 'btn--dark btn--big', { id: d.id, v: 'review' }) +
