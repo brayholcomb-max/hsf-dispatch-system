@@ -815,7 +815,7 @@
   /* THE COMPLETE PAYLOAD, ONE SHAPE (driver-close-1): FINISH STOP sends it, and the refused close's DELIVERED sends the
      same facts again when the first never reached HSF (with late_confirm added there, and no time made up). */
   function completeEventPayload(s) {
-    return withExtraWork(s, {
+    return withDoorCustom(s, withExtraWork(s, {
       pkg: pkgLabel(s), service: s.service, at_door_dump: !!s.atDoorDump,
       pieces: stopTotalPieces(s),
       custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
@@ -828,7 +828,7 @@
       completed_at: s.result.completedAt || null,
       photo_sent: !!s.flow.photoSent
       /* extra-work-hourly-1: the same minutes again (withExtraWork), so a completion that arrives alone still books them. */
-    });
+    }));
   }
 
   function sharedMirror(type, stop, payload, opts) {
@@ -951,7 +951,7 @@
        the obvious order was wrong. `at` is stamped before the write so the
        event and the flag carry the same instant. */
     var at = Date.now();
-    var res = sharedMirror('DELIVERED', s, {
+    var res = sharedMirror('DELIVERED', s, withDoorCustom(s, {
       pieces: stopTotalPieces(s),
       pkg: pkgLabel(s),
       service: s.service,
@@ -968,7 +968,7 @@
       /* Facts known at this moment only. Payment is not one of them. */
       counted_loads: (s.flow.loads || []).length,
       at: new Date(at).toISOString()
-    }, { eventId: milestoneEventId(s, 'DELIVERED') });
+    }), { eventId: milestoneEventId(s, 'DELIVERED') });
 
     if (!mirroredDurably(res)) {
       couldNotSaveProgress('this delivery', function () { maybeRecordDelivered(s); });
@@ -986,7 +986,7 @@
      correction rather than a second payment — the server keys on the stop, and
      `paymentCorrection` below is the only path that revises it. */
   function paymentMilestonePayload(s) {
-    return withPayLater(s, withExtraWork(s, {
+    return withDoorCustom(s, withPayLater(s, withExtraWork(s, {
       method: s.result.payMethod || 'UNPAID',
       verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
         ? null : toCents(parseMoney(s.result.amountCollected)),
@@ -1001,12 +1001,25 @@
       at_door_dump: !!s.atDoorDump,
       /* wood-type-1: and the wood (Mexican or normal) it was counted as. */
       wood_type: stopWood(s) || null
-    }));
+    })));
   }
   /* PAY LATER (pay-later-1, owner 2026-11-07: Alton Hixon's customer was not home and he "couldn't select an option that
      said they didn't pay"). Still the method UNPAID, so nothing anywhere counts it as paid; the payment says WHY, so the
      owners read "not home, will pay later" and the money texts know the driver asks how they would like to pay. Only on
      such a stop, so a payment recorded by an older build compares equal and sends no correction. */
+  /* CHANGED TO CUSTOM AT THE DOOR (move-stop-1, owner 11/22; Pagett, Sunday 11/22: a package switched to Custom at the
+     door was booked at the old order's $490 and raised PAYMENT_MISMATCH, because the server reprices a count only on an
+     order that is CUSTOM in HSF and this order still said MIXED). Every payload that carries the count says so, and the
+     server prices that count the way this phone does. Only on such a stop, so every other payload is unchanged. */
+  function changedToCustomAtDoor(s) {
+    var c = s && s.change;
+    return !!(s && s.pkg === 'CUSTOM' && c && c.status === 'RECORDED' && c.newPkg === 'CUSTOM' &&
+      c.original && c.original.pkg && c.original.pkg !== 'CUSTOM');
+  }
+  function withDoorCustom(s, payload) {
+    if (changedToCustomAtDoor(s)) payload.custom_at_door = true;
+    return payload;
+  }
   function withPayLater(s, payload) {
     if (s && s.result && s.result.payLater && payload.method === 'UNPAID') {
       payload.pay_later = true;
@@ -1125,7 +1138,7 @@
       if (s.flow.deliveredRecordedAt) {
         var did = milestoneEventId(s, 'DELIVERED');
         if (!queued[did]) {
-          var r = sharedMirror('DELIVERED', s, {
+          var r = sharedMirror('DELIVERED', s, withDoorCustom(s, {
             pieces: stopTotalPieces(s), pkg: pkgLabel(s), service: s.service,
             at_door_dump: !!s.atDoorDump,
             custom_pieces: s.pkg === 'CUSTOM' ? stopTotalPieces(s) : null,
@@ -1135,7 +1148,7 @@
             count_basis: s.pkg === 'CUSTOM' ? (s.flow.finalBy || null) : null,
             counted_loads: (s.flow.loads || []).length,
             at: new Date(s.flow.deliveredRecordedAt).toISOString()
-          }, { eventId: did });
+          }), { eventId: did });
           if (mirroredDurably(r)) repaired++;
         }
       }
@@ -1629,7 +1642,12 @@
     return sumLoads(s.flow.loads[sec], s.flow.adj[sec] || 0);
   }
 
+  /* A CUSTOM STOP IS ONE STACK, ONE COUNTER (move-stop-1; Pagett, Sunday 11/22). The Custom counter is section 0 only
+     (rd-count-done), so a package switched to Custom at the door priced pieces still sitting in its old sections that
+     no screen showed: $476.53 for 221 when he could see 166 ($357.94). applyOrderChange folds them into section 0 at
+     the switch; here a CUSTOM stop reads section 0 alone, so the price is always the number on the screen. */
   function stopTotalPieces(s) {
+    if (s && s.pkg === 'CUSTOM') return stopSectionTotal(s, 0);
     var t = 0;
     for (var i = 0; i < sectionCount(s); i++) t += stopSectionTotal(s, i);
     return t;
@@ -9629,8 +9647,21 @@
 
     /* UPGRADE / DOWNSIZE / SWITCH TO CUSTOM */
     var fromLabel = describeOrder(c.original.pkg, c.original.customDesc, c.original.amountDue, c.original.service);
+    /* ONE STACK, ONE COUNTER, AT THE REAL TOTAL (move-stop-1; Pagett, Sunday 11/22: 111 + 55 counted as a Senior's
+       sections, switched to Custom, the counter showed 166 while the price counted 221). Every section's pieces go into
+       section 0 before the package changes (stopTotalPieces still reads every old section here), the other sections,
+       their unsaved counts and wheelbarrow loads are cleared, and the stop becomes one Custom line, so it is one
+       section and the counter opens at what is really stacked. */
+    var foldedPieces = c.newPkg === 'CUSTOM' && s.pkg !== 'CUSTOM' ? stopTotalPieces(s) : null;
     s.pkg = c.newPkg;
     s.service = c.newService || s.service;
+    if (foldedPieces !== null) {
+      s.flow.loads = foldedPieces > 0 ? { 0: [foldedPieces] } : {};
+      s.flow.adj = {};
+      s.flow.countDraft = {};
+      s.flow.rdLoads = {};
+      s.items = [{ package: 'CUSTOM', quantity: 1, customPieces: foldedPieces > 0 ? foldedPieces : null, seq: 1, done: 0 }];
+    }
     if (c.newPkg === 'CUSTOM') {
       s.customDesc = 'Custom order (changed at delivery)';
       s.amountDue = '';                                  // smooth formula prices the final count
@@ -9653,6 +9684,15 @@
     s.bvDismissed = false;
     s.result.issue = appendIssue(s.result.issue,
       'Order changed from ' + fromLabel + ' to ' + describeOrder(s.pkg, s.customDesc, s.amountDue, s.service));
+    /* HSF HEARS THE SWITCH (move-stop-1; Pagett 11/22: it never did, so it booked the old order's price). */
+    if (changedToCustomAtDoor(s)) {
+      sharedMirror('ORDER_CHANGE', s, {
+        type: c.type || 'CUSTOM', from: c.original.pkg || '', to: 'CUSTOM',
+        custom_at_door: true, pieces_so_far: stopTotalPieces(s),
+        affects_money: true, affects_logistics: false,
+        message: 'Changed to Custom at the door (was ' + fromLabel + '): priced by the final count'
+      });
+    }
   }
 
   /* Cancellation is its own flow (v4): no fee, no prior permission needed to
@@ -10152,8 +10192,10 @@
      pricing.js agreedCountedCents over the agreed price HSF sent (s.agreedPrice, read live): the agreed price for up
      to the pieces it was agreed for, plus what any EXTRA pieces add on the standard curve. The server's payment check
      and its repricing make the same call (functions/_lib/agreed-price.mjs), so the phone and HSF agree with no signal. */
+  /* A package switched to Custom at the door is priced by the count: a total typed for the package is not an agreement
+     for a custom count (the server does the same, agreed-price.mjs countRow). */
   function stopAgreedAtCount(s) {
-    var a = s && s.sharedStopId ? s.agreedPrice : null;
+    var a = s && s.sharedStopId && !changedToCustomAtDoor(s) ? s.agreedPrice : null;
     if (!a || a.cents === null || a.cents === undefined) return null;
     return Pricing.agreedCountedCents(a.cents, a.pieces, stopTotalPieces(s), function (n) {
       return serviceCents(s, customTotalCentsNow(n, stdPk(s)));

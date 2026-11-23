@@ -35,6 +35,21 @@ export function agreedPiecesOf(order) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+/* A COUNT PRICED AS CUSTOM (move-stop-1; Pagett, Sunday 11/22). An order that is CUSTOM in HSF, or a package the driver
+   switched to Custom at the door: the phone says so on every payload that carries the count (custom_at_door) and
+   prices that count by the curve, and HSF must price it the same way, or the books keep the old package price and the
+   payment check opens a PAYMENT_MISMATCH the driver did not cause. */
+export function countedAsCustom(row, p) {
+  if (String((row && row.package) || '').toUpperCase() === 'CUSTOM') return true;
+  return !!(p && p.custom_at_door === true);
+}
+/* A total typed for the PACKAGE is not an agreement for a custom count (the phone ignores it the same way,
+   app.js stopAgreedAtCount); events.js prices the payment check and the repricing with this row, so a door switch is priced by the count alone. */
+export function countRow(row, p) {
+  if (String((row && row.package) || '').toUpperCase() === 'CUSTOM' || !(p && p.custom_at_door === true)) return row;
+  return { ...row, amount_override_cents: null };
+}
+
 /* The product a final count at the door is worth: the agreed rule over priceCountedCustom (the service and wood said at
    the door, as before). `row` carries amount_override_cents + the AGREED_ORDER_COLUMNS; `payload` is the event's. */
 export function countedProductAtDoor(std, row, payload) {

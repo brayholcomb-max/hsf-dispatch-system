@@ -20,7 +20,7 @@ import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb,
 import { driverGuard, DRIVER_ACTOR } from '../../_lib/auth.mjs';
 import { newId, nowIso, auditStatement } from '../../_lib/db.mjs';
 import { getStandardsByRev, priceStop, normalizeWoodType } from '../../_lib/standards.mjs';
-import { AGREED_ORDER_COLUMNS, countedProductAtDoor, agreedPriceStatements } from '../../_lib/agreed-price.mjs';
+import { AGREED_ORDER_COLUMNS, countedProductAtDoor, agreedPriceStatements, countedAsCustom, countRow } from '../../_lib/agreed-price.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { deviationStatements } from '../../_lib/custom-count-review.mjs';
 import { deliveryRevenueStatement, existingDeliveryRevenueId }
@@ -439,9 +439,11 @@ export const onRequestPost = handler(async (context) => {
           /* ...WITH THE SERVICE RECORDED AT THE DOOR (LD-6): see priceCountedCustom. */
           /* ...AND AN AGREED PRICE WINS (price-photo-1, Lambeth 11/7): the count is judged by pricing.js
              agreedCountedCents, the phone's own call, so collecting the agreed $202 for 140 pieces is right. */
-          const countedNow = String(stopRow.package || '').toUpperCase() === 'CUSTOM' &&
+          /* ...AND A PACKAGE SWITCHED TO CUSTOM AT THE DOOR IS ONE TOO (move-stop-1; Pagett 11/22: the order still said
+             MIXED, so $357.94 collected for 166 was judged against the old $490). See countedAsCustom. */
+          const countedNow = countedAsCustom(stopRow, p) &&
             p.custom_pieces !== undefined && p.custom_pieces !== null && p.custom_pieces !== ''
-              ? countedProductAtDoor(std, stopRow, p).product_cents
+              ? countedProductAtDoor(std, countRow(stopRow, p), p).product_cents
               : null;
 
           const due = countedNow !== null
@@ -493,14 +495,14 @@ export const onRequestPost = handler(async (context) => {
                 o.extra_work_cents, ${AGREED_ORDER_COLUMNS}
            FROM route_stops s JOIN orders o ON o.id = s.order_id WHERE s.id = ?`
       ).bind(stopId).first();
-      if (stopRow && String(stopRow.package).toUpperCase() === 'CUSTOM') {
+      if (stopRow && countedAsCustom(stopRow, p)) {
         const std = await getStandardsByRev(db, stopRow.standards_rev);
         /* ...AND WITH THE WOOD HE SAID AT THE DOOR (wood-type-1, 2026-10-24): Mexican or normal, the
            same wood the phone priced the count with; else the wood approval stamped on the stop. */
         /* ...AND THE AGREED PRICE WINS (price-photo-1, owner 11/9; Lambeth 11/7 paid $253.72 for a $202 agreement).
            `priced` stays the count's own price (orders.amount_due_cents, the wood); the CUSTOMER AMOUNT below is the
            agreed rule's product (agreed-price.mjs), and the open item says both figures when they differ. */
-        const atDoor = countedProductAtDoor(std, stopRow, p);
+        const atDoor = countedProductAtDoor(std, countRow(stopRow, p), p);
         const priced = atDoor.priced;
         fx.push(db.prepare(`UPDATE orders SET amount_due_cents = ?, updated_at = ? WHERE id = ?`)
           .bind(priced.amount_due_cents, received, stopRow.order_id));
