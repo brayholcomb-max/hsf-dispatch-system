@@ -229,7 +229,10 @@ try {
   const shown = ((t10.data && t10.data.needs_you) || []).find((n) => n.obligation_type === 'DAY_STAFFING' && n.entity_id === DAY);
   ok('    and TODAY says it is updating rather than presenting it as current',
      !shown || (shown.staffing_updating === true && /STAFFING UPDATING/.test(shown.detail)), shown);
-  ok('    the next run succeeds and clears the failure', await settle(() => !(answer() || {}).failed_at), answer());
+  /* A FAILED DAY GOES AFTER EVERY OTHER STALE DAY (staffing-refresh.mjs "NO DAY IS STARVED"), two days a run, one run per
+     20 s. In the gate's crowded database (move-stop-1 round 1, 11/22: three shards, TODAY up to 11 s) the other fixture
+     days took the default 100 s, so the retry is given four minutes; the rule itself is unchanged. */
+  ok('    the next run succeeds and clears the failure', await settle(() => !(answer() || {}).failed_at, 240000), answer());
 } finally {
   /* The day is real and near: leave nothing that another suite or the seeded Saturday would read. */
   for (const id of orderIds) {
