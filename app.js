@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.47.0';
+  var APP_BUILD = 'Driver build 4.49.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -6358,6 +6358,17 @@
         /* THE NEXT ROUTE IS STILL ON THIS PHONE (driver-walkthrough-fixes-1: after FINISH DAY, Home forgot
            Saturday). Home leads with preparing for it, as it does from the moment a route is sent (owner 10/21). */
         var nextDay = (routeShape().laterDates || []).filter(function (x) { return x && x > (heldRouteDate() || ''); })[0];
+        /* SENT AFTER THE CLOSE (checkpoint-fix-1, 2026-11-23): laterDates is copied onto the held route only on an "up
+           to date" answer about it, and once this day is closed HSF answers with the next route instead, so a day the
+           office approves after the close never reached that list (Home said "Your day is closed." and nothing more).
+           The route HSF offered on its last check counts too when it is a later day than the one held. */
+        var offered = '';
+        try {
+          var rt = routeTruthNow();
+          offered = (rt && rt.server === 'ROUTE' && rt.serverRouteId && rt.serverRouteId !== rt.routeId &&
+            ISO_DAY.test(String(rt.serverRouteDate || '')) && String(rt.serverRouteDate) > (heldRouteDate() || '')) ? String(rt.serverRouteDate) : '';
+        } catch (e) { offered = ''; }
+        if (offered && (!nextDay || offered < nextDay)) nextDay = offered;
         if (nextDay) {
           var nw = routeDayWord(nextDay);
           v.kicker = 'Next: ' + (nw === 'tomorrow' ? 'tomorrow, ' + routeDayName(nextDay) : routeDayName(nextDay));
