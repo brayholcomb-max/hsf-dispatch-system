@@ -408,7 +408,8 @@ export const onRequestPost = handler(async (context) => {
           .bind(row.route_stop_id).first().catch(() => null);
       }
       const payMethod = String((pay && pay.method) || '').toUpperCase();
-      const toCount = !!(pay && ['CASH', 'CHECK'].includes(payMethod) && pay.custody_state !== 'RECEIVED');
+      /* split-pay-1: the cash part of a delivery paid two ways is counted in the same way (countInThePayment). */
+      const toCount = !!(pay && ['CASH', 'CHECK', 'SPLIT'].includes(payMethod) && pay.custody_state !== 'RECEIVED');
       const given = centsFrom(k.amount);
       if (k.amount !== undefined && k.amount !== null && k.amount !== '' && (given === null || given <= 0)) {
         return badRequest('How much cash? Type it like 295 or 200.50.');

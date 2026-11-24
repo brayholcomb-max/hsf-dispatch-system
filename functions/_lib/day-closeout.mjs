@@ -252,7 +252,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     for (const r of sp.results || []) { if (!splitByOrder.has(r.order_id)) splitByOrder.set(r.order_id, []); splitByOrder.get(r.order_id).push({ method: r.method, cents: Number(r.cents) || 0 }); }
   }
   const PKG = { FRESHMAN: 'Freshman', SOPHOMORE: 'Sophomore', JUNIOR: 'Junior', SENIOR: 'Senior', CUSTOM: 'Custom' };
-  const methodWords = (m) => ({ CASH: 'cash', CHECK: 'check', VENMO: 'Venmo', ZELLE: 'Zelle', UNPAID: 'unpaid', WRITTEN_OFF: 'written off', UNRECORDED: 'not recorded' })[String(m || '').toUpperCase()] || String(m || '').toLowerCase();
+  const methodWords = (m) => ({ CASH: 'cash', CHECK: 'check', VENMO: 'Venmo', ZELLE: 'Zelle', SPLIT: 'two ways', UNPAID: 'unpaid', WRITTEN_OFF: 'written off', UNRECORDED: 'not recorded' })[String(m || '').toUpperCase()] || String(m || '').toLowerCase();
   const electronic = (m) => m === 'VENMO' || m === 'ZELLE';
   const firstNameOfDriver = (id, fallback) => firstOf(names.get(id) || fallback);
   const customers = allStops.map((s) => {
@@ -272,7 +272,11 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     const settledHere = ['VERIFIED', 'RECONCILED'].includes(String(s.reconciliation_status || '').toUpperCase());
     let how = [];
     const split = splitByOrder.get(s.order_id) || [];
-    if (split.length >= 2) how = split.map((x) => ({ method: x.method, words: methodWords(x.method), cents: x.cents }));
+    /* split-pay-1: a delivery the driver recorded as paid two ways says each way, with HSF's part of each. */
+    const paidTwoWays = method === 'SPLIT' && Array.isArray(s.parts) && s.parts.length > 0;
+    if (paidTwoWays) how = s.parts.map((x) => ({ method: x.method, words: methodWords(x.method), cents: x.amount_cents,
+      tip_cents: x.tip_cents, checked: !!x.settled }));
+    else if (split.length >= 2) how = split.map((x) => ({ method: x.method, words: methodWords(x.method), cents: x.cents }));
     else if (s.collected_cents > 0 || (s.reported_cents !== null && s.reported_cents !== undefined)) how = [{ method, words: methodWords(method), cents: s.collected_cents }];
     else if (method && method !== 'UNRECORDED') how = [{ method, words: methodWords(method), cents: 0 }];
     let state = 'PAID';
@@ -284,21 +288,35 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
         : 'collected on the last trip', cents: 0 }];
     }
     else if (s.written_off) state = 'WRITTEN_OFF';
+    else if (paidTwoWays) {
+      state = s.parts.some((x) => electronic(x.method) && !x.settled) ? 'NOT_CHECKED'
+        : (s.collected_cents < s.expected_cents ? (s.collected_cents > 0 ? 'PART_PAID' : 'NOT_PAID') : 'PAID');
+    }
     else if (electronic(method) && !settledHere) state = 'NOT_CHECKED';
     else if (!method || method === 'UNPAID' || method === 'UNRECORDED') state = 'NOT_PAID';
     else if (s.collected_cents < s.expected_cents) state = s.collected_cents > 0 ? 'PART_PAID' : 'NOT_PAID';
-    const holder = physical && s.collected_cents > 0
+    const holder = paidTwoWays
+      ? (Number(s.physical_cents || 0) > 0 ? (s.physical_received ? 'Lyle' : firstNameOfDriver(s.driver_id, s.driver_name)) : null)
+      : physical && s.collected_cents > 0
       ? (String(s.custody_state || '') === 'RECEIVED' ? 'Lyle' : firstNameOfDriver(s.driver_id, s.driver_name)) : null;
+    /* A split counts its cash part (as cash always is, with the driver or not) and the electronic parts somebody saw. */
+    const splitReceived = paidTwoWays
+      ? s.parts.reduce((n, x) => n + (x.method === 'CASH' || x.method === 'CHECK' ? Number(x.amount_cents || 0)
+          : (x.settled ? Number(x.verified_amount_cents ?? x.amount_cents ?? 0) : 0)), 0) : null;
     return {
       route_stop_id: s.route_stop_id, order_id: s.order_id, name: s.customer_name || 'A customer', order: orderWords,
       driver_first: firstNameOfDriver(s.driver_id, s.driver_name), driver_id: s.driver_id,
-      due_cents: s.expected_cents, received_cents: state === 'NOT_CHECKED' ? 0 : Math.min(s.collected_cents, s.expected_cents),
+      due_cents: s.expected_cents,
+      received_cents: paidTwoWays ? Math.min(splitReceived, s.expected_cents)
+        : state === 'NOT_CHECKED' ? 0 : Math.min(s.collected_cents, s.expected_cents),
+      split: paidTwoWays || undefined,
+      not_checked_cents: paidTwoWays ? s.parts.filter((x) => electronic(x.method) && !x.settled).reduce((n, x) => n + Number(x.amount_cents || 0), 0) : undefined,
       reported_cents: s.reported_cents, how, state, method, tip_cents: s.tip_cents, cash_holder: holder,
       done_at: doneAt.get(s.route_stop_id) || null, _seq: s.stop_sequence, _route: s.route_id
     };
   }).sort((a, b) => String(a.done_at || '~').localeCompare(String(b.done_at || '~')) || String(a._route).localeCompare(String(b._route)) || a._seq - b._seq)
     .map(({ _seq, _route, ...c }) => c);
-  const revenue = customers.filter((c) => c.state !== 'NOT_CHECKED' && c.state !== 'WRITTEN_OFF').reduce((n, c) => n + Math.min(c.received_cents, c.due_cents), 0);
+  const revenue = customers.filter((c) => (c.state !== 'NOT_CHECKED' || c.split) && c.state !== 'WRITTEN_OFF').reduce((n, c) => n + Math.min(c.received_cents, c.due_cents), 0);
   const notChecked = customers.filter((c) => c.state === 'NOT_CHECKED');
 
   /* ---- cash, per driver ---- */
@@ -563,7 +581,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
       text: c.first_name + ' handed over ' + dollars(c.handed_cents) + ' and the day says ' + dollars(c.expected_back_cents) + (c.short_cents ? ': ' + dollars(c.short_cents) + ' short.' : ': ' + dollars(c.over_cents) + ' over.') });
   }
   if (notChecked.length) checks.push({ kind: 'PAYMENT_NOT_VERIFIED', blocking: true, step: 'customers',
-    text: notChecked.length + (notChecked.length === 1 ? ' Venmo or Zelle payment' : ' Venmo or Zelle payments') + ' not checked in the account yet (' + dollars(notChecked.reduce((n, c) => n + c.reported_cents, 0)) + ').' });
+    text: notChecked.length + (notChecked.length === 1 ? ' Venmo or Zelle payment' : ' Venmo or Zelle payments') + ' not checked in the account yet (' + dollars(notChecked.reduce((n, c) => n + (c.not_checked_cents ?? c.reported_cents), 0)) + ').' });
   const noAmount = Number((closeout.amount_unreported || {}).deliveries || 0);
   if (noAmount) checks.push({ kind: 'AMOUNT_NOT_RECORDED', blocking: true, step: 'customers', text: noAmount + (noAmount === 1 ? ' delivery has' : ' deliveries have') + ' no payment amount recorded.' });
   const cashNoAmount = cashDrivers.reduce((n, c) => n + c.unknown_deliveries, 0);
@@ -604,7 +622,7 @@ export async function dayCloseout(db, date, { sender = 'BRAY', now = Date.now(),
     closed_expense_line: closedRow ? closedRow.expense_line : null,
     deliveries: customers.length,
     customers: { rows: customers, revenue_cents: revenue, tips_cents: customers.reduce((n, c) => n + c.tip_cents, 0), cash_with_lyle_cents: cashWithLyle,
-      not_checked_cents: notChecked.reduce((n, c) => n + c.reported_cents, 0), owing: owing.map((c) => ({ name: c.name, cents: c.cents })) },
+      not_checked_cents: notChecked.reduce((n, c) => n + (c.not_checked_cents ?? c.reported_cents), 0), owing: owing.map((c) => ({ name: c.name, cents: c.cents })) },
     cash: { drivers: cashDrivers, with_lyle_cents: cashWithLyle, all_confirmed: cashDrivers.every((c) => c.state === 'CONFIRMED' || c.state === 'NONE') },
     drivers: driverLines,
     reviews: { for_day: dayReviews, open, paste_hint: 'Paste Google’s review list here.' },

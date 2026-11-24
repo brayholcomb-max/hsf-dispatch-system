@@ -142,6 +142,8 @@ const ENTITIES = {
   driver_outs: 'SELECT * FROM driver_outs ORDER BY created_at',
   /* move-stop-1 (0129): each stop the office moved off one driver's sent route. */
   stop_moves: 'SELECT * FROM stop_moves ORDER BY created_at',
+  /* split-pay-1 (0130): one row per way a delivery was paid, when it was paid two ways. */
+  payment_parts: 'SELECT * FROM payment_parts ORDER BY created_at',
   recovery_texts: 'SELECT * FROM recovery_texts ORDER BY created_at',
   truck_capacity_statements: 'SELECT * FROM truck_capacity_statements ORDER BY created_at',
   standards_revisions: 'SELECT * FROM standards_revisions ORDER BY rev',

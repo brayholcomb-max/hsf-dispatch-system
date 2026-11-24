@@ -447,7 +447,7 @@ async function main() {
   console.log('\n==== 6. the release ====');
   const files = readdirSync(join(ROOT, 'migrations')).filter((f) => f.endsWith('.sql')).sort();
   const sql = readFileSync(join(ROOT, 'migrations/0129_stop_moves.sql'), 'utf8').replace(/--.*$/gm, '');
-  ok('0129 is additive (CREATE only) and the newest migration', !/\b(DROP|UPDATE|DELETE|ALTER)\b/i.test(sql) && files[files.length - 1] === '0129_stop_moves.sql', files.slice(-3));
+  ok('0129 is additive (CREATE only); split-pay-1\'s 0130 follows it', !/\b(DROP|UPDATE|DELETE|ALTER)\b/i.test(sql) && files.indexOf('0129_stop_moves.sql') === files.length - 2 && files[files.length - 1] === '0130_payment_parts.sql', files.slice(-3));
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   ok('  stop_moves is in the export', exp.includes('stop_moves: '), null);
   ok('  the Operator check step shows the ETA notice inside the text box (data-mv-notice)', /data-mv-notice=/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')), null);
@@ -461,7 +461,7 @@ async function main() {
   const mvCss = css.slice(css.indexOf('/* move-stop-1'), css.indexOf('.avl-barn'));
   ok('  its CSS is rem only (a px size re-breaks large text)', mvCss.length > 50 && !/\d+px/.test(mvCss), mvCss);
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
-  ok('Driver 4.47.0: the office-added banner, the moved-away notice, and FINISH DAY\'s "The office moved these / I\'m not doing them"',
-    /APP_BUILD = 'Driver build 4\.47\.0'/.test(app) && /NEW STOP added by the office/.test(app) && /'moved-away-ok'/.test(app) &&
+  ok('Driver 4.50.0: the office-added banner, the moved-away notice, and FINISH DAY\'s "The office moved these / I\'m not doing them"',
+    /APP_BUILD = 'Driver build 4\.50\.0'/.test(app) && /NEW STOP added by the office/.test(app) && /'moved-away-ok'/.test(app) &&
     /'finish-leave-open'/.test(app) && /'close-ans-leave'/.test(app), null);
 }

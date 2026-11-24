@@ -323,6 +323,59 @@
     return out;
   }
 
+  /* SPLIT PAYMENT (split-pay-1, Ansel Dalvane 11/24: "A customer split his payment with cash and Venmo. Make it on the
+     app to where I can enter that in."). ONE implementation, run by the phone (offline) and the server alike.
+
+     `lines` are what the customer handed over each way, tip included ([{ method, cents }], CASH | CHECK | VENMO | ZELLE).
+     The tip is said once. It comes out of the CASH first (a cash tip is in the driver's hand, owner rule 10/11), then a
+     check, then Venmo, then Zelle: a tip that went to an HSF account is money HSF holds for him (tip-truth.mjs).
+     What is left of each line is HSF's part of the price (`amount_cents`), and those parts are what the books count.
+
+     With `dueCents` the lines must add up to what is owed plus the tip, and `difference_cents` says by how much they
+     do not (positive = more than owed + tip). Same method twice is one line. Integer cents only. */
+  var SPLIT_METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
+  var SPLIT_TIP_ORDER = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
+  function splitPayment(lines, tipCents, dueCents) {
+    var problem = null, byMethod = {}, order = [];
+    (Array.isArray(lines) ? lines : []).forEach(function (l) {
+      var m = String((l && l.method) || '').toUpperCase().trim();
+      var raw = l ? (l.cents !== undefined ? l.cents : l.gross_cents) : null;
+      if (raw === null || raw === undefined || raw === '') return;
+      var c = Math.round(Number(raw));
+      if (SPLIT_METHODS.indexOf(m) === -1) { problem = problem || 'BAD_METHOD'; return; }
+      if (!isFinite(c) || c < 0) { problem = problem || 'BAD_AMOUNT'; return; }
+      if (!Object.prototype.hasOwnProperty.call(byMethod, m)) { byMethod[m] = 0; order.push(m); }
+      byMethod[m] += c;
+    });
+    var tip = Math.round(Number(tipCents) || 0);
+    if (!isFinite(tip) || tip < 0) { tip = 0; problem = problem || 'BAD_AMOUNT'; }
+    var parts = order.filter(function (m) { return byMethod[m] > 0; }).map(function (m) {
+      return { method: m, gross_cents: byMethod[m], tip_cents: 0, amount_cents: byMethod[m] };
+    });
+    if (!problem && parts.length < 2) problem = 'NEEDS_TWO';
+    var left = tip;
+    SPLIT_TIP_ORDER.forEach(function (m) {
+      parts.forEach(function (p) {
+        if (p.method !== m || left <= 0) return;
+        var t = Math.min(left, p.gross_cents);
+        p.tip_cents = t; p.amount_cents = p.gross_cents - t; left -= t;
+      });
+    });
+    if (!problem && left > 0) problem = 'TIP_TOO_BIG';
+    var total = 0, amount = 0, kept = 0;
+    parts.forEach(function (p) { total += p.gross_cents; amount += p.amount_cents; if (p.method === 'CASH') kept += p.tip_cents; });
+    var due = dueCents === null || dueCents === undefined || dueCents === '' ? null : Math.round(Number(dueCents));
+    var expected = due === null || !isFinite(due) ? null : due + tip;
+    var diff = expected === null ? null : total - expected;
+    if (!problem && diff !== null && diff !== 0) problem = 'DOES_NOT_ADD_UP';
+    return {
+      ok: !problem, problem: problem, parts: parts,
+      total_cents: total, amount_cents: amount, tip_cents: tip,
+      tip_kept_cents: kept, tip_hsf_holds_cents: tip - left - kept,
+      expected_cents: expected, difference_cents: diff
+    };
+  }
+
   var api = {
     agreedCountedCents: agreedCountedCents,
     WOOD_TYPES: WOOD_TYPES,
@@ -355,7 +408,9 @@
     seniorLoadCount: seniorLoadCount,
     EXTRA_WORK_DEFAULT_RATE_CENTS: EXTRA_WORK_DEFAULT_RATE_CENTS,
     extraWorkCents: extraWorkCents,
-    minutesWords: minutesWords
+    minutesWords: minutesWords,
+    SPLIT_METHODS: SPLIT_METHODS,
+    splitPayment: splitPayment
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

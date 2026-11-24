@@ -20,6 +20,7 @@ import { moneyByDriver } from './money-by-driver.mjs';
 import { recordPaymentTruth } from './money-truth.mjs';
 import { newId, nowIso, audit } from './db.mjs';
 import { addDays, businessToday } from './business-date.mjs';
+import { countInSplitCash } from './split-pay.mjs';
 
 const PHYSICAL = new Set(['CASH', 'CHECK']);
 
@@ -33,6 +34,15 @@ export async function countInThePayment(db, { stopId, orderId, paidCents, counte
   const pay = await db.prepare(
     `SELECT method, custody_state FROM payment_status WHERE route_stop_id = ?`).bind(stopId).first().catch(() => null);
   const m = String(method || (pay && pay.method) || '').toUpperCase();
+  /* split-pay-1: a delivery paid two ways counts in only its cash (or check) part; its Venmo or Zelle part is checked
+     on its own. */
+  if (pay && String(pay.method || '').toUpperCase() === 'SPLIT') {
+    if (!counted || !(Number(paidCents) > 0)) return { verified: false, reason: 'AMOUNT_NEEDED' };
+    const r = await countInSplitCash(db, { stopId, countedCents: Math.round(Number(paidCents)), who });
+    if (!r.ok) return { verified: false, reason: r.code };
+    return { verified: true, already: !!r.already, split: true, all_in: !!r.all_in,
+      status: (r.ledger && r.ledger.status) || null, received_cents: (r.ledger && r.ledger.received_cents) ?? null };
+  }
   if (!pay || !['CASH', 'CHECK'].includes(m)) return { verified: false, reason: 'NOT_CASH' };
   if (pay.custody_state === 'RECEIVED') return { verified: true, already: true };
   if (!counted || !(Number(paidCents) > 0)) return { verified: false, reason: 'AMOUNT_NEEDED' };
@@ -54,7 +64,12 @@ export async function countInThePayment(db, { stopId, orderId, paidCents, counte
 
 /* One driver's cash, from his priced stops (moneyByDriver's card). */
 export function cashFacts(card) {
-  const stops = ((card && card.stops) || []).filter((s) => PHYSICAL.has(String(s.method || '').toUpperCase()) && !s.written_off);
+  /* split-pay-1: a delivery paid two ways is in his cash for its cash (or check) part only, and that part is what is
+     counted in. Every other stop reads exactly as before. */
+  const all = ((card && card.stops) || []).map((s) => String(s.method || '').toUpperCase() === 'SPLIT'
+    ? { ...s, collected_cents: Number(s.physical_cents || 0), custody_state: s.physical_received ? 'RECEIVED' : null, split: true }
+    : s);
+  const stops = all.filter((s) => (s.split ? Number(s.collected_cents) > 0 : PHYSICAL.has(String(s.method || '').toUpperCase())) && !s.written_off);
   const collected = stops.reduce((n, s) => n + Number(s.collected_cents || 0), 0);
   const received = stops.filter((s) => String(s.custody_state || '') === 'RECEIVED').reduce((n, s) => n + Number(s.collected_cents || 0), 0);
   return {
@@ -134,7 +149,9 @@ export async function pendingHandovers(db, { today = businessToday(), lookbackDa
        JOIN payment_status p ON p.route_stop_id = s.id
       WHERE r.route_date >= ? AND r.route_date <= ? AND r.status = 'APPROVED' AND COALESCE(r.data_mode, 'PRODUCTION') = 'PRODUCTION'
         AND r.practice_session_id IS NULL
-        AND UPPER(COALESCE(p.method, '')) IN ('CASH', 'CHECK') AND COALESCE(p.custody_state, '') <> 'RECEIVED'
+        AND ((UPPER(COALESCE(p.method, '')) IN ('CASH', 'CHECK') AND COALESCE(p.custody_state, '') <> 'RECEIVED')
+             /* split-pay-1: a split whose cash part is still with him */
+             OR (UPPER(COALESCE(p.method, '')) = 'SPLIT' AND COALESCE(p.custody_state, '') NOT IN ('RECEIVED', 'N/A')))
         AND NOT EXISTS (SELECT 1 FROM driver_cash_handovers h WHERE h.delivery_date = r.route_date AND h.driver_id = r.driver_id AND h.status = 'RECORDED')
         AND NOT EXISTS (SELECT 1 FROM day_closeouts k WHERE k.delivery_date = r.route_date)
       GROUP BY r.route_date, r.driver_id

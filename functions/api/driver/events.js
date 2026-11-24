@@ -28,6 +28,7 @@ import { deliveryRevenueStatement, existingDeliveryRevenueId }
 
 import { repairInBackground, deviationFromPlan, REPAIR_POLICY } from '../../_lib/route-repair-auto.mjs';
 import { driverPaymentCustodyStatements } from '../../_lib/cash-custody.mjs';
+import { isSplit, readSplitPayload, splitPartStatements, partsForStops, receivedFromParts } from '../../_lib/split-pay.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { routeIsBehind, writeInstant, quarantineDriverWrite, etClock } from '../../_lib/driver-day-guard.mjs';
 import { businessDate } from '../../_lib/business-date.mjs';
@@ -331,6 +332,29 @@ export const onRequestPost = handler(async (context) => {
     }
 
     if (type === 'PAYMENT') {
+      /* ONE DELIVERY PAID TWO WAYS (split-pay-1, Ansel Dalvane 11/24, Barbridge: cash and Venmo). The phone sends
+         method SPLIT with its lines and the tip once; pricing.js splitPayment (the phone ran the same call) says HSF's
+         part of each. The stop's payment row then holds HSF's total and the tip as always, the parts go to
+         payment_parts, and only the physical part goes into the driver's cash. A split the rule cannot read is refused
+         by name (retry: false), never booked as something else. */
+      const split = isSplit(p.method) ? readSplitPayload(p) : null;
+      if (split && !split.ok) {
+        results.push({ event_id: eventId, ok: false, code: 'SPLIT_NOT_VALID', retry: false,
+          message: 'That split payment could not be read (' + split.problem + '). Nothing was recorded. ' +
+            'Open the payment again and say each way they paid, or call the office.' });
+        continue;
+      }
+      if (split) {
+        p.verified_amount_cents = split.amount_cents;
+        p.tip_cents = split.tip_cents;
+        fx.push(...splitPartStatements(db, { stopId, orderId: stop.order_id, split, eventId, ts: received, newId }));
+      } else if (((await partsForStops(db, [stopId])).get(stopId) || []).length) {
+        /* Split first, then one way after all: the parts he said before stand down (a part the office checked stays). */
+        fx.push(db.prepare(
+          `UPDATE payment_parts SET status = 'SUPERSEDED', updated_at = ?
+            WHERE route_stop_id = ? AND status = 'LIVE' AND reconciliation_status <> 'RECONCILED'
+              AND COALESCE(custody_state, '') <> 'RECEIVED'`).bind(received, stopId));
+      }
       /* A NEGATIVE COLLECTION IS NOT A COLLECTION.
 
          `money.js` refuses these; this path did not, and it is the one a phone
@@ -379,8 +403,13 @@ export const onRequestPost = handler(async (context) => {
 
       /* HSF CASH THE DRIVER NOW CARRIES (CR1): recorded in the custody ledger the
          moment it is reported, in this same batch — not only at FINISH DAY. */
-      fx.push(...driverPaymentCustodyStatements(db, {
-        stopId, method, cents: (cents === null || isNaN(cents)) ? null : cents, newId, ts: received }));
+      /* split-pay-1: only the cash (or check) part of a split is in his hand; a split with none voids what he said before. */
+      const physSplit = split ? split.parts.filter((x) => x.method === 'CASH' || x.method === 'CHECK') : null;
+      const physCents = physSplit ? physSplit.reduce((n, x) => n + x.amount_cents, 0) : null;
+      fx.push(...driverPaymentCustodyStatements(db, split
+        ? { stopId, method: physCents > 0 ? (physSplit.some((x) => x.method === 'CASH') ? 'CASH' : 'CHECK') : 'SPLIT',
+            cents: physCents > 0 ? physCents : null, newId, ts: received }
+        : { stopId, method, cents: (cents === null || isNaN(cents)) ? null : cents, newId, ts: received }));
 
       /* LOUD: money that may need chasing. Quiet: everything that is fine. */
       /* PAY LATER (pay-later-1, owner 2026-11-07): still UNPAID in payment_status, so still owed and never counted as
@@ -707,10 +736,14 @@ export const onRequestPost = handler(async (context) => {
             (!physical && settled &&
               pay.verified_amount_cents !== null && pay.verified_amount_cents !== undefined)
           );
-          const receivedCents = gotIt
+          let receivedCents = gotIt
             ? (pay.verified_amount_cents !== null && pay.verified_amount_cents !== undefined
                 ? pay.verified_amount_cents : cents)
             : 0;
+          /* split-pay-1: a split has reached HSF part by part (the cash counted in, each Venmo or Zelle seen). */
+          if (pay && isSplit(pay.method)) {
+            receivedCents = receivedFromParts((await partsForStops(db, [stopId])).get(stopId) || []);
+          }
 
           /* THE LEDGER LINE IS PART OF THE DELIVERY, NOT A BEST EFFORT.
 

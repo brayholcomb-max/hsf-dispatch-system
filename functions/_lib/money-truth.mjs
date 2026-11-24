@@ -37,6 +37,7 @@ import { customerAmountFor, customerAmountSql } from './price-truth.mjs';
 import { findContradictions, historicalQuestions } from './reconcile.mjs';
 import { discharge } from './obligations.mjs';
 import { receivedCustodyStatements } from './cash-custody.mjs';
+import { verifySplitPart, countInSplitCash } from './split-pay.mjs';
 
 export const TRACKER_SYSTEM = 'REVENUE_TRACK_V2';
 export const economicKey = (orderId) => 'HSF-ORDER-' + orderId;
@@ -271,6 +272,23 @@ export async function recordPaymentTruth(db, {
       ORDER BY CASE WHEN source_key = ? THEN 0 ELSE 1 END LIMIT 1`
   ).bind(key, orderId, key).first();
   if (!entry) return { ok: false, code: 'NO_CHARGE' };
+
+  /* ONE DELIVERY PAID TWO WAYS (split-pay-1). The statement is about one part: the method says which (Venmo or Zelle
+     seen in the account, or the cash / check counted in), and the figure is that part. The charge line follows the
+     parts; nothing here overwrites the stop's SPLIT with one method. */
+  if (entry.route_stop_id && String(entry.payment_method || '').toUpperCase() === 'SPLIT') {
+    const m = method ? String(method).toUpperCase() : null;
+    const r = m === 'CASH' || m === 'CHECK'
+      ? await countInSplitCash(db, { stopId: entry.route_stop_id, countedCents: paid, who: actor || 'OPERATOR' })
+      : await verifySplitPart(db, { stopId: entry.route_stop_id, method: m, amountCents: paid, who: actor || 'OPERATOR' });
+    if (!r.ok) return { ok: false, code: r.code === 'WHICH_PART' ? 'SPLIT_WHICH_PART' : r.code, entry_id: entry.id };
+    const now = await db.prepare(`SELECT status, received_cents, amount_cents FROM revenue_entries WHERE id = ?`).bind(entry.id).first();
+    return { ok: true, changed: !r.already, split: true, entry_id: entry.id, source_key: entry.source_key || key,
+      status: now && now.status, received_cents: now ? Number(now.received_cents || 0) : null,
+      due_cents: now ? Number(now.amount_cents || 0) : null,
+      outstanding_cents: now ? Math.max(0, Number(now.amount_cents || 0) - Number(now.received_cents || 0)) : null,
+      tip_cents: 0, unexplained_overpayment_cents: 0 };
+  }
 
   const due = Number(entry.amount_cents) || 0;
   const complimentary = entry.charge_kind === 'COMPLIMENTARY' || entry.status === 'NO_PAYMENT_DUE';
