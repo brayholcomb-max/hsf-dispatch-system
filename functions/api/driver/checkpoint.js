@@ -11,12 +11,14 @@
 
      POST { route_id, route_stop_id?, route_version?, checkpoint_type,
             sequence, client_updated_at, completed?, state }  → { stored }
-     GET  ?route_id=…   → the latest checkpoint for this driver (or all routes) */
+     GET  ?route_id=…   → the latest checkpoint for that route; with no route_id, the latest on a route the
+                          phone could still be working (not closed, dated yesterday or later) */
 
 import { handler, ok, badRequest, unauthorized, forbidden, readJson, requireDb } from '../../_lib/http.mjs';
 import { driverGuard } from '../../_lib/auth.mjs';
 import { newId, nowIso } from '../../_lib/db.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
+import { businessToday, yesterdayOf } from '../../_lib/business-date.mjs';
 
 const TYPES = new Set(['STEP', 'COUNT', 'PAYMENT', 'REVIEW', 'COMPLETE', 'CLOSEOUT', 'ROUTE']);
 
@@ -120,8 +122,21 @@ export const onRequestGet = handler(async (context) => {
        JOIN routes r ON r.id = c.route_id
       WHERE c.driver_id = ?`;
   const binds = [who.driverId];
-  if (routeId) { sql += ` AND c.route_id = ?`; binds.push(routeId); }
-  sql += ` ORDER BY c.sequence DESC LIMIT 1`;
+  if (routeId) {
+    sql += ` AND c.route_id = ?`; binds.push(routeId);
+  } else {
+    /* ONLY A ROUTE THE PHONE COULD STILL BE WORKING (checkpoint-fix-1). Unasked, this is the phone's recovery
+       question, "is there saved work I lost?". A route whose day is closed, or dated before yesterday (the floor
+       route/current uses), is never handed out as the current route again, so saved work on it is never the answer:
+       it only made the phone say "Your saved work is from a different route" on every open. */
+    sql += ` AND r.route_date >= ?
+             AND NOT EXISTS (SELECT 1 FROM route_day_close d WHERE d.route_id = c.route_id)`;
+    binds.push(yesterdayOf(businessToday()));
+  }
+  /* THE NEWEST IS WHAT HSF RECEIVED LAST (checkpoint-fix-1, Mon 2026-11-23). `sequence` is a per-phone counter that
+     starts again at 1 when a phone is reset or replaced: Warrick Chalmers's 11/08 route held sequence 2397 and everything
+     his phone sent after was <= 641, so the 11/08 checkpoint won for ever. The sequence only breaks a tie. */
+  sql += ` ORDER BY c.server_received_at DESC, c.sequence DESC LIMIT 1`;
 
   const row = await db.prepare(sql).bind(...binds).first();
   if (!row) return ok({ checkpoint: null });
