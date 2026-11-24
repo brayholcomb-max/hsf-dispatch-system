@@ -14,6 +14,11 @@
  * number is flagged in the settings screen as the first thing real loading
  * observations should replace, and nothing here pretends to more precision.
  *
+ * BARN-SIX-1 (owner, 2026-11-23): the crew also loads several trucks at once,
+ * each driver his own, up to six in the barn. That is PARALLEL below, bounded by
+ * the barn's positions, and the scheduler weighs it against POOLED on every day
+ * it scores (schedule.ts), not only on the displayed plan.
+ *
  * Simplification worth stating plainly: only the morning session is pooled.
  * A driver reloading at 1 PM is assumed to be on his own, because by then the
  * crew is scattered across three counties. `reloadHelpers` makes that editable.
@@ -80,8 +85,9 @@ export function barnOrder(requests: BarnLoadRequest[]): number[] {
  *
  *   POOLED    everyone loads one truck at a time, in order. The Revision 1
  *             default and usually right with a small crew.
- *   PARALLEL  every driver loads his own truck alone. Wins when trucks are
- *             small and hands don't help much.
+ *   PARALLEL  every driver loads his own truck alone, as many at once as the
+ *             barn has positions (barn-six-1: the owner's load_positions, up
+ *             to 6 seen). Wins when several trucks are there together.
  *   SPLIT2    the crew halves into two pooled teams working two queues.
  *
  * Which one is best depends on the whole day, not on the first departure — so
@@ -209,7 +215,21 @@ export function simulateBarnWith(
   return { order, arrival: new Map(arrivals), loadStart, depart, helpers, helping, strategy: "POOLED" };
 }
 
-/** Every driver loads his own truck, alone, starting when he is ready. */
+/**
+ * Every driver loads his own truck, alone, starting when he is ready — in one of
+ * the barn's loading positions.
+ *
+ * BARN-SIX-1 (owner, Sun 2026-11-23 night): "We can load multiple trucks at the
+ * same time... all the guys have been doing that at the same time. We've been
+ * able to fit up to six in there." Until then PARALLEL had no limit at all: ten
+ * trucks at 8:00 all began loading at 8:08. Now there are `reloadPositions`
+ * positions (the owner's barn.load_positions, the same number the reload yard
+ * uses), and a truck whose driver is ready while every position is busy waits for
+ * the first one to free. Among the trucks waiting, the explicit order decides who
+ * goes first. When the barn has a position for every truck this is exactly the
+ * old PARALLEL: every truck starts the minute its driver is ready. The wait is
+ * recorded in `helping` (at the barn, not on his own truck), as POOLED does.
+ */
 function simulateParallel(
   requests: BarnLoadRequest[],
   arrivals: Map<number, number>,
@@ -222,15 +242,31 @@ function simulateParallel(
   const helpers = new Map<number, number>();
   const helping = new Map<number, number>();
 
+  const positions = Math.max(1, Math.floor(Number(a.reloadPositions) || 1));
+  const lanes: number[] = Array.from({ length: positions }, () => -Infinity);
+  const readyAt = new Map<number, number>();
   for (const d of order) {
-    const request = byDriver.get(d)!;
-    const start = (arrivals.get(d) ?? request.earliestArrival) + su(a, request);
-    const hands = Math.max(1, 1 + a.loadingBaseHelpers / Math.max(1, requests.length));
-    const elapsed = loadElapsedMinutes(request.workMinutes, hands, a);
+    const r = byDriver.get(d)!;
+    readyAt.set(d, (arrivals.get(d) ?? r.earliestArrival) + su(a, r));
+  }
+  const hands = Math.max(1, 1 + a.loadingBaseHelpers / Math.max(1, requests.length));
+
+  const left = order.slice();
+  while (left.length) {
+    let lane = 0;
+    for (let i = 1; i < lanes.length; i++) if (lanes[i] < lanes[lane]) lane = i;
+    let soonest = Infinity;
+    for (const d of left) soonest = Math.min(soonest, readyAt.get(d)!);
+    const start = Math.max(lanes[lane], soonest);
+    /* First in the explicit order among the trucks ready by then. */
+    const k = left.findIndex((d) => readyAt.get(d)! <= start + 1e-9);
+    const d = left.splice(k, 1)[0];
+    const elapsed = loadElapsedMinutes(byDriver.get(d)!.workMinutes, hands, a);
     loadStart.set(d, start);
     depart.set(d, start + elapsed);
     helpers.set(d, hands);
-    helping.set(d, 0);
+    helping.set(d, Math.max(0, start - readyAt.get(d)!));
+    lanes[lane] = start + elapsed;
   }
 
   return { order, arrival: new Map(arrivals), loadStart, depart, helpers, helping, strategy: "PARALLEL" };
@@ -312,7 +348,9 @@ export function roundArrival(minute: number, a: Assumptions): number {
  * The barn during the day: a small number of loading positions, shared.
  *
  * The morning is a pooled session — everyone is there, they load trucks in
- * order, and `simulateBarn` already models that. Midday is different and was
+ * order, and `simulateBarn` already models that — or a PARALLEL one, whose loads
+ * are booked into this same yard first (barn-six-1), so a reload that comes back
+ * while the morning trucks are still loading queues behind them. Midday was
  * modelled as nothing at all: each driver's reload was priced on its own, so
  * three trucks rolling in at 1:04 all started loading at 1:04.
  *

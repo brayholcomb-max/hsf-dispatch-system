@@ -13,9 +13,11 @@
  * optimizer, the rolling repair, the barn-start repair, hand-order times and the approval preflight all read the same
  * two numbers. No migration: operator_settings is a key/value table.
  *
- * The MORNING session is still the crew loading together, one truck at a time with every pair of hands (barn.ts);
- * the positions are how many trucks can be loaded at once after that, for reloads and for a truck arriving while
- * another is loading. */
+ * The positions are how many trucks the barn loads at once, ALL day (barn-six-1, owner 2026-11-23 night: "We can load
+ * multiple trucks at the same time... all the guys have been doing that at the same time. We've been able to fit up to
+ * six in there"). The morning is planned both ways (barn.ts, schedule.ts): the crew pooled on one truck at a time, or
+ * every driver loading his own truck in one of these positions (PARALLEL), whichever makes the day cheaper; reloads
+ * queue for the same positions. Allowed 1..8 (MAX_LOAD_POSITIONS); production is set by the owner's POST. */
 
 export const BARN_DEFAULTS = Object.freeze({
   /* Owner-stated 2026-10-24: two trucks can load at once. */
@@ -24,13 +26,19 @@ export const BARN_DEFAULTS = Object.freeze({
   latest_return: '19:00'
 });
 export const BARN_KEY = 'barn';
+/* barn-six-1 (owner 2026-11-23 night): "We've been able to fit up to six in there." The cap was 4, and a stored value
+   past the cap is not an error anywhere a planner reads it: barnFrom() quietly uses the default (2). 8 leaves headroom
+   past the six the owner has seen fit; the live number is still his setting. */
+export const MAX_LOAD_POSITIONS = 8;
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
 /* One verdict per field, so the settings endpoint and any other writer refuse the same things. */
 export function validateBarnSetting(k, v) {
   if (k === 'load_positions') {
     const n = Number(v);
-    if (!Number.isInteger(n) || n < 1 || n > 4) return { ok: false, says: 'load_positions must be a whole number from 1 to 4' };
+    if (!Number.isInteger(n) || n < 1 || n > MAX_LOAD_POSITIONS) {
+      return { ok: false, says: 'load_positions must be a whole number from 1 to ' + MAX_LOAD_POSITIONS };
+    }
     return { ok: true, value: n };
   }
   if (k === 'latest_return') {
