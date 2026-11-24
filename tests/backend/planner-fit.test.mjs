@@ -161,7 +161,7 @@ console.log('\n== 3. the barn is the owner\'s: two positions, and the return lim
   eq('a stored setting becomes the planner\'s numbers', assumptionOverrides(barnFrom({ load_positions: 1, latest_return: '19:30' })),
     { reloadPositions: 1, dayLatestReturnMin: 19 * 60 + 30 });
   eq('a corrupted value falls back to the default', barnFrom({ load_positions: 'x', latest_return: '25:00' }).load_positions, 2);
-  ok('5 positions refused', !validateBarnSetting('load_positions', 5).ok);
+  ok('9 positions refused (1..8 since barn-six-1; 5 was refused before)', !validateBarnSetting('load_positions', 9).ok);
   ok('a return at noon refused (a typo, not a rule)', !validateBarnSetting('latest_return', '12:00').ok);
   ok('19:45 accepted', validateBarnSetting('latest_return', '19:45').ok);
   const { db } = freshDb();

@@ -39,7 +39,9 @@ export const DEFAULT_ASSUMPTIONS: Assumptions = {
 
      1 is the deliberately conservative default. The real number is an
      observation nobody has made yet, so it is editable and it is not invented
-     here. */
+     here. (HSF passes the owner's barn.load_positions: 2 by default, up to 8;
+     the owner saw six fit, 2026-11-23. Since barn-six-1 it also bounds the
+     PARALLEL morning, where each driver loads his own truck.) */
   reloadPositions: 1,
 
   staggerSavingsThresholdMinutes: 25,

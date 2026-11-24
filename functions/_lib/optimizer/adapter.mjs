@@ -72,8 +72,9 @@ export function defaultAssumptions(overrides = {}) {
     loadingMaxHelpers: 4,
     loadingBaseHelpers: 0,
     reloadHelpers: 1,
-    /* How many trucks the barn can load at once after the pooled morning session. It was 1, "deliberately
-       conservative" while nobody had said; the owner said on 2026-10-24: "The barn can handle two at a time to
+    /* How many trucks the barn can load at once, all day: reloads, and since barn-six-1 the morning too (each driver
+       loading his own truck, PARALLEL; owner 2026-11-23: "We've been able to fit up to six in there"; the setting
+       allows 1..8). It was 1, "deliberately conservative" while nobody had said; the owner said on 2026-10-24: "The barn can handle two at a time to
        load up." So the default is 2, and the live number is the owner's setting (barn-settings.mjs,
        operator_settings `barn.load_positions`), passed in by every planner through loadInputs(). A plan that
        assumes an unlimited barn still produces departure times that cannot happen, so it is never unlimited. */

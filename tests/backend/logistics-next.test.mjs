@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { buildOptInput, defaultAssumptions, recommendPlan, clearSolveMemo, searchMeter } from '../../functions/_lib/optimizer/adapter.mjs';
 import { solve, VALUE_SWAP } from '../../functions/_lib/optimizer/vendor/optimizer/solve.ts';
 import { evaluate } from '../../functions/_lib/optimizer/vendor/optimizer/evaluate.ts';
+import { MORNING_PARALLEL } from '../../functions/_lib/optimizer/vendor/optimizer/schedule.ts';
 import { classify, revenueOf, OBJECTIVE } from '../../functions/_lib/priority.mjs';
 import { planWithPins } from '../../functions/_lib/route-pins.mjs';
 import { betterShortDay, pinsOnLeftOut } from '../../functions/_lib/oversubscription.mjs';
@@ -107,8 +108,13 @@ console.log('\n== 2. when somebody must wait, it is the one worth least ==');
   /* Warrick Cleland's truck had no size until 10/31 15:31, so production planned Sunday with four drivers. plan.js's
      sequence: the serve-all attempt spends most of the request's search budget, so the shortfall re-solve runs
      capped and leaves out MORE, and it used to replace the attempt whatever it left out. */
+  /* barn-six-1: these three lines measure the value swap and the better-of-two on the barn they were written for (the
+     search's morning POOLED, one truck at a time). With the morning PARALLEL as well (owner 11/23: up to six trucks
+     load at once) the same day places more on every seed, even before either fix; that is held below them. */
   const seeds = [20260809, 7, 99];
-  const run = (swap, pick) => { VALUE_SWAP.enabled = swap; try { return seeds.map((seed) => placedValue(planRequest({ drop: ['drv-wl'], seed }, { pick }))); } finally { VALUE_SWAP.enabled = true; } };
+  const run = (swap, pick, parallel = false) => { VALUE_SWAP.enabled = swap; MORNING_PARALLEL.enabled = parallel;
+    try { return seeds.map((seed) => placedValue(planRequest({ drop: ['drv-wl'], seed }, { pick }))); }
+    finally { VALUE_SWAP.enabled = true; MORNING_PARALLEL.enabled = true; } };
   const before = run(false, false), swapOnly = run(true, false), now = run(true, true);
   const $ = (xs) => xs.map((c) => '$' + c / 100).join(', ');
   console.log('   four drivers, 17:30 ends, placed per seed: before ' + $(before) + '   value swap ' + $(swapOnly) + '   + better of two ' + $(now));
@@ -116,6 +122,9 @@ console.log('\n== 2. when somebody must wait, it is the one worth least ==');
   ok('  and places more in total', swapOnly.reduce((x, y) => x + y) > before.reduce((x, y) => x + y), { before, swapOnly });
   ok('the better of the two attempts places more again on every seed', now.every((v, i) => v > before[i]), { before, now });
   ok('  the same value on every seed (stable: which customers wait no longer depends on the seed)', new Set(now).size === 1, now);
+  const sixNow = run(true, true, true);
+  console.log('   with the morning PARALLEL too (barn-six-1): ' + $(sixNow));
+  ok('barn-six-1: with the morning PARALLEL as well, never less placed than without, on any seed', sixNow.every((v, i) => v >= now[i]), { now, sixNow });
   const four = planRequest({ drop: ['drv-wl'], seed: 20260809 });
   ok('  and whoever waits, the $0 friend delivery is one of them', four.unassigned.map((u) => u.order_id).includes(FRIEND), four.unassigned);
 

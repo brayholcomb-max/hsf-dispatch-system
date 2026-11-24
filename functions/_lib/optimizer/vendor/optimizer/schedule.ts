@@ -21,6 +21,7 @@
 import type { Assumptions } from "../domain/assumptions.ts";
 import { loadElapsedMinutes, loadWorkMinutes } from "../domain/cost.ts";
 import {
+  barnOrder as heuristicBarnOrder,
   LOADING_STRATEGIES,
   permutations,
   roundArrival,
@@ -144,6 +145,19 @@ const MAX_ARRIVAL_ITERATIONS = 4;
 const MAX_RESCUE_BARN_TRUCKS = 3;
 const RESCUABLE_BY_ORDER = new Set(["DRIVER_END", "HARD_WINDOW", "MAX_HOURS"]);
 
+/* SEVERAL TRUCKS LOAD AT ONCE IN THE MORNING (barn-six-1, owner Sun 2026-11-23 night: "We can load multiple trucks at
+ * the same time... all the guys have been doing that at the same time. We've been able to fit up to six in there, so
+ * you need to remember that when you're doing planning.")
+ *
+ * The search scored every day with the morning POOLED: the whole crew on one truck at a time. On a six-truck morning
+ * that is a sixth truck leaving about three loads after 8:00, when in the barn all six leave after about one. Only the
+ * displayed plan's barn search tried PARALLEL, so the search itself never planned with it, and that search ran only
+ * for 2-5 trucks. Now, whenever the barn has two or more positions and two or more trucks start there, every day the
+ * search scores is also run with each driver loading his own truck (PARALLEL, never more at once than the positions,
+ * barn.ts), arriving when his own route needs him (the staggered told times), and the cheaper feasible morning is kept.
+ * With one position the day is planned exactly as before. `enabled` is the switch the tests compare against. */
+export const MORNING_PARALLEL = { enabled: true };
+
 export function scheduleDay(sol: Solution, input: OptInput, detail = true): DaySchedule {
   const a = input.assumptions;
   const violations: Violation[] = [];
@@ -191,6 +205,18 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
     staggered.feasible && saving >= a.staggerSavingsThresholdMinutes && differences.length > 0;
 
   let chosen = useStaggered ? staggered : common;
+  let chosenStaggered = useStaggered;
+
+  const barnTrucks = active.filter((d) => d.firstLoadAtBarn).map((d) => d.driverIndex);
+  const positions = Math.max(1, Math.floor(Number(a.reloadPositions) || 1));
+  if (MORNING_PARALLEL.enabled && positions >= 2 && barnTrucks.length >= 2) {
+    const parallel = solveArrivals(active, input, "staggered", { strategy: "PARALLEL" });
+    if (parallel.feasible && (!chosen.feasible || totalPaid(parallel.drivers) < totalPaid(chosen.drivers) - 1e-6)) {
+      chosen = parallel;
+      const arrive = parallel.drivers.map((x) => x.arriveBarn);
+      chosenStaggered = arrive.some((t) => Math.abs(t - arrive[0]) >= 1);
+    }
+  }
 
   /* A LOADING ORDER IS NOT A REASON TO REFUSE A DAY (ST1, 2026-09-27).
 
@@ -205,7 +231,6 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
      orders are tried (pooled, the crew's usual way), each with the same arrival iteration, and the
      cheapest feasible morning is kept. Bounded: at most 3 trucks (5 alternative orders); a day that
      no order can save is refused exactly as before. */
-  const barnTrucks = active.filter((d) => d.firstLoadAtBarn).map((d) => d.driverIndex);
   if (!chosen.feasible && barnTrucks.length >= 2 && barnTrucks.length <= MAX_RESCUE_BARN_TRUCKS &&
       chosen.violations.every((v) => RESCUABLE_BY_ORDER.has(v.kind)) &&
       !rescueCannotHelp(chosen, active, input)) {
@@ -223,7 +248,7 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
   // A staggered plan that is feasible and meaningfully better, but not adopted,
   // is still worth telling the operator about.
   const opportunity =
-    !useStaggered && staggered.feasible && saving > 1 && differences.length > 0
+    !chosenStaggered && staggered.feasible && saving > 1 && differences.length > 0
       ? differences
       : null;
 
@@ -262,13 +287,30 @@ export function scheduleDay(sol: Solution, input: OptInput, detail = true): DayS
     }
 
     barnSearch = { evaluated, heuristicPaid, bestPaid };
+  } else if (MORNING_PARALLEL.enabled && detail && chosen.feasible && barnDriverCount > 5 && positions >= 2) {
+    /* barn-six-1: six or more trucks is too many orders to try them all (720+), but every way of working the
+       barn is still worth one look with the heuristic order. Only with two or more positions: SPLIT2 loads two
+       trucks at once, and a one-position barn keeps the day it always had. */
+    const arrivalsUsed = new Map<number, number>();
+    for (const s of chosen.drivers) arrivalsUsed.set(s.driverIndex, s.arriveBarn);
+    const heuristicPaid = totalPaid(chosen.drivers);
+    let bestPaid = heuristicPaid;
+    let evaluated = 0;
+    for (const strategy of LOADING_STRATEGIES) {
+      evaluated++;
+      const candidate = runDay(active, input, arrivalsUsed, { order: chosen.barnOrder, strategy });
+      if (!candidate.feasible) continue;
+      const paid = totalPaid(candidate.drivers);
+      if (paid < bestPaid - 1e-6) { bestPaid = paid; finalChoice = candidate; }
+    }
+    barnSearch = { evaluated, heuristicPaid, bestPaid };
   }
 
   return {
     drivers: finalChoice.drivers,
     violations: [...violations, ...finalChoice.violations],
     feasible: violations.length === 0 && finalChoice.feasible,
-    staggered: useStaggered,
+    staggered: chosenStaggered,
     staggerSavingMinutes: saving,
     staggerOpportunity: opportunity,
     barnOrder: finalChoice.barnOrder,
@@ -307,9 +349,11 @@ const RESCUE_BOUND_SLACK = 1e-3;
 /** Tests turn the bound off to prove it changes no plan. Never written by product code. */
 export const RESCUE_BOUND = { enabled: true };
 /* How many days runDay simulated, by kind: a count (like evaluationCount), so a test can hold the work. */
-const runCounts = { heuristic: 0, explicit: 0 };
-export function scheduleRunCounts(): { heuristic: number; explicit: number } {
-  return { heuristic: runCounts.heuristic, explicit: runCounts.explicit };
+/* barn-six-1: `parallel` is the PARALLEL morning on the heuristic order (MORNING_PARALLEL); `explicit` stays what it was,
+   a day run on a loading order somebody chose (the rescue and the displayed plan's barn search). */
+const runCounts = { heuristic: 0, explicit: 0, parallel: 0 };
+export function scheduleRunCounts(): { heuristic: number; explicit: number; parallel: number } {
+  return { heuristic: runCounts.heuristic, explicit: runCounts.explicit, parallel: runCounts.parallel };
 }
 
 function rescueCannotHelp(chosen: ArrivalSolution, active: ActiveDriver[], input: OptInput): boolean {
@@ -495,7 +539,7 @@ function solveArrivals(
   active: ActiveDriver[],
   input: OptInput,
   policy: "common" | "staggered",
-  barnPlan?: { order: number[]; strategy: LoadingStrategy },
+  barnPlan?: { order?: number[]; strategy: LoadingStrategy },
   memo?: RunMemo,
 ): ArrivalSolution {
   const a = input.assumptions;
@@ -582,11 +626,11 @@ function runDay(
   active: ActiveDriver[],
   input: OptInput,
   arrivals: Map<number, number>,
-  barnPlan?: { order: number[]; strategy: LoadingStrategy },
+  barnPlan?: { order?: number[]; strategy: LoadingStrategy },
 ): ArrivalSolution {
   const a = input.assumptions;
   const violations: Violation[] = [];
-  if (barnPlan) runCounts.explicit++; else runCounts.heuristic++;
+  if (!barnPlan) runCounts.heuristic++; else if (barnPlan.order) runCounts.explicit++; else runCounts.parallel++;
 
   // --- morning barn session ------------------------------------------------
   const barnRequests: BarnLoadRequest[] = active
@@ -608,7 +652,7 @@ function runDay(
     });
 
   const barn: BarnSchedule = barnPlan
-    ? simulateBarnWith(barnRequests, arrivals, a, barnPlan.order, barnPlan.strategy)
+    ? simulateBarnWith(barnRequests, arrivals, a, barnPlan.order ?? heuristicBarnOrder(barnRequests), barnPlan.strategy)
     : simulateBarn(barnRequests, arrivals, a);
 
   // --- each driver's route --------------------------------------------------
@@ -616,6 +660,15 @@ function runDay(
 
   /* ONE barn, shared by everybody, for the whole day. */
   const yard = new ReloadYard(a.reloadPositions ?? 1);
+  /* barn-six-1: a PARALLEL morning holds the same positions a reload needs, so its loads are booked first and a truck
+     back early for a reload queues behind them. (POOLED and SPLIT2 mornings are booked as they always were: not.) */
+  if (barn.strategy === "PARALLEL") {
+    const morning = barn.order.slice().sort((x, y) => (barn.loadStart.get(x)! - barn.loadStart.get(y)!) || (x - y));
+    for (const d of morning) {
+      const start = barn.loadStart.get(d)!;
+      yard.reserve(start, barn.depart.get(d)! - start);
+    }
+  }
 
   for (const entry of active) {
     const schedule = runDriver(entry, input, arrivals, barn, violations, yard);
