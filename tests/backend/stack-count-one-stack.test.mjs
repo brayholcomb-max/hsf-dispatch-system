@@ -41,7 +41,7 @@ const grab = (name) => {
 };
 
 /* The real functions on the count path; the page chrome and the network are stubbed. */
-const REAL = ['esc', 'stopLines', 'isFillStop', 'lineLabel', 'itemsLabel', 'pkgLabel', 'pkgTargetCount', 'stopTargetCount',
+const REAL = ['esc', 'stopLines', 'isFillStop', 'lineLabel', 'itemsLabel', 'pkgLabel', 'pkgTargetCount', 'seniorPiecesOf', 'stopTargetCount',
   'sectionTargets', 'sectionCount', 'sectionTargetsWords', 'sumLoads', 'stopSectionTotal', 'stopTotalPieces',
   'rdTargetFor', 'rdCountValue', 'oneCounterHtml', 'rdCounterHtml', 'rdCountTotal', 'rdCountPage', 'rdMain', 'rdPage',
   'materiallyOff', 'rdFinishCount', 'woodPiecesWords'];

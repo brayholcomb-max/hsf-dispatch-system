@@ -303,7 +303,7 @@ console.log('\n== NOW asks every 20 s; the Operator draws it ==');
   ok('the row shows the live numbers and the verdict', /nowLiveHtml\(d\) \+ nowVerdictHtml\(d\.next\)/.test(op));
   ok('the driver page shows the told window', /window ' \+ esc\(d\.next\.window_says\)/.test(op));
   ok('his day shows the time at each stop', /nowStopTimesHtml\(d\) \+/.test(op) && /Time at each stop/.test(op));
-  ok('Operator 5.0H.184.0 (live-track-1 was 5.0H.178.0)', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(op));
+  ok('Operator 5.0H.186.0 (live-track-1 was 5.0H.178.0)', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op));
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
   const block = (css.match(/\.trk-live \{[^}]*\}/) || [''])[0];
   ok('Operator CSS for the line is rem, never px (large text)', block && !/\dpx/.test(block), block);
@@ -323,9 +323,9 @@ console.log('\n== the driver is told, every screen, while it shares ==');
      /noLiveLine: !!body\.noLiveLine,/.test(app) && (app.match(/noLiveLine/g) || []).length === 6);
   ok('  an iPhone in the browser is pointed at the HSF Driver app', /locIphoneWeb\(st\)/.test(fn) && /function locIphoneWeb[\s\S]{0,200}WEB_FOREGROUND[\s\S]{0,120}iPhone/.test(app) &&
      /apps\.apple\.com\/us\/app\/high-school-firewood-driver\/id6820266248/.test(app));
-  ok('Driver 4.47.0 (live-track-1 was 4.42.0)', /var APP_BUILD = 'Driver build 4\.47\.0'/.test(app));
-  ok('hsf-driver-v124 (live-track-1 was v119)', /self\.HSF_CACHE = 'hsf-driver-v124'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-     /Driver build 4\.47\.0 \/ hsf-driver-v124/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.51.0 (live-track-1 was 4.42.0)', /var APP_BUILD = 'Driver build 4\.51\.0'/.test(app));
+  ok('hsf-driver-v128 (live-track-1 was v119)', /self\.HSF_CACHE = 'hsf-driver-v128'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+     /Driver build 4\.51\.0 \/ hsf-driver-v128/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

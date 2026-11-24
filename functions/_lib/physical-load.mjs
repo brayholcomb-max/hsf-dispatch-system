@@ -15,11 +15,21 @@
  */
 
 import { isFillMySpace } from './order-items.mjs';
+import { seniorDeliveryOf } from './senior-delivery.mjs';
+import Pricing from '../../pricing.js';
 
 /* How many pieces this delivery is, from the item lines that are the authority
    for everything else HSF says about an order. Unknown stays null: a piece
    count nobody can derive is not printed as a zero. */
 export function piecesFor(order, standards) {
+  /* ONE SENIOR DELIVERY IS ITS OWN AMOUNT (loading-clarity-1, owner 2026-11-24): 165 pieces of secondary wood (3.1
+     Juniors / 3), never its Junior line's 160 and never the whole Senior. `senior_delivery` may be handed in already
+     decided (null = not a Senior); otherwise the order's own fields say. */
+  const senior = order && order.senior_delivery !== undefined ? order.senior_delivery : seniorDeliveryOf(order);
+  if (senior) {
+    const p = Pricing.seniorDeliveryPieces(seniorPackages(standards));
+    if (p) return p;
+  }
   const counts = packageCounts(standards);
   const lines = Array.isArray(order && order.items) && order.items.length
     ? order.items
@@ -37,6 +47,12 @@ export function piecesFor(order, standards) {
     known = true;
   }
   return known ? total : null;
+}
+
+/* The standards' packages as { JUNIOR: { count } } whichever shape they came in (an object or a list of rows). */
+function seniorPackages(standards) {
+  const c = packageCounts(standards);
+  return c.JUNIOR ? { JUNIOR: { count: c.JUNIOR }, SENIOR_JE: standards && standards.packages && standards.packages.SENIOR_JE } : null;
 }
 
 function packageCounts(standards) {

@@ -137,7 +137,7 @@ try {
   await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); return 1; })()`);
   await sleep(3000);
   eq('Greg Ellison is on the phone', await stopJs(S_ELLI, `return s.sharedStopId;`), S_ELLI);
-  ok('Driver build 4.47.0', /APP_BUILD = 'Driver build 4\.47\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.51.0', /APP_BUILD = 'Driver build 4\.51\.0'/.test(await (await fetch(API + '/app.js')).text()));
 
   console.log('\n== Driver: the tip box, and the one tip question ==');
   await stopJs(S_ELLI, `var a2 = a; if (!sh.startedAt) sh.startedAt = Date.now();
@@ -227,7 +227,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.184.0', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   const btnSel = '[data-act="office-complete"][data-id="' + S_SHORT + '"]';
   /* TODAY for that day; the card may sit in the list, under "Show them", or on More (state-dependent). */
   /* Where it is drawn depends on what else TODAY holds (state-dependent): in the list, or a page of "Other things". It

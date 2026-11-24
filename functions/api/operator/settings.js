@@ -15,6 +15,7 @@ import { PAY_START_BASES } from '../../_lib/shift-evidence.mjs';
 import { validBatchSize } from '../../_lib/repeat-revenue.mjs';
 import { BARN_DEFAULTS, validateBarnSetting } from '../../_lib/barn-settings.mjs';
 import { DEFAULT_WEIGHTS as SCORECARD_WEIGHTS, weightProblem } from '../../_lib/driver-scorecard.mjs';
+import { LOADING_DEFAULTS, loadingRules, loadingFrom } from '../../_lib/loading-settings.mjs';
 
 const DEFAULTS = {
   communications: {
@@ -67,7 +68,10 @@ const DEFAULTS = {
      All four at zero reads as the defaults. See _lib/driver-scorecard.mjs. */
   scorecard: { ...SCORECARD_WEIGHTS },
   /* THE 11/7 ON-TIME PLANNER NUMBERS (live-dispatch-1, planner-tuning.mjs): off until the owner turns them on. */
-  planner_tuning: { on: false }
+  planner_tuning: { on: false },
+  /* THE TRAILER HAS WOOD (loading-clarity-1, owner 2026-11-24: "they should always be pulling from a trailer if it's in
+     there"). Yes / no, default no; the time and who said it are stamped here, never typed. See _lib/loading-settings.mjs. */
+  loading: { ...LOADING_DEFAULTS }
 };
 
 const NUMERIC = { ack_due_hours: [1, 72] };
@@ -91,7 +95,9 @@ export const onRequestGet = handler(async (context) => {
     } catch { /* a corrupted row falls back to the default rather than 500ing */ }
   }
 
-  return ok({ settings: out, defaults: DEFAULTS, updated: meta });
+  /* loading-clarity-1: the loading rules line for TODAY, in words, with the Senior pieces from the active list. */
+  const rules = await loadingRules(db, loadingFrom(out.loading)).catch(() => null);
+  return ok({ settings: out, defaults: DEFAULTS, updated: meta, loading_rules: rules });
 });
 
 export const onRequestPost = handler(async (context) => {
@@ -165,6 +171,11 @@ export const onRequestPost = handler(async (context) => {
     } else if (key === 'planner_tuning' && k === 'on') {
       if (v !== true && v !== false) return badRequest('planner_tuning.on must be true or false');
       merged[k] = v;
+    } else if (key === 'loading') {
+      /* Only the yes / no is the office's to say; when and who are the server's. */
+      if (k === 'trailer_set_at' || k === 'trailer_set_by') continue;
+      if (v !== true && v !== false) return badRequest('loading.trailer_has_wood must be true or false');
+      merged[k] = v;
     } else if (k === 'day_before_send_by') {
       if (!TIME_RE.test(String(v))) return badRequest('day_before_send_by must look like 18:00');
       merged[k] = String(v);
@@ -174,6 +185,11 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const ts = nowIso();
+  if (key === 'loading') {
+    if (typeof merged.trailer_has_wood !== 'boolean') return badRequest('loading.trailer_has_wood must be true or false');
+    merged.trailer_set_at = ts;
+    merged.trailer_set_by = actor.identity;
+  }
   await db.prepare(
     `INSERT INTO operator_settings (key, value_json, updated_at, updated_by)
      VALUES (?, ?, ?, ?)

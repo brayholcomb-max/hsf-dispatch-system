@@ -323,7 +323,123 @@
     return out;
   }
 
+  /* ONE SENIOR DELIVERY IS 165 PIECES FROM THE SENIOR PILE (loading-clarity-1, owner Bray 2026-11-24 noon).
+
+     "We also set the senior wood aside. There are severe problems with this senior feature, considering the planning
+     of delivering it and also the amount." A Senior is 3.1 Juniors for the season (senior-3-1), brought in SENIOR_LOADS
+     deliveries, so ONE delivery is 3.1 / 3 of a Junior: 165 pieces of secondary wood (160 a Junior, rev 9), from the
+     one shared SENIOR pile, every delivery, even when an earlier one was a little more. Never a generic Junior (160)
+     and never the season (3.1 Juniors, ~496). `packages` is the delivery's own wood's list (packagesForWood); the
+     secondary list gives 165. */
+  function seniorDeliveryPieces(packages) {
+    return packages && packages.JUNIOR && Number(packages.JUNIOR.count) > 0 ? seniorLoadCount(packages) : null;
+  }
+  /* The truck one Senior delivery takes, in Junior-equivalents: 3.1 / 3 = 1.033 (never 3.1). */
+  function seniorDeliveryJe(packages) {
+    return seniorJe(packages) / SENIOR_LOADS;
+  }
+
+  /* WHERE AND HOW MUCH TO LOAD, ONE PLAIN LINE PER CUSTOMER (loading-clarity-1, owner Bray 2026-11-24 noon).
+
+       "It's many times unclear what pile they should be pulling from. Again, they should always be pulling from a
+        trailer if it's in there. Unclear that they should have secondary or primary. They should always have
+        secondary, by the way, unless we explicitly tell them."
+       "For some of them, it's not clear when they should just be loading as much as possible and when they should
+        be counting."
+
+     WHERE, first rule that applies:
+       SENIOR     a Senior delivery: the shared SENIOR pile, always (it is set aside; a Senior from anywhere else
+                  leaves the pile wrong for the next one)
+       PRIMARY    the order explicitly says primary (normal) wood: only HSF says that, never a default
+       TRAILER    the office has marked the trailer has wood in it: pull from it first
+       SECONDARY  everything else (DEFAULT_WOOD_TYPE)
+     HOW MUCH, one mode per customer, said in one big line:
+       COUNT      the exact pieces: a Senior (165, on any load), and every package or counted custom order on a load
+                  that is counted (the last load, or a route with no barn plan)
+       FILL       "load as much as fits": a fill-my-space order or a custom order with no piece estimate ("count what
+                  you stack"), and every non-Senior customer on a load with another barn reload after it (NO_COUNT,
+                  count.ts: more wood is fetched later, so counting it out is paid time that buys nothing)
+     The phone builds the lines (each stop's own pieces in its own wood); the words live here, once.
+
+     `lines`: [{ who, what, pieces (null = unknown), fill (fill my space), wood ('MEXICAN'|'NORMAL'|''),
+                 senior: null | { load, of } }]
+     `opts`:  { trailerHasWood, loadCount: 'COUNT' | 'NO_COUNT' | null }
+     Returns the steps in the order to do them: Seniors first (their own pile, counted), then counts, then fills. */
+  var LOAD_SOURCE_WORDS = { TRAILER: 'the TRAILER', SENIOR: 'the SENIOR pile', SECONDARY: 'SECONDARY', PRIMARY: 'PRIMARY' };
+  function loadSourceOf(line, trailerHasWood) {
+    if (line && line.senior) return 'SENIOR';
+    if (normalizeWoodType(line && line.wood) === 'NORMAL') return 'PRIMARY';
+    if (trailerHasWood) return 'TRAILER';
+    return 'SECONDARY';
+  }
+  function loadingSteps(lines, opts) {
+    var o = opts || {};
+    var trailer = !!o.trailerHasWood;
+    var beforeReload = o.loadCount === 'NO_COUNT';
+    var seniors = [], counts = [], fills = [], merged = {}, mergedOrder = [];
+    (lines || []).forEach(function (l) {
+      if (!l) return;
+      var src = loadSourceOf(l, trailer);
+      var pieces = Math.round(Number(l.pieces));
+      var known = isFinite(pieces) && pieces > 0 && l.pieces !== null && l.pieces !== undefined && l.pieces !== '';
+      if (l.senior) {
+        seniors.push({ mode: 'COUNT', source: 'SENIOR', pieces: known ? pieces : null, who: [l.who || ''],
+          headline: known ? 'COUNT ' + pieces + ' from the SENIOR pile' : 'COUNT from the SENIOR pile',
+          detail: 'Senior delivery' + (l.senior.load ? ' ' + l.senior.load + ' of ' + (l.senior.of || SENIOR_LOADS) : '') +
+            (l.who ? ' for ' + l.who : '') + '. Only from the Senior pile, and exactly ' + (known ? pieces : 'the count') +
+            ', even if the last one was more.' });
+        return;
+      }
+      if (l.fill || !known) {
+        fills.push({ mode: 'FILL', source: src, pieces: null, who: [l.who || ''],
+          headline: 'FILL the truck from ' + LOAD_SOURCE_WORDS[src] + ', count what you stack',
+          detail: (l.who ? l.who + ': ' : '') + (l.fill ? 'fill my space. ' : 'no piece count on this order. ') +
+            'Load as much as fits, and count every piece you stack.' });
+        return;
+      }
+      if (beforeReload) {
+        if (!merged[src]) { merged[src] = { mode: 'FILL', source: src, pieces: null, who: [], need: 0, parts: [] }; mergedOrder.push(src); }
+        merged[src].who.push(l.who || '');
+        merged[src].need += pieces;
+        merged[src].parts.push((l.who ? l.who + ' ' : '') + '(' + (l.what ? l.what + ', ' : '') + 'about ' + pieces + ')');
+        return;
+      }
+      counts.push({ mode: 'COUNT', source: src, pieces: pieces, who: [l.who || ''],
+        headline: 'COUNT ' + pieces + ' from ' + LOAD_SOURCE_WORDS[src],
+        detail: (l.who ? l.who + (l.what ? ' (' + l.what + ')' : '') + '. ' : '') + 'Count every piece onto the truck.' });
+    });
+    var fillAll = mergedOrder.map(function (src) {
+      var m = merged[src];
+      return { mode: 'FILL', source: src, pieces: null, who: m.who, need: m.need,
+        headline: 'FILL the truck from ' + LOAD_SOURCE_WORDS[src],
+        detail: 'For ' + m.parts.join(' and ') + '. You come back to the barn for more later, so no count here.' };
+    });
+    var steps = seniors.concat(counts, fillAll, fills);
+    steps.forEach(function (s, i) {
+      s.n = i + 1;
+      if (s.source === 'TRAILER') s.detail += ' When the trailer is empty, finish from SECONDARY.';
+    });
+    return steps;
+  }
+  /* The office's one line (Operator TODAY): the rules every load follows. */
+  function loadingRulesWords(opts) {
+    var o = opts || {};
+    var sp = Math.round(Number(o.seniorPieces));
+    return [
+      o.trailerHasWood ? 'Trailer has wood: drivers pull from the TRAILER first' : 'Trailer: empty',
+      'Seniors: ' + (isFinite(sp) && sp > 0 ? sp + ' pieces' : 'a third of the Senior') + ' from the SENIOR pile, every delivery',
+      'Secondary wood unless the order says primary',
+      'COUNT the pieces; FILL only for fill-my-space or a load before a reload'
+    ];
+  }
+
   var api = {
+    seniorDeliveryPieces: seniorDeliveryPieces,
+    seniorDeliveryJe: seniorDeliveryJe,
+    LOAD_SOURCE_WORDS: LOAD_SOURCE_WORDS,
+    loadSourceOf: loadSourceOf,
+    loadingSteps: loadingSteps,
+    loadingRulesWords: loadingRulesWords,
     agreedCountedCents: agreedCountedCents,
     WOOD_TYPES: WOOD_TYPES,
     DEFAULT_WOOD_TYPE: DEFAULT_WOOD_TYPE,

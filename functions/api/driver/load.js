@@ -39,6 +39,7 @@ import { businessToday } from '../../_lib/business-date.mjs';
 import { considerRepair } from '../../_lib/route-repair-auto.mjs';
 import { refreshStaffingInBackground } from '../../_lib/staffing-refresh.mjs';
 import { countLoadJe } from '../../_lib/optimizer/vendor/optimizer/count.ts';
+import { seniorDeliveryOf } from '../../_lib/senior-delivery.mjs';
 import { piecesFor } from '../../_lib/physical-load.mjs';
 import { getActiveStandards, forWood } from '../../_lib/standards.mjs';
 import { testControlsEnabled } from '../../_lib/http.mjs';
@@ -694,7 +695,8 @@ export const onRequestPost = handler(async (context) => {
       ? body.left_behind_stop_ids.map(String).filter(Boolean) : [];
     if (ids.length) {
       const { results: onLoad = [] } = await db.prepare(
-        `SELECT s.id, s.order_id, s.load_je, s.wood_type, o.package, o.custom_pieces
+        `SELECT s.id, s.order_id, s.load_je, s.wood_type, o.package, o.custom_pieces,
+                o.pricing_treatment, o.canonical_key, o.amount_override_cents, o.amount_override_reason
            FROM route_stops s JOIN orders o ON o.id = s.order_id
           WHERE s.route_id = ? AND s.load_index = ?`
       ).bind(routeId, loadIndex).all().catch(() => ({ results: [] }));
@@ -727,7 +729,8 @@ export const onRequestPost = handler(async (context) => {
         const lines = lineRows.get(r.order_id);
         /* In the stop's wood (wood-type-1): a Mexican Junior that went on is its revision's count (160 on rev 7), not 210. */
         const pieces = std ? piecesFor({ items: lines && lines.length ? lines : null,
-          package: r.package, custom_pieces: r.custom_pieces }, forWood(std, r.wood_type)) : null;
+          package: r.package, custom_pieces: r.custom_pieces, senior_delivery: seniorDeliveryOf(r, lines) },
+          forWood(std, r.wood_type)) : null;
         return { id: r.id, je: Number(r.load_je) || 0, pieces: pieces === undefined ? null : pieces };
       });
       /* WHAT PHYSICALLY WENT ON, ON THE SAME BASIS CAPACITY IS JUDGED ON.

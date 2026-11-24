@@ -19,12 +19,13 @@ import { getActiveStandards, forWood } from './standards.mjs';
 import { woodContext } from './wood-type.mjs';
 import { allTrucksByDriver, trucksByDriver, describeTruck, readiness, capacityDetail } from './trucks.mjs';
 
-import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent }
+import { buildOptInput, recommendPlan, defaultAssumptions, juniorEquivalent, orderJuniorEquivalent }
   from './optimizer/adapter.mjs';
 import { judgeOrders } from './priority.mjs';
 import { commitmentInterval } from './commitments.mjs';
 import { homeBasePoint } from './home-base.mjs';
 import { computeTravelMatrix, orderMatrixPoint } from './geo-adapter.mjs';
+import { seniorDeliveryOf } from './senior-delivery.mjs';
 import { loadRoutePins, pinsForOrders, planWithPins } from './route-pins.mjs';
 import { applyReferralPins } from './referral-pins.mjs';
 import { claimDoorReferrals } from './door-referrals.mjs';
@@ -386,9 +387,9 @@ export async function decorateOrders(db, orders, date, std) {
     o.items = byOrder.get(o.id) || null;
     o.wood_effective = wood.of(o);
     const ostd = forWood(std, o.wood_effective);
-    o.items_je = o.items
-      ? o.items.reduce((n, it) => n + it.quantity * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
-      : null;
+    /* loading-clarity-1: one Senior delivery is 165 pieces / 1.033 Juniors (orderJuniorEquivalent), decided once here. */
+    o.senior_delivery = seniorDeliveryOf(o, o.items);
+    o.items_je = o.items || o.senior_delivery ? orderJuniorEquivalent(o, ostd, o.items) : null;
   }
   /* THE OPERATOR'S SPLIT ACROSS DRIVERS (split-order-1, migration 0117): an order he split carries its parts, and
      buildOptInput plans each part as its own stop on its own driver. Read here, once, so every planner that loads

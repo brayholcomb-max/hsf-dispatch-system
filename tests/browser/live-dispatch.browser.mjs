@@ -100,7 +100,7 @@ try {
   await chrome.goto(API + '/?ld=' + Date.now()); await sleep(2200);
   await sync(); await sleep(3000);
   eq('the stop is on the phone', await stopJs(A, `return s.sharedStopId || 'NO_SHARED_ID';`), SA);
-  ok('Driver build 4.47.0', /APP_BUILD = 'Driver build 4\.47\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.51.0', /APP_BUILD = 'Driver build 4\.51\.0'/.test(await (await fetch(API + '/app.js')).text()));
   const setup = (oid, minutesAgo, step) => stopJs(oid, `if (!sh.startedAt) sh.startedAt = Date.now();
     (window.HSF.START_CHECKLIST || []).forEach(function (it) { sh.startChecklist[it.id] = true; });
     sh.startRouteSent = true; sh.truckConfirmed = true;
@@ -226,7 +226,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.184.0', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY has the place for "Add to a driver now"', await waitFor(`!!document.getElementById('liveAddBody')`, 20000));
   /* The fixture day is not today, so the flow is opened for it the way TODAY's button opens it for today. */
   await js(`(function(){ var b = document.createElement('button'); b.setAttribute('data-act', 'live-add'); b.setAttribute('data-date', ${J(DAY)});

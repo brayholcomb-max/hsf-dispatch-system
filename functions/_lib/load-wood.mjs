@@ -22,6 +22,7 @@
 import { normalizeWoodType, getStandardsByRev, getActiveStandards, forWood, packagesFor, WOOD_LABELS }
   from './standards.mjs';
 import { piecesFor } from './physical-load.mjs';
+import { seniorDeliveryOf } from './senior-delivery.mjs';
 import { countTargetPieces } from './optimizer/vendor/optimizer/count.ts';
 
 export const WOOD_EVENTS = ['WOOD_LOADED', 'LOAD_CONFIRMED'];
@@ -68,7 +69,8 @@ export async function loadWoodsByRoute(db, routeIds) {
 async function loadStops(db, routeId, loadIndex) {
   const { results = [] } = await db.prepare(
     `SELECT s.id, s.order_id, s.status, s.standards_rev, s.wood_type, s.wood_source, s.operational_snapshot_json,
-            o.package, o.custom_pieces, o.fill_mode
+            o.package, o.custom_pieces, o.fill_mode,
+            o.pricing_treatment, o.canonical_key, o.amount_override_cents, o.amount_override_reason
        FROM route_stops s JOIN orders o ON o.id = s.order_id
       WHERE s.route_id = ? AND s.load_index = ? AND s.status != 'CANCELED'`
   ).bind(routeId, loadIndex).all().catch(() => ({ results: [] }));
@@ -94,8 +96,9 @@ export async function countTargetInWood(db, route, loadIndex, wood) {
     }
     const std = stdByRev.get(rev);
     if (!std) return null;
-    const pieces = piecesFor({ items: Array.isArray(snap.items) && snap.items.length ? snap.items : null,
-      package: s.package, custom_pieces: s.custom_pieces }, forWood(std, wood));
+    const lines = Array.isArray(snap.items) && snap.items.length ? snap.items : null;
+    const pieces = piecesFor({ items: lines, package: s.package, custom_pieces: s.custom_pieces,
+      senior_delivery: seniorDeliveryOf(s, lines) }, forWood(std, wood));
     if (pieces === null || pieces === undefined) return null;
     total += Number(pieces) || 0;
   }
@@ -150,6 +153,7 @@ export const UNRECORDED_WOOD = 'UNRECORDED';
 export async function woodPiecesSummary(db) {
   const { results = [] } = await db.prepare(
     `SELECT e.route_stop_id, e.event_payload_json, s.wood_type, s.wood_source, s.operational_snapshot_json, o.package, o.fill_mode,
+            o.pricing_treatment, o.canonical_key, o.amount_override_cents, o.amount_override_reason,
             (SELECT le.wood_type FROM route_load_events le
               WHERE le.route_id = s.route_id AND le.load_index = COALESCE(s.load_index, 1) AND le.wood_type IS NOT NULL
                 AND le.event IN ('WOOD_LOADED', 'LOAD_CONFIRMED')
@@ -167,6 +171,8 @@ export async function woodPiecesSummary(db) {
   const byStop = new Map();
   for (const r of results) {
     const p = safeJson(r.event_payload_json, {}) || {};
+    /* A Senior delivery is 165 from the Senior pile (loading-clarity-1), not a Junior stack: never in the readout. */
+    if (seniorDeliveryOf(r, (safeJson(r.operational_snapshot_json, {}) || {}).items || null)) continue;
     const u = stackedUnit(safeJson(r.operational_snapshot_json, {}) || {}, r.package, p.pieces);
     if (!u) continue;
     /* Said at the door wins (wood_source DOOR keeps the stop's wood); else his barn answer for the load; else not said. */

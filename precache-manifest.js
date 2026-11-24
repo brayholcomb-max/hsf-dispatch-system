@@ -227,6 +227,13 @@
          a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
          an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
+   v128: 4.51.0 - loading-clarity-1 (owner Bray, Tue 2026-11-24 noon: "It's many times unclear what pile they should be
+         pulling from ... it's not clear when they should just be loading as much as possible and when they should be
+         counting"). Every load opens with numbered steps, one big line per customer: WHERE (the TRAILER when the office
+         marks it has wood, the SENIOR pile for a Senior, PRIMARY only when the order says so, else SECONDARY) and HOW
+         MUCH (COUNT and the exact pieces, or FILL). A Senior delivery is 165 pieces from the SENIOR pile ("Senior
+         delivery 2 of 3"), its door counter too. Home and Start say the same steps short. (v125 review-status-1, v126
+         checkpoint-fix-1 and v127 split-pay-1 are taken by their branches.)
    v124: 4.47.0 - move-stop-1 (owner Bray, Sun 2026-11-22 5:10 PM: "get the order to Mose"). A stop the office adds or
          moves onto his route says "NEW STOP added by the office" (Home, the route list) until he opens it; a stop the
          office moves to another driver leaves his phone at once (even after his ETA text) and Home says who went; FINISH
@@ -253,7 +260,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v124';
+self.HSF_CACHE = 'hsf-driver-v128';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

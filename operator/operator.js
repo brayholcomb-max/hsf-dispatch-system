@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.184.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.186.0';
 
   var state = {
     screen: 'today',
@@ -7419,6 +7419,45 @@
       if (state.screen === 'trip') renderTrip();
     });
   }
+  /* LOADING RULES ON TODAY (loading-clarity-1, owner Bray 2026-11-24 noon: "they should always be pulling from a trailer
+     if it's in there ... They should always have secondary, by the way, unless we explicitly tell them."). One small card
+     drawn every day under the paths: TRAILER HAS WOOD yes / no (the server stamps when and who), and the rules line
+     every driver's loading steps follow (pricing.js loadingSteps on the phone). A tap reaches every phone on its next
+     route check. Nothing else here. */
+  function loadTodayLoading() {
+    var box = el('loadingRulesBody');
+    if (!box) return;
+    api('/operator/settings').then(function (r) {
+      state.loadingRules = (r && r.loading_rules) || null;
+      paintTodayLoading();
+    }).catch(function () { /* TODAY stands without it */ });
+  }
+  function paintTodayLoading() {
+    var box = el('loadingRulesBody');
+    var lr = state.loadingRules;
+    if (!box || !lr) return;
+    var yes = !!lr.trailer_has_wood;
+    var when = lr.trailer_set_at ? prettyClock(lr.trailer_set_at) : '';
+    var day = lr.trailer_set_at && HSFBusinessDate.today(Date.parse(lr.trailer_set_at)) !== HSFBusinessDate.today()
+      ? ' on ' + HSFBusinessDate.today(Date.parse(lr.trailer_set_at)) : '';
+    box.innerHTML = '<section class="card load-rules" data-load-rules="' + (yes ? 'TRAILER' : 'NO_TRAILER') + '">' +
+      '<h2 class="rcv-title">Loading rules</h2>' +
+      '<p class="rcv-line" data-trailer-state="' + (yes ? 'YES' : 'NO') + '"><strong>Trailer has wood: ' + (yes ? 'YES' : 'NO') + '</strong>' +
+        (when ? '<span class="rcv-sub">since ' + esc(when + day) + (lr.trailer_set_by ? ' (' + esc(String(lr.trailer_set_by)) + ')' : '') + '</span>' : '') + '</p>' +
+      '<button type="button" class="btn ' + (yes ? 'btn--quiet' : '') + '" data-act="loadrule-trailer" data-v="' + (yes ? '0' : '1') + '">' +
+        (yes ? 'THE TRAILER IS EMPTY' : 'THE TRAILER HAS WOOD') + '</button>' +
+      '<p class="rcv-sub" data-load-rules-line="1">' + esc((lr.words || []).join(' · ')) + '</p>' +
+    '</section>';
+  }
+  function loadRuleAction(act, t) {
+    if (act !== 'loadrule-trailer') return false;
+    var yes = t.getAttribute('data-v') === '1';
+    api('/operator/settings', { method: 'POST', body: { key: 'loading', value: { trailer_has_wood: yes } } }).then(function () {
+      toast(yes ? 'Saved. Drivers pull from the trailer first.' : 'Saved. Drivers load from the piles.');
+      loadTodayLoading();
+    }).catch(function (e) { toast((e && e.message) || 'Could not save. Try again.'); });
+    return true;
+  }
   function tripAction(act, t) {
     if (act === 'trip-open') { openTrip('today'); return true; }
     if (act === 'trip-clear') {
@@ -7495,6 +7534,8 @@
           '<span class="path-main"><span class="path-title">Trip charge</span>' +
           '<span class="path-hint">Type an address, see the charge</span></span>' +
           '<span class="path-go" aria-hidden="true">›</span></button>' +
+        /* LOADING RULES (loading-clarity-1, owner 2026-11-24): the trailer yes / no and the one line every load follows. */
+        '<div id="loadingRulesBody"></div>' +
         /* VIEW ALL (notify-deeplink-1): the other owner's cards, one tap, and back. */
         '<div id="viewAllBody"></div>' +
         '<div class="pg-foot"><button type="button" class="pg-quiet" id="todaySentLink" data-act="today-sent">Texts already sent</button></div>' +
@@ -7550,6 +7591,7 @@
       loadTodayReorders();
       loadTodayLiveAdd();
       loadTodayRecovery();
+      loadTodayLoading();
     }, 0); };
     todayP.then(afterToday, afterToday);
     var paintTodayAnswer = function (d) {
@@ -15535,6 +15577,8 @@
     if (act.indexOf('help-') === 0 && helpAction(act, t)) return;
     /* TRIP CHARGE (trip-charge-1). */
     if (act.indexOf('trip-') === 0 && tripAction(act, t)) return;
+    /* LOADING RULES (loading-clarity-1). */
+    if (act.indexOf('loadrule-') === 0 && loadRuleAction(act, t)) return;
     if (act.indexOf('rvf-') === 0 && reviewFeedAction(act, t)) return;
     if (act.indexOf('dstats-') === 0 && driverStatsAction(act, t)) return;
     if (act.indexOf('scard-') === 0 && scorecardAction(act, t)) return;

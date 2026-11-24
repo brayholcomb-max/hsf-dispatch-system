@@ -44,6 +44,9 @@ import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.m
 import { toldFor } from '../../../_lib/time-windows.mjs';
 import { priorReviewsFor, priorReviewForDriver } from '../../../_lib/prior-review.mjs';
 import { officeAddedFor } from '../../../_lib/move-stops.mjs';
+import { seniorDeliveryOf } from '../../../_lib/senior-delivery.mjs';
+import { readLoadingSettings } from '../../../_lib/loading-settings.mjs';
+import Pricing from '../../../../pricing.js';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
    they arrive early"). The time frozen with the approved route (routes.planned_schedule_json, written once at approval
@@ -185,6 +188,7 @@ export const onRequestGet = handler(async (context) => {
             s.planned_arrival_min, s.planned_departure_min, s.standards_rev, s.wood_type,
             o.amount_due_cents, o.amount_override_cents, o.distance_state, o.distance_fee_cents, o.extra_work_cents,
             o.pricing_treatment, o.service_recovery_id, o.fill_mode, o.amount_override_reason, o.custom_pieces AS agreed_custom_pieces,
+            o.canonical_key, o.package AS order_package,
             o.customer_name AS live_customer_name, o.title AS live_title, o.payment_preference, o.phone AS live_phone,
             o.address AS live_address, o.address_status, o.address_checked_for, o.address_formatted,
             o.geocode_lat, o.geocode_lng,
@@ -382,6 +386,9 @@ export const onRequestGet = handler(async (context) => {
           ? { lat: barnRow.latitude, lng: barnRow.longitude } : {}) } : null,
       later_dates: laterDates,
       owner_contact: { name: 'Bray', phone: brayPhone ? String(brayPhone) : null },
+      /* THE TRAILER HAS WOOD (loading-clarity-1): the office's yes / no and when it was said, read live. */
+      loading: await readLoadingSettings(db).then((l) => ({ trailer_has_wood: l.trailer_has_wood, trailer_set_at: l.trailer_set_at }))
+        .catch(() => ({ trailer_has_wood: false, trailer_set_at: null })),
       closed_route_ids: closedRouteIds,
       moved_away: movedAway,
       capacity_je: route.capacity_je == null ? null : Number(route.capacity_je),
@@ -606,7 +613,17 @@ export const onRequestGet = handler(async (context) => {
           wood_type: stopWoodOf(s, snap),
           /* The wood approval built the plan in (wood-at-barn-1); wood_type above is the driver's once he says it. */
           approved_wood_type: stopWoodOf({}, snap),
-          wood_pricing: s.standards_rev == null ? null : (woodPricingByRev.get(Number(s.standards_rev)) || null)
+          wood_pricing: s.standards_rev == null ? null : (woodPricingByRev.get(Number(s.standards_rev)) || null),
+          /* ONE SENIOR DELIVERY, AND HOW MANY PIECES (loading-clarity-1, owner 2026-11-24): "Senior delivery 2 of 3, 165
+             pieces from the SENIOR pile". Read live from the order (senior-delivery.mjs), sized in the stop's own
+             revision and wood (165 in secondary wood). Null for every other stop. Not personal data. */
+          senior_delivery: (() => {
+            const sd = seniorDeliveryOf({ ...s, package: s.order_package }, Array.isArray(snap.items) ? snap.items : null);
+            if (!sd) return null;
+            const wp = s.standards_rev == null ? null : woodPricingByRev.get(Number(s.standards_rev));
+            const pk = wp ? Pricing.packagesForWood(wp.packages, wp.wood_counts, stopWoodOf({}, snap) || Pricing.DEFAULT_WOOD_TYPE) : null;
+            return { load: sd.load, of: sd.of, pieces: pk ? Pricing.seniorDeliveryPieces(pk) : null };
+          })()
         };
 
         const isCurrent = i === currentIdx;

@@ -29,7 +29,7 @@
 import Pricing from '../../pricing.js';
 import { nowIso, newId, audit } from './db.mjs';
 import { normalizeItems, writeItemStatements } from './order-items.mjs';
-import { getActiveStandards } from './standards.mjs';
+import { getActiveStandards, forWood } from './standards.mjs';
 
 export const SENIOR_LOAD_SOURCE = 'SENIOR_LOAD';
 export const SENIOR_LOAD_TREATMENT = 'SENIOR_LOAD';
@@ -129,6 +129,51 @@ export async function laterDeliveries(db, seniorOrderId = null) {
   return out;
 }
 
+/* WHAT WAS COUNTED OFF THE SENIOR PILE (loading-clarity-1, owner 2026-11-24: "we're pulling from a specific senior
+   pile"). Every delivery's stacking count is already sent with COMPLETE (completion_events payload `pieces`, counted
+   from 0); this reads the latest one per order, so the office can see what is left on the pile for each Senior. */
+export async function seniorPiecesDelivered(db, orderIds) {
+  const out = new Map();
+  const ids = (orderIds || []).filter(Boolean);
+  if (!ids.length) return out;
+  const { results = [] } = await db.prepare(
+    `SELECT s.order_id, e.event_payload_json FROM completion_events e JOIN route_stops s ON s.id = e.route_stop_id
+      WHERE e.event_type = 'COMPLETE' AND s.status = 'COMPLETE' AND s.order_id IN (${ids.map(() => '?').join(',')})
+      ORDER BY COALESCE(e.client_created_at, e.server_received_at), e.rowid`
+  ).bind(...ids).all().catch(() => ({ results: [] }));
+  for (const r of results) {
+    let p = null;
+    try { p = JSON.parse(r.event_payload_json || '{}'); } catch { p = null; }
+    const n = Math.round(Number(p && p.pieces));
+    if (Number.isFinite(n) && n > 0 && n < 5000) out.set(r.order_id, n);
+  }
+  return out;
+}
+
+/* THE SEASON IN PIECES, PURE: 3.1 Juniors of secondary wood (496), 165 each delivery, what was counted at each
+   delivery done (a delivery done with no count is taken as its 165), and what is left. */
+export function seniorPieces(f, counted, packages) {
+  const season = Pricing.seniorTotalCount(packages);
+  const each = Pricing.seniorDeliveryPieces(packages);
+  const done = (f.loads || []).filter((l) => l.state === 'DELIVERED').map((l) => ({
+    load: l.load, pieces: counted.has(l.order_id) ? counted.get(l.order_id) : null }));
+  const total = done.reduce((n, d) => n + (d.pieces === null ? each : d.pieces), 0);
+  return { season_pieces: season, per_delivery: each, delivered: done, delivered_pieces: total,
+    left_pieces: Math.max(0, season - total), uncounted: done.filter((d) => d.pieces === null).length };
+}
+/* Adds `pieces` to each Senior answer (one standards read and one completion read, only when there is a list). */
+export async function attachPieces(db, list) {
+  if (!list || !list.length) return list;
+  const std = await getActiveStandards(db).catch(() => null);
+  const packages = std ? forWood(std, 'MEXICAN').packages : null;
+  if (!packages || !packages.JUNIOR) return list;
+  const ids = [];
+  for (const f of list) for (const l of f.loads || []) if (l.state === 'DELIVERED') ids.push(l.order_id);
+  const counted = await seniorPiecesDelivered(db, ids);
+  for (const f of list) f.pieces = seniorPieces(f, counted, packages);
+  return list;
+}
+
 /* Which Senior a later-delivery order belongs to, or null. */
 export async function seniorOfLoad(db, orderId) {
   const r = await db.prepare(
@@ -153,7 +198,9 @@ export async function seniorLoadsFor(db, orderId, { today = null } = {}) {
   if (!senior) return { is_senior: false };
   const laters = await laterDeliveries(db, seniorId);
   if (!Number(senior.senior_lines) && !laters.length) return { is_senior: false };
-  return { ...seniorFulfilment({ senior, laters, today }), this_order_load: parent ? parent.load : 1 };
+  const f = { ...seniorFulfilment({ senior, laters, today }), this_order_load: parent ? parent.load : 1 };
+  await attachPieces(db, [f]).catch(() => null);
+  return f;
 }
 
 /* EVERY LIVE SENIOR, for TODAY's balance cards: orders with a SENIOR line, and orders later
@@ -202,6 +249,14 @@ export function balanceWords(f, who) {
   if (sched.length) parts.push('scheduled: delivery ' + sched.join(', delivery '));
   if (f.missing_loads) parts.push('deliveries ' + (f.promised_loads - f.missing_loads + 1) + ' to ' + f.promised_loads + ' are not set up yet');
   parts.push(f.past_hold ? 'held through ' + f.hold_through + ', which has passed' : 'held through ' + f.hold_through);
+  /* loading-clarity-1: the SENIOR pile in pieces, 165 each delivery. */
+  const p = f.pieces;
+  if (p && p.season_pieces) {
+    parts.push(p.per_delivery + ' pieces each delivery from the SENIOR pile' +
+      (p.delivered.length ? '; ' + p.delivered_pieces + ' delivered (' + p.delivered.map((d) =>
+        d.pieces === null ? 'not counted' : String(d.pieces)).join(' + ') + ')' : '') +
+      ', about ' + p.left_pieces + ' of ' + p.season_pieces + ' left');
+  }
   const tail = f.missing_loads ? 'Set up the rest of the Senior so nobody forgets them.'
     : (f.no_day_loads ? 'Paid on the first delivery. Pick a day for the next one when he asks.' : 'Every delivery left has a day.');
   return { title: head, detail: parts.join(' · ') + '. ' + tail };
@@ -250,7 +305,9 @@ export async function ensureSeniorLoads(db, seniorOrderId, { actorId = 'operator
     const id = newId('ord');
     const key = seniorLoadKey(senior.id, n);
     const reason = 'Senior delivery ' + n + ' of ' + SENIOR_LOADS + ', paid on delivery 1 (order ' + senior.id + '). No charge.';
-    const note = 'SENIOR delivery ' + n + ' of ' + SENIOR_LOADS + ' for ' + (senior.customer_name || 'this customer') +
+    const each = Pricing.seniorDeliveryPieces(forWood(std, 'MEXICAN').packages) || 165;
+    const note = 'SENIOR delivery: load ' + each + ' pieces from the shared SENIOR pile at the barn. Count them.\n' +
+      'SENIOR delivery ' + n + ' of ' + SENIOR_LOADS + ' for ' + (senior.customer_name || 'this customer') +
       '. Paid on delivery 1. Pick a day when he asks for it.' + (senior.notes ? '\n' + senior.notes : '');
     statements.push(db.prepare(
       `INSERT INTO orders

@@ -1,4 +1,4 @@
-/* MOVE A STOP TO ANOTHER DRIVER, ON THE REAL APPS (move-stop-1, Operator 5.0H.184.0 / Driver 4.47.0 / hsf-driver-v124,
+/* MOVE A STOP TO ANOTHER DRIVER, ON THE REAL APPS (move-stop-1, Operator 5.0H.186.0 / Driver 4.51.0 / hsf-driver-v128,
  * migration 0129; owner Sunday 2026-11-22 5:10 PM: "You need to have better infrastructure so we can next time get the
  * order to Mose. This is ridiculous.").
  *
@@ -158,7 +158,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.184.0', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   ok('TODAY: "Something changed today?" has MOVE A STOP TO ANOTHER DRIVER, before A DRIVER IS OUT',
     await waitFor(`document.querySelector('[data-rcv-tools] [data-act="mv-open"]')`, 30000) &&
     await js(`(function(){ var b = document.querySelectorAll('[data-rcv-tools] .btn'); return b[0] && b[0].getAttribute('data-act') === 'mv-open'; })()`));

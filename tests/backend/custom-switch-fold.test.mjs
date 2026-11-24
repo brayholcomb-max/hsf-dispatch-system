@@ -44,7 +44,7 @@ const grab = (name) => {
 
 /* ---------- the phone: the real functions on the change and count path ---------- */
 const REAL = ['esc', 'money', 'parseMoney', 'stopLines', 'isFillStop', 'lineLabel', 'itemsLabel', 'pkgLabel', 'pkgTargetCount',
-  'stopTargetCount', 'sectionTargets', 'sectionCount', 'sumLoads', 'stopSectionTotal', 'stopTotalPieces', 'rdTargetFor',
+  'seniorPiecesOf', 'stopTargetCount', 'sectionTargets', 'sectionCount', 'sumLoads', 'stopSectionTotal', 'stopTotalPieces', 'rdTargetFor',
   'rdCountValue', 'oneCounterHtml', 'rdCounterHtml', 'rdCountTotal', 'appendIssue', 'describeOrder', 'applyOrderChange',
   'changedToCustomAtDoor', 'withDoorCustom', 'serviceCents', 'customTotalCentsNow', 'customCountFinal',
   'customCountedWoodCents', 'stopAgreedAtCount', 'stopSurchargeCents', 'stopBaseDueCents'];
