@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.50.0';
+  var APP_BUILD = 'Driver build 4.51.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -2185,6 +2185,7 @@
   function totalPieces(stop) {
     /* price-calc-1: in the stop's own wood and revision (stdPk), never the phone's normal-wood Settings. */
     var pk = stdPk(stop);
+    if (seniorPiecesOf(stop)) return seniorPiecesOf(stop);
     return stopLines(stop).reduce(function (n, l) {
       var per = l.package === 'CUSTOM'
         ? (Number(l.customPieces) || 0)
@@ -2216,7 +2217,20 @@
 
      Summed across the real lines, with each line's own quantity. A stop with
      no item lines behaves exactly as before. */
+  /* ONE SENIOR DELIVERY IS ITS OWN COUNT (loading-clarity-1, owner 2026-11-24): 165 pieces from the SENIOR pile, sent
+     with the stop (seniorDelivery.pieces), never its Junior line's 160 and never the whole Senior. Null otherwise. */
+  function seniorPiecesOf(stop) {
+    var d = stop && stop.seniorDelivery;
+    return d && Number(d.pieces) > 0 ? Number(d.pieces) : null;
+  }
+  function seniorWords(stop) {
+    var d = stop && stop.seniorDelivery;
+    if (!d) return '';
+    return 'Senior delivery' + (d.load ? ' ' + d.load + ' of ' + (d.of || 3) : '') +
+      (seniorPiecesOf(stop) ? ' \u2014 ' + seniorPiecesOf(stop) + ' pieces from the SENIOR pile' : ' \u2014 from the SENIOR pile');
+  }
   function stopTargetCount(stop, pkgs) {
+    if (seniorPiecesOf(stop)) return seniorPiecesOf(stop);
     var lines = stopLines(stop);
     if (!lines.length) return 0;
     return lines.reduce(function (n, l) {
@@ -2258,6 +2272,8 @@
      sections, each with its own target. The section targets always add up to what the stop is. `pkgs` null: the
      shape only (sectionCount), every target 0. */
   function sectionTargets(stop, pkgs) {
+    /* loading-clarity-1: a Senior delivery is one stack of its own count (165). */
+    if (seniorPiecesOf(stop)) return [pkgs ? seniorPiecesOf(stop) : 0];
     var lines = stopLines(stop);
     var out = [], one = -1, i;
     if (!lines.length) {
@@ -4224,7 +4240,7 @@
     var pieces = isFillStop(s) ? 'fill the space' : (totalPieces(s) ? 'about ' + totalPieces(s) + ' pieces' : '');
     if (s.pkg === 'FRESHMAN' && totalPieces(s)) pieces = 'exactly ' + totalPieces(s) + ' pieces';
     var rows = [
-      ['Deliver', (itemsLabel(s) || pkgLabel(s)) + (pieces ? ', ' + pieces : '')],
+      ['Deliver', s.seniorDelivery ? seniorWords(s) : (itemsLabel(s) || pkgLabel(s)) + (pieces ? ', ' + pieces : '')],
       ['How', s.service === 'DUMPED' ? 'Dumped' : 'Stacked'],
       stopPlacementNow(s).text ? ['Where', stopPlacementNow(s).text + (stopPlacementNow(s).updated ? ' (updated by HSF)' : '')] : null,
       tripWords(s) ? [isSplitPart(s) ? 'Split order' : 'Trip', tripWords(s)] : null,
@@ -5072,6 +5088,8 @@
           (target ? ' · about <b>' + sectionTargetsWords(targets) + ' pieces</b>' : '')
           : (target ? ', about <b>' + sectionTargetsWords(targets) + ' pieces</b>' : '')) + '.';
     if (s.pkg === 'FRESHMAN') what = 'This trip: <b>' + esc(pkgLabel(s)) + '</b>, exactly <b>' + target + ' pieces</b>.';
+    /* loading-clarity-1: a Senior delivery says so at the door, with its own count off the SENIOR pile. */
+    if (s.seniorDelivery) what = 'This trip: <b data-senior-door="1">' + esc(seniorWords(s)) + '</b>.';
     var counters = '';
     for (i = 0; i < sections; i++) {
       counters += (sections > 1 ? '<p class="rd-counter-lbl">Section ' + (i + 1) + ' of ' + sections + '</p>' : '') +
@@ -6474,12 +6492,15 @@
       v.kicker = 'Next';
       v.title = lp ? 'Go to ' + (lp.name || 'the reload') + ' to reload' : 'Back to the barn to reload';
       v.lines.push('<p class="rd-sub">' + esc(loadLabel(activeLoad())) + '</p>');
+      /* loading-clarity-1: where and how much, before he gets there. */
+      v.lines.push(loadStepsHtml(activeLoad(), true));
       /* It opens the load screen, where the loading is done and said (walkthrough 2026-10-22: "I'm loaded" claimed it). */
       v.main = rdMain('Load the truck', 'goto-load', { id: activeLoad() });
     } else if (next && loadCount() > 1 && !loadConfirmed(activeLoad())) {
       v.kicker = 'Next';
       v.title = 'Load the truck';
       v.lines.push('<p class="rd-sub">' + esc(loadLabel(activeLoad())) + '</p>');
+      v.lines.push(loadStepsHtml(activeLoad(), true));
       v.main = rdMain('Load the truck', 'goto-load', { id: activeLoad() });
     } else if (next && loadCount() > 1 && !loadState(activeLoad()).leftBarnAt) {
       /* Loaded and still at the barn (DP1): GO is what records the truck leaving. */
@@ -6811,6 +6832,8 @@
         rdChecklistHtml('The rest of the checklist (tap each one)'),
         /* What goes on the truck stays one tap away (the load screen, its count when the day has one). */
         haveRoute && loadCount() <= 1 && loadHasFill(1) ? '<p class="rd-sub" data-fill-load="1">' + esc(FILL_LOAD_WORDS) + '</p>' : '',
+        /* loading-clarity-1: a one-load day is loaded from here, so where and how much is said here too. */
+        haveRoute && loadCount() <= 1 && !loadConfirmed(1) ? loadStepsHtml(1, true) : '',
         haveRoute && loadCount() <= 1 && shift.stops.length ? rdQuiet('See what goes on the truck', 'goto-load', { id: 1 }) : '',
         haveRoute ? '' : '<p class="rd-sub">Today\u2019s route is not on this phone yet. ' + esc(routeMissingWords(t)) + '</p>' +
           rdQuiet(t.syncing ? 'Getting your route…' : 'Get today’s route', 'route-get'),
@@ -7849,6 +7872,63 @@
       (jr ? ' A Junior is about ' + jr + ' pieces.' : '') +
       (loadConfirmed(n) || loadState(n).leftBarnAt ? '' : ' ' + rdTextBtn('Change', 'load-wood-change', { id: n })) + '</div>';
   }
+  /* ---------- WHERE AND HOW MUCH, ONE LINE PER CUSTOMER (loading-clarity-1, owner Bray 2026-11-24 noon) ----------
+
+     "It's many times unclear what pile they should be pulling from ... they should always be pulling from a trailer if
+     it's in there ... They should always have secondary, by the way, unless we explicitly tell them." and "it's not
+     clear when they should just be loading as much as possible and when they should be counting."
+
+     Every load now opens with numbered steps, one big line each: WHERE (the TRAILER when the office says it has wood,
+     the SENIOR pile for a Senior, PRIMARY only when the order says so, else SECONDARY) and HOW MUCH (COUNT and the
+     exact pieces, or FILL). The rule and the words are pricing.js loadingSteps (one place); the phone hands it each
+     customer still to deliver on the load, in the stop's own wood and revision. */
+  function trailerHasWood() {
+    var l = routeShape().loading;
+    return !!(l && l.trailerHasWood);
+  }
+  function loadStepLines(n) {
+    return stopsInLoad(n).filter(function (s) { return s.status === 'PENDING'; }).map(function (s) {
+      var senior = s.seniorDelivery || null;
+      var fill = isFillStop(s);
+      /* In the wood HSF said for this customer (the plan's), so a primary order next to secondary ones keeps its own
+         count whatever single wood the load question was answered with. */
+      var pk = stopWoodMatters(s) ? pkForWood(s, approvedWoodOf(s)) : stdPk(s);
+      var pieces = senior ? seniorPiecesOf(s) : (fill ? null : (stopTargetCount(s, pk) || null));
+      return { who: s.name || s.address || 'Customer', what: senior ? 'Senior' : pkgLabel(s), pieces: pieces,
+        fill: fill, wood: approvedWoodOf(s), senior: senior };
+    });
+  }
+  function loadSteps(n) {
+    var bev = barnEventFor(n);
+    return Pricing.loadingSteps ? Pricing.loadingSteps(loadStepLines(n),
+      { trailerHasWood: trailerHasWood(), loadCount: bev ? bev.count : null }) : [];
+  }
+  /* The load screen's card (full), or Home's and Start's short list (headlines only). */
+  function loadStepsHtml(n, short) {
+    var steps = loadSteps(n);
+    if (!steps.length) return '';
+    var trailer = trailerHasWood();
+    if (short) {
+      return '<div class="rd-box load-steps load-steps--short" data-load-steps="' + n + '">' +
+        '<p class="rd-label" style="margin:0 0 4px">At the barn</p>' +
+        '<ol class="rd-steps">' + steps.map(function (st) {
+          return '<li data-load-step="' + st.mode + ':' + st.source + '"><strong>' + esc(st.headline) + '</strong>' +
+            (st.who && st.who.length === 1 && st.who[0] ? ' <span class="small">(' + esc(st.who[0]) + ')</span>' : '') + '</li>';
+        }).join('') + '</ol></div>';
+    }
+    return '<div class="card load-steps" id="loadSteps" data-load-steps="' + n + '"' +
+      (trailer ? ' data-trailer="1"' : '') + '>' +
+      '<div class="card-head"><h2 class="h" style="margin:0">Where and how much</h2>' +
+        (trailer ? '<span class="pill pill--warn">TRAILER HAS WOOD</span>' : '') + '</div>' +
+      steps.map(function (st) {
+        return '<div class="load-step load-step--' + st.mode.toLowerCase() + '" data-load-step="' + st.mode + ':' + st.source + '"' +
+          (st.pieces ? ' data-load-pieces="' + st.pieces + '"' : '') + '>' +
+          '<p class="load-step-head"><span class="load-step-n">' + st.n + '</span> <strong>' + esc(st.headline) + '</strong></p>' +
+          '<p class="small load-step-detail">' + esc(st.detail) + '</p></div>';
+      }).join('') +
+      '</div>';
+  }
+
   Screens.loadwood = function (idParam, extra) {
     var n = Math.min(Math.max(1, parseInt(idParam, 10) || activeLoad()), loadCount());
     var st = loadState(n);
@@ -7960,6 +8040,8 @@
               (leftSet[s.sharedStopId] ? '<span class="pill pill--warn">STAYS AT THE BARN</span>' : '') +
             '</div>' +
             (s.name && s.address ? '<div class="small muted">' + esc(s.address) + '</div>' : '') +
+            (s.seniorDelivery ? '<div class="small" data-senior-load="' + esc(String(s.seniorDelivery.load || '')) + '"><strong>' +
+              esc(seniorWords(s)) + '</strong></div>' : '') +
             lineHtml + promise +
             (s.service ? '<div class="small muted">' + esc(String(s.service).toLowerCase()) + '</div>' : '') +
           '</li>';
@@ -8015,7 +8097,11 @@
     if (bev && bev.count === 'NO_COUNT') {
       /* ONE INSTRUCTION, NOT TWO (driver-walkthrough-fixes-1: "NO COUNT. FILL THE TRUCK." sat beside "Pieces to load
          280"). The pieces are what the customers on it need; filling the truck covers them. */
+      var seniorsHere = stops.filter(function (x) { return x.status === 'PENDING' && x.seniorDelivery; });
       countHtml = '<div class="note note--info" data-no-count="' + n + '"><strong>NO COUNT. FILL THE TRUCK.</strong><br>' +
+        (seniorsHere.length ? '<strong>Except the Senior' + (seniorsHere.length > 1 ? 's' : '') + ': count ' +
+          esc(seniorsHere.map(function (x) { return String(seniorPiecesOf(x) || ''); }).filter(Boolean).join(' + ') || 'them') +
+          ' from the SENIOR pile.</strong><br>' : '') +
         (pieces ? 'The customers on this load need about ' + esc(String(pieces)) + ' pieces, so a full truck is enough. ' : '') +
         'You come back to the barn for more wood later, so nothing is counted on this load. ' +
         'Every customer is still counted at their house.</div>';
@@ -8142,6 +8228,7 @@
             '</div>'
           : '') +
         reloadFirst +
+        (loadConfirmed(n) ? '' : loadStepsHtml(n)) +
         loadWoodLineHtml(n) +
         fitHtml +
         countHtml +

@@ -274,7 +274,8 @@ try {
         theirsShown: theirs.filter(function(a){ return text.indexOf(a) !== -1; }).length,
         /* Route privacy names exactly ONE customer: the stop being worked.
            Every other stop on the manifest is an address. */
-        namesShown: (text.match(/ZZ Load (One|Two|Three)/g) || []).length,
+        /* loading-clarity-1: the "Where and how much" card names them too, so the manifest list itself is counted. */
+        namesShown: (((document.querySelector('#main ul.list') || {}).innerText || '').match(/ZZ Load (One|Two|Three)/g) || []).length,
         fits: /Fits your truck/i.test(text),
         /* Juniors, and the headroom, in the driver's own words (5.0H.52,
            Part 33): "1.3 of 2 Juniors · 0.7 left". */

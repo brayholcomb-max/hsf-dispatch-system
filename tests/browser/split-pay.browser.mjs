@@ -103,7 +103,7 @@ try {
   await js(`(function(){ if (window.HSF && HSF.shared && HSF.shared.sync) return Promise.resolve(HSF.shared.sync({ manual: true })).then(function(){ return 1; }); return 1; })()`);
   await sleep(3000);
   eq('the stop is on the phone', await stopJs(`return s.sharedStopId || 'NO_SHARED_ID';`), STOP);
-  ok('Driver build 4.50.0', /APP_BUILD = 'Driver build 4\.50\.0'/.test(await (await fetch(API + '/app.js')).text()));
+  ok('Driver build 4.51.0', /APP_BUILD = 'Driver build 4\.51\.0'/.test(await (await fetch(API + '/app.js')).text()));
   await stopJs(`if (!sh.startedAt) sh.startedAt = Date.now();
     (window.HSF.START_CHECKLIST || []).forEach(function (it) { sh.startChecklist[it.id] = true; });
     sh.startRouteSent = true; sh.truckConfirmed = true;

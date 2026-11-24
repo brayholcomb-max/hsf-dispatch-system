@@ -21,6 +21,7 @@ import { effectiveWindow } from '../effective-window.mjs';
 import { PHYSICAL_PACKAGE_JE } from '../capacity-model.mjs';
 import Pricing from '../../../pricing.js';
 import { piecesFor, physicalWords } from '../physical-load.mjs';
+import { seniorDeliveryOf } from '../senior-delivery.mjs';
 import { forWood } from '../standards.mjs';
 import { commitmentInterval, parseCommitment, finishLimit, MEASURES } from '../commitments.mjs';
 import { idleReport } from './idle-report.mjs';
@@ -240,6 +241,21 @@ export function juniorEquivalent(pkg, standards, customPieces = null) {
      rather than falling through to the 0.5 default. */
   if (key === 'FRESHMAN') return PHYSICAL_PACKAGE_JE.FRESHMAN;
   return 0.5;
+}
+
+/* THE TRUCK ONE ORDER TAKES (loading-clarity-1): its item lines through juniorEquivalent, except ONE SENIOR DELIVERY,
+   which is 3.1 / 3 = 1.033 of a Junior (owner 2026-11-24: 165 pieces from the Senior pile), never its Junior line's
+   1.0 and never a SENIOR line's whole 3.1. `lines` are the order's item rows (null: the order's own package). Every
+   planner path that packs a whole order (the solver's input, the approval's load bands, the preflight, the auto
+   repair) calls this, so they cannot size a Senior delivery differently. */
+export function orderJuniorEquivalent(order, ostd, lines = null) {
+  const o = order || {};
+  const list = Array.isArray(lines) && lines.length ? lines : null;
+  const senior = o.senior_delivery !== undefined ? o.senior_delivery : seniorDeliveryOf(o, list);
+  if (senior) return Pricing.seniorDeliveryJe(ostd && ostd.packages);
+  return list
+    ? list.reduce((n, it) => n + (Number(it.quantity) || 1) * juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
+    : juniorEquivalent(o.package, ostd, o.custom_pieces);
 }
 
 export function serviceMinutesFor(pkg, service, assumptions) {

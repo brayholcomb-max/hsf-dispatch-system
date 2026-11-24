@@ -400,10 +400,10 @@ console.log('\n== 6. a pin the planner cannot keep says why ==');
 console.log('\n== 7. the release markers ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
-  ok('Operator 5.0H.185.0', /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op));
-  ok('Driver 4.50.0 / hsf-driver-v127', /var APP_BUILD = 'Driver build 4\.50\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
-    /self\.HSF_CACHE = 'hsf-driver-v127'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-    /Driver build 4\.50\.0 \/ hsf-driver-v127/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op));
+  ok('Driver 4.51.0 / hsf-driver-v128', /var APP_BUILD = 'Driver build 4\.51\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
+    /self\.HSF_CACHE = 'hsf-driver-v128'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+    /Driver build 4\.51\.0 \/ hsf-driver-v128/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
   ok('migration 0120 (no-idle-1, renumbered from 0119) is additive (no UPDATE / DROP / ALTER)', !/^\s*(UPDATE|DROP|ALTER)\b/mi.test(readFileSync(join(ROOT, 'migrations/0120_order_time_windows.sql'), 'utf8')));
   const planJs = readFileSync(join(ROOT, 'functions/api/operator/plan.js'), 'utf8');
   ok('the approval artifact carries each stop’s planned wait, and approval freezes it into the snapshot',

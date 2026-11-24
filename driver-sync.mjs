@@ -77,6 +77,9 @@ export function refreshStopNav(localStops, remote) {
     if (!ls || !ls.sharedOrderId) continue;
     const rs = byKey.get(syncKeyLocal(ls));
     if (!rs) continue;
+    /* loading-clarity-1: a Senior delivery marked after the route reached the phone is refreshed the same way. */
+    const sd = seniorDeliverySeed(rs);
+    if (JSON.stringify(sd) !== JSON.stringify(ls.seniorDelivery || null)) { ls.seniorDelivery = sd; changed += 1; }
     const next = navPointSeed(rs);
     if (JSON.stringify(next) === JSON.stringify(ls.navPoint || null)) continue;
     ls.navPoint = next;
@@ -262,6 +265,17 @@ export function woodTypeSeed(v) {
   const w = String(v || '').toUpperCase().trim();
   return w === 'NORMAL' || w === 'MEXICAN' ? w : '';
 }
+/* loading-clarity-1: one Senior delivery ({ load, of, pieces }) or null; the office's trailer answer. */
+export function seniorDeliverySeed(remoteStop) {
+  const d = remoteStop && remoteStop.senior_delivery;
+  if (!d || typeof d !== 'object') return null;
+  const n = Math.round(Number(d.pieces));
+  return { load: Number(d.load) >= 1 ? Number(d.load) : null, of: Number(d.of) >= 1 ? Number(d.of) : 3,
+    pieces: Number.isFinite(n) && n > 0 ? n : null };
+}
+export function loadingSeed(l) {
+  return { trailerHasWood: !!(l && l.trailer_has_wood === true), trailerSetAt: (l && l.trailer_set_at) || null };
+}
 export function woodPricingSeed(p) {
   if (!p || typeof p !== 'object' || !p.packages || typeof p.packages !== 'object') return null;
   return { rev: p.rev == null ? null : Number(p.rev), packages: p.packages,
@@ -367,6 +381,8 @@ export function stopSeedFromSnapshot(remoteStop) {
        target out again in his. woodType above may already be his answer, once HSF has it. */
     approvedWood: woodTypeSeed(remoteStop.approved_wood_type || s.wood_type || remoteStop.wood_type),
     woodPricing: woodPricingSeed(remoteStop.wood_pricing),
+    /* ONE SENIOR DELIVERY (loading-clarity-1): "Senior delivery 2 of 3", 165 pieces from the SENIOR pile. Null otherwise. */
+    seniorDelivery: seniorDeliverySeed(remoteStop),
     /* The order revision this route was built from. A correction sends it back
        as `expected_revision`, so a phone that has been in a dead spot since
        the Operator edited the order is told to sync rather than overwriting a
@@ -891,6 +907,8 @@ export function routeShapeFromRemote(remote) {
     /* Bray's number for "Not sure which wood? Call Bray." (wood-early-1), as the server holds it. Null when not saved. */
     ownerContact: r.owner_contact && r.owner_contact.phone
       ? { name: String(r.owner_contact.name || 'Bray'), phone: String(r.owner_contact.phone) } : null,
+    /* THE TRAILER HAS WOOD (loading-clarity-1): the office's yes / no, read live with every route answer. */
+    loading: loadingSeed(r.loading),
     laterDates: Array.isArray(r.later_dates) ? r.later_dates.map(String).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) : [],
     capacityJe: r.capacity_je == null ? null : Number(r.capacity_je),
     /* COUNT OR NO COUNT per load, as approved (5.0H.81E). Null for a route from

@@ -157,7 +157,7 @@ console.log('\n== 6. GET /api/operator/push-test names THIS phone ==');
 console.log('\n== 7. the app: FIX NOTIFICATIONS, a fresh subscription, the header asks once ==');
 {
   const op = readFileSync(new URL('../../operator/operator.js', import.meta.url), 'utf8');
-  ok('Operator 5.0H.185.0', /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op));
+  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op));
   ok('a silent phone is OFF, not ON', /&& chainState\.server\.active_here > 0 && !silent;/.test(op));
   ok('  and the button says FIX NOTIFICATIONS', /silent \? 'FIX NOTIFICATIONS'/.test(op));
   ok('  a row says this phone is not showing alerts', op.includes("row('This phone is showing HSF\\u2019s alerts'"));

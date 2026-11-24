@@ -46,7 +46,8 @@ import { activeHeldOrderIds } from './held-stops.mjs';
 import { capacityOf, capacityDetail, trucksByDriver, allTrucksByDriver,
          describeTruck } from './trucks.mjs';
 import { juniorEquivalent, defaultAssumptions, serviceMinutesForItems,
-         serviceMinutesFor } from './optimizer/adapter.mjs';
+         serviceMinutesFor, orderJuniorEquivalent } from './optimizer/adapter.mjs';
+import { seniorDeliveryOf } from './senior-delivery.mjs';
 import { packLoads } from './loads.mjs';
 import { numberVisits, visitWords } from './order-visits.mjs';
 import { liveSplits, numberParts, partWords, firstNameOf, splitMatchesOrder } from './order-splits.mjs';
@@ -649,6 +650,7 @@ export async function preflight(db, { date, assignments, manual = false }) {
   const orders = await selectIn(db, (q) =>
     `SELECT id, customer_name, address, order_status, data_mode,
             package, custom_pieces, service, time_commitment, time_window, distance_state,
+            pricing_treatment, canonical_key, amount_override_cents, amount_override_reason,
             preferred_driver_id, address_status, address_checked_for, address_provider, address_reasons_json,
             address_suggested
        FROM orders WHERE id IN (${q})`, ids);
@@ -817,14 +819,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
   }
   /* Each order measured in its own wood (wood-type-1), as the planner and the pagett measure it. */
   const pfWood = await woodContext(db);
-  const pfJe = (o) => {
-    const lines = pfItems.get(o.id);
-    const ostd = forWood(pfStd, pfWood.of(o));
-    return lines && lines.length
-      ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-          juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
-      : juniorEquivalent(o.package, ostd, o.custom_pieces);
-  };
+  /* loading-clarity-1: a Senior delivery is 1.033 Juniors here too (orderJuniorEquivalent), as the solver planned it. */
+  const pfJe = (o) => orderJuniorEquivalent(o, forWood(pfStd, pfWood.of(o)), pfItems.get(o.id));
   const pfMinutes = (o) => {
     const lines = pfItems.get(o.id);
     return (lines && lines.length
@@ -903,7 +899,8 @@ export async function preflight(db, { date, assignments, manual = false }) {
             pieces: piecesFor({ items: x.visit.items || null }, pfStd) }
         : { id: x.o.id, je: pfJe(x.o),
             pieces: piecesFor({ items: pfItems.get(x.o.id) || null, package: x.o.package,
-              custom_pieces: x.o.custom_pieces }, pfStd) }), ...(k === pfBreak ? { breakBefore: true } : {}) })), capacityOf(truck));
+              custom_pieces: x.o.custom_pieces, senior_delivery: seniorDeliveryOf(x.o, pfItems.get(x.o.id)) }, pfStd) }),
+        ...(k === pfBreak ? { breakBefore: true } : {}) })), capacityOf(truck));
     /* A split order's trips together carry the whole order — no more, no less. */
     for (const o of mine) {
       /* A part of an Operator split carries its own share; the split itself is checked above (split-order-1). */
@@ -1346,14 +1343,13 @@ export async function buildCommit(db, { date, assignments, actorId, onlyDriverId
       }
       const lines = itemsByOrder.get(oid);
       const ostd = forWood(std, woodOn(o));
-      const je = lines && lines.length
-        ? lines.reduce((n, it) => n + (Number(it.quantity) || 1) *
-            juniorEquivalent(it.package, ostd, it.custom_pieces), 0)
-        : juniorEquivalent(o ? o.package : null, ostd, o ? o.custom_pieces : null);
+      /* loading-clarity-1: a Senior delivery is 1.033 Juniors and 165 pieces, the same as the solver's. */
+      const senior = o ? seniorDeliveryOf(o, lines) : null;
+      const je = orderJuniorEquivalent({ ...(o || {}), senior_delivery: senior }, ostd, lines);
       /* 5.0H.81E: the physical pieces beside the engine number, so the COUNT
          target is derived from wood a person counts. Unknown stays null. */
       const pieces = piecesFor({ items: lines && lines.length ? lines : null,
-        package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null }, ostd);
+        package: o ? o.package : null, custom_pieces: o ? o.custom_pieces : null, senior_delivery: senior }, ostd);
       return { id: oid, je, pieces };
     });
     /* A TWO-WINDOW DAY: no load spans the driver's break (schedule-calendar-1). */

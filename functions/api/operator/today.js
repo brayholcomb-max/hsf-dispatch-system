@@ -60,7 +60,7 @@ import { presentToday, presentReads } from '../../_lib/today-present.mjs';
 import { feedConfig } from '../../_lib/google-reviews-feed.mjs';
 import { quoStatus } from '../../_lib/quo.mjs';
 import { countUnread, undeliveredSends } from '../../_lib/quo-inbox.mjs';
-import { liveSeniors, balanceWords, salutationOf } from '../../_lib/senior-loads.mjs';
+import { liveSeniors, balanceWords, salutationOf, attachPieces } from '../../_lib/senior-loads.mjs';
 import { seniorRemainingTexts } from '../../_lib/senior-remaining.mjs';
 
 /* Ordered worst-first. Hard commitments outrank soft preferences, and anything
@@ -905,6 +905,8 @@ export const onRequestGet = handler(async (context) => {
      all three are delivered; after the hold date it says so. Never contacts a customer. */
   if (date === bizToday) {
     const seniors = await liveSeniors(db, { today: bizToday }).catch(() => []);
+    /* loading-clarity-1: the SENIOR pile in pieces, read only for the Seniors that get a card. */
+    await attachPieces(db, seniors.filter((f) => f.remaining_loads && (f.missing_loads || f.no_day_loads))).catch(() => null);
     for (const f of seniors) {
       if (!f.remaining_loads || !(f.missing_loads || f.no_day_loads)) continue;
       const w = balanceWords(f, salutationOf(f));

@@ -2907,7 +2907,10 @@ function refreshRouteFacts(remote) {
   if (!held || (held.route_id || held.routeId) !== remote.route.route_id) return;
   const facts = routeShapeFromRemote(remote);
   const contactSame = JSON.stringify(held.ownerContact || null) === JSON.stringify(facts.ownerContact || null);
-  if (held.barnStartMin === facts.barnStartMin && held.barnStartClock === facts.barnStartClock && contactSame) return;
+  /* loading-clarity-1: the trailer answer changes during the day without a new route version. */
+  const loadingSame = JSON.stringify(held.loading || null) === JSON.stringify(facts.loading || null);
+  if (held.barnStartMin === facts.barnStartMin && held.barnStartClock === facts.barnStartClock && contactSame && loadingSame) return;
+  held.loading = facts.loading || null;
   held.barnStartMin = facts.barnStartMin;
   held.barnStartClock = facts.barnStartClock;
   /* wood-early-1: Bray's number, saved in the Operator after this route reached the phone. */

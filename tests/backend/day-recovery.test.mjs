@@ -436,8 +436,8 @@ async function main() {
   const exp = readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8');
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('Operator 5.0H.185.0, with TODAY\'s day-recovery card above ADD TO A DRIVER NOW, and its five doors',
-    /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op) && op.indexOf('id="dayRecoveryBody"') > 0 &&
+  ok('Operator 5.0H.186.0, with TODAY\'s day-recovery card above ADD TO A DRIVER NOW, and its five doors',
+    /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op) && op.indexOf('id="dayRecoveryBody"') > 0 &&
     op.indexOf('id="dayRecoveryBody"') < op.indexOf('id="liveAddBody"') &&
     ['rcv-out', 'rcv-pick', 'rcv-truck', 'rcv-text-open', 'rcv-release', 'rcv-measure', 'rcv-extend'].every((a) => op.includes("act === '" + a + "'")), null);
   const rcvCss = css.slice(css.indexOf('/* day-recovery-1'));

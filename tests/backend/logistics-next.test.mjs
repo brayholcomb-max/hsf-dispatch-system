@@ -271,7 +271,7 @@ console.log('\n== 7. the Operator shows the dusk asks ==');
 {
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('Operator 5.0H.185.0 (reorder-easy-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op));
+  ok('Operator 5.0H.186.0 (reorder-easy-1, order-photos-1 and rc-1103 follow), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op));
   ok('one non-blocking attention item per dusk ask', /key: 'dusk-' \+ q\.order_id/.test(op) && /m\.plan\.daylight/.test(op));
   ok('the stop says AFTER SUNSET or IN THE DARK', /AFTER SUNSET/.test(op) && /IN THE DARK/.test(op) && /data-light=/.test(op));
   ok('  styled in rem, never px', /\.ev-sub\.ev-light \{ color: #92400e; font-weight: 700; \}/.test(css));

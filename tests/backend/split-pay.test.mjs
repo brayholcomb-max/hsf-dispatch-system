@@ -45,9 +45,9 @@ console.log('\n== the release markers ==');
   const mig = readFileSync(join(ROOT, 'migrations/0130_payment_parts.sql'), 'utf8').replace(/--.*$/gm, '');
   ok('0130 is additive only (no DROP, no UPDATE, no ALTER)', !/\bDROP\s|\bUPDATE\s|\bALTER\s/i.test(mig));
   ok('the export carries payment_parts', /payment_parts: 'SELECT \* FROM payment_parts/.test(readFileSync(join(ROOT, 'functions/api/operator/export.js'), 'utf8')));
-  ok('Driver 4.50.0 / hsf-driver-v127', /APP_BUILD = 'Driver build 4\.50\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
-    /Driver build 4\.50\.0 \/ hsf-driver-v127/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
-    /HSF_CACHE = 'hsf-driver-v127'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
+  ok('Driver 4.51.0 / hsf-driver-v128', /APP_BUILD = 'Driver build 4\.51\.0'/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
+    /Driver build 4\.51\.0 \/ hsf-driver-v128/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')) &&
+    /HSF_CACHE = 'hsf-driver-v128'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')));
   const app = readFileSync(join(ROOT, 'app.js'), 'utf8');
   ok('one way stays the default: the five choices are unchanged and "Paid two ways?" sits under them',
     /\['ZELLE', 'Zelle', 'Paid by Zelle'\], \['UNPAID', 'Didn’t pay', 'Didn’t pay'\]\n  \];/.test(app) && /data-split-offer="1"/.test(app));
