@@ -45,6 +45,9 @@ const WORDS = {
   NO_SUCH_ORDER: 'One of those orders does not exist.',
   OWNER_ADJUSTED: 'The owner already corrected this delivery\u2019s balance. Nothing was changed. If the money ' +
     'really is different, correct the revenue line first.',
+  SPLIT_WHICH_PART: 'This delivery was paid two ways. Pick the way this money came (Venmo, Zelle, or cash) and type that part.',
+  NO_ELECTRONIC_PART: 'This delivery was paid two ways and none of it was Venmo or Zelle. Pick cash.',
+  NO_CASH_PART: 'This delivery was paid two ways and none of it was cash or a check. Pick Venmo or Zelle.',
   STOP_REQUIRED: 'Which delivery is this cash from?',
   WHERE_REQUIRED: 'Say where the cash is: in the house, or banked.',
   DEPOSIT_DATE_REQUIRED: 'Say the day it was banked.',

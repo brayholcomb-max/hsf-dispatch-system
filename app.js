@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.49.0';
+  var APP_BUILD = 'Driver build 4.50.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -986,7 +986,7 @@
      correction rather than a second payment — the server keys on the stop, and
      `paymentCorrection` below is the only path that revises it. */
   function paymentMilestonePayload(s) {
-    return withDoorCustom(s, withPayLater(s, withExtraWork(s, {
+    return withSplit(s, withDoorCustom(s, withPayLater(s, withExtraWork(s, {
       method: s.result.payMethod || 'UNPAID',
       verified_amount_cents: String(s.result.amountCollected || '').trim() === ''
         ? null : toCents(parseMoney(s.result.amountCollected)),
@@ -1001,7 +1001,17 @@
       at_door_dump: !!s.atDoorDump,
       /* wood-type-1: and the wood (Mexican or normal) it was counted as. */
       wood_type: stopWood(s) || null
-    })));
+    }))));
+  }
+  /* split-pay-1: the ways as he typed them (tip included) and the tip once; the server runs the same split rule. */
+  function withSplit(s, payload) {
+    if (!isSplitPay(s)) return payload;
+    var sp = splitOf(s);
+    payload.method = 'SPLIT';
+    payload.parts = sp.parts.map(function (p) { return { method: p.method, gross_cents: p.gross_cents }; });
+    payload.verified_amount_cents = sp.amount_cents;
+    payload.tip_cents = sp.tip_cents;
+    return payload;
   }
   /* PAY LATER (pay-later-1, owner 2026-11-07: Alton Hixon's customer was not home and he "couldn't select an option that
      said they didn't pay"). Still the method UNPAID, so nothing anywhere counts it as paid; the payment says WHY, so the
@@ -1313,6 +1323,11 @@
         state.service = s.service || '';
         state.amount_due_cents = null;
         state.payment_method = (s.result && s.result.payMethod) || '';
+        /* split-pay-1: the ways he typed, so a restored phone still has them. */
+        if (s.result && s.result.payMethod === 'SPLIT') {
+          state.split = { cash: s.result.splitCash || '', check: s.result.splitCheck || '', venmo: s.result.splitVenmo || '',
+            zelle: s.result.splitZelle || '', tip: s.result.tipAmount || '' };
+        }
         state.pay_later = !!(s.result && s.result.payLater);
         state.review_result = (s.result && s.result.reviewOutcome) || '';
         state.photo_status = !!(s.flow && s.flow.photoSent);
@@ -1388,6 +1403,8 @@
     return {
       payMethod: '',
       amountCollected: '',
+      /* split-pay-1: what they handed over each way, when they paid two ways. */
+      splitCash: '', splitCheck: '', splitVenmo: '', splitZelle: '',
       payerName: '',
       tipAmount: '',       // personal driver tip - NOT HSF revenue, excluded from all totals
       reviewDetail: '',    // SCANNED | NEEDS_LINK | NO_COMMIT
@@ -1411,6 +1428,8 @@
      --------------------------------------------------------------------- */
   window.HSFApp = {
     getShift: function () { return shift; },
+    /* split-pay-1: what FINISH DAY lists to hand over (read-only), for the browser suite. */
+    handoverMoney: function () { return handoverMoney(); },
     /* Read by the shared layer when it opens a location-sharing session: the
        route being worked, and whether this is a practice run whose evidence
        must never reach the business model. */
@@ -1515,6 +1534,11 @@
       if (st.package) stop.pkg = st.package;
       if (st.service) stop.service = st.service;
       if (st.payment_method) r.payMethod = st.payment_method;
+      if (st.split && typeof st.split === 'object') {
+        r.splitCash = st.split.cash || ''; r.splitCheck = st.split.check || ''; r.splitVenmo = st.split.venmo || '';
+        r.splitZelle = st.split.zelle || ''; if (st.split.tip) r.tipAmount = st.split.tip;
+        splitSyncAmount(stop);
+      }
       if (st.pay_later) r.payLater = true;
       if (st.review_result) r.reviewOutcome = st.review_result;
       if (st.issue) r.issue = st.issue;
@@ -5452,6 +5476,84 @@
     ['CASH', 'Cash', 'Paid in cash'], ['CHECK', 'Check', 'Paid by check'], ['VENMO', 'Venmo', 'Paid by Venmo'],
     ['ZELLE', 'Zelle', 'Paid by Zelle'], ['UNPAID', 'Didn’t pay', 'Didn’t pay']
   ];
+  /* PAID TWO WAYS (split-pay-1, Ansel Dalvane 11/24: "A customer split his payment with cash and Venmo. Make it on the
+     app to where I can enter that in."). Not one of the five: a quiet "Paid two ways?" under them, so one way stays the
+     default. He types what they handed over each way (tip included) and the tip once; pricing.js splitPayment (the
+     server runs the same call) takes the tip out of the cash first and says what he hands in. Offline like any payment:
+     the PAYMENT event carries the lines and waits in the queue. */
+  var SPLIT_WAYS = [['CASH', 'Cash'], ['VENMO', 'Venmo'], ['CHECK', 'Check'], ['ZELLE', 'Zelle']];
+  var SPLIT_FIELD = { CASH: 'splitCash', CHECK: 'splitCheck', VENMO: 'splitVenmo', ZELLE: 'splitZelle' };
+  var SPLIT_WORDS = { CASH: 'cash', CHECK: 'check', VENMO: 'Venmo', ZELLE: 'Zelle' };
+  function isSplitPay(s) { return !!(s && s.result && s.result.payMethod === 'SPLIT'); }
+  function splitLinesOf(s) {
+    var r = (s && s.result) || {};
+    return SPLIT_WAYS.map(function (w) {
+      var v = String(r[SPLIT_FIELD[w[0]]] || '').trim();
+      return { method: w[0], cents: v === '' ? null : toCents(parseMoney(v)) };
+    }).filter(function (l) { return l.cents !== null && l.cents > 0; });
+  }
+  function splitTipCents(s) {
+    var t = String((s && s.result && s.result.tipAmount) || '').trim();
+    return t === '' ? 0 : toCents(parseMoney(t));
+  }
+  function splitOf(s) { return Pricing.splitPayment(splitLinesOf(s), splitTipCents(s), stopDueCents(s)); }
+  /* "$145 cash + $200 Venmo" — HSF's part of each way. */
+  function splitWordsOf(s) {
+    return splitOf(s).parts.map(function (p) { return '$' + money(fromCents(p.amount_cents)) + ' ' + SPLIT_WORDS[p.method]; }).join(' + ');
+  }
+  /* The one amount the rest of the app reads (the summary, the outbox, FINISH DAY) is HSF's total of the ways. */
+  function splitSyncAmount(s) {
+    if (!isSplitPay(s)) return;
+    var sp = splitOf(s);
+    s.result.amountCollected = sp.parts.length ? money(fromCents(sp.amount_cents)) : '';
+  }
+  function splitWhy(s) {
+    var sp = splitOf(s), due = stopDueCents(s);
+    if (sp.problem === 'NEEDS_TWO') return 'Type at least two ways they paid.';
+    if (sp.problem === 'TIP_TOO_BIG') return 'The tip is more than they handed over.';
+    if (sp.problem === 'DOES_NOT_ADD_UP') {
+      return 'The ways add up to $' + money(fromCents(sp.total_cents)) + '. ' + rdFirst(s) + ' owes $' + money(fromCents(due)) +
+        (sp.tip_cents ? ' + $' + money(fromCents(sp.tip_cents)) + ' tip = $' + money(fromCents(sp.expected_cents)) : '') + '.';
+    }
+    return sp.problem ? 'Check the amounts.' : '';
+  }
+  function splitSumHtml(s) {
+    var sp = splitOf(s), due = stopDueCents(s);
+    var lines = sp.parts.map(function (p) { return '$' + money(fromCents(p.gross_cents)) + ' ' + SPLIT_WORDS[p.method]; }).join(' + ');
+    var head = (lines || 'Nothing typed yet') + (sp.parts.length ? ' = $' + money(fromCents(sp.total_cents)) : '');
+    var want = 'Owes $' + money(fromCents(due)) + (sp.tip_cents ? ' + $' + money(fromCents(sp.tip_cents)) + ' tip = $' +
+      money(fromCents(due + sp.tip_cents)) : '');
+    var diff = sp.parts.length ? sp.total_cents - (due + sp.tip_cents) : null;
+    var state = diff === null ? '' : diff === 0 ? 'It adds up.' : diff < 0 ? '$' + money(fromCents(-diff)) + ' short.'
+      : '$' + money(fromCents(diff)) + ' over.';
+    var cashPart = sp.parts.filter(function (p) { return p.method === 'CASH' || p.method === 'CHECK'; })
+      .reduce(function (n, p) { return n + p.amount_cents; }, 0);
+    return '<p class="rd-strong" data-split-sum="' + esc(diff === null ? '' : String(diff)) + '">' + esc(head) + '</p>' +
+      '<p class="rd-sub">' + esc(want) + '</p>' +
+      (state ? '<p class="' + (diff === 0 ? 'rd-sub' : 'rd-strong') + '" data-split-diff="' + esc(String(diff)) + '">' + esc(state) + '</p>' : '') +
+      (diff === 0 ? '<p class="rd-sub" data-split-handin="' + esc(String(cashPart)) + '">' +
+        (sp.tip_kept_cents ? 'Your $' + esc(money(fromCents(sp.tip_kept_cents))) + ' tip comes out of the cash. ' : '') +
+        (cashPart ? 'You hand in $' + esc(money(fromCents(cashPart))) + (sp.parts.some(function (p) { return p.method === 'CHECK'; }) ? ' (cash and check)' : ' cash') + '. '
+          : 'No cash to hand in. ') +
+        (sp.tip_hsf_holds_cents ? 'HSF holds $' + esc(money(fromCents(sp.tip_hsf_holds_cents))) + ' of your tip and pays it to you.' : '') + '</p>' : '');
+  }
+  function rdSplitHtml(s) {
+    var r = s.result;
+    return '<div class="rd-box" data-split-pay="1">' +
+      '<p class="rd-sub">Type what they gave you each way, tip included. Leave the others empty.</p>' +
+      SPLIT_WAYS.map(function (w) {
+        return field(w[1], textInput('stop.' + s.id + '.result.' + SPLIT_FIELD[w[0]], r[SPLIT_FIELD[w[0]]],
+          { inputmode: 'decimal', placeholder: '$0' }));
+      }).join('') +
+      '<div data-tip-field="1">' + field('Your tip, said once (yours, never HSF money)', textInput('stop.' + s.id + '.result.tipAmount', r.tipAmount,
+        { inputmode: 'decimal', placeholder: 'Optional' }), 'A cash tip stays in your hand.') + '</div>' +
+      '<div id="rdSplitSum" data-split-sum-box="1">' + splitSumHtml(s) + '</div>' +
+      (splitLinesOf(s).some(function (l) { return l.method === 'CASH' || l.method === 'CHECK'; })
+        ? '<p class="rd-sub" data-envelope-line="SPLIT">The cash goes in the HSF payment envelope.</p>' : '') +
+      (splitLinesOf(s).some(function (l) { return l.method === 'VENMO' || l.method === 'ZELLE'; })
+        ? '<p class="rd-sub" data-never-guess="1">Make sure the Venmo or Zelle went to HSF. The owner checks it.</p>' : '') +
+    '</div>';
+  }
   /* THE CODE IS THE CUSTOMER'S SCREEN (owner walkthrough round 2, 2026-10-22). A Venmo or Zelle payment opens its code
      at once, full screen: the big QR, the amount, the handle, and one "Paid, continue" for the driver; no button to
      pick the method or to open the code, and no "Show the customer" wrapper. "Paying another way?" is the one small
@@ -5582,6 +5684,8 @@
     var g = stepGate(s);
     var codeUp = (r.payMethod === 'VENMO' || (r.payMethod === 'ZELLE' && zelleRecipient())) && !f0.payCodeDone;
     var chosen = RD_PAY.filter(function (p) { return p[0] === r.payMethod; })[0];
+    /* split-pay-1: two ways is its own one line. */
+    if (r.payMethod === 'SPLIT') chosen = ['SPLIT', 'Two ways (split)', 'Paid two ways'];
     /* pay-later-1: the not-home answer names itself, on the one line and on the button. */
     if (chosen && isPayLater(s)) chosen = ['UNPAID', 'Not home, will pay later', 'Will pay later'];
     var extra = '';
@@ -5603,6 +5707,8 @@
       extra = '<p class="rd-sub" data-envelope-line="CASH">Do not count the cash in front of them. It goes in the HSF payment envelope.</p>';
     } else if (r.payMethod === 'CHECK') {
       extra = '<p class="rd-sub" data-envelope-line="CHECK">Made out to High School Firewood. It goes in the HSF payment envelope.</p>';
+    } else if (r.payMethod === 'SPLIT') {
+      extra = rdSplitHtml(s);
     } else if (r.payMethod === 'UNPAID' && isPayLater(s)) {
       /* pay-later-1: the pay link, one tap, then on. It stays owed until HSF sees the money. */
       extra = rdPayLinkHtml(s) +
@@ -5615,7 +5721,7 @@
        tip only if the driver keeps it apart (the old warning). */
     var colC = toCents(parseMoney(r.amountCollected));
     var dueCx = stopDueCents(s);
-    if (r.payMethod && r.payMethod !== 'UNPAID' && dueCx && colC > dueCx) {
+    if (r.payMethod && r.payMethod !== 'UNPAID' && r.payMethod !== 'SPLIT' && dueCx && colC > dueCx) {
       extra += (r.payMethod === 'VENMO' || r.payMethod === 'ZELLE')
         ? '<p class="rd-sub" data-overpay="1">That is more than the $' + esc(money(fromCents(dueCx))) + ' owed. It went to HSF, so the owner reviews it. It is not a tip you already have.</p>'
         : '<p class="rd-sub" data-overpay="1">That is more than the $' + esc(money(fromCents(dueCx))) + ' owed. A tip goes in the tip field, not here.</p>';
@@ -5650,6 +5756,8 @@
             '<div class="rd-choices">' + RD_PAY.map(function (p) {
               return rdChoice(p[1], 'pay-method', r.payMethod === p[0], { id: s.id, v: p[0] });
             }).join('') + '</div>' +
+            /* split-pay-1: paid two ways, under the five, never the default. */
+            '<div data-split-offer="1">' + rdQuiet('Paid two ways? (cash + Venmo…)', 'pay-split', { id: s.id }) + '</div>' +
             (f0.present === false ? '' : rdPayLaterHtml(s)),
         extra,
         /* THE AMOUNT RECEIVED IS ASKED AGAIN, IN SIGHT (driver-fixes-2; the old payment screen's field). Folded away in
@@ -5657,7 +5765,7 @@
            and one tap when it is exactly what is owed. */
         /* The one tap first, in sight (driver-walkthrough-fixes-1: for cash it is now required). */
         codeUp ? payCodeHtml(s) : '',
-        r.payMethod && r.payMethod !== 'UNPAID'
+        r.payMethod && r.payMethod !== 'UNPAID' && r.payMethod !== 'SPLIT'
           ? (String(r.amountCollected || '').trim() === '' && stopDueCents(s) > 0
               ? '<div data-pay-exact="1">' + rdQuiet({ CASH: 'I have the $' + money(due), CHECK: 'The check is for $' + money(due) }[r.payMethod] ||
                   ('I saw $' + money(due) + ' go through'), 'rd-pay-exact', { id: s.id }) +
@@ -6049,6 +6157,7 @@
     var payLine = !paymentDue(s) ? noPayWords(s)
       : isPayLater(s) ? 'Not home, will pay later ($' + money(fromCents(stopDueCents(s))) + ' owed)'
       : r.payMethod === 'UNPAID' || !r.payMethod ? 'UNPAID $' + money(fromCents(stopDueCents(s)))
+      : r.payMethod === 'SPLIT' ? 'Paid two ways: ' + splitWordsOf(s)
       : r.payMethod + (String(r.amountCollected || '').trim() === '' ? ' (amount not seen)' : ' $' + money(parseMoney(r.amountCollected)));
     var askPay = payAskDue(s);
     if (askPay) payQrPreload();
@@ -8959,8 +9068,11 @@
            typed) before the stop can go on. A cash payment with no amount reached the books as "amount not seen". */
         var cashNoAmt = cashAmountMissing(s);
         var zelleOff = r.payMethod === 'ZELLE' && (!zelleRecipient() || !r.zelleNameConfirmed);
-        var ok = !!r.payMethod && !zelleOff && !cashNoAmt;
+        /* split-pay-1: two ways go on only when they add up to what is owed plus the tip. */
+        var splitBad = r.payMethod === 'SPLIT' && !splitOf(s).ok;
+        var ok = !!r.payMethod && !zelleOff && !cashNoAmt && !splitBad;
         var whyPay = !r.payMethod ? 'Pick how ' + rdFirst(s) + ' paid.'
+          : splitBad ? splitWhy(s)
           : zelleOff ? (!zelleRecipient() ? 'Zelle is not set up on this phone. Pick another way.'
              : 'Tick that ' + rdFirst(s) + ' saw it go to ' + ZELLE_BUSINESS_NAME + '.')
           : cashNoAmt ? 'Tap “I have the $' + money(fromCents(stopDueCents(s))) + '” first, or type the amount.'
@@ -12032,6 +12144,17 @@
       var c = entered ? toCents(parseMoney(r.amountCollected)) : 0;
       var row = { who: s.name || 'A customer', cents: c, entered: entered,
         split: entered && c === stopDueCents(s) ? rdBreakdownWords(s) : '' };
+      if (r.payMethod === 'SPLIT') {
+        /* split-pay-1: each way where it belongs: his cash part in the envelope, the Venmo or Zelle part in HSF's account. */
+        splitOf(s).parts.forEach(function (p) {
+          if (!p.amount_cents) return;
+          var part = { who: (s.name || 'A customer') + ' (paid two ways)', cents: p.amount_cents, entered: true, split: '' };
+          if (p.method === 'CASH') { out.cashCents += p.amount_cents; out.cashList.push(part); }
+          else if (p.method === 'CHECK') { out.checkCents += p.amount_cents; out.checks.push(part); }
+          else { part.how = SPLIT_WORDS[p.method]; part.payer = String(r.payerName || '').trim(); out.electronic.push(part); }
+        });
+        return;
+      }
       if (r.payMethod === 'CASH') { out.cashCents += c; out.cashList.push(row); }
       else if (r.payMethod === 'CHECK') { out.checkCents += c; out.checks.push(row); }
       else if (r.payMethod === 'VENMO' || r.payMethod === 'ZELLE') {
@@ -12698,6 +12821,18 @@
   }
   window.addEventListener('resize', function () { try { rdPadForBar(); } catch (e) { /* layout only */ } });
 
+  /* split-pay-1: a typed way (or the tip) on a split moves the one amount, and the sum line says the difference live. */
+  function splitAfterEdit(bind) {
+    var m = /^stop\.([^.]+)\.result\.(splitCash|splitCheck|splitVenmo|splitZelle|tipAmount)$/.exec(String(bind || ''));
+    if (!m) return;
+    var st = getStop(m[1]);
+    if (!isSplitPay(st)) return;
+    splitSyncAmount(st);
+    saveShift();
+    var box = el('rdSplitSum');
+    if (box) box.innerHTML = splitSumHtml(st);
+  }
+
   /* Live-updating message previews without stealing focus from the input. */
   function softRefresh() {
     refreshActionBar();
@@ -12735,6 +12870,7 @@
     var bind = t.getAttribute && t.getAttribute('data-bind');
     if (!bind) return;
     setByPath(bind, t.value);
+    splitAfterEdit(bind);
 
     /* Reference search: update ONLY the results container so the input
        element is never replaced - held backspace, cursor position, and
@@ -12762,6 +12898,7 @@
     var bind = t.getAttribute && t.getAttribute('data-bind');
     if (!bind) return;
     setByPath(bind, t.value);
+    splitAfterEdit(bind);
     /* v4.6: iOS fires `change` from a time input while the wheel picker is
        still open. A full render would replace the input and snap the picker
        shut mid-scroll — so time inputs that still have focus only soft-
@@ -15464,6 +15601,14 @@
         if (extraTimerRunning(s)) { s.flow.extraStoppedAt = Date.now(); }
         s.flow.extraTyping = true;
         if (!String(s.flow.extraTyped || '').trim() && stopExtraMinutes(s) !== null) s.flow.extraTyped = String(stopExtraMinutes(s));
+      });
+    },
+    /* split-pay-1: paid two ways. Nothing typed is lost; the cash and Venmo lines start empty. */
+    'pay-split': function (d) {
+      withStop(d.id, function (s) {
+        s.result.payMethod = 'SPLIT'; s.result.payLater = false; s.flow.payCodeDone = true;
+        if (s.flow.payCodeFilled != null && String(s.result.amountCollected || '') === String(s.flow.payCodeFilled)) s.result.amountCollected = '';
+        splitSyncAmount(s);
       });
     },
     'pay-method': function (d) {

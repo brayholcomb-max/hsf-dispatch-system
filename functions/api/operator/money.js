@@ -18,6 +18,7 @@ import { discharge } from '../../_lib/obligations.mjs';
 import { customerAmountFor } from '../../_lib/price-truth.mjs';
 import { receivedCustodyStatements } from '../../_lib/cash-custody.mjs';
 import { ADJUSTED_SQL } from '../../_lib/money-by-driver.mjs';
+import { verifySplitPart, countInSplitCash, partsForStops, partSettled, physicalOf, partsView, splitWords } from '../../_lib/split-pay.mjs';
 
 const ELECTRONIC = new Set(['VENMO', 'ZELLE']);
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -57,6 +58,9 @@ export const onRequestGet = handler(async (context) => {
   let awaitingVerificationCents = 0, awaitingVerificationCount = 0;
   let withDriverCents = 0;
   const needsAction = [], returningWithDriver = [], reconciled = [];
+  /* split-pay-1: the parts of every delivery paid two ways on this screen. */
+  const splitParts = await partsForStops(db, results.filter((r) => String(r.method || '').toUpperCase() === 'SPLIT')
+    .map((r) => r.route_stop_id));
 
   for (const row of results) {
     /* Expected revenue comes from the stop's OWN stamped standards revision, so
@@ -120,6 +124,39 @@ export const onRequestGet = handler(async (context) => {
     const verifiedGiven = verified !== null && verified !== undefined;
     const mismatch = verifiedGiven && verified !== dueCents;
 
+    if (method === 'SPLIT') {
+      /* ONE DELIVERY PAID TWO WAYS (split-pay-1): each part lands where it belongs. A Venmo or Zelle part nobody has
+         seen is a check to do; the cash part with the driver is carried; all in, it is reconciled at what arrived. */
+      const parts = splitParts.get(row.route_stop_id) || [];
+      const phys = physicalOf(parts);
+      entry.parts = partsView(parts);
+      entry.split_words = splitWords(parts);
+      const elecWaiting = parts.filter((x) => (x.method === 'VENMO' || x.method === 'ZELLE') && !partSettled(x));
+      const allIn = parts.length > 0 && parts.every(partSettled);
+      if (elecWaiting.length) {
+        const waitCents = elecWaiting.reduce((n, x) => n + Number(x.amount_cents || 0), 0);
+        entry.reason = 'PAID TWO WAYS (' + entry.split_words + ') — ' + elecWaiting.map((x) => x.method).join(' and ') +
+          ' NOT YET SEEN IN THE ACCOUNT';
+        entry.part_id = elecWaiting[0].id; entry.part_method = elecWaiting[0].method; entry.part_cents = Number(elecWaiting[0].amount_cents || 0);
+        attentionCents += waitCents; awaitingVerificationCents += waitCents; awaitingVerificationCount += 1;
+        needsAction.push(entry);
+      } else if (!allIn && phys.cents > 0) {
+        withDriverCents += phys.cents;
+        entry.reason = 'PAID TWO WAYS (' + entry.split_words + ') — THE CASH PART IS STILL WITH THE DRIVER';
+        returningWithDriver.push(entry);
+      } else if (mismatch) {
+        entry.reason = 'AMOUNT MISMATCH';
+        entry.difference_display = dollarStringFromCents((verified || 0) - dueCents);
+        attentionCents += Math.abs((verified || 0) - dueCents);
+        needsAction.push(entry);
+      } else {
+        reconciledCents += parts.reduce((n, x) => n + (partSettled(x) ? Number(x.verified_amount_cents ?? x.amount_cents ?? 0) : 0), 0);
+        reconciled.push(entry);
+      }
+      if (!elecWaiting.length || allIn) continue;
+      if (!phys.received && phys.cents > 0) withDriverCents += phys.cents;
+      continue;
+    }
     if (method === 'WRITTEN_OFF') {
       /* A DECISION IS NOT AN OUTSTANDING QUESTION.
 
@@ -254,6 +291,36 @@ export const onRequestPost = handler(async (context) => {
   const current = await db.prepare(`SELECT * FROM payment_status WHERE route_stop_id = ?`).bind(stopId).first();
   const stop = await db.prepare(`SELECT id FROM route_stops WHERE id = ?`).bind(stopId).first();
   if (!stop) return notFound('No such stop');
+
+  /* ONE DELIVERY PAID TWO WAYS (split-pay-1). Each part is checked on its own: I SEE THE PAYMENT checks the Venmo or
+     Zelle part (part_id, or the method, or the one still waiting), CASH RECEIVED counts in the cash part. The stop's one
+     payment row and the order's one charge line follow the parts (split-pay.mjs). A correction or a write-off of the
+     whole delivery goes through the usual path below. */
+  if (current && String(current.method || '').toUpperCase() === 'SPLIT' &&
+      (action === 'ELECTRONIC_VERIFIED' || action === 'CASH_RECEIVED')) {
+    const who = (actor && actor.identity) || 'operator';
+    const amt = body.amount_cents === undefined || body.amount_cents === null || body.amount_cents === '' ? null : body.amount_cents;
+    if (action === 'ELECTRONIC_VERIFIED' && amt === null) return badRequest('amount_cents is required when verifying an electronic payment');
+    const r = action === 'ELECTRONIC_VERIFIED'
+      ? await verifySplitPart(db, { stopId, partId: body.part_id || null, method: body.method || null, amountCents: amt, who })
+      : await countInSplitCash(db, { stopId, countedCents: amt, who });
+    if (!r.ok) {
+      const words = { BAD_AMOUNT: 'amount_cents must be a whole number of cents, not negative',
+        WHICH_PART: 'This delivery was paid two ways and more than one part is waiting. Say which: part_id or method.',
+        NO_ELECTRONIC_PART: 'This delivery was paid two ways and none of it was Venmo or Zelle.',
+        NO_CASH_PART: 'This delivery was paid two ways and none of it was cash or a check.' };
+      return badRequest(words[r.code] || r.code, { recorded: false, reason: r.code, parts: r.parts || undefined });
+    }
+    await db.prepare(
+      `INSERT INTO reconciliation_events
+         (id, route_stop_id, action, from_state, to_state, amount_cents, actor_type, actor_id, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'OPERATOR', 'operator', ?, ?)`
+    ).bind(newId('rec'), stopId, action + ':SPLIT', (current.reconciliation_status || '') + '/' + (current.custody_state || ''),
+      (r.all_in ? 'RECONCILED' : 'PENDING') + '/SPLIT', amt === null ? null : Math.round(Number(amt)), body.note || null, nowIso()).run();
+    return ok({ route_stop_id: stopId, split: true, part_id: r.part_id || null, method: r.method || null, already: !!r.already,
+      all_in: !!r.all_in, reconciliation_status: r.all_in ? 'RECONCILED' : 'PENDING',
+      ledger_entry: r.ledger || null, ledger_updated: !!r.ledger, ledger_warning: null });
+  }
 
   const ts = nowIso();
   const fromState = current ? (current.reconciliation_status || '') + '/' + (current.custody_state || '') : 'NONE';

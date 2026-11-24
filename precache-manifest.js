@@ -227,6 +227,11 @@
          a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
          an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
+   v127: 4.50.0 - split-pay-1 (Tue 2026-11-24; v125 / 4.48.0 is review-status-1, v126 / 4.49.0 is checkpoint-fix-1). Ansel
+         Dalvane 11/24: "A customer split his payment with cash and Venmo. Make it on the app to where I can enter that in."
+         The payment step offers "Paid two ways?" under the five choices (one way stays the default): what they gave each
+         way and the tip once, the sum and the difference said plainly, Next only when it adds up; the cash part goes in
+         the envelope, the Venmo/Zelle part to HSF's check. Offline like any payment (PAYMENT carries the ways).
    v126: 4.49.0 - checkpoint-fix-1 (Mon 2026-11-23; v125 / 4.48.0 is claimed by review-status-1). A day closed before
          the office sent the next one: Home now says "Your next route is tomorrow" with Prepare for tomorrow, from the
          route HSF offered on its last check (the held route's laterDates never hears of a day sent after the close).
@@ -263,7 +268,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v126';
+self.HSF_CACHE = 'hsf-driver-v127';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

@@ -15,6 +15,7 @@ import { getStandardsByRev } from './standards.mjs';
 import { priceItems, normalizeItems } from './order-items.mjs';
 import { customerAmountFor } from './price-truth.mjs';
 import { effectiveTipSql, tipSplit, tipsHeldByHsf } from './tip-truth.mjs';
+import { partsForStops, partSettled, physicalOf, receivedFromParts, partsView, splitWords } from './split-pay.mjs';
 
 const METHODS = ['CASH', 'CHECK', 'VENMO', 'ZELLE'];
 const PHYSICAL = new Set(['CASH', 'CHECK']);
@@ -111,6 +112,9 @@ export async function moneyByDriver(db, date) {
 
   const byDriver = new Map();
   const stdCache = new Map();
+  /* split-pay-1: the parts of every stop paid two ways, read once for the day. */
+  const splitParts = await partsForStops(db, rows.filter((r) => String(r.method || '').toUpperCase() === 'SPLIT' &&
+    r.stop_status === 'COMPLETE').map((r) => r.route_stop_id));
 
   for (const row of rows) {
     /* An unfinished or canceled delivery is not money. Counting it would make
@@ -178,6 +182,68 @@ export async function moneyByDriver(db, date) {
     card.expected_cents += expected;
 
     const method = String(row.method || '').toUpperCase();
+    /* ONE DELIVERY PAID TWO WAYS (split-pay-1). Each part is counted where it belongs: its share of what the delivery
+       was worth under its own method, the cash part in the driver's pocket until it is counted in, each Venmo or Zelle
+       part on the check-this list on its own (with the id its button needs). The customer's collected figure is the
+       driver's total, exactly as for one method. */
+    if (method === 'SPLIT') {
+      const parts = splitParts.get(row.route_stop_id) || [];
+      const partSum = parts.reduce((n, x) => n + Number(x.amount_cents || 0), 0);
+      for (const x of parts) card.by_method[x.method] = (card.by_method[x.method] || 0) + Math.min(Number(x.amount_cents || 0), expected);
+      if (expected > partSum) card.by_method.UNRECORDED += expected - partSum;
+      card.tips_cents += Number(row.tip_cents || 0);
+      const reportedS = row.verified_amount_cents === null || row.verified_amount_cents === undefined ? null : Number(row.verified_amount_cents);
+      const collectedS = reportedS !== null ? reportedS : partSum;
+      card.collected_cents += collectedS;
+      const phys = physicalOf(parts);
+      const receivedS = receivedFromParts(parts);
+      const allIn = parts.length > 0 && parts.every(partSettled);
+      const words = splitWords(parts);
+      if (allIn) {
+        card.reconciled_cents += receivedS;
+        if (receivedS !== expected) {
+          card.mismatches.push({ route_stop_id: row.route_stop_id, order_id: row.order_id, customer_name: row.customer_name,
+            expected_cents: expected, recorded_cents: receivedS, difference_cents: receivedS - expected, method: 'SPLIT',
+            what: row.customer_name + ' — expected ' + money(expected) + ', recorded ' + money(receivedS) + ' (' + words + ').',
+            is_physical: false, action: 'CONFIRM THE CORRECT AMOUNT' });
+        }
+      }
+      for (const x of parts) {
+        if (x.method !== 'VENMO' && x.method !== 'ZELLE') continue;
+        if (partSettled(x)) { card.non_cash_received_cents += Number(x.verified_amount_cents || 0); continue; }
+        card.non_cash_awaiting_cents += Number(x.amount_cents || 0);
+        card.needs_verification.push({
+          route_stop_id: row.route_stop_id, order_id: row.order_id, customer_name: row.customer_name,
+          method: x.method, part_id: x.id, split: true, expected_cents: Number(x.amount_cents || 0),
+          what: row.customer_name + ' — ' + money(x.amount_cents) + ' by ' + x.method + ' (paid two ways: ' + words +
+            '), not yet confirmed in the account.' +
+            (Number(x.tip_cents || 0) > 0 ? ' The ' + x.method + ' also carried ' + money(x.tip_cents) + ' of the tip.' : ''),
+          action: 'CHECK ' + x.method + ' AND CONFIRM'
+        });
+      }
+      if (!phys.received && phys.cents > 0) card.physical_with_driver_cents += phys.cents;
+      if (!allIn && collectedS > 0 && collectedS < expected) {
+        card.short_paid.push({ route_stop_id: row.route_stop_id, order_id: row.order_id, customer_name: row.customer_name,
+          expected_cents: expected, collected_cents: collectedS, short_cents: expected - collectedS, method: 'SPLIT',
+          what: row.customer_name + ' paid ' + money(collectedS) + ' of ' + money(expected) + ' (' + words + ') — ' +
+            money(expected - collectedS) + ' still owed.',
+          who: (row.driver_name || 'the driver') + ' took the part payment.', action: 'COLLECT THE REST OR WRITE IT OFF' });
+      }
+      card.stops.push({
+        route_stop_id: row.route_stop_id, route_id: row.route_id, stop_sequence: Number(row.stop_sequence) || 0,
+        order_id: row.order_id, customer_name: row.customer_name, method: 'SPLIT', reported_cents: reportedS,
+        expected_cents: expected, collected_cents: collectedS, tip_cents: Number(row.tip_cents || 0),
+        custody_state: row.custody_state || null,
+        reconciliation_status: String(row.reconciliation_status || 'PENDING').toUpperCase(),
+        written_off: false, owner_corrected: ownerCorrected, lines,
+        paid_on_other_stop: !!(snap.visit && Number(snap.visit.count) > 1 && !snap.visit.final),
+        collector_name: (snap.visit && snap.visit.collector_name) || null,
+        /* What only a split has: the parts, HSF's physical part and whether it is counted in, the money that arrived. */
+        parts: partsView(parts), split_words: words, physical_cents: phys.cents, physical_received: phys.received,
+        physical_instrument: phys.instrument, received_cents: receivedS, all_in: allIn
+      });
+      continue;
+    }
     const bucket = METHODS.indexOf(method) === -1 ? 'UNRECORDED' : method;
     card.by_method[bucket] += expected;
 
