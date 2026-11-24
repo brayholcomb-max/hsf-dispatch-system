@@ -227,7 +227,7 @@ try {
     var np = document.getElementById('newPin'); if (np) np.value = '3131';
     document.getElementById('secretInput').value = ${J(OP)}; document.getElementById('enrollBtn').click(); return 1; })()`);
   ok('the Operator app opens', await waitFor(`!document.getElementById('tabs').hidden`, 30000));
-  ok('Operator 5.0H.184.0', /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+  ok('Operator 5.0H.185.0', /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
   const btnSel = '[data-act="office-complete"][data-id="' + S_SHORT + '"]';
   /* TODAY for that day; the card may sit in the list, under "Show them", or on More (state-dependent). */
   /* Where it is drawn depends on what else TODAY holds (state-dependent): in the list, or a page of "Other things". It

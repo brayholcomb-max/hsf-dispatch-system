@@ -453,8 +453,8 @@ async function main() {
   ok('  the Operator check step shows the ETA notice inside the text box (data-mv-notice)', /data-mv-notice=/.test(readFileSync(join(ROOT, 'operator/operator.js'), 'utf8')), null);
   const op = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('Operator 5.0H.184.0: MOVE A STOP TO ANOTHER DRIVER on TODAY\'s card (first), on NOW\'s driver page and on the order sheet, with its doors',
-    /OPERATOR_BUILD = 'Operator 5\.0H\.184\.0'/.test(op) && op.indexOf('data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER') > 0 &&
+  ok('Operator 5.0H.185.0: MOVE A STOP TO ANOTHER DRIVER on TODAY\'s card (first), on NOW\'s driver page and on the order sheet, with its doors',
+    /OPERATOR_BUILD = 'Operator 5\.0H\.185\.0'/.test(op) && op.indexOf('data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER') > 0 &&
     op.indexOf('data-act="mv-open">MOVE A STOP TO ANOTHER DRIVER') < op.indexOf('data-act="rcv-out">A DRIVER IS OUT') &&
     /trk-move" data-act="mv-open"/.test(op) && />MOVE TO ANOTHER DRIVER</.test(op) &&
     ['mv-open', 'mv-driver', 'mv-stop', 'mv-pick', 'mv-back-who', 'mv-extend', 'mv-text-open', 'mv-text-copy'].every((a) => op.includes("act === '" + a + "'")), null);
