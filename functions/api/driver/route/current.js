@@ -42,7 +42,7 @@ import { navPointFor } from '../../../_lib/address-truth.mjs';
 import { photosByOrder, liveOrderUpdate } from '../../../_lib/order-photos.mjs';
 import { extraWorkByOrder, extraWorkForDriver } from '../../../_lib/extra-work.mjs';
 import { toldFor } from '../../../_lib/time-windows.mjs';
-import { priorReviewsFor, priorReviewForDriver } from '../../../_lib/prior-review.mjs';
+import { priorReviewsFor, priorReviewForDriver, reviewFeedFresh, reviewKnownForDriver } from '../../../_lib/prior-review.mjs';
 import { officeAddedFor } from '../../../_lib/move-stops.mjs';
 
 /* WHEN THE DRIVER IS DUE AT THE BARN (release-c-1, owner 2026-10-16: "show the barn time, a little overestimated so
@@ -456,6 +456,8 @@ export const onRequestGet = handler(async (context) => {
       const showsDetail = (s, i) => view === 'full' || s.status !== 'PENDING' || i === stops.findIndex((x) => x.status === 'PENDING');
       const priorOf = await priorReviewsFor(db, stops.filter(showsDetail).map((s) => ({ id: s.order_id,
         customer_name: s.live_customer_name, phone: s.live_phone })), { asOf: route.route_date }).catch(() => new Map());
+      /* NO REVIEW YET (review-status-1, owner 2026-11-23): said only while the Google review feed is fresh (one read). */
+      const feedFresh = priorOf.size ? await reviewFeedFresh(db) : false;
       const earlyOf = new Map();
       {
         const { results: asks = [] } = await db.prepare(
@@ -719,6 +721,9 @@ export const onRequestGet = handler(async (context) => {
           extra_work: extraWorkForDriver(xwRow),
           /* { reviewed, source, basis, review_date } when HSF is sure they already left a Google review, else null. */
           prior_review: priorReviewForDriver(priorOf.get(s.order_id)),
+          /* review-status-1: the line by the customer's name. 'REVIEWED', 'NOT_YET' (the feed is fresh and nothing
+             matches them, not even weakly), or null (HSF cannot say: the phone shows nothing). Read-only, read live. */
+          review_known: reviewKnownForDriver(priorOf.get(s.order_id), { feedFresh }),
           snapshot: snap
         };
       });

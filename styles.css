@@ -997,6 +997,12 @@ body { font-family: var(--font-body); }
 .rd-big { font-size: 21px; color: var(--ink); overflow-wrap: anywhere; }
 .rd-addr { font-size: 20px; overflow-wrap: anywhere; }
 .rd-strong { font-family: var(--font-head); font-weight: 700; font-size: 18px; }
+/* review-status-1: the review line by the customer's name. Text, never a button. */
+.rd-review-line { font-family: var(--font-head); font-weight: 700; font-size: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.rd-review-line--done { color: var(--ok); }
+.rd-review-day { font-weight: 600; }
+.rd-review-hint { display: block; font-family: var(--font-body); font-weight: 400; font-size: 17px; color: var(--ink-2); margin-top: 2px; }
+.card .rd-review-line { margin: 4px 0 6px; }
 .rd-box { background: var(--surface); border-radius: var(--r); padding: 16px 18px; font-size: 19px; }
 .rd-box b, .rd-box strong { font-family: var(--font-head); font-weight: 800; font-size: 24px; }
 .rd-note-label { display: block; font-family: var(--font-head); font-weight: 700; font-size: 15px; color: var(--muted); }

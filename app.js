@@ -1562,6 +1562,8 @@
       agreedPrice: null,
       reviewStatus: '',
       reviewOnFile: '',      // operator-prepared context, e.g. 'Susan Smith'
+      /* review-status-1: 'REVIEWED' | 'NOT_YET' | null from the server (driver-sync reviewKnownSeed); null shows no line. */
+      reviewKnown: null,
       expectedHome: '',
       placement: '',
       service: '',
@@ -4315,6 +4317,8 @@
       html: rdPage('', [
         stepLabelHtml(s),
         '<h1 class="rd-h1">Drive to ' + esc(s.name || 'the next stop') + '</h1>',
+        /* review-status-1: whether they already left us a Google review, by their name, before he walks up. */
+        rdReviewLineHtml(s),
         /* WHAT THE BUTTON WAITS FOR IS IN SIGHT (driver-walkthrough-fixes-1: "I'm parked" waited for this tick, which
            was below the fold). Enough wood is settled at the barn (the load confirmed, or the one-load day's "loaded"
            tick); only a stop whose load nobody confirmed asks it, once. */
@@ -5861,6 +5865,39 @@
   function rdKnownReviewed(s) {
     if (!s || (s.flow && s.flow.priorReviewWrong)) return false;
     return s.reviewStatus === 'ALREADY' || !!String(s.reviewOnFile || '').trim() || !!s.priorReview;
+  }
+  /* THE REVIEW LINE BY THE CUSTOMER'S NAME (review-status-1, owner Bray 2026-11-23: "Design the app so drivers know in
+     the app if people have left a review"). One short line, never a button:
+       REVIEWED  HSF knows (rdKnownReviewed), or they told him so at this door: "Already left us a Google review ✓ (Oct 12)"
+                 and "Ask for a referral instead." The review step already does that (review-ref-1); this changes nothing in it.
+       NOT_YET   the server is sure enough nothing matches them (prior-review.mjs reviewKnownForDriver): "No review yet".
+                 Information only: the review ask is the same neutral ask for everyone who has not reviewed (Google
+                 forbids review gating), so nothing else on the stop changes.
+       nothing   HSF cannot say (a weak name match, a quiet review feed, an older server), or the customer said the
+                 match was wrong. */
+  function rdReviewKnown(s) {
+    if (!s) return null;
+    if (rdKnownReviewed(s) || (s.result && s.result.reviewOutcome === 'ALREADY REVIEWED')) return 'REVIEWED';
+    if (s.flow && s.flow.priorReviewWrong) return null;
+    return s.reviewKnown === 'NOT_YET' ? 'NOT_YET' : null;
+  }
+  var RD_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  /* "Oct 12", or "Oct 12, 2025" when it is not this year. */
+  function rdReviewDayWords(day) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || ''));
+    if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return '';
+    return RD_MONTHS[Number(m[2]) - 1] + ' ' + Number(m[3]) + (Number(m[1]) !== new Date().getFullYear() ? ', ' + m[1] : '');
+  }
+  function rdReviewLineHtml(s) {
+    var k = rdReviewKnown(s);
+    if (k === 'REVIEWED') {
+      var day = rdReviewDayWords(s.priorReview && s.priorReview.reviewDate);
+      return '<p class="rd-review-line rd-review-line--done" data-review-known="REVIEWED">Already left us a Google review ' +
+        '<span aria-hidden="true">\u2713</span>' + (day ? ' <span class="rd-review-day">(' + esc(day) + ')</span>' : '') +
+        '<span class="rd-review-hint">Ask for a referral instead.</span></p>';
+    }
+    if (k === 'NOT_YET') return '<p class="rd-review-line" data-review-known="NOT_YET">No review yet</p>';
+    return '';
   }
   function rdReferralOfferable(s) {
     var f = s.flow;
@@ -9032,6 +9069,8 @@
     return '<div class="card">' +
       '<div class="card-head"><h3>' + esc(s.name || 'Unnamed stop') + '</h3>' +
         '<span class="pill ' + (s.service === 'DUMPED' ? 'pill--warn' : 'pill--out') + '">' + esc(s.service) + '</span></div>' +
+      /* review-status-1: the same line as the stop page, by the name. */
+      rdReviewLineHtml(s) +
       (s.address ? '<p class="small muted">' + esc(s.address) + '</p>' : '') +
       fillTargetHtml(s) +
       /* WHAT KIND OF JOB THIS IS, above everything else (5.0H.79).

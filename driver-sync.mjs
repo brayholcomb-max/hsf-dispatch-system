@@ -171,6 +171,9 @@ export function refreshStopLive(localStops, remote) {
     /* review-ref-1: a review that reached HSF after the route was sent (the feed checks every 15 minutes). */
     const pr = priorReviewSeed(rs);
     if (JSON.stringify(pr) !== JSON.stringify(ls.priorReview || null)) { ls.priorReview = pr; out.changed += 1; }
+    /* review-status-1: "No review yet" can turn into "Already left us a Google review" (or into nothing) on any sync. */
+    const rk = reviewKnownSeed(rs);
+    if (rk !== (ls.reviewKnown || null)) { ls.reviewKnown = rk; out.changed += 1; }
     /* live-dispatch-1: "Office handles customer contact" set or cleared after the route was sent. */
     const oc = rs.office_contact ? String(rs.office_contact) : null;
     if (oc !== (ls.officeContact || null)) { ls.officeContact = oc; out.changed += 1; }
@@ -233,6 +236,14 @@ export function priorReviewSeed(remoteStop) {
   if (!p || typeof p !== 'object' || p.reviewed !== true) return null;
   const day = /^\d{4}-\d{2}-\d{2}$/.test(String(p.review_date || '')) ? String(p.review_date) : null;
   return { source: String(p.source || ''), basis: String(p.basis || ''), reviewDate: day };
+}
+
+/* THE LINE BY THE CUSTOMER'S NAME (review-status-1, owner 2026-11-23): 'REVIEWED', 'NOT_YET' or null, from the server's
+   review_known (prior-review.mjs reviewKnownForDriver). Anything else, or an older server with no field, is null: the
+   phone shows no line, which is today's page. */
+export function reviewKnownSeed(remoteStop) {
+  const k = remoteStop && remoteStop.review_known;
+  return k === 'REVIEWED' || k === 'NOT_YET' ? k : null;
 }
 
 /* THE AGREED PRICE ON THE PHONE (price-photo-1): { cents, pieces } or null. Cents must be a whole, non-negative
@@ -428,6 +439,8 @@ export function stopSeedFromSnapshot(remoteStop) {
     reviewOnFile: '',
     /* review-ref-1: they already left HSF a Google review (HIGH only), read live. */
     priorReview: priorReviewSeed(remoteStop),
+    /* review-status-1: the line by the customer's name ('REVIEWED' | 'NOT_YET' | null), read live. */
+    reviewKnown: reviewKnownSeed(remoteStop),
     placement: s.placement_access || '',
     windowPart: unknownToBlank(s.time_window),
     timeCommit: s.time_commitment || '',
