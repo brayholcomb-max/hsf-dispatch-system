@@ -69,7 +69,7 @@ console.log('== the switch: closed unless set to ON (security-1) ==');
   eq('only a test server honours the header (ON)', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'OFF', HSF_TEST_CONTROLS: '1' }, hdr('ON')), true);
   eq('  and OFF', nameEnrollEnabled({ HSF_TEST_CONTROLS: '1' }, hdr('OFF')), false);
   const toml = readFileSync(join(ROOT, 'wrangler.toml'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
-  ok('production (wrangler.toml) sets no HSF_OPERATOR_NAME_ENROLL, so it is ON', !/HSF_OPERATOR_NAME_ENROLL/.test(toml), null);
+  ok('production (wrangler.toml) sets no HSF_OPERATOR_NAME_ENROLL, so it is OFF', !/HSF_OPERATOR_NAME_ENROLL/.test(toml), null);
 }
 
 console.log('\n== the app asks the server whether to show the name screen ==');

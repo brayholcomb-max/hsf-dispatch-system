@@ -422,8 +422,15 @@ export function mapRow(values, { form = false } = {}) {
 }
 
 export const onRequestGet = handler(async (context) => {
-  /* Deliberately open: it reveals which sheets feed the business, which is not
-     a secret, and lets the owner check the bridge is reachable at all. */
+  /* REACHABLE TO ANYONE, READABLE ONLY WITH THE BRIDGE SECRET (security-2, 2026-11-29). This used to list every
+     order source, spreadsheet id included, to anyone. A spreadsheet id is the link to that sheet, and a sheet
+     shared "anyone with the link" is then open to whoever asked. An anonymous GET still answers 200 (the Apps
+     Script setup check only asks whether HSF is reachable); the sources need the bridge secret. */
+  const auth = await bridgeAuthorized(context);
+  if (!auth.ok) {
+    return ok({ bridge: 'ready', configured: !!(context.env && context.env.HSF_BRIDGE_SECRET),
+      note: 'POST raw rows here with the bridge secret. Send the secret to read the sources.' });
+  }
   const db = requireDb(context.env);
   const { results = [] } = await db.prepare(
     `SELECT id, label, spreadsheet_id, sheet_name, active, last_poll_at, last_success_at,

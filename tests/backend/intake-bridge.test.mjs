@@ -59,10 +59,16 @@ eq('and the Operator token is not a bridge token either', asOperator.status, 401
 
 const readable = await call('/api/intake/bridge', { token: null });
 eq('the bridge says it is reachable without a credential', readable.status, 200);
+/* security-2: without the secret it says only that it is there; a spreadsheet id is a link to the sheet. */
+ok('but names no source and no spreadsheet', !('sources' in (readable.data || {})) && !/spreadsheet/i.test(JSON.stringify(readable.data)), readable.data);
+const withSecret = await call('/api/intake/bridge', { token: BRIDGE });
+eq('with the bridge secret it lists the sources', withSecret.status, 200);
 /* Three sources since 5.0H.1: the two order sheets plus the review sheet. */
 ok('and names the order sources',
-  ['SOURCE_A', 'SOURCE_B'].every((id) => readable.data.sources.some((s) => s.id === id)),
-  readable.data.sources.map((s) => s.id));
+  ['SOURCE_A', 'SOURCE_B'].every((id) => withSecret.data.sources.some((s) => s.id === id)),
+  (withSecret.data.sources || []).map((s) => s.id));
+const opRead = await call('/api/intake/bridge');
+ok('  and the Operator token does not read them either', !('sources' in (opRead.data || {})), opRead.data);
 ok('the bridge cannot read orders', !JSON.stringify(readable.data).includes('customer_name'));
 
 /* ===================== SOURCE A ===================== */
