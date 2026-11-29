@@ -43,6 +43,12 @@ function ok(label, cond, extra) {
    1. ONE AUTHORITY, AND EVERY COPY SAYS IT IS A COPY
    ========================================================================== */
 
+if (!existsSync(join(ROOT, 'source-sops'))) {
+  /* The operating SOPs are internal documents and are not in the public repository. */
+  console.log('NOT RUN: source-sops/ is not in the public repository');
+  process.exit(0);
+}
+
 console.log('\n== there is exactly one place the standard lives ==');
 const map = read('source-sops/README.md');
 {

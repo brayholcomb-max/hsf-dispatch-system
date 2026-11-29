@@ -25,7 +25,7 @@
  *
  * Also: weights (saved through Settings, refused out of range), windows, the planner hint and suggested crew, auth, read-only.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freshDb, ins } from './_memory-db.mjs';
@@ -327,7 +327,14 @@ eq('the scorecard wrote nothing', raw.prepare(`SELECT COUNT(*) AS n FROM audit_l
 
 /* ===================================================================== PART 2: PRODUCTION'S OWN NUMBERS */
 console.log('\n== the production analysis, through the same code ==');
-const prod = JSON.parse(readFileSync(join(ROOT, 'tests/fixtures/driver-scorecard-production-2026-11-01.json'), 'utf8'));
+const PROD_FIXTURE = join(ROOT, 'tests/fixtures/driver-scorecard-production-2026-11-01.json');
+if (!existsSync(PROD_FIXTURE)) {
+  /* The production analysis holds real per-driver numbers, so it is not in the public repository. */
+  console.log('NOT RUN: the production analysis fixture is not in the public repository');
+  console.log('\nPASSED ' + passes + '   FAILED ' + failures);
+  process.exit(failures ? 1 : 0);
+}
+const prod = JSON.parse(readFileSync(PROD_FIXTURE, 'utf8'));
 const pcards = prod.drivers.map((x) => {
   const metrics = {};
   for (const [k, [v, nn]] of Object.entries(x.metrics)) metrics[k] = rawMetric(k, v, v === null ? '' : String(v), nn);

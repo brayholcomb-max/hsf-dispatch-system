@@ -158,6 +158,7 @@ console.log('\n== the generator is gone ==');
 
 console.log('\n== the instructions tell people to ask, not to type ==');
 for (const doc of ['DRIVER_INSTALL.md', 'OPERATOR_INSTALL.md']) {
+  if (!existsSync(join(ROOT, doc))) { console.log('NOT RUN ' + doc + ': an internal document, not in the public repository'); continue; }
   const text = readFileSync(join(ROOT, doc), 'utf8');
   ok(doc + ' says there is no code', /no code|no setup code/i.test(text));
   /* Driver phones pair on name-tap (2df152c): the driver guide describes choosing a name and never

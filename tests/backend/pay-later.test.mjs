@@ -265,7 +265,7 @@ console.log('\n== 5. the words and the wiring ==');
     /* The full id lives in HSF_STATE_CURRENT, not in the shipped app.js: a 10-digit run in app.js reads as a customer phone
        number to browser/text-the-customer (live-dispatch-1 gate). */
     /qr-venmo\.png decodes to venmo\.com\/code with the account id that ends 137175/.test(app) &&
-      /user_id=3916701976495137175/.test(readFileSync(join(ROOT, 'HSF_STATE_CURRENT.md'), 'utf8')) && existsSync(join(ROOT, 'assets/img/qr-venmo.png')));
+      (!existsSync(join(ROOT, 'HSF_STATE_CURRENT.md')) || /user_id=3916701976495137175/.test(readFileSync(join(ROOT, 'HSF_STATE_CURRENT.md'), 'utf8'))) && existsSync(join(ROOT, 'assets/img/qr-venmo.png')));
   {
     /* The real payLinkText from app.js, the default handle, a not-home stop: the Venmo link alone on the last line. */
     const start = app.indexOf('  function venmoHandleOk()');
