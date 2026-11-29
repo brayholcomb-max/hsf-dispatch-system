@@ -495,7 +495,13 @@ export async function sendDriverTest(db, env, { driverId, deviceId = null, now =
    unclaimed: null, and the caller shows the plain fallback, never another driver's alert. */
 export async function latestDriverPushFor(db, endpoint, { now = Date.now() } = {}) {
   if (!endpoint) return null;
-  const sub = await db.prepare(`SELECT id, driver_id FROM driver_push_subscriptions WHERE endpoint = ? AND active = 1`)
+  /* security-1 (owner 2026-11-29: "revoke kicks it out"): the subscription must belong to a phone that is still paired.
+     A revoked phone kept its endpoint and could read its driver's alerts for the next hour. */
+  const sub = await db.prepare(
+    `SELECT s.id, s.driver_id FROM driver_push_subscriptions s
+      WHERE s.endpoint = ? AND s.active = 1
+        AND (s.driver_device_id IS NULL OR EXISTS (
+              SELECT 1 FROM driver_devices dv WHERE dv.id = s.driver_device_id AND dv.active = 1))`)
     .bind(String(endpoint)).first().catch(() => null);
   if (!sub) return null;
   const nowMs = typeof now === 'string' ? Date.parse(now) : Number(now);

@@ -338,6 +338,34 @@ console.log('\n== 7. what the lock screen says: his own alert, once per phone ==
   eq('  no endpoint: refused', (await ask(42)).status, 400);
   const g = await ask('https://push.test/gil');
   ok('  Gil’s phone never gets Ike’s alert', !/6:45/.test(g.data.body || ''), g.data);
+
+  /* security-1 (owner 2026-11-29: "revoke kicks it out"). The spare phone was revoked with its subscription row still
+     active; an alert for its driver goes out; the old endpoint asks. */
+  const ts = iso();
+  ins(raw, 'driver_notifications', { id: 'dn_spare_latest', driver_id: 'drv_spare', kind: 'DRIVER_ROUTE_READY',
+    subject_key: 'sk_spare_latest', status: 'SENT', due_at: ts, title: 'Your route for tomorrow is ready',
+    body: 'Be at the barn by 6:15 AM. Tap to see it.', url: '#/home', last_attempt_at: ts, created_at: ts, updated_at: ts });
+  ok('  (the revoked phone’s subscription row is still active)',
+    rows(`SELECT active FROM driver_push_subscriptions WHERE endpoint = 'https://push.test/spare'`)[0].active === 1);
+  const sp = await ask('https://push.test/spare');
+  ok('a revoked phone asking with its old endpoint gets the fallback, never its driver’s alert',
+    sp.status === 200 && !/6:15/.test(sp.data.body || ''), sp.data);
+  ins(raw, 'driver_notifications', { id: 'dn_ike_latest2', driver_id: 'drv_ike', kind: 'DRIVER_ROUTE_READY',
+    subject_key: 'sk_ike_latest2', status: 'SENT', due_at: ts, title: 'Your route for tomorrow is ready',
+    body: 'Be at the barn by 6:20 AM. Tap to see it.', url: '#/home', last_attempt_at: ts, created_at: ts, updated_at: ts });
+  const ik = await ask('https://push.test/ike');
+  ok('  while a paired phone still gets its own', /6:20/.test(ik.data.body || ''), ik.data);
+
+  /* Revoking from the Operator retires the phone's subscription too. */
+  const DD = await import('../../functions/api/operator/driver-devices.js');
+  await driver('kim', 'ZZ Kim Fixture');
+  await subscribe('kim', 'https://push.test/kim');
+  const rv = await call(DD.onRequestDelete, { request: new Request('https://x/api/operator/driver-devices?id=dev_kim',
+    { method: 'DELETE', headers: { Authorization: 'Bearer optok-sweep' } }), env: { ...ENV, HSF_OPERATOR_TOKEN: 'optok-sweep' },
+    params: {}, waitUntil: () => {} });
+  eq('the Operator revokes a phone', rv.status, 200);
+  eq('  and its push subscription is retired with it',
+    rows(`SELECT active FROM driver_push_subscriptions WHERE endpoint = 'https://push.test/kim'`)[0].active, 0);
 }
 
 /* =================================================================== 8 */

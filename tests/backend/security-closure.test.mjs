@@ -30,6 +30,8 @@ import './_dev-write.mjs';   // a write the dev proxy dropped is resent only whe
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { freshDb } from './_memory-db.mjs';
+import { onRequestPost as pairAskPost } from '../../functions/api/driver/pair-request.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
@@ -285,6 +287,30 @@ console.log('\n== C. phones paired before this change keep working ==');
   ok('a phone approved through the new flow is let in to its route', r2.status === 200 || r2.status === 404, r2.status);
   const r3 = await call('/api/operator/today', { token: OP });
   eq('the owner secret still opens the Operator', r3.status, 200);
+}
+
+console.log('\n== D. "my name is not on the list" cannot fill the Operator queue ==');
+{
+  /* In process, on a fresh database: the live answer is the same either way by design, so the bound is read from
+     the obligations it wrote. */
+  const { raw, db } = freshDb();
+  const askUnlisted = (name, ip, ua = 'Sweep UA ' + rand(6)) => pairAskPost({
+    request: new Request('https://x/api/driver/pair-request', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip, 'User-Agent': ua },
+      body: JSON.stringify({ unlisted_name: name, device_label: 'Sweep phone' }) }),
+    env: { HSF_DB: db }, params: {}, waitUntil: () => {} });
+  const open = () => raw.prepare(`SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DRIVER_NOT_ON_ROSTER'`).get().n;
+  const answers = [];
+  for (let i = 0; i < 6; i++) {
+    const r = await askUnlisted('Zed Sweeper' + 'abcdef'[i], '198.51.100.7');
+    answers.push(r.status + ':' + JSON.stringify(await r.json().catch(() => null)));
+  }
+  eq('one address, six different names, a new browser each time: three asks reach the Operator', open(), 3);
+  ok('  and every answer reads the same (nothing says it was cut off)', new Set(answers).size === 1, answers);
+  await askUnlisted('Zed Otheraddress', '198.51.100.8');
+  eq('  another address is still heard', open(), 4);
+  for (let i = 0; i < 40; i++) await askUnlisted('Zed Many ' + i, '203.0.113.' + (i + 1));
+  eq('twenty open asks in all, however many addresses', open(), 20);
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

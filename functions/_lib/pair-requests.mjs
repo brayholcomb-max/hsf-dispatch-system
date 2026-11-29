@@ -70,6 +70,26 @@ export function cleanLabel(raw) {
 
 /* Coarse hint used ONLY to rate limit. Never displayed, never stored beyond
    this purpose, and deliberately not a precise fingerprint. */
+/* security-1: "MY NAME IS NOT ON THE LIST" writes an Operator obligation, not a pair request, so the per-phone
+   count (tooManyPending) never saw it and an address could post names without end. Bounded two ways, and the
+   caller is told the same thing either way: three open asks per address a day, twenty open in all. */
+export const UNLISTED_PER_ADDRESS = 3;
+export const UNLISTED_OPEN_LIMIT = 20;
+export async function unlistedFlood(db, ip) {
+  const open = await db.prepare(
+    `SELECT COUNT(*) AS n FROM operator_obligations WHERE type = 'DRIVER_NOT_ON_ROSTER' AND completed_at IS NULL`
+  ).first().catch(() => null);
+  if (Number(open && open.n) >= UNLISTED_OPEN_LIMIT) return true;
+  if (!ip) return false;
+  const since = new Date(Date.now() - 86400000).toISOString();
+  const mine = await db.prepare(
+    `SELECT COUNT(*) AS n FROM operator_obligations
+      WHERE type = 'DRIVER_NOT_ON_ROSTER' AND created_at > ?
+        AND substr(json_extract(detail, '$.client_hint'), 1, ?) = ?`
+  ).bind(since, String(ip).length + 1, String(ip) + '|').first().catch(() => null);
+  return Number(mine && mine.n) >= UNLISTED_PER_ADDRESS;
+}
+
 export function clientHint(request) {
   const ip = request.headers.get('CF-Connecting-IP') || '';
   const ua = request.headers.get('User-Agent') || '';

@@ -59,6 +59,9 @@ export const onRequestDelete = handler(async (context) => {
   if (Number(row.active) === 1) {
     await db.prepare(`UPDATE driver_devices SET active = 0 WHERE id = ?`).bind(id).run();
   }
+  /* security-1: its alerts stop with it (push-latest also checks the phone is still paired). */
+  await db.prepare(`UPDATE driver_push_subscriptions SET active = 0, updated_at = ? WHERE driver_device_id = ? AND active = 1`)
+    .bind(nowIso(), id).run().catch(() => null);
   await audit(db, {
     actorType: 'OPERATOR', actorId: actor.identity, action: 'DRIVER_DEVICE_REVOKE',
     entityType: 'driver_device', entityId: id,

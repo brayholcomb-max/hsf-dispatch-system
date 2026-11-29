@@ -18,7 +18,7 @@ import { generateDeviceToken, sha256Hex } from '../../_lib/auth.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import {
   expiryIso, cleanLabel, clientHint, nonceHash, looksLikeNonce,
-  tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES, driverQueueFull
+  tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES, driverQueueFull, unlistedFlood
 } from '../../_lib/pair-requests.mjs';
 import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { DRIVES_SQL_BARE, drives } from '../../_lib/roles.mjs';
@@ -177,7 +177,9 @@ export const onRequestPost = handler(async (context) => {
        whether the name matched anything, whether an obligation already
        existed, or anything about the roster beyond the safe name list the GET
        already publishes. The answer is the same either way. */
-    if (await tooManyPending(db, 'driver_pair_requests', hint)) {
+    if (await tooManyPending(db, 'driver_pair_requests', hint) ||
+        (limitsApply(context.env, context.request) &&
+         await unlistedFlood(db, context.request.headers.get('CF-Connecting-IP') || ''))) {
       return ok({
         status: 'ASKED_TO_BE_ADDED',
         note: 'The Operator has been told. Nothing is set up until they say so.'
