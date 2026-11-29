@@ -37,7 +37,7 @@ const ord = await req('/api/operator/orders', { body: { source_type: 'MANUAL', s
 const route = await req('/api/operator/routes', { body: { route_date: DAY, driver_id: DRV } });
 await req('/api/operator/routes/' + route.data.route.id + '/stops', { body: { stops: [{ order_id: ord.data.order_id, stop_sequence: 1 }] } });
 
-const today = await req('/api/operator/today?date=' + DAY);
+const today = await req('/api/operator/today?date=' + DAY + '&uncut=1');
 const cards = (today.data && today.data.needs_you) || [];
 const mine = (t) => cards.filter((n) => n.type === t && (!n.driver_id || n.driver_id === DRV));
 
@@ -61,7 +61,7 @@ console.log('\n== a draft route for today is an approval card with its day on it
     source_timestamp: new Date().toISOString(), items: [{ package: 'JUNIOR', quantity: 1 }] } });
   const r2 = await req('/api/operator/routes', { body: { route_date: TODAY, driver_id: drv2.data.driver_id } });
   await req('/api/operator/routes/' + r2.data.route.id + '/stops', { body: { stops: [{ order_id: o2.data.order_id, stop_sequence: 1 }] } });
-  const t2 = await req('/api/operator/today?date=' + TODAY);
+  const t2 = await req('/api/operator/today?date=' + TODAY + '&uncut=1');
   const approve = ((t2.data && t2.data.needs_you) || []).filter((n) => n.type === 'OBLIGATION_APPROVE_ROUTE' && n.entity_id === r2.data.route.id);
   ok('the draft route raised an approval card', approve.length === 1, approve.length);
   ok('  and it carries the route\u2019s day, though its title was turned into words', approve.length === 1 && approve[0].route_date === TODAY && !/\d{4}-\d{2}-\d{2}/.test(approve[0].title), approve[0]);

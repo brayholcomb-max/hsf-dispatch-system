@@ -98,6 +98,10 @@ export const onRequestGet = handler(async (context) => {
   /* VIEW ALL (notify-deeplink-1): the other owner's cards too. The default TODAY is the viewer's own
      (task-ownership.mjs) plus what is shared; this is the same list without the split. */
   const viewAll = url.searchParams.get('view') === 'all';
+  /* ?uncut=1 under test controls only (security-1 gate): the actionable band without its forty-card cap, so a suite
+     that checks what one card says is not decided by how crowded the gate's shared database happens to be. Off in
+     production, where test controls are off. */
+  const uncut = testControlsEnabled(context.env) && url.searchParams.get('uncut') === '1';
   /* SNOOZED TASKS (task-actions.mjs): hidden here and from the day's NEXT until their time comes. */
   const snoozedP = snoozedTasks(db).catch(() => new Map());
 
@@ -1825,7 +1829,9 @@ export const onRequestGet = handler(async (context) => {
     'DRIVER_FIRST_ROUTES'
   ]);
   const RESCUE_LIMIT = 8;
-  const actionableShown = actionable.slice(0, LIMIT);
+  /* ?uncut=1 (test controls only, see above): the cut falls past the end, so nothing is cut. */
+  const CUT = uncut ? actionable.length : LIMIT;
+  const actionableShown = uncut ? actionable.slice() : actionable.slice(0, LIMIT);
   /* THE DAY'S OWN UNFINISHED CUSTOMERS ARE NEVER CUT (release-c-1 gate, 40bb5632 round 1). A driver who parked at
      the next customer with the last one still open is exactly what Lyle must see on that day, and the HARD card
      sat at the forty-card margin of the gate's crowded database: one morning's extra cards pushed it off. Only the
@@ -1834,14 +1840,14 @@ export const onRequestGet = handler(async (context) => {
      needs_more like everything else. */
   const DAY_UNFINISHED_LIMIT = 12;
   const dayUnfinished = (n) => n.type === 'STOP_LEFT_UNFINISHED' && n.route_date === date;
-  const rescuedPhones = actionable.slice(LIMIT)
+  const rescuedPhones = actionable.slice(CUT)
     .filter((n) => NEVER_CUT.has(n.type))
     .slice(0, RESCUE_LIMIT)
-    .concat(actionable.slice(LIMIT).filter(dayUnfinished).slice(0, DAY_UNFINISHED_LIMIT))
+    .concat(actionable.slice(CUT).filter(dayUnfinished).slice(0, DAY_UNFINISHED_LIMIT))
     /* THE ONE BOOKS CARD IS NEVER CUT (books-rhythm-1). It stands for the day-after reviews it folded, which NEVER_CUT
        keeps on TODAY; there is exactly one, so it does not join that set (today-cap-invariant keeps it small) but is
        rescued here the same way. */
-    .concat(actionable.slice(LIMIT).filter((n) => n.type === 'BOOKS_TO_CLOSE').slice(0, 1))
+    .concat(actionable.slice(CUT).filter((n) => n.type === 'BOOKS_TO_CLOSE').slice(0, 1))
     /* Still worst-first (release-k-1): the three rescued sets are joined, and the books card takes the severity of what it
        folds, so a HARD one must not land after a WARN rescued card. Stable: same-severity cards keep their order. */
     .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
@@ -1924,7 +1930,7 @@ export const onRequestGet = handler(async (context) => {
      needs to explain itself rather than look like a bug. */
   const backlogNotCounted = promises.concat(approvals, actionable).length - decisions.length;
 
-  const hidden = actionable.length - Math.min(actionable.length, LIMIT) -
+  const hidden = actionable.length - Math.min(actionable.length, CUT) -
     rescuedPhones.length;
   const hiddenApprovals = approvals.length - Math.min(approvals.length, APPROVAL_LIMIT);
   const hiddenReminders = reminders.length - Math.min(reminders.length, REMINDER_LIMIT);
