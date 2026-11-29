@@ -290,7 +290,7 @@ console.log('\n== a second phone for the same driver does not kill the first =='
   /* Read on an empty far-future day: the card is not tied to a date, and the gate's crowded database fills the
      forty-card band with the current day's cards (the cap is the product's own, today.js LIMIT). */
   const [quietDay] = await emptyDays((p) => req(p, { token: OP }).then((r) => r.data), { seed: 4417, count: 1 });
-  const today = await req('/api/operator/today?date=' + quietDay, { token: OP });
+  const today = await req('/api/operator/today?date=' + quietDay + '&uncut=1', { token: OP });
   const cards = (today.data && today.data.needs_you) || [];
   const two = cards.find((n) => n.type === 'DRIVER_HAS_TWO_PHONES');
   ok('  and the owner is shown that this driver has two phones', !!two,
