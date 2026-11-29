@@ -265,26 +265,16 @@ let conradId, colbyId, conradToken;
   ok('and asking grants nothing at all',
     !(asked.data && asked.data.device_token), Object.keys(asked.data || {}));
 
-  /* NO APPROVAL STEP ANY MORE (owner decision, 2026-09-05). The row is created
-     already approved; the first poll collects the token. What an Operator's
-     APPROVE does to an already-approved row is refuse it as NOT_PENDING — which
-     is the honest answer, and is asserted below so a regression back to a
-     waiting queue shows up here. */
+  /* THE APPROVAL STEP IS BACK (security-1, owner 2026-11-29). The row waits PENDING, the first poll mints
+     nothing, an Operator's APPROVE lets it in, and only then does the poll collect the token. */
   const early = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });
-  eq('the first poll already finds it approved', early.data && early.data.status, 'APPROVED');
-  /* 5.0H.63 — the endpoint no longer accepts kind=DRIVER at all, so this now
-     asserts the retirement rather than a NOT_PENDING refusal. The old assertion
-     tolerated either 409 or `already`, which meant it kept passing after the
-     reason for the 409 changed completely — a test that cannot tell the two
-     apart is not watching anything. */
+  eq('the first poll finds it waiting', early.data && early.data.status, 'PENDING');
+  ok('  and collects nothing', !(early.data && early.data.device_token), early.data);
   const approved = await req('/api/operator/pair-requests', { method: 'POST', token: opToken,
     body: { request_id: asked.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
-  eq('an Operator cannot approve a driver pairing at all', approved.status, 409);
-  ok('  because drivers are not approved any more',
-     /do not need approving/i.test(JSON.stringify(approved.data)), approved.data);
-  const claim = early; /* the first poll IS the claim now */
-  const _unused = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
+  eq('an Operator approves the driver pairing', approved.status, 200);
+  const claim = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce),
     { token: null });
   eq('the phone then collects its token', claim.status, 200);
   ok('and receives a real device token',
@@ -509,7 +499,9 @@ console.log('\n== driver route sync, privacy, and events ==');
   const nonce2 = 'colby-' + tag + '-' + 'y'.repeat(12);
   const asked2 = await req('/api/driver/pair-request', { method: 'POST', token: null,
     body: { driver_id: colbyId, nonce: nonce2, device_label: 'Colby phone' } });
-  /* Already approved on creation; no Operator tap. */
+  /* security-1: an Operator approves it. */
+  await req('/api/operator/pair-requests', { method: 'POST', token: opToken,
+    body: { request_id: asked2.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
   const claim2 = await req('/api/driver/pair-request?nonce=' + encodeURIComponent(nonce2),
     { token: null });
   const colbyToken = claim2.data.device_token;

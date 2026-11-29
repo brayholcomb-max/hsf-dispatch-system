@@ -10,9 +10,13 @@
    (OPERATOR_PAIRED_BY_NAME); the endpoint is POST only and rate limited per network address (10 an
    hour); and the old owner-secret / approve-from-another-phone enrolment still works for scripts.
 
-   THE SWITCH. env HSF_OPERATOR_NAME_ENROLL: unset or anything but OFF means ON (the owner's decision is
-   the default); the word OFF turns it off, and then the endpoint answers exactly as an unknown path
-   does and the app shows the old enrolment card. A local test run (HSF_TEST_CONTROLS) may ask per
+   THE SWITCH. env HSF_OPERATOR_NAME_ENROLL: ONLY the word ON turns it on. Unset, or anything else, is OFF,
+   and then the endpoint answers exactly as an unknown path does and the app shows the enrolment card
+   (approve from a phone already signed in, or the owner secret).
+
+   CLOSED BY DEFAULT (security-1, owner 2026-11-29). Until then unset meant ON, so production handed a
+   full Operator token (every customer, every price, all the money) to anyone who posted a name. The owner
+   asked for that hole to be closed. A demo or preview world may still set ON; production never does. A local test run (HSF_TEST_CONTROLS) may ask per
    request with X-HSF-Test-Name-Enroll: ON | OFF; production has no such control. */
 
 import { sha256Hex } from './auth.mjs';
@@ -29,7 +33,7 @@ export function nameEnrollEnabled(env, request) {
     if (asked === 'ON') return true;
     if (asked === 'OFF') return false;
   }
-  return String((env && env.HSF_OPERATOR_NAME_ENROLL) || '').trim().toUpperCase() !== 'OFF';
+  return String((env && env.HSF_OPERATOR_NAME_ENROLL) || '').trim().toUpperCase() === 'ON';
 }
 
 /* Keyed on the network address alone (a user agent can be changed on every try). No address at all, as

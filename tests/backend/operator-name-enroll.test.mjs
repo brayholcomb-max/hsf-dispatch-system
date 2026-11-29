@@ -51,19 +51,21 @@ if ((await fetch(API + '/api/health').then((r) => r.status).catch(() => 0)) !== 
   console.log('\nPASSED 0   FAILED 1'); process.exit(1);
 }
 
-console.log('== the switch: unset is ON, only the word OFF turns it off ==');
+console.log('== the switch: closed unless set to ON (security-1) ==');
 {
   const { nameEnrollEnabled } = await import('../../functions/_lib/name-enroll.mjs');
-  eq('unset is ON', nameEnrollEnabled({}), true);
-  eq('undefined env is ON', nameEnrollEnabled(undefined), true);
-  eq('empty is ON', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: '' }), true);
+  /* security-1 (owner 2026-11-29): CLOSED BY DEFAULT. Only the word ON opens it; production never sets it. */
+  eq('unset is OFF (closed by default, security-1)', nameEnrollEnabled({}), false);
+  eq('undefined env is OFF', nameEnrollEnabled(undefined), false);
+  eq('empty is OFF', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: '' }), false);
   eq('ON is ON', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'ON' }), true);
-  eq('garbage is ON (the owner decision is the default)', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'maybe' }), true);
+  eq('  case and spaces do not matter for ON', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: ' on ' }), true);
+  eq('garbage is OFF', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'maybe' }), false);
   eq('OFF is OFF', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'OFF' }), false);
   eq('  case and spaces do not matter', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: ' off ' }), false);
   const hdr = (v) => ({ headers: { get: (k) => (/x-hsf-test-name-enroll/i.test(k) ? v : null) } });
   eq('a header cannot switch it on where test controls are off', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'OFF' }, hdr('ON')), false);
-  eq('  or off', nameEnrollEnabled({}, hdr('OFF')), true);
+  eq('  nor off where test controls are off', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'ON' }, hdr('OFF')), true);
   eq('only a test server honours the header (ON)', nameEnrollEnabled({ HSF_OPERATOR_NAME_ENROLL: 'OFF', HSF_TEST_CONTROLS: '1' }, hdr('ON')), true);
   eq('  and OFF', nameEnrollEnabled({ HSF_TEST_CONTROLS: '1' }, hdr('OFF')), false);
   const toml = readFileSync(join(ROOT, 'wrangler.toml'), 'utf8').split('\n').filter((l) => !l.trim().startsWith('#')).join('\n');
@@ -72,6 +74,12 @@ console.log('== the switch: unset is ON, only the word OFF turns it off ==');
 
 console.log('\n== the app asks the server whether to show the name screen ==');
 {
+  /* security-1: with no per-request switch, the server says closed and the endpoint is not there. (Unset
+     meaning OFF is proven on the function above; the production smoke test reads the live answer.) */
+  const dflt = await req('/api/operator/device-request?state=1');
+  eq('no per-request switch: name_enroll is false', dflt.data && dflt.data.name_enroll, false);
+  const shut = await req('/api/operator/name-enroll', { method: 'POST', body: { identity: 'BRAY', label: 'stranger' } });
+  eq('  and a tap on a name gets a 404, no token', [shut.status, /hsfo_/.test(shut.text)], [404, false]);
   const on = await req('/api/operator/device-request?state=1', { enroll: 'ON' });
   eq('ON: name_enroll is true', on.data && on.data.name_enroll, true);
   const off = await req('/api/operator/device-request?state=1', { enroll: 'OFF' });
@@ -201,7 +209,7 @@ console.log('\n== the client: the name screen, no PIN for a signed-in phone, a m
   const js = readFileSync(join(ROOT, 'operator/operator.js'), 'utf8');
   const html = readFileSync(join(ROOT, 'operator/index.html'), 'utf8');
   const css = readFileSync(join(ROOT, 'operator/operator.css'), 'utf8');
-  ok('the build says 5.0H.186.0 (order-photos-1, then rc-1103), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(js), null);
+  ok('the build says 5.0H.189.0 (order-photos-1, then rc-1103), driver-scorecard-1, lyle-texts-1, new-order-push-1, senior-3-1', /OPERATOR_BUILD = 'Operator 5\.0H\.189\.0'/.test(js), null);
   ok('there is no PIN anywhere in the client (operator-no-pin-1): no PIN card, no PIN field, no PIN check',
     !/id="pinCard"|id="pinInput"|id="newPin"|id="lockBtn"/.test(html) && !/function showPin|function pinHash|pinHash\(/.test(js), null);
   ok('an old PIN phone is migrated in place: same token, pinHash dropped, marked open',

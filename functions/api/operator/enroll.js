@@ -19,7 +19,8 @@
 
 import { handler, ok, badRequest, unauthorized, fail, readJson, requireDb } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
-import { generateOperatorToken, sha256Hex, operatorAuth } from '../../_lib/auth.mjs';
+import { generateOperatorToken, sha256Hex, operatorAuth, safeEqual } from '../../_lib/auth.mjs';
+import { secretLocked, recordSecretFail, LOCKED_MESSAGE } from '../../_lib/login-limit.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 
 const IDENTITIES = ['BRAY', 'OPERATOR'];
@@ -40,7 +41,17 @@ export const onRequestPost = handler(async (context) => {
 
   let identity = String(body.identity || '').toUpperCase().trim();
 
-  let authorized = supplied && supplied === secret;
+  /* WRONG SECRETS ARE LIMITED (security-1, login-limit.mjs). A secret typed on the card is checked here:
+     past the limit this network address is refused before anything is compared, the right secret included,
+     and a wrong one is counted. A bearer goes through operatorAuth below, which does the same for a secret
+     and never limits a phone that is already signed in (an hsfo_ device token). */
+  const typed = String(body.admin_secret || '').trim();
+  let authorized = false;
+  if (typed) {
+    if (await secretLocked(db, context.request, context.env)) return fail(429, 'TOO_MANY_TRIES', LOCKED_MESSAGE);
+    authorized = safeEqual(typed, secret);
+    if (!authorized) await recordSecretFail(db, context.request, context.env);
+  }
 
   /* 5.0H.14: THE CODE LOOKUP IS GONE.
 
@@ -52,9 +63,10 @@ export const onRequestPost = handler(async (context) => {
      Two ways in remain: the owner's long secret for the very first phone, and
      an already-enrolled Operator device approving the next one. */
 
-  if (!authorized) {
-    /* An already-enrolled device may enroll another one. */
+  if (!authorized && bearerRaw) {
+    /* The owner secret as a bearer, or an already-enrolled device enrolling another one. */
     const who = await operatorAuth(context, db);
+    if (who.error === 'RATE_LIMITED') return fail(429, 'TOO_MANY_TRIES', who.message);
     authorized = !who.error;
   }
   if (!authorized) {

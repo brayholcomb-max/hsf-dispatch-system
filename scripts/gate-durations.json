@@ -991,7 +991,7 @@
       "seconds": 0.4,
       "n": 29
     },
-    "backend/pairing-is-one-tap.test.mjs": {
+    "backend/pairing-asks-the-operator.test.mjs": {
       "seconds": 0.3,
       "n": 29
     },

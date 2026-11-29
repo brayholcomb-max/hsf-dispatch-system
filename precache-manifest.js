@@ -227,6 +227,9 @@
          a review for a customer who already reviewed; Help > My referrals) and stale-route-1 (built as 4.26.2 / v90 on 10/23, never shipped:
          an earlier day on the phone no longer hides today's route; a day closed on HSF, all done, or never started gives
          way by itself, an unfinished one offers "Get today's route" on Home and in Help).
+   v129: 4.52.0 - security-1 (owner, Sun 2026-11-29): choosing your name no longer pairs the phone on the spot. The
+         phone asks, shows "Waiting for approval", and opens by itself when Bray or the Operator approves it on TODAY;
+         a denied request says so. Phones already paired keep working.
    v128: 4.51.0 - loading-clarity-1 (owner Bray, Tue 2026-11-24 noon: "It's many times unclear what pile they should be
          pulling from ... it's not clear when they should just be loading as much as possible and when they should be
          counting"). Every load opens with numbered steps, one big line per customer: WHERE (the TRAILER when the office
@@ -275,7 +278,7 @@
    to the nearest dollar (pricing.js extraWorkCents, worked out on the phone, offline); the minutes go out with PAYMENT
    and COMPLETE. 4.30.0 was an old integration preview's number (v72), so this is 4.31.0.
    (v53-v64 are left free for parked branches; v68, v69 and v72 are used on other branches.) */
-self.HSF_CACHE = 'hsf-driver-v128';
+self.HSF_CACHE = 'hsf-driver-v129';
 
 /* Everything the driver must have on the phone before the route.
    All paths are relative so the tool works at any sub-path (e.g. /driver/). */

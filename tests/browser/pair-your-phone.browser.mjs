@@ -110,20 +110,33 @@ try {
      first.names.slice(0, 6));
   ok('  each name is a thumb-sized target (64px)', first.minHeight >= 64, first.minHeight);
   ok('  and a missing name is a call to the owner', /Not on the list\? Call the owner/.test(first.footer), first.footer);
-  ok('NOTHING on screen mentions an approval, a request or a second tap', first.askedAbout === false, first.text.slice(0, 200));
+  ok('the first screen asks for nothing but a tap on a name', first.askedAbout === false, first.text.slice(0, 200));
   eq('the phone is not paired yet (said for a screen reader)', first.headerName, 'Not paired');
   await chrome.screenshot('pair-1-who-are-you');
 
-  /* ------------------------------------------------- one tap, and paired */
+  /* ------------------------------------- one tap asks; an Operator approves (security-1, 2026-11-29) */
   await chrome.eval(TAP_NAME(driverId));
 
-  /* The card that shows while the token is collected. */
-  await wait(400);
-  const during = String(await chrome.eval(`window.__pairDuring || ''`));
-  ok('while it works, it says it is pairing the phone',
-     /Pairing this phone/i.test(during) || /set up as/i.test(during), during.slice(0, 160));
-  ok('  and never says anybody is deciding',
-     !/approv|waiting for/i.test(during), during.slice(0, 160));
+  /* The phone asks and waits: no token, nothing of the route, and it says who decides. */
+  let waiting = '';
+  for (let i = 0; i < 20 && !/Waiting for approval/.test(waiting); i++) {
+    await wait(300);
+    waiting = String(await chrome.eval(`((document.getElementById('sharedPanel')||{}).innerText || '') + ' ' + ((document.getElementById('main')||{}).innerText || '')`));
+  }
+  ok('after the tap the phone says it is waiting for approval', /Waiting for approval/.test(waiting), waiting.slice(0, 200));
+  ok('  and says who to ask', /Ask Bray or the Operator to approve it/.test(waiting), waiting.slice(0, 200));
+  await chrome.screenshot('pair-1b-waiting');
+  await wait(3500);
+  const early = String(await chrome.eval(
+    `(function(){ try { return localStorage.getItem('hsfDriverDeviceToken_v1') ? '1' : '0'; } catch(e){ return '0'; } })()`));
+  eq('  and holds no token while it waits', early, '0');
+
+  const queue = await api('/api/operator/pair-requests');
+  const mine = ((queue.data && queue.data.data && queue.data.data.driver_requests) || (queue.data && queue.data.driver_requests) || [])
+    .find((r) => r.driver_id === driverId);
+  ok('the Operator sees the request: driver, device, time', !!mine && !!mine.device_label && !!mine.created_at, mine);
+  const yes = mine ? await api('/api/operator/pair-requests', { body: { request_id: mine.request_id, kind: 'DRIVER', action: 'APPROVE' } }) : { status: 0 };
+  eq('  and approves it', yes.status, 200);
 
   /* The poll runs on its own timer; give it the round trip it needs. */
   let paired = false;
@@ -132,7 +145,7 @@ try {
     paired = String(await chrome.eval(
       `(function(){ try { return localStorage.getItem('hsfDriverDeviceToken_v1') ? '1' : '0'; } catch(e){ return '0'; } })()`)) === '1';
   }
-  ok('THE PHONE IS PAIRED, with one tap and nothing else', paired, null);
+  ok('THE PHONE IS PAIRED once the Operator approves it, with nothing more for the driver to do', paired, null);
 
   const after = JSON.parse(String(await chrome.eval(`(function(){
     return JSON.stringify({
@@ -214,13 +227,20 @@ try {
   await chrome.goto(API + '/');
   await wait(1500);
   for (let i = 0; i < 10 && !(await chrome.eval(TAP_NAME(driverId))); i++) await wait(800);
+  /* The new request waits for an Operator like the first one did. */
+  for (let i = 0; i < 10; i++) {
+    await wait(700);
+    const q2 = await api('/api/operator/pair-requests');
+    const r2 = ((q2.data && q2.data.driver_requests) || []).find((r) => r.driver_id === driverId);
+    if (r2) { await api('/api/operator/pair-requests', { body: { request_id: r2.request_id, kind: 'DRIVER', action: 'APPROVE' } }); break; }
+  }
   let repaired = false;
   for (let i = 0; i < 24 && !repaired; i++) {
     await wait(1000);
     repaired = String(await chrome.eval(
       `(function(){ try { return localStorage.getItem('hsfDriverDeviceToken_v1') ? '1' : '0'; } catch(e){ return '0'; } })()`)) === '1';
   }
-  ok('back on signal, the same one tap finishes the job', repaired, null);
+  ok('back on signal, the same one tap asks again, and approval finishes the job', repaired, null);
 
   /* ---------------------------------------------------------- the revoke */
   {

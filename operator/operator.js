@@ -19,7 +19,7 @@
 (function () {
   'use strict';
 
-  var OPERATOR_BUILD = 'Operator 5.0H.186.0';
+  var OPERATOR_BUILD = 'Operator 5.0H.189.0';
 
   var state = {
     screen: 'today',
@@ -15926,7 +15926,7 @@
     if (act === 'revoke-driver-dev') {
       return openConfirm({
         title: 'Revoke this phone?',
-        body: 'That phone loses access immediately. To come back, the driver taps their name again.',
+        body: 'That phone loses access immediately. To come back, the driver chooses their name again and you approve the new request.',
         confirmLabel: 'YES, REVOKE IT',
         danger: true
       }, function () {
@@ -23979,7 +23979,7 @@
 
      The banned-copy scan that was supposed to catch exactly this only ever
      walked the DRIVER-facing files. Everything above is Operator-facing, so no
-     test ever looked at it. That gap is closed in `pairing-is-one-tap`. */
+     test ever looked at it. That gap is closed in `pairing-asks-the-operator`. */
   function pairDriver(driverId) {
     api('/operator/pair-requests?driver_id=' + encodeURIComponent(driverId))
       .then(function (r) {
@@ -23989,13 +23989,13 @@
             ? '<p class="sub"><strong>' + connected.length + ' phone' +
               (connected.length > 1 ? 's are' : ' is') + ' already connected.</strong></p>'
             : '<p class="sub">No phone is connected for this driver yet.</p>') +
-          '<p class="sub"><strong>There is nothing for you to do.</strong> On their phone ' +
-          'they open HSF and <strong>choose their own name from the list</strong>. ' +
-          'That is the whole thing — choosing the name pairs the phone on the spot. ' +
-          'No code, no approval, nobody waiting on you.</p>' +
-          '<p class="sub">The phone then shows up beside the driver on this list, ' +
-          'with a <strong>Revoke</strong> button. Revoking is immediate, and they can ' +
-          'pair again the same way afterwards.</p>' +
+          '<p class="sub">On their phone they open HSF and <strong>choose their own name ' +
+          'from the list</strong>. That phone then waits on <strong>TODAY</strong> as ' +
+          '"New driver phone" until you tap <strong>APPROVE</strong>. It sees nothing until you do. ' +
+          'No code to read out.</p>' +
+          '<p class="sub">Once approved, the phone shows up beside the driver on this list, ' +
+          'with a <strong>Revoke</strong> button. Revoking is immediate; to come back they ' +
+          'ask again and you approve again.</p>' +
           '<p class="sub">If their name is not on the list, they can ask to be added ' +
           'from the same screen — that one does come to you.</p>');
       })

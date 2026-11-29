@@ -17,6 +17,7 @@
  *   npx wrangler pages dev --port 8788
  *   node tests/browser/dp1-one-departure.browser.mjs */
 import { Chrome } from './_chrome.mjs';
+import { approvePhone } from './_approve-phone.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
@@ -284,6 +285,7 @@ try {
       token: !!localStorage.getItem('hsfDriverDeviceToken_v1') })`));
   if (!listed) throw new Error('section 8 could not pair a phone as the subject\'s driver');
   await chrome.eval(`(function(){ document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(subject.driverId)} + '"]').click(); return 1; })()`);
+  ok('  the Operator approves the phone (security-1)', await approvePhone(api, subject.driverId));
   let paired = false;
   for (let i = 0; i < 400 && !paired; i++) {
     paired = await chrome.eval(`!!localStorage.getItem('hsfDriverDeviceToken_v1') && !!window.HSFApp && (HSFApp.getShift().stops || []).length > 0`);

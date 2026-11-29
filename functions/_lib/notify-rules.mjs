@@ -111,6 +111,10 @@ export const NOTIFY_KINDS = [
      confirms them (gear-check.mjs). */
   { category: 'DRIVER_GEAR_NOT_CONFIRMED', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
     label: 'A driver on tomorrow\u2019s route has not confirmed his wheelbarrow, strap and blower or broom (from 7 PM the night before)' },
+  /* security-1 (owner 2026-11-29): a driver phone waiting for approval is a driver who cannot start, so it buzzes
+     through quiet hours (a 6 AM barn time is inside them). Once per request (notification_sends). */
+  { category: 'DRIVER_PHONE_APPROVAL', owner: 'BRAY', urgent: true, always_urgent: true, default_to: 'BOTH',
+    label: 'A new phone asked to pair as a driver (it sees nothing until you approve it)' },
   /* ops-lane-1 (owner 2026-10-05): both of them are reminded, whoever acts first wins. Once an
      evening at most, never in quiet hours (reorder-notify.mjs). */
   { category: 'REORDER_DUE', owner: 'OPERATOR', shared: true, urgent: false, default_to: 'BOTH',
@@ -336,6 +340,7 @@ export function cardKeyFor(ev) {
     case 'ROUTE_LOCATION': return 'loc:' + id;
     case 'ROUTE_GEAR': return 'gear:' + id;
     case 'PROMISE_RISK': return 'stop:' + id;
+    case 'PAIR': return 'pair:' + id;
     default: return null;
   }
 }
@@ -347,6 +352,7 @@ export function cardKeysOfNeed(n) {
   if (n.obligation_id) keys.push('obl:' + n.obligation_id);
   if (n.exception_id) keys.push('exc:' + n.exception_id);
   if (n.type === 'DRIVER_DROPPED_OUT' && n.route_id) keys.push('drop:' + n.route_id);
+  if (n.type === 'DRIVER_PHONE_NEEDS_APPROVAL' && n.request_id) keys.push('pair:' + n.request_id);
   if (n.type === 'ROUTE_NOT_STARTED' && n.route_id) keys.push('late:' + n.route_id);
   /* on-time-1: the late-to-the-barn card stands in for the not-left card on its route, so it answers to the same key. */
   if (n.type === 'DRIVER_LATE_TO_BARN' && n.route_id) keys.push('late:' + n.route_id);

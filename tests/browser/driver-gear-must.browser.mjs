@@ -32,6 +32,7 @@
  *   node tests/browser/driver-gear-must.browser.mjs */
 import { mkdirSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { approvePhone } from './_approve-phone.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay } from '../backend/_approve-helper.mjs';
 import { GEAR_KEY } from './_gear.mjs';
@@ -189,6 +190,7 @@ try {
     picked = (await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(driverId)} + '"]'); if (!b) return 'NO_NAME'; b.click(); return 'OK'; })()`)) === 'OK';
     if (!picked) await wait(1000);
   }
+  if (picked) picked = await approvePhone(api, driverId);
   let paired = false;
   for (let i = 0; i < 30 && !paired; i++) {
     paired = (await ev(`(function(){ try { var s = HSF.shared.status(); return s.paired && s.driver ? s.driver.id : ''; } catch (e) { return ''; } })()`)) === driverId;

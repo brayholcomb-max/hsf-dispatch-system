@@ -272,7 +272,7 @@
   var DEFAULT_OPERATOR_PHONE = '(404) 555-0188';
 
   /* Shown under Settings so the owner can confirm which build a phone runs. */
-  var APP_BUILD = 'Driver build 4.51.0';
+  var APP_BUILD = 'Driver build 4.52.0';
   /* THE JUNIOR SPEED GOAL (live-dispatch-1, owner 11/7: "Junior time is too long, especially unloading"). Coaching only:
      the stop screen shows it with the minutes since PARKED; the planner never reads it. Same number as
      functions/_lib/junior-goal.mjs (tests/backend/live-dispatch.test.mjs holds them equal). */
@@ -13327,7 +13327,7 @@
     'shared-unpair': function () {
       openModal({
         title: 'Switch driver?',
-        bodyHtml: '<p>The route already downloaded stays on the phone. The next driver taps their name.</p>',
+        bodyHtml: '<p>The route already downloaded stays on the phone. The next driver taps their name, and the Operator approves this phone for them.</p>',
         confirmLabel: 'Switch driver', danger: true,
         onConfirm: function () {
           /* A phone that has never recorded what its driver brings still remembers WHOSE phone it

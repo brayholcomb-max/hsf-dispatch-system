@@ -1,7 +1,8 @@
 /* /api/driver/pair-request — "WHO ARE YOU?" without handing out codes.
 
    UNAUTHENTICATED by necessity: the phone has no credential yet. That is
-   precisely why picking a name buys nothing on its own.
+   precisely why picking a name buys nothing on its own: since security-1 the
+   request waits PENDING until an Operator approves it.
 
    What an unapproved caller can learn here: whether their own request has been
    approved. Not a customer, not an address, not a route, not another driver's
@@ -12,13 +13,14 @@
      POST   { driver_id, nonce, device_label }  → create ONE pending request
      GET    ?nonce=…              → poll; returns the device token exactly once */
 
-import { handler, ok, badRequest, notFound, fail, readJson, requireDb } from '../../_lib/http.mjs';
+import { handler, ok, badRequest, notFound, fail, readJson, requireDb, limitsApply } from '../../_lib/http.mjs';
 import { generateDeviceToken, sha256Hex } from '../../_lib/auth.mjs';
 import { newId, nowIso, audit } from '../../_lib/db.mjs';
 import {
   expiryIso, cleanLabel, clientHint, nonceHash, looksLikeNonce,
-  tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES
+  tooManyPending, expireStale, claimApproved, REQUEST_TTL_MINUTES, driverQueueFull
 } from '../../_lib/pair-requests.mjs';
+import { eventsInBackground } from '../../_lib/operator-events.mjs';
 import { DRIVES_SQL_BARE, drives } from '../../_lib/roles.mjs';
 import { publicNames } from '../../_lib/public-driver-name.mjs';
 
@@ -58,9 +60,9 @@ export const onRequestGet = handler(async (context) => {
       .sort((a, b) => a.display_name.localeCompare(b.display_name));
     return ok({
       drivers,
-      note: 'Choosing a name sets that phone up as that driver, on the spot. No approval, ' +
-        'no code, no waiting. The Operator sees every paired phone on their Drivers list and ' +
-        'can revoke any of them with one tap.'
+      note: 'Choosing a name asks the Operator to approve this phone as that driver. Nothing ' +
+        'is shown on the phone until they do. The Operator sees every paired phone on their ' +
+        'Drivers list and can revoke any of them with one tap.'
     });
   }
 
@@ -77,6 +79,14 @@ export const onRequestGet = handler(async (context) => {
   if (!claim.ok) return fail(claim.code, 'PAIR_REQUEST', claim.error);
 
   const row = claim.row;
+  /* A ROW THE ONE-TAP ERA APPROVED BY ITSELF IS NOT AN APPROVAL (security-1). Production held three AUTO_PAIR rows
+     that no phone ever collected (Sep 6, Oct 2, Nov 5). Only an Operator's APPROVE counts now, so such a row lapses
+     here and mints nothing; that phone's driver chooses their name again and is approved like anyone else. */
+  if (row.approved_by === 'AUTO_PAIR') {
+    await db.prepare(`UPDATE driver_pair_requests SET status = 'EXPIRED' WHERE id = ? AND status = 'APPROVED'`)
+      .bind(row.id).run();
+    return ok({ status: 'EXPIRED' });
+  }
   const driver = await db.prepare(
     `SELECT id, display_name, training_status FROM drivers WHERE id = ? AND active = 1`
   ).bind(row.driver_id).first();
@@ -236,52 +246,54 @@ export const onRequestPost = handler(async (context) => {
   }
 
   const hint = clientHint(context.request);
-  if (await tooManyPending(db, 'driver_pair_requests', hint)) {
+  const limited = limitsApply(context.env, context.request);
+  if (limited && await tooManyPending(db, 'driver_pair_requests', hint)) {
     return fail(429, 'TOO_MANY_REQUESTS',
       'This phone has tried to pair too many times in a row. Wait a few minutes and tap your name again.');
   }
 
-  /* PICKING A NAME IS THE PAIRING (owner decision, 2026-09-05).
+  /* PICKING A NAME ASKS; AN OPERATOR APPROVES (security-1, owner 2026-11-29).
    *
-   * This used to create a PENDING request and wait for an Operator to tap
-   * APPROVE. The owner's instruction, after the risk was put to him plainly,
-   * is that the kids should click their name and that be it — no request, no
-   * waiting, nobody relaying. On the first real Saturday the approval step
-   * cost the day: the request expired before anyone saw it and the driver had
-   * to be rung and asked to tap again.
+   * From 5.0H.58 this row was written already APPROVED, by AUTO_PAIR, so the phone's first poll collected
+   * a driver token. The link is public, so anyone could pick any name and read that driver's route: the
+   * customers' names, phone numbers and addresses. The owner's decision: a new phone shows as pending in
+   * the Operator view (driver name, device, time) and gets nothing until an Operator approves it.
    *
-   * WHAT IS UNCHANGED, on purpose: the token is still minted by `claimApproved`
-   * when the phone polls with its own nonce, exactly as before. The row is
-   * simply created already approved, by AUTO_PAIR, so the phone's first poll
-   * collects it. The mint path — the security-sensitive part — is not touched.
+   * So the row is PENDING. The mint path is unchanged: claimApproved still refuses PENDING, and only an
+   * Operator's APPROVE on /api/operator/pair-requests moves the row to APPROVED. Until then the poll
+   * answers { status: 'PENDING' } and nothing else. Phones already paired keep their tokens.
    *
-   * WHAT THE OWNER GETS INSTEAD OF A TAP: every phone that pairs this way is
-   * visible on TODAY and on the Devices screen with a one-tap REVOKE, and a
-   * driver who ends up with two active phones is called out, because that is
-   * what somebody borrowing a name would look like. */
+   * THE OPERATOR HEARS ABOUT IT through the alerts HSF already has: the request is a card on TODAY
+   * (DRIVER_PHONE_NEEDS_APPROVAL) and a push (DRIVER_PHONE_APPROVAL, operator-events.mjs). */
+  if (limited && await driverQueueFull(db)) {
+    return fail(429, 'TOO_MANY_REQUESTS',
+      'Too many phones are waiting to be approved right now. Ask the Operator to answer them, then tap your name again.');
+  }
+
   const id = newId('dpr');
   const ts = nowIso();
   const expires = expiryIso();
 
   await db.prepare(
     `INSERT INTO driver_pair_requests
-       (id, driver_id, nonce_hash, device_label, client_hint, status, created_at, expires_at,
-        approved_at, approved_by)
-     VALUES (?, ?, ?, ?, ?, 'APPROVED', ?, ?, ?, 'AUTO_PAIR')`
-  ).bind(id, driver.id, hash, cleanLabel(body.device_label), hint, ts, expires, ts).run();
+       (id, driver_id, nonce_hash, device_label, client_hint, status, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)`
+  ).bind(id, driver.id, hash, cleanLabel(body.device_label), hint, ts, expires).run();
 
   await audit(db, {
-    actorType: 'DRIVER', actorId: driver.id, action: 'DRIVER_PAIRED_BY_NAME',
+    actorType: 'DRIVER', actorId: driver.id, action: 'DRIVER_PAIR_REQUESTED',
     entityType: 'driver', entityId: driver.id,
-    after: { request_id: id, device_label: cleanLabel(body.device_label), approved_by: 'AUTO_PAIR' }
+    after: { request_id: id, device_label: cleanLabel(body.device_label) }
   });
+
+  /* Raise the alert now rather than on the next TODAY load or heartbeat. Never blocks the answer. */
+  eventsInBackground(context, db);
 
   return ok({
     request_id: id,
-    status: 'APPROVED',
-    approved_by: 'AUTO_PAIR',
+    status: 'PENDING',
     driver_name: await publicNameOf(db, driver),
     expires_at: expires,
-    note: 'Setting up this phone.'
+    note: 'Waiting for the Operator to approve this phone.'
   });
 });

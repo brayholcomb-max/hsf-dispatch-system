@@ -19,14 +19,16 @@ import { REAL_MONEY_SQL } from '../../_lib/revenue.mjs';
 import { businessDayOf } from '../../_lib/business-date.mjs';
 
 async function allowed(context, db) {
-  const who = await operatorAuth(context, db);
-  if (!who.error) return true;
+  /* The Apps Script mirror sends the bridge secret. It is checked first, so the mirror's own calls are not
+     counted as wrong owner secrets; anything else goes through operatorAuth, which counts and limits. */
   const expected = context.env && context.env.HSF_BRIDGE_SECRET;
-  if (!expected) return false;
   const header = (context.request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  if (!header) return false;
-  const [a, b] = await Promise.all([sha256Hex(header), sha256Hex(expected)]);
-  return a === b;
+  if (expected && header) {
+    const [a, b] = await Promise.all([sha256Hex(header), sha256Hex(expected)]);
+    if (a === b) return true;
+  }
+  const who = await operatorAuth(context, db);
+  return !who.error;
 }
 
 export const onRequestGet = handler(async (context) => {

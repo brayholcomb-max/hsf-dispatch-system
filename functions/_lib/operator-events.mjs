@@ -196,7 +196,7 @@ async function deriveDesired(db, { today, now }) {
   const since = new Date(Date.parse(now) - 7 * 86400000).toISOString();
   const tomorrow = addDays(today, 1);
   const q = (sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results || []).catch(() => []);
-  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, gearRows, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows, newOrderRows, ackSentRows] = await Promise.all([
+  const [obls, avail, repairs, dropped, recovery, cash, staffingFails, outreach, problems, ldSentRows, notStarted, locProblems, gearRows, ldTextRows, ldNoAnswer, dayAfterRows, ldUnmeasuredRows, uncheckedRows, newOrderRows, ackSentRows, pairRows] = await Promise.all([
     q(`SELECT id, type, entity_type, entity_id, urgency, summary, created_at FROM operator_obligations
         WHERE completed_at IS NULL`),
     q(`SELECT a.driver_id, a.delivery_date, a.response, a.source, a.updated_at, a.created_at, d.display_name
@@ -284,7 +284,10 @@ async function deriveDesired(db, { today, now }) {
        (new-order-push-1): read in new-order-ack.mjs, so this engine reads message history only for
        CUSTOMER_UPDATE_SENT (promise-risk.test.mjs). */
     unackedNewOrders(db),
-    acksSentOpenCards(db)
+    acksSentOpenCards(db),
+    /* security-1 (owner 2026-11-29): a phone that chose a driver's name and is waiting for an Operator. */
+    q(`SELECT r.id, r.created_at, d.display_name FROM driver_pair_requests r JOIN drivers d ON d.id = r.driver_id
+        WHERE r.status = 'PENDING' AND r.created_at >= ?`, new Date(Date.parse(now) - 7 * 86400000).toISOString())
   ]);
   const newOrderAt = new Map(newOrderRows.map((r) => [r.id, r.created_at]));
   const ackSent = new Set(ackSentRows.map((r) => r.order_id));
@@ -332,6 +335,16 @@ async function deriveDesired(db, { today, now }) {
       summary: (String(r.display_name || 'A driver').split(' ')[0]) + ' is no longer driving ' +
         shortDay(r.route_date) + ' — ' + r.open_stops + ' deliveries still on the route',
       state_key: 'DROPPED:' + r.route_id, push_category: 'DRIVER_DROPPED' });
+  }
+  /* A DRIVER PHONE WAITING FOR APPROVAL (security-1). One state per request, so a second request for the same
+     driver (a new phone next month) is its own alert; it resolves by itself when the request is approved,
+     denied or lapses. The TODAY card it opens is DRIVER_PHONE_NEEDS_APPROVAL, with APPROVE and Deny. */
+  for (const r of pairRows) {
+    put({ source: 'PAIR', event_type: 'DRIVER_PHONE_NEEDS_APPROVAL', severity: 'ACTION_REQUIRED', action_required: 1,
+      subject_type: 'driver_pair_request', subject_id: r.id, owner: ownerFor('DRIVER_PHONE_NEEDS_APPROVAL'),
+      open_screen: 'today', occurred_at: r.created_at,
+      summary: 'New phone for ' + String(r.display_name || 'a driver').split(' ')[0] + ': waiting for approval',
+      state_key: 'PAIR:' + r.id, push_category: 'DRIVER_PHONE_APPROVAL' });
   }
   for (const r of notStarted) {
     /* One state per route; NO_SHOW is the escalation of LATE, so it may buzz once more. */
@@ -1107,6 +1120,7 @@ const RISK_WORDS = { ATTENTION: 'Promise getting close', PUSH: 'Promise getting 
 /* The feed never shows a database name. */
 export const EVENT_WORDS = {
   NEW_ORDER: 'New order',
+  DRIVER_PHONE_NEEDS_APPROVAL: 'New driver phone',
   DRIVER_REQUIRED: 'Driver needed',
   STAFFING_GETTING_TIGHT: 'Staffing getting tight',
   STAFFING_SHORT: 'Staffing short',

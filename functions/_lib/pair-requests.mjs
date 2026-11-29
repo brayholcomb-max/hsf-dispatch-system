@@ -1,17 +1,14 @@
 /* Pairing — the rules both flows share.
 
-   THE TWO FLOWS ARE NO LONGER THE SAME SHAPE, and this header used to claim
-   they were. Since 5.0H.58:
+     SINCE security-1 (owner, 2026-11-29) THEY ARE THE SAME SHAPE AGAIN.
+     A DRIVER picks their own name from the roster and the phone ASKS: the row
+     is written PENDING and the phone collects no credential until an Operator
+     approves that exact request on TODAY. (From 5.0H.58 to security-1 the row
+     was written already APPROVED by AUTO_PAIR, which let anyone with the link
+     pair as any driver and read that driver's customers.)
 
-     A DRIVER picks their own name from the roster and the phone is paired.
-     The row is written already APPROVED, by AUTO_PAIR, and nobody taps
-     anything. What the owner gets instead of an approval is visibility and a
-     one-tap revoke.
-
-     AN OPERATOR phone — a new handset for Bray or Harlan — still asks and still
-     waits for somebody already trusted to approve it. That is a different trust
-     model and it is deliberately unchanged: an Operator phone can see every
-     customer, every price and all the money.
+     AN OPERATOR phone, a new handset for Bray or the operator, asks and waits
+     for somebody already trusted to approve it, as it always has.
 
    What both still share is the part below: how a nonce is hashed, when a
    request is stale, and how a credential is minted from an approved row. Those
@@ -123,6 +120,31 @@ export async function expireStale(db, table) {
     `UPDATE ${table} SET status = 'EXPIRED'
       WHERE status = 'PENDING' AND expires_at < ?`
   ).bind(nowIso()).run();
+  /* A DRIVER REQUEST WAITS A WEEK, NOT A YEAR (security-1, 2026-11-29). Driver phones need an Operator's
+     approval again, so a PENDING driver row is a live credential waiting to be granted. One that nobody
+     answered in a week is not a driver standing in the barn; it is a stale row (every PENDING row left from
+     before the one-tap era is months old), and approving it by a stray tap would hand a token to a phone
+     nobody is watching. The driver taps their name again and a fresh request appears. */
+  if (table === 'driver_pair_requests') {
+    await db.prepare(
+      `UPDATE driver_pair_requests SET status = 'EXPIRED'
+        WHERE status = 'PENDING' AND created_at < ?`
+    ).bind(new Date(Date.now() - DRIVER_REQUEST_DAYS * 86400000).toISOString()).run();
+  }
+}
+
+/* How long a driver's pairing request waits for an Operator before it lapses. */
+export const DRIVER_REQUEST_DAYS = 7;
+
+/* A CEILING ON THE WHOLE QUEUE (security-1). tooManyPending is per phone (network address + browser), and a
+   stranger can change the browser string on every try. However many phones ask, the Operator's queue holds at
+   most this many waiting driver requests; past it a new request is refused until some are answered. */
+export const DRIVER_QUEUE_LIMIT = 20;
+export async function driverQueueFull(db) {
+  const row = await db.prepare(
+    `SELECT COUNT(*) AS n FROM driver_pair_requests WHERE status = 'PENDING'`
+  ).first();
+  return Number((row && row.n) || 0) >= DRIVER_QUEUE_LIMIT;
 }
 
 /* The one place that decides whether a polling phone may collect a token.

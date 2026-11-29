@@ -36,6 +36,7 @@
  *   node tests/browser/driver-gear-checkoff.browser.mjs */
 import { mkdirSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { approvePhone } from './_approve-phone.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { approveDay } from '../backend/_approve-helper.mjs';
 import { GEAR_KEY } from './_gear.mjs';
@@ -172,7 +173,7 @@ async function pickDriver(id) {
   for (let i = 0; i < 30; i++) {
     const r = await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(id)} + '"]'); if (!b) return 'NO_NAME';
       b.click(); return 'OK'; })()`);
-    if (r === 'OK') return true;
+    if (r === 'OK') return await approvePhone(api, id);
     await wait(1000);
   }
   return false;

@@ -210,6 +210,13 @@ export const WORDS = {
   CUSTOMER_ISSUE_OPEN: (ev, f) => ({
     title: f.who + ' has an issue',
     body: 'It was raised from the day-after text. Tap to open their case.' }),
+  /* security-1 (owner 2026-11-29): a new phone chose a driver's name and sees nothing until it is approved. */
+  DRIVER_PHONE_APPROVAL: (ev) => {
+    const first = (/^New phone for ([^:]+):/.exec(String(ev.summary || '')) || [])[1] || 'a driver';
+    return {
+      title: 'New phone for ' + first + ' needs approval',
+      body: 'It sees nothing until you approve it. Tap to approve or deny.' };
+  },
   REORDER_DUE: (ev) => {
     const n = Number.isFinite(Number(ev.count)) && ev.count !== null && ev.count !== undefined ? Number(ev.count)
       : Number((/^(\d+) past customers? /.exec(String(ev.summary || '')) || [])[1]);

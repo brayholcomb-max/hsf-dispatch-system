@@ -719,15 +719,13 @@ const app = () => (typeof window !== 'undefined' ? window.HSFApp : null);
 function toast(msg) { const a = app(); if (a && a.toast) a.toast(msg); }
 
 /* ---------------------------------------------------------------------------
-   CONNECTING — the driver chooses their own name and the phone is paired.
-   Nothing is typed, nothing is asked for, and nobody approves it.
+   CONNECTING: the driver chooses their own name and the phone ASKS.
+   An Operator approves that exact request on TODAY; until then the phone has
+   no token and sees nothing (security-1, owner 2026-11-29).
    ---------------------------------------------------------------------------
-   pair(code) was deleted in 5.0H.14 along with /api/driver/pair. Since 5.0H.58
-   the server writes the row already APPROVED by AUTO_PAIR and this phone's
-   first poll collects the credential — so the function below is still called
-   `requestAccess`, but there is no longer anybody on the other end of the
-   request. The name is kept because it is the mint path and renaming a
-   security-sensitive function to tidy up a comment is a poor trade.
+   pair(code) was deleted in 5.0H.14 along with /api/driver/pair. From 5.0H.58
+   to security-1 the server wrote the row already APPROVED by AUTO_PAIR; it is
+   PENDING again, and this phone polls until the Operator answers.
    --------------------------------------------------------------------------- */
 
 
@@ -3814,18 +3812,14 @@ function reconnect() {
   if (a) a.render();
 }
 
-/* SELECTING A NAME PAIRS THE PHONE (5.0H.58, Phase 1).
+/* SELECTING A NAME ASKS THE OPERATOR (security-1, owner 2026-11-29).
 
-   THE DECISION THIS IMPLEMENTS, stated by the owner and now final: there is no
-   REQUEST ACCESS, no approval, no enrollment window, no code, no waiting on a
-   person, and no second confirmation. A driver opens the app on a new phone,
-   opens the dropdown, taps their name, and they are on their route.
-
-   What survives from the old flow is only the machinery: the phone still mints
-   a nonce, still POSTs, and still collects its token on the next poll — a
-   round trip that takes a second or two on barn wifi. That is a technical
-   state, and the driver is told what is technically true ("Pairing this
-   phone…"), never that somebody is deciding about them.
+   A driver opens the app on a new phone and taps their name. The phone mints a
+   nonce, POSTs, and the server answers PENDING: the phone shows that it is
+   waiting for approval and polls. When an Operator approves the request on
+   TODAY, the next poll collects the token and the driver is on their route.
+   A denied request puts them back at the list with a line saying so. There is
+   still no code to type and no password.
 
    WHAT SELECTING A NAME STILL DOES NOT DO: hand out any customer or route
    data. There is no token until the server answers, and with no token there is
@@ -3879,10 +3873,11 @@ async function requestAccess() {
   setStoredRequest({
     nonce, request_id: data.request_id,
     driver_name: (driver && driver.display_name) || data.driver_name || '',
-    at: new Date().toISOString()
+    at: new Date().toISOString(),
+    status: data.status || 'PENDING'
   });
   state.requestState = 'PENDING';
-  startPolling(250);
+  startPolling(data.status === 'APPROVED' ? 250 : 3000);
   const a = app(); if (a) a.render();
   return { ok: true };
 }
@@ -3946,23 +3941,21 @@ async function checkRequest() {
     return true;
   }
 
-  /* NOTHING DENIES OR EXPIRES A PAIRING ANY MORE (5.0H.58, Phase 1).
-
-     A row is created APPROVED and the TTL is a year, so neither status can
-     come back from a current server. Both are still handled, because a phone
-     that has been sitting on a stale cached page could still be holding an old
-     nonce from before this pass — and the honest answer to that is not to
-     explain a rule that no longer exists, but to throw the dead nonce away and
-     put the driver back at the list where one tap fixes it. */
+  /* DENIED OR LAPSED (security-1). The Operator said no, or nobody answered for a week: the dead nonce is
+     thrown away and the driver is back at the list, told what happened. */
   if (data.status === 'DENIED' || data.status === 'EXPIRED') {
     setStoredRequest(null);
     state.requestState = null;
     state.pairing = false;
     state.chosenDriverId = '';
+    state.requestError = data.status === 'DENIED'
+      ? 'The Operator did not approve this phone. Ask them, then choose your name again.'
+      : 'Nobody approved this phone in time. Choose your name again to ask once more.';
     const a = app(); if (a) a.render();
     return true;
   }
 
+  if (req.status !== 'PENDING') setStoredRequest({ ...req, status: 'PENDING' });
   state.requestState = 'PENDING';
   const a = app(); if (a) a.renderIfIdle();
   return false;
@@ -4088,14 +4081,24 @@ function panelHtml(routeName) {
     const roster = st.roster;
     const pairingNow = st.pairing || (st.request && !st.requestError);
 
-    /* THE ONE TECHNICAL STATE A DRIVER MAY SEE. It is a round trip, not a
-       person, and it says so. There is no CHECK AGAIN button, because there
-       is nothing for the driver to chase — the phone collects the token by
-       itself and this card replaces itself when it has one. */
+    /* WAITING FOR THE OPERATOR (security-1). The phone asked and has nothing until an Operator approves it.
+       There is no CHECK AGAIN button: the phone polls by itself and this card replaces itself when the
+       answer comes. Before the server has answered, it is only the round trip, and it says so. */
     if (pairingNow) {
       const who = (st.request && st.request.driver_name) ||
         (roster && st.chosenDriverId
           ? (roster.find((d) => d.driver_id === st.chosenDriverId) || {}).display_name : '') || '';
+      if (st.request && st.request.status === 'PENDING') {
+        bitsOut.push('<div class="card card--brand" data-pair-waiting="1">' +
+          '<div class="card-head"><h3>Waiting for approval</h3></div>' +
+          (who ? '<p>This phone asked to be set up as <strong>' + esc(who) + '</strong>.</p>' : '') +
+          '<p>Ask Bray or the Operator to approve it in HSF. It opens by itself when they do.</p>' +
+          '<p class="small muted">Leave the app open. Nothing about your route shows until then.</p>' +
+          '<button type="button" class="btn btn--ghost btn--sm" data-act="shared-cancel-request">' +
+            'Wrong name \u2014 start over</button>' +
+        '</div>');
+        return bitsOut.join('');
+      }
       bitsOut.push('<div class="card card--brand">' +
         '<div class="card-head"><h3>Pairing this phone\u2026</h3></div>' +
         (who ? '<p>Setting this phone up as <strong>' + esc(who) + '</strong>.</p>' : '') +

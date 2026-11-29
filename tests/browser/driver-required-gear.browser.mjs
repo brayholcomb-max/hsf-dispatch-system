@@ -26,6 +26,7 @@
  *   node tests/browser/driver-required-gear.browser.mjs */
 import { mkdirSync } from 'node:fs';
 import { Chrome } from './_chrome.mjs';
+import { approvePhone } from './_approve-phone.mjs';
 import { tickGear } from './_gear.mjs';
 
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
@@ -157,6 +158,7 @@ try {
     const r = await ev(`(function(){ var b = document.querySelector('[data-act="shared-pick-name"][data-driver="' + ${J(DRIVER_ID)} + '"]'); if (!b) return 0; b.click(); return 1; })()`);
     if (r) break; await wait(1000);
   }
+  await approvePhone(api, DRIVER_ID);
   let paired = false;
   for (let i = 0; i < 24 && !paired; i++) {
     await wait(1000);

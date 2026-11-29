@@ -1,4 +1,4 @@
-/* WHERE AND HOW MUCH, ON THE PHONE AND ON TODAY (loading-clarity-1, Driver 4.51.0 / v128, Operator 5.0H.186.0)
+/* WHERE AND HOW MUCH, ON THE PHONE AND ON TODAY (loading-clarity-1, Driver 4.52.0 / v129, Operator 5.0H.189.0)
  *
  * Owner Bray, Tue 2026-11-24 noon: "It's many times unclear what pile they should be pulling from ... they should
  * always be pulling from a trailer if it's in there ... They should always have secondary, by the way, unless we
@@ -158,7 +158,7 @@ try {
     let up = false;
     for (let t = 0; t < 80 && !up; t++) { await sleep(500); up = String(await ojs(`String(!!document.getElementById('tabs') && !document.getElementById('tabs').hidden)`)) === 'true'; }
     ok('the Operator opens', up);
-    ok('  Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
+    ok('  Operator 5.0H.189.0', /OPERATOR_BUILD = 'Operator 5\.0H\.189\.0'/.test(await (await fetch(API + '/operator/operator.js')).text()));
     await ojs(`(function(){ var b = document.querySelector('.tab[data-screen="today"]'); if (b) b.click(); return 1; })()`);
     let card = false;
     for (let t = 0; t < 60 && !card; t++) { await sleep(500); card = String(await ojs(`String(!!document.querySelector('[data-load-rules]'))`)) === 'true'; }

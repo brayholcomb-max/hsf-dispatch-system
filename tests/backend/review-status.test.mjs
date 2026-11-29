@@ -240,9 +240,9 @@ console.log('\n== 5. the driver page ==');
 
   ok('styles: the line, its reviewed colour, and the hint', /\.rd-review-line \{/.test(css) && /\.rd-review-line--done \{ color: var\(--ok\); \}/.test(css) &&
     /\.rd-review-hint \{/.test(css));
-  ok('Driver 4.51.0 / hsf-driver-v128', /var APP_BUILD = 'Driver build 4\.51\.0'/.test(app) &&
-    /self\.HSF_CACHE = 'hsf-driver-v128'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
-    /Driver build 4\.51\.0 \/ hsf-driver-v128/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
+  ok('Driver 4.52.0 / hsf-driver-v129', /var APP_BUILD = 'Driver build 4\.52\.0'/.test(app) &&
+    /self\.HSF_CACHE = 'hsf-driver-v129'/.test(readFileSync(join(ROOT, 'precache-manifest.js'), 'utf8')) &&
+    /Driver build 4\.52\.0 \/ hsf-driver-v129/.test(readFileSync(join(ROOT, 'service-worker.js'), 'utf8')));
 }
 
 console.log('\n---------------------------------------------');

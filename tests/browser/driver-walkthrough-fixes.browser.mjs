@@ -23,6 +23,7 @@
  *
  *   API=http://127.0.0.1:8818 HSF_CHROME_PREFIX=hsf-drvfix- node tests/browser/driver-walkthrough-fixes.browser.mjs */
 import { Chrome } from './_chrome.mjs';
+import { approvePhone } from './_approve-phone.mjs';
 import { emptyDays } from '../fixture-day.mjs';
 import { mkdirSync } from 'node:fs';
 
@@ -133,8 +134,9 @@ try {
   await js(`(async function(){ try { localStorage.clear(); } catch(e){} try { var r = await navigator.serviceWorker.getRegistrations(); for (var i=0;i<r.length;i++) await r[i].unregister(); } catch(e){} return 1; })()`);
   await chrome.goto(API + '/'); await wait(3500);
   eq('  he taps his name', await click('[data-act="shared-pick-name"][data-driver="' + newId + '"]'), 'OK');
+  ok('  and the Operator approves the phone (security-1)', await approvePhone(api, newId));
   let s = null;
-  for (let i = 0; i < 20; i++) { await wait(500); s = await screen(); if (s.hash === '#/welcome') break; }
+  for (let i = 0; i < 40; i++) { await wait(500); s = await screen(); if (s.hash === '#/welcome') break; }
   eq('  and lands on Start here, not an empty Home', s.hash, '#/welcome');
   eq('  welcomed by his first name', s.h1, 'Welcome, Owen.');
   ok('  first: put HSF on the Home Screen, the iPhone steps (Share, Add to Home Screen, Add)',

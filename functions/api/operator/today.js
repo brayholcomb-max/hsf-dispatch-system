@@ -8,6 +8,7 @@
 
      GET ?date=YYYY-MM-DD  (defaults to today) */
 
+import { DRIVER_REQUEST_DAYS } from '../../_lib/pair-requests.mjs';
 import { loadWoodsByRoute } from '../../_lib/load-wood.mjs';
 import { handler, ok, requireDb, testControlsEnabled } from '../../_lib/http.mjs';
 import { requireOperator } from '../../_lib/guard.mjs';
@@ -268,6 +269,14 @@ export const onRequestGet = handler(async (context) => {
                        AND v2.created_at < v.created_at)
       ORDER BY v.created_at DESC`
   ).bind(new Date(Date.now() - 24 * 3600 * 1000).toISOString()).all());
+  /* DRIVER PHONES WAITING FOR APPROVAL (security-1, owner 2026-11-29): a phone that chose a driver's name and
+     gets nothing until an Operator approves it here. Read-only: lapsing a stale row is pair-requests' job. */
+  const pendingDriverP = quiet(db.prepare(
+    `SELECT r.id, r.driver_id, r.device_label, r.created_at, d.display_name,
+            (SELECT COUNT(*) FROM driver_devices dv WHERE dv.driver_id = r.driver_id AND dv.active = 1) AS paired
+       FROM driver_pair_requests r JOIN drivers d ON d.id = r.driver_id
+      WHERE r.status = 'PENDING' AND r.expires_at > ? AND r.created_at > ? ORDER BY r.created_at`
+  ).bind(new Date().toISOString(), new Date(Date.now() - DRIVER_REQUEST_DAYS * 86400000).toISOString()).all());
   const pendingOperatorP = quiet(db.prepare(
     `SELECT id, identity, device_label, created_at FROM operator_pair_requests
       WHERE status = 'PENDING' AND expires_at > ? ORDER BY created_at`
@@ -966,6 +975,17 @@ export const onRequestGet = handler(async (context) => {
       (v.label || 'a phone') + ' paired ' + ago + ' min ago and an older one is still active. ' +
       'If that is not ' + v.display_name + ' on both, revoke one here.',
       { device_id: v.id, driver_id: v.driver_id });
+  }
+
+  const { results: pendingDriver = [] } = await pendingDriverP;
+  for (const r of pendingDriver) {
+    const ago = Math.max(0, Math.round((Date.now() - new Date(r.created_at).getTime()) / 60000));
+    add('HARD', 'DRIVER_PHONE_NEEDS_APPROVAL',
+      'NEW DRIVER PHONE: approve ' + (r.display_name || 'this driver') + '?',
+      (r.device_label || 'phone') + ' · asked ' + ago + ' min ago' +
+        (Number(r.paired) > 0 ? ' · ' + (r.display_name || 'this driver') + ' already has a phone paired' : '') +
+        '. It sees nothing until you approve it.',
+      { request_id: r.id, kind: 'DRIVER', driver_id: r.driver_id });
   }
 
   const { results: pendingOperator = [] } = await pendingOperatorP;

@@ -237,7 +237,6 @@ const AREA_BY_TYPE = {
   /* A CHANGED-TIME / DAY-BEFORE UPDATE TEXT IS LYLE'S (lyle-texts-1, owner 2026-11-02; Bray's from 2026-10-11), with
      the replan that caused it. */
   CUSTOMER_MESSAGE_UPDATE: AREAS.OPERATIONS,
-  DRIVER_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS,
 
   /* ---- the money: Bray ---- */
   /* THESE THREE WERE READING AS OPERATIONS. `PROBLEM_UNPAID`,
@@ -292,7 +291,9 @@ const AREA_BY_TYPE = {
      Operator phone takes one tap and blocks somebody from working until it
      happens. Assigning it to one owner would mean the other watching a person
      wait. */
-  OPERATOR_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS
+  OPERATOR_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS,
+  /* security-1: a driver phone waiting to be let in. Filed under OPERATIONS and shared (SHARED_TYPES): either may approve. */
+  DRIVER_PHONE_NEEDS_APPROVAL: AREAS.OPERATIONS
 };
 
 /* THE DAY CARD'S STAGES READ THEIR OWNER FROM THIS MAP (operator-release-b-1). day-cycle.mjs used to keep its own copy
@@ -396,7 +397,9 @@ export function assignOwnership(needs) {
    is still Bray's to count. On both, whoever texts first. */
 export const SHARED_TYPES = new Set(['REORDERS_DUE', 'OBLIGATION_REFERRER_NOT_DRIVING', 'SERVICE_RECOVERY_DUE',
   'DRIVER_GEAR_NOT_CONFIRMED', 'QUO_REPLIES', 'QUO_UNDELIVERED', 'DRIVER_ROUTE_CHANGED_TEXT',
-  'OBLIGATION_FOLLOW_UP_UNPAID', 'MONEY_AWAITING', 'DRIVER_STALLED', 'CUSTOMER_RUNNING_LATE']);
+  'OBLIGATION_FOLLOW_UP_UNPAID', 'MONEY_AWAITING', 'DRIVER_STALLED', 'CUSTOMER_RUNNING_LATE',
+  /* security-1 (owner 2026-11-29): a driver phone waiting for approval; whoever sees it first approves or denies. */
+  'DRIVER_PHONE_NEEDS_APPROVAL']);
 
 export function isMine(need, identity) {
   if (!identity || identity === 'ADMIN') return true;

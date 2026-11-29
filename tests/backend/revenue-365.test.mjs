@@ -290,7 +290,7 @@ console.log('\n== 11. the MONEY screen ==');
   const block = css.slice(css.indexOf('/* rev365-1'), css.indexOf('/* end rev365-1'));
   ok('its styles are rem (large text)', block.length > 50 && !/font-size:\s*\d+px/.test(block), block.slice(0, 200));
   eq('dollars from cents by string', [usd(9440526), usd(-1500), usd(0)], ['$94,405.26', '-$15.00', '$0.00']);
-  ok('Operator 5.0H.186.0', /OPERATOR_BUILD = 'Operator 5\.0H\.186\.0'/.test(op));
+  ok('Operator 5.0H.189.0', /OPERATOR_BUILD = 'Operator 5\.0H\.189\.0'/.test(op));
   const pr = readFileSync(join(ROOT, 'scripts/prod-read.mjs'), 'utf8');
   ok('prod-read may GET it (and only GET it)', pr.includes("/^\\/api\\/operator\\/revenue-365(\\?detail=1)?$/") && /cmd === 'revenue-365'/.test(pr));
 }

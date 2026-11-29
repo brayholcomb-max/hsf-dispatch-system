@@ -87,47 +87,19 @@ export const onRequestPost = handler(async (context) => {
   if (body === null) return badRequest('Body is not valid JSON');
 
   const requestId = String(body.request_id || '').trim();
-  /* The default is OPERATOR because that is the only kind this endpoint still
-     acts on. It used to default to DRIVER, from when a driver's phone was the
-     common case. */
+  /* No default worth guessing: OPERATOR is kept for old callers that never sent a kind. */
   const kind = String(body.kind || 'OPERATOR').toUpperCase();
   const action = String(body.action || '').toUpperCase();
   if (!requestId) return badRequest('request_id is required');
   if (['DRIVER', 'OPERATOR'].indexOf(kind) === -1) return badRequest('kind must be DRIVER or OPERATOR');
   if (['APPROVE', 'DENY'].indexOf(action) === -1) return badRequest('action must be APPROVE or DENY');
 
-  /* A DRIVER IS NEVER APPROVED ANY MORE (5.0H.63).
-   *
-   * Since 5.0H.58 a rostered driver pairs by choosing their own name: the
-   * server writes the row already APPROVED, by AUTO_PAIR, and the phone's first
-   * poll collects the credential. Nobody taps anything.
-   *
-   * This path survived that change and was still live. It matters for two
-   * reasons, and neither is cosmetic:
-   *
-   *   It is a CREDENTIAL-MINTING path. A PENDING driver row moved to APPROVED
-   *   here can be claimed for a real device token. Since nothing creates
-   *   PENDING driver rows any more, the only rows it could act on are
-   *   historical ones — a request somebody abandoned weeks ago, approved now by
-   *   a stray tap or a replayed call, handing a token to a phone whose owner
-   *   has long since moved on.
-   *
-   *   And it kept the old workflow alive in the Operator's head. The Drivers
-   *   screen still told Harlan the request would appear on TODAY for him to
-   *   approve. Two stories about how pairing works is worse than either one.
-   *
-   * So DRIVER requests are refused here, which is also the deliberate handling
-   * of any stale PENDING row: it can no longer become APPROVED, so it can no
-   * longer mint anything. The compatibility path is the one the driver already
-   * has — open HSF and choose your name. OPERATOR approval is untouched: a new
-   * Harlan or Bray phone is a different trust model and still needs a person. */
-  if (kind === 'DRIVER') {
-    return fail(409, 'DRIVER_PAIRING_IS_AUTOMATIC',
-      'Drivers do not need approving. Ask them to open HSF and choose their name — ' +
-      'the phone pairs itself. You can revoke it from the Drivers screen at any time.');
-  }
-
+  /* DRIVERS ARE APPROVED HERE AGAIN (security-1, owner 2026-11-29). From 5.0H.63 this refused every DRIVER
+   * request, because nothing created a PENDING driver row and an approval could only have reached a stale one.
+   * Driver phones now ask and wait (functions/api/driver/pair-request.js), and this is where they are let in.
+   * A stale row cannot be reached: expireStale lapses a PENDING driver request after DRIVER_REQUEST_DAYS. */
   const table = kind === 'DRIVER' ? 'driver_pair_requests' : 'operator_pair_requests';
+  await expireStale(db, table);
   const row = await db.prepare(`SELECT * FROM ${table} WHERE id = ?`).bind(requestId).first();
   if (!row) return notFound('No such request');
 
@@ -147,8 +119,8 @@ export const onRequestPost = handler(async (context) => {
   }
   if (isExpired(row)) {
     await db.prepare(`UPDATE ${table} SET status = 'EXPIRED' WHERE id = ?`).bind(requestId).run();
-    return fail(410, 'EXPIRED', 'That pairing is finished. Ask them to choose their name ' +
-      'again on the phone.');
+    return fail(410, 'EXPIRED', 'That request lapsed. Ask them to choose their name ' +
+      'again on the phone, and approve the new one.');
   }
 
   const ts = nowIso();

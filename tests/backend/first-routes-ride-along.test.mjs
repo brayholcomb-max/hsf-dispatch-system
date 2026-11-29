@@ -37,6 +37,7 @@ import { onRequestGet as boardGet } from '../../functions/api/operator/assignmen
 import { onRequestGet as optionsGet } from '../../functions/api/operator/assignment-options.js';
 import { onRequestGet as reassignGet } from '../../functions/api/operator/suggest-reassignment.js';
 import { onRequestGet as todayGet } from '../../functions/api/operator/today.js';
+import { onRequestPost as pairReqPost } from '../../functions/api/operator/pair-requests.js';
 import { onRequestGet as routeCurrentGet } from '../../functions/api/driver/route/current.js';
 import { emptyDays } from '../fixture-day.mjs';
 import { giveTruck } from './_approve-helper.mjs';
@@ -111,7 +112,10 @@ let nateToken = null;
   ok('2. a NEEDS_TRAINING driver is on the name picker', (names.data.drivers || []).some((d) => d.driver_id === 'drv_n1'), names.data);
   const nonce = 'frnonce_' + 'n'.repeat(24);
   const asked = await call(pairPost, '/api/driver/pair-request', { token: null, body: { driver_id: 'drv_n1', nonce, device_label: 'Nate phone' } });
-  eq('   tapping his name pairs the phone on the spot (no clearance)', [asked.status, asked.data && asked.data.status], [200, 'APPROVED']);
+  /* security-1 (owner 2026-11-29): the phone asks and an Operator approves it; training is still no gate. */
+  eq('   tapping his name asks (no training clearance needed)', [asked.status, asked.data && asked.data.status], [200, 'PENDING']);
+  const yes = await call(pairReqPost, '/api/operator/pair-requests', { body: { request_id: asked.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
+  eq('   Lyle approves the phone', yes.data && yes.data.status, 'APPROVED');
   const polled = await call(pairGet, '/api/driver/pair-request?nonce=' + nonce, { token: null });
   nateToken = polled.data && polled.data.device_token;
   ok('   and the phone collects its credential', polled.status === 200 && polled.data.status === 'APPROVED' && !!nateToken, polled);

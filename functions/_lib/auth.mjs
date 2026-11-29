@@ -19,6 +19,7 @@
    supports revocation today via active = 0. */
 
 import { nowIso } from './db.mjs';
+import { secretLocked, recordSecretFail, LOCKED_MESSAGE } from './login-limit.mjs';
 
 export const OPERATOR_ACTOR = 'OPERATOR';
 export const DRIVER_ACTOR = 'DRIVER';
@@ -61,7 +62,7 @@ function bearer(request) {
 
 /* Constant-time comparison. Workers have no crypto.timingSafeEqual, so this
    compares every byte regardless of where the first difference is. */
-function safeEqual(a, b) {
+export function safeEqual(a, b) {
   const x = String(a), y = String(b);
   let diff = x.length === y.length ? 0 : 1;
   const n = Math.max(x.length, y.length);
@@ -112,9 +113,17 @@ export async function operatorAuth(context, db) {
   if (!token) return { error: 'UNAUTHORIZED', message: 'Operator sign-in required' };
 
   const secret = context.env && context.env.HSF_OPERATOR_TOKEN;
+  /* A bearer that is not a device token (hsfo_ Operator, hsfd_ driver) is an attempt at the owner secret.
+     Those are limited per network address (login-limit.mjs, security-1): past the limit even the right
+     secret is refused until the window passes, and every wrong one is counted. */
+  const secretAttempt = !!secret && token.indexOf('hsfo_') !== 0 && token.indexOf('hsfd_') !== 0;
+  if (secretAttempt && db && await secretLocked(db, context.request, context.env)) {
+    return { error: 'RATE_LIMITED', message: LOCKED_MESSAGE };
+  }
   if (secret && safeEqual(token, secret)) {
     return { identity: 'ADMIN', deviceId: null, via: 'ADMIN_SECRET' };
   }
+  if (secretAttempt && db) await recordSecretFail(db, context.request, context.env);
 
   if (db && token.indexOf('hsfo_') === 0) {
     const hash = await sha256Hex(token);

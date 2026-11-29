@@ -31,6 +31,15 @@ export function testControlsEnabled(env) {
   return String((env && env.HSF_TEST_CONTROLS) || '') === '1';
 }
 
+/* DO THE ABUSE LIMITS APPLY TO THIS REQUEST (security-1)? Always in production. In a local test world (test
+   controls on) every suite reaches the server from one address with one user agent, so a limit keyed on those
+   would count the whole run as one caller and lock it out; there a limit applies only to a request that asks
+   for it with X-HSF-Test-Limits: ON, which is how the limits' own tests prove them. */
+export function limitsApply(env, request) {
+  if (!testControlsEnabled(env)) return true;
+  return String((request && request.headers && request.headers.get('X-HSF-Test-Limits')) || '').trim().toUpperCase() === 'ON';
+}
+
 /* Write-cost metering (P1 G1, 5.0H.7): wraps a D1 binding so every statement's
    own meta.rows_read / meta.rows_written — D1's numbers, triggers and index
    effects included — accumulate into a module-level tally the test endpoint

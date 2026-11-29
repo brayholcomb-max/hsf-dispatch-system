@@ -143,20 +143,22 @@ console.log('\n== a surname is never published ==');
      [bell, brook, solo].every((x) => /^drv_[0-9a-f]{20}$/.test(x.data.driver_id)), null);
 }
 
-console.log('\n== pairing by id still works ==');
+console.log('\n== pairing by id still works, once an Operator approves ==');
 {
   const pick = bell.data.driver_id;
   const created = await req('/api/driver/pair-request', { method: 'POST', body: {
     driver_id: pick, nonce: nonce('a'), device_label: 'QA phone' } });
   eq('the phone is accepted', created.status, 200);
-  eq('  already approved', created.data.status, 'APPROVED');
+  eq('  and waits for an Operator (security-1)', created.data.status, 'PENDING');
   eq('  and the answer to an anonymous caller carries the short name only', created.data.driver_name, FIRST + ' Be.');
   ok('  no surname in the answer', !/Bellamy/.test(JSON.stringify(created.data)), created.data);
   const again = await req('/api/driver/pair-request', { method: 'POST', body: {
     driver_id: pick, nonce: nonce('a'), device_label: 'QA phone' } });
   eq('  the same phone tapping twice gets the same row, still short', again.data.driver_name, FIRST + ' Be.');
+  await req('/api/operator/pair-requests', { method: 'POST', token: OP,
+    body: { request_id: created.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
   const poll = await req('/api/driver/pair-request?nonce=' + nonce('a'));
-  eq('the phone collects its token', poll.data.status, 'APPROVED');
+  eq('once approved the phone collects its token', poll.data.status, 'APPROVED');
   ok('  a real device token', /^hsfd_/.test(String(poll.data.device_token || '')), null);
   eq('  and the paired phone is told which driver it now is', poll.data.driver && poll.data.driver.id, pick);
   const token = poll.data.device_token;

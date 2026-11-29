@@ -1,34 +1,25 @@
-/* A PHONE PAIRS BY CHOOSING A NAME, AND NOTHING ELSE (5.0H.58, Phase 1).
+/* A NEW PHONE PAIRS BY CHOOSING A NAME AND BEING APPROVED (security-1, owner 2026-11-29).
  *
- * THE OWNER'S DECISION, and it is final: no Operator approvals, no enrolment
- * window, no code, no waiting, no second confirmation. A driver opens the app
- * on a phone that has never seen it, opens a dropdown, taps their name, and
- * they are on their route.
+ * From 5.0H.58 a phone that chose a name was paired on the spot (AUTO_PAIR), and this suite held that: no
+ * approval words anywhere, no queue. The link is public, so that let anyone read a driver's customers. The
+ * owner closed it: the phone asks, shows "Waiting for approval", sees nothing, and is let in when an Operator
+ * taps APPROVE on TODAY. Every phone already paired keeps working.
  *
- * 5.0H.57A got the SERVER there — the row is created APPROVED — and left the
- * PHONE saying the opposite. The screen still read "Waiting for approval",
- * "The Operator has to approve this phone first", and a sentence that had lost
- * half of itself: "Type your name and tap it. That is all.this phone." A
- * driver reading that has been told to wait for something that already
- * happened.
+ * SO THIS SUITE NOW HOLDS:
  *
- * SO THIS SUITE HOLDS TWO THINGS:
+ *   1. THE COPY. The words that described a pairing nobody approves are gone from both apps; the driver is told
+ *      to ask Bray or the Operator, and the Operator is told the request is on TODAY. Still banned: REQUEST
+ *      ACCESS, THIS IS ME and codes, which belong to flows that no longer exist.
  *
- *   1. THE BANNED COPY SCAN. Every word a driver can read is checked against
- *      the vocabulary of approval. This is a scan rather than a screenshot
- *      because the failure was not that one card looked wrong — it was that
- *      the same idea was written in six places and two of them were missed.
- *
- *   2. THE FLOW ITSELF. A name list any phone can read, one POST that pairs,
- *      and the security that has to survive the convenience: nothing readable
- *      before a token exists, a revoked token dead on the spot, one phone's
- *      pairing never quietly killing another's.
+ *   2. THE FLOW. A name list any phone can read, one POST that asks, nothing readable or mintable before an
+ *      Operator approves, a revoked token dead on the spot, one phone's pairing never killing another's.
  */
 
 import './_dev-write.mjs';   // a write the dev proxy dropped is resent only when it provably did not land
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { emptyDays } from '../fixture-day.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const API = (process.env.API || 'http://127.0.0.1:8788').replace(/\/$/, '');
@@ -68,24 +59,18 @@ const DRIVER_FACING = [
   'driver-location.mjs', 'sop-data.js'
 ];
 
-/* The vocabulary of a decision somebody else has to make. None of it is true
-   of this flow any more, and each phrase is here because it was on the screen. */
+/* Words from flows that no longer exist. (Approval words are allowed again: since security-1 an Operator
+   does approve a new phone, and the phone says so.) */
 const BANNED = [
-  { re: /REQUEST ACCESS/i, why: 'there is no request to make' },
-  { re: /waiting for approval/i, why: 'nobody is deciding' },
-  { re: /NOT APPROVED/i, why: 'a phone is never refused' },
-  { re: /(operator|they)\s+(has|have)\s+to\s+approve/i, why: 'no approval exists' },
-  { re: /approves? this phone/i, why: 'no approval exists' },
-  { re: /ask (?:the )?operator to (?:connect|approve)/i, why: 'no approval exists' },
-  { re: /needs? (?:a |an )?approval/i, why: 'no approval exists' },
-  { re: /\brequest (?:timed out|expired)/i, why: 'a pairing never expires' },
+  { re: /REQUEST ACCESS/i, why: 'choosing the name is the request; there is no separate button' },
+  { re: /\brequest (?:timed out|expired)/i, why: 'a request waits a week and the phone says so in plain words' },
   { re: /THIS IS ME/, why: 'choosing the name is the whole act' },
   { re: /That is all\.\s*this phone/i, why: 'the broken sentence' },
   { re: /new code from the operator/i, why: 'there is no code' },
   { re: /\btype (?:in )?(?:a|the|your) code\b/i, why: 'there is no code' }
 ];
 
-console.log('\n== no driver-visible word implies somebody has to approve them ==');
+console.log('\n== no driver-visible word belongs to a flow that is gone ==');
 for (const file of DRIVER_FACING) {
   const text = visibleText(file);
   for (const b of BANNED) {
@@ -118,9 +103,9 @@ const OPERATOR_FACING = ['operator/operator.js', 'operator/index.html'];
    narrower on purpose: only phrasing that is specifically about a DRIVER. */
 const BANNED_FOR_OPERATOR = [
   { re: /THIS IS ME/, why: 'choosing the name is the whole act' },
-  { re: /request appears on your TODAY screen and you approve/i,
-    why: 'a driver pairing never reaches TODAY' },
-  { re: /approve (?:that|the|a) (?:driver|driver.s) request/i, why: 'drivers are not approved' },
+  { re: /There is nothing for you to do/i, why: 'a new driver phone waits for your APPROVE (security-1)' },
+  { re: /choosing the name pairs the phone/i, why: 'choosing the name asks; approving pairs (security-1)' },
+  { re: /no approval, nobody waiting/i, why: 'the approval is back (security-1)' },
   { re: /driver[^.]{0,40}\bSettings\b[^.]{0,40}(?:pair|name)/i,
     why: 'pairing is the first screen, not Settings' },
   { re: /the driver (?:asks|requests) (?:for )?access/i, why: 'nobody asks any more' }
@@ -139,20 +124,20 @@ for (const file of OPERATOR_FACING) {
 console.log('\n== the Operator screen says what actually happens ==');
 {
   const op = visibleText('operator/operator.js');
-  ok('it tells Harlan there is nothing for him to do',
-     /There is nothing for you to do/.test(op), null);
+  ok('it tells the Operator the new phone waits on TODAY for APPROVE',
+     /waits on <strong>TODAY<\/strong>/.test(op) && /APPROVE<\/strong>/.test(op), null);
+  ok('  and that it sees nothing until then', /It sees nothing until you do/.test(op), null);
   /* THE COPY HAS TO MATCH WHAT THE DRIVER ACTUALLY SEES. The first version of
      this assertion looked for "PAIR THIS PHONE" — a button that does not exist.
      The card is headed WHO ARE YOU? with a PAIR YOUR PHONE pill, and the select's
      change handler calls pairAs(): choosing the name IS the act. A screenshot
      caught it; a DOM assertion would not have, because the Operator's sentence
      was internally consistent and simply described a different product. */
-  ok('  and describes choosing the name as the whole act',
-     /choose their own name/i.test(op) && /choosing the name pairs the phone/i.test(op), null);
+  ok('  and that the driver starts by choosing their own name', /choose their own name/i.test(op), null);
   ok('  without inventing a button the driver never sees',
      !/PAIR THIS PHONE/.test(op), 'operator copy names a control that does not exist');
-  ok('  and that revoking is his lever, not approving',
-     /Revoke/.test(op), null);
+  ok('  and that a paired phone can be revoked', /Revoke/.test(op), null);
+  ok('the TODAY card has APPROVE and Deny for a request', /data-act="pair-approve"/.test(op) && /data-act="pair-deny"/.test(op), null);
 
   /* The one thing that DOES still come to him. */
   ok('an unrostered person asking to be added is still his decision',
@@ -178,8 +163,10 @@ console.log('\n== and the words that MUST be there, are ==');
   ok('  and it says what to do: Tap your name.', /Tap your name\./.test(appV), null);
   ok('the control is the names themselves, one button each', /data-act="shared-pick-name" data-driver="/.test(appV), null);
   ok('  a missing name is a call to the owner', /Not on the list\? Call the owner/.test(appV), null);
-  ok('the technical wait is described as a phone, not a person',
-     /Pairing this phone/.test(shared), null);
+  ok('the wait says who decides and what to do',
+     /Waiting for approval/.test(shared) && /Ask Bray or the Operator to approve it/.test(shared), null);
+  ok('  and that nothing shows until then', /Nothing about your route shows until then/.test(shared), null);
+  ok('a denied phone is told so', /did not approve this phone/.test(shared), null);
   ok('choosing a name is what sets the phone up (a paired phone sets itself up)',
      /function rdAutoConfigure/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')) &&
      /if \(!settings\.configured && rdPaired\(\)\) rdAutoConfigure\(\);/.test(readFileSync(join(ROOT, 'app.js'), 'utf8')), null);
@@ -237,29 +224,33 @@ let listed = [];
   const blob = JSON.stringify(r.data || {});
   ok('  no phone numbers', !/\(\d{3}\)|\d{3}-\d{4}/.test(blob), null);
   ok('  no addresses or customers', !/address|customer/i.test(blob), null);
-  ok('  and the note no longer claims an approval is coming',
-     !/approve/i.test(String((r.data || {}).note || '')), (r.data || {}).note);
-  ok('  it says what actually happens instead',
-     /sets that phone up/i.test(String((r.data || {}).note || '')), (r.data || {}).note);
+  ok('  and the note says choosing a name asks the Operator',
+     /asks the Operator to approve/i.test(String((r.data || {}).note || '')), (r.data || {}).note);
 }
 
 const DRIVER = listed[0];
 
-console.log('\n== choosing a name pairs the phone, with nobody else involved ==');
+const approveReq = (id) => req('/api/operator/pair-requests', { method: 'POST', token: OP,
+  body: { request_id: id, kind: 'DRIVER', action: 'APPROVE' } });
+
+console.log('\n== choosing a name asks; an Operator approves; then the phone is paired ==');
 let token = null;
 {
   const created = await req('/api/driver/pair-request', { method: 'POST', body: {
     driver_id: DRIVER.driver_id, nonce: nonce('a'), device_label: 'QA phone' } });
   eq('the phone is accepted', created.status, 200);
-  eq('  already approved', created.data.status, 'APPROVED');
-  eq('  by nobody', created.data.approved_by, 'AUTO_PAIR');
+  eq('  and waits', created.data.status, 'PENDING');
+  ok('  approved by nobody yet', !created.data.approved_by, created.data.approved_by);
+  ok('  and the phone is told the Operator decides', /Operator/.test(String(created.data.note || '')), created.data.note);
 
-  /* THE ONE THING A DRIVER MAY BE TOLD ABOUT THE WAIT. */
-  ok('  and the phone is told a phone is being set up, not that a person is deciding',
-     !/approv|wait for|operator/i.test(String(created.data.note || '')), created.data.note);
+  const early = await req('/api/driver/pair-request?nonce=' + nonce('a'));
+  ok('before approval the poll mints nothing', early.data && early.data.status === 'PENDING' && !early.data.device_token, early.data);
+
+  const yes = await approveReq(created.data.request_id);
+  eq('an Operator approves it', yes.data && yes.data.status, 'APPROVED');
 
   const poll = await req('/api/driver/pair-request?nonce=' + nonce('a'));
-  eq('the very next poll mints the token', poll.status, 200);
+  eq('the next poll mints the token', poll.status, 200);
   token = poll.data && poll.data.device_token;
   ok('  a real driver token', /^hsfd_/.test(String(token || '')), String(token || '').slice(0, 6));
   eq('  for the driver whose name was tapped', poll.data.driver.id, DRIVER.driver_id);
@@ -282,8 +273,9 @@ console.log('\n== nothing is readable before a token exists ==');
 
 console.log('\n== a second phone for the same driver does not kill the first ==');
 {
-  await req('/api/driver/pair-request', { method: 'POST', body: {
+  const asked2 = await req('/api/driver/pair-request', { method: 'POST', body: {
     driver_id: DRIVER.driver_id, nonce: nonce('b'), device_label: 'QA second phone' } });
+  await approveReq(asked2.data.request_id);
   const poll = await req('/api/driver/pair-request?nonce=' + nonce('b'));
   const second = poll.data && poll.data.device_token;
   ok('the second phone gets its own token', /^hsfd_/.test(String(second || '')), null);
@@ -295,10 +287,14 @@ console.log('\n== a second phone for the same driver does not kill the first =='
 
   /* The owner is told, because two live phones for one driver is worth a look
      even though neither of them is wrong. */
-  const today = await req('/api/operator/today', { token: OP });
-  const needs = JSON.stringify((today.data && today.data.needs_you) || []);
-  ok('  and the owner is shown that this driver has two phones',
-     /TWO_PHONES/.test(needs), needs.slice(0, 160));
+  /* Read on an empty far-future day: the card is not tied to a date, and the gate's crowded database fills the
+     forty-card band with the current day's cards (the cap is the product's own, today.js LIMIT). */
+  const [quietDay] = await emptyDays((p) => req(p, { token: OP }).then((r) => r.data), { seed: 4417, count: 1 });
+  const today = await req('/api/operator/today?date=' + quietDay, { token: OP });
+  const cards = (today.data && today.data.needs_you) || [];
+  const two = cards.find((n) => n.type === 'DRIVER_HAS_TWO_PHONES');
+  ok('  and the owner is shown that this driver has two phones', !!two,
+     cards.map((n) => n.type).join(',').slice(0, 300));
 }
 
 console.log('\n== revoking a phone kills it immediately ==');
@@ -327,24 +323,26 @@ console.log('\n== revoking a phone kills it immediately ==');
   eq('  nor an anonymous caller', byNobody.status, 401);
 }
 
-console.log('\n== a pairing never expires, so a phone left overnight still works ==');
+console.log('\n== a request waits a week, then lapses; the request row itself is dated far ahead ==');
 {
   const mod = await import('../../functions/_lib/pair-requests.mjs');
-  ok('the time-to-live is measured in months, not minutes',
-     mod.REQUEST_TTL_MINUTES >= 180 * 24 * 60, mod.REQUEST_TTL_MINUTES);
+  eq('a driver request waits a week for an Operator', mod.DRIVER_REQUEST_DAYS, 7);
   const created = await req('/api/driver/pair-request', { method: 'POST', body: {
     driver_id: DRIVER.driver_id, nonce: nonce('c'), device_label: 'QA slow phone' } });
   const expires = new Date(created.data.expires_at).getTime() - Date.now();
-  ok('  and a fresh request is good for months', expires > 150 * 86400000,
+  ok('  and the stored expiry is still a real future date', expires > 6 * 86400000,
      Math.round(expires / 86400000) + ' days');
 }
 
-console.log('\n== nothing about this is a queue the owner has to work ==');
+console.log('\n== the queue the Operator works holds exactly the phones that asked ==');
 {
   const pending = await req('/api/operator/pair-requests', { token: OP });
   eq('the driver approval queue answers', pending.status, 200);
-  eq('  and is empty, because there is nothing to approve',
-     ((pending.data && pending.data.driver_requests) || []).length, 0);
+  ok('  and shows the slow phone that is still waiting',
+     ((pending.data && pending.data.driver_requests) || []).some((r) => r.device_label === 'QA slow phone'),
+     ((pending.data && pending.data.driver_requests) || []).map((r) => r.device_label));
+  ok('  and not the phones already approved',
+     !((pending.data && pending.data.driver_requests) || []).some((r) => r.device_label === 'QA phone' || r.device_label === 'QA second phone'));
 }
 
 console.log('\nPASSED ' + passes + '   FAILED ' + failures);

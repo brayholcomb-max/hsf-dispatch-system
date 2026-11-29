@@ -19,6 +19,7 @@ export function opGuardAdminOnly(context) {
 export async function requireOperator(context) {
   const db = requireDb(context.env);
   const who = await operatorAuth(context, db);
+  if (who.error === 'RATE_LIMITED') return { denied: fail(429, 'TOO_MANY_TRIES', who.message), db };
   if (who.error) return { denied: unauthorized(who.message), db };
   return { actor: who, db };
 }

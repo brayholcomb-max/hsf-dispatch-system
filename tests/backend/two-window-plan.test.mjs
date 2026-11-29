@@ -110,7 +110,9 @@ ok('the route froze the parts and the break with the load he comes back for', !!
 console.log('\n== the driver\'s phone ==');
 {
   const nonce = ('twowin-' + tail + '-' + Math.random().toString(36).slice(2, 10) + '-').padEnd(40, 'x');
-  await req('/api/driver/pair-request', { token: null, body: { driver_id: W, nonce, device_label: 'iPhone · Safari' } });
+  const asked = await req('/api/driver/pair-request', { token: null, body: { driver_id: W, nonce, device_label: 'iPhone · Safari' } });
+  /* security-1: a new phone waits for an Operator's APPROVE. */
+  await req('/api/operator/pair-requests', { body: { request_id: asked.data && asked.data.request_id, kind: 'DRIVER', action: 'APPROVE' } });
   const polled = await req('/api/driver/pair-request?nonce=' + nonce, { token: null });
   const tok = polled.data && polled.data.device_token;
   ok('a phone is paired for him', !!tok, polled.data && Object.keys(polled.data));
