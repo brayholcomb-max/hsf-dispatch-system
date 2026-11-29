@@ -46,6 +46,7 @@ function ok(label, cond, extra) {
 if (!existsSync(join(ROOT, 'source-sops'))) {
   /* The operating SOPs are internal documents and are not in the public repository. */
   console.log('NOT RUN: source-sops/ is not in the public repository');
+  console.log('\nPASSED 0   FAILED 0   NOT RUN 1');
   process.exit(0);
 }
 

@@ -71,7 +71,7 @@ const CONRAD_TOKEN = dv.data && dv.data.device_token;
 ok('Conrad exists with a phone', !!CONRAD && !!CONRAD_TOKEN, dv.status);
 
 const dv2 = await req('/api/operator/drivers', { body: {
-  display_name: 'Colby ' + stamp, phone: '(555) 084-' + stamp.slice(-4),
+  display_name: 'Cyrus ' + stamp, phone: '(555) 084-' + stamp.slice(-4),
   training_status: 'READY', driver_tier: 1, issue_device: true } });
 const COLBY = dv2.data && dv2.data.driver_id;
 
