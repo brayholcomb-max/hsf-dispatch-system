@@ -30,7 +30,7 @@ Cloudflare Workers (Pages Functions) and Cloudflare D1 (SQLite). Plain JavaScrip
 
 ## By the numbers
 
-- 1,042+ commits since August 30, 2026
+- 1,050 commits from August 30 to November 29, 2026
 - 163 API endpoints
 - 140+ database tables
 - 570+ automated test files
